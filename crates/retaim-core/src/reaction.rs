@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! O(1) compile-time elemental reaction table matching `genius-invokation/packages/core/src/base/reaction.ts`.
 
 use crate::types::{Aura, DamageType, LunarFlags, Reaction};

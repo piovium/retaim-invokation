@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Zero-allocation `Copy` fixed-capacity vector stored inline in `GameState`.
 
 #[derive(Clone, Copy, Debug)]

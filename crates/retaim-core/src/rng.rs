@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Deterministic minstd LCG matching `genius-invokation/packages/core/src/base/random.ts`.
 
 const A: u64 = 48_271;

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Zero-allocation `#[derive(Clone, Copy)]` GameState with explicit decision state machine.
 //!
 //! Cloning the entire match state for MCTS/Expectimax is a single flat `memcpy` (~2.5 KB).

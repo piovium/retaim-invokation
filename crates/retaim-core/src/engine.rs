@@ -1,9 +1,8 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Zero-allocation synchronous Genius Invokation TCG engine supporting the full 2,004-entry
-// GTS-transpiled registry (characters, skills, summons, statuses, weapons, artifacts, talents,
-// supports, events, legend cards, and all elemental reactions).
+// Zero-allocation synchronous Genius Invokation TCG engine supporting the full 1,998-entry
+// GTS-transpiled registry (156 characters, 607 skills, 628 action cards, 107 summons, 500 statuses).
 
 use crate::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
 use crate::card_def::{CardTargetKind, EffectOp, Registry, TriggerKind, event_mask};

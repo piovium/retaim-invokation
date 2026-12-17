@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Pure-Rust Asymmetric Self-Play PPO + PFSP Opponent Pool trainer powered by Burn 0.22 + Rayon.
-// Zero Python overhead: Rayon BatchEnv -> Burn TensorData -> GPU/CPU Autodiff -> binary checkpoint.
+// End-to-end pure Rust: Rayon BatchEnv -> Burn TensorData -> GPU/CPU Autodiff -> binary checkpoint.
 
 use std::collections::VecDeque;
 use std::path::Path;

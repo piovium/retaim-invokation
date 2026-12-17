@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Zero-allocation Entity-Centric observation encoder for PyTorch Transformer + Asymmetric Actor-Critic.
+// Zero-allocation Entity-Centric observation encoder for Burn Transformer + Asymmetric Actor-Critic.
 //
 // Outputs:
 // - `actor_obs`:  [f32; ACTOR_OBS_DIM]  — strictly legal partial-information view for Actor

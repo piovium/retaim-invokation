@@ -3,10 +3,8 @@
 //
 // Full GamingTS (.gts) -> Executable Rust `Registry` transpiler.
 // Scans `genius-invokation/packages/data/src/**/*.gts` (excluding `old_versions`)
-// and emits:
-//   1. `crates/retaim-core/src/generated_catalog.rs` (sorted 2,004-entry metadata catalog)
-//   2. `crates/retaim-core/src/generated_registry.rs` (sorted executable `FULL_REGISTRY` covering
-//      all 156 characters, 607 skills, 107 summons, 500 statuses, and 628 action cards)
+// and emits `crates/retaim-core/src/generated_registry.rs` (`FULL_REGISTRY` covering
+// all 156 characters, 607 skills, 107 summons, 500 statuses, and 628 action cards).
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;

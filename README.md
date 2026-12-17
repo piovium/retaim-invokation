@@ -1,67 +1,45 @@
 # Retaim Invokation
 
-Ultra-high-performance **100% Pure-Rust** engine and reinforcement learning stack for **Genius Invokation TCG**, built from the ground up for maximum AI self-play throughput and live compatibility with [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server`.
+High-performance **100% Rust** engine and reinforcement learning stack for **Genius Invokation TCG**, compatible with [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server`.
 
-Licensed under **AGPL-3.0-or-later** (see [LICENSE](./LICENSE)).
+License: **AGPL-3.0-or-later** ([LICENSE](./LICENSE)).
 
----
+## Architecture
 
-## Verified Highlights
-
-- **Zero-Alloc `Copy` `GameState`**: **920 bytes** (~50ns L1-cache state cloning), `u64` bitpacked dice pool, O(1) reaction table, `u64` event-subscription bitmask short-circuiting.
-- **Full Official GTS Coverage**: `retaim-data-gen` transpiles 165 `.gts` files from `piovium/genius-invokation` into a sorted static `FULL_REGISTRY` covering **156 characters, 607 skills (539 executable), 628 action cards (events, supports, weapons, artifacts, talents), 107 summons, and 500 statuses**.
-- **Measured Throughput (2-thread x86_64)**:
-  - Rust core (1 thread): **26,147 games/s** | **4,505,174 steps/s**
-  - Rust core (Rayon 2 threads): **42,473 games/s** | **7,305,937 steps/s**
-  - Rust core + Entity-Centric Transformer encoding (2 threads): **20,607 games/s** | **3,544,593 steps/s**
-  - Built-in Alpha-Beta `Search(depth=2)` vs Random: **100.0% win rate (40/40)** in **0.01s**
-- **100% Pure-Rust GPU AI (`crates/retaim-ai`, Burn 0.22 + CubeCL)**: Single-binary Entity-Centric Transformer + Asymmetric Actor-Critic + Belief Aux Head + PFSP Self-Play PPO + live server bot:
-  - `flex` (default): Burn Flex pure-Rust SIMD CPU backend
-  - `--features metal`: Apple Silicon **M4 Mac native Metal GPU + CubeCL kernel fusion**
-  - `--features cuda`: GCP **NVIDIA L4 / A100 CUDA + CubeCL kernel fusion**
-- **Verified Live Server Matches**: Tested end-to-end against live `genius-invokation/packages/server` (`/api/rooms` HTTP + SSE + Base64 Protobuf) — trained Burn neural bot creates/joins rooms and wins complete matches to `GameEnd` with zero server modifications.
-
----
-
-## Workspace Layout
-
-| Crate | Purpose |
+| Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` engine, full 156-char / 1,998-def static registry, 8-archetype Meta Deck Pool, Entity-Centric feature encoder, Alpha-Beta search |
-| `crates/retaim-data-gen` | GamingTS (`.gts`) -> Rust executable `FULL_REGISTRY` transpiler |
-| `crates/retaim-proto` | Compiled `genius-invokation/proto/*.proto` (`prost` + vendored `protoc`) + live `/api/rooms` HTTP/SSE bot client |
-| `crates/retaim-ai` | **Burn 0.22 + CubeCL** pure-Rust trainer, evaluator, and live neural/heuristic server bot |
-| `crates/retaim-bench` | Lightweight core engine & search throughput benchmark |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (920 bytes), `u64` bitpacked dice, O(1) reactions, `u64` event-mask short-circuiting, 1,998-definition GTS registry (156 chars / 607 skills / 628 cards / 107 summons / 500 statuses), 8-archetype Meta Pool, Entity-Centric encoder, Alpha-Beta search |
+| `crates/retaim-data-gen` | GamingTS (`.gts`) → Rust static `FULL_REGISTRY` transpiler |
+| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`) and live `/api/rooms` HTTP/SSE/Base64-Protobuf bot client |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL Entity-Centric Transformer, Asymmetric Actor-Critic + Belief Aux Head + PFSP Self-Play PPO trainer, evaluator, and live server bot |
+| `crates/retaim-bench` | Core engine & search throughput benchmark |
 
----
+## Benchmarks (2-Thread x86_64)
 
-## Quick Start
+- `GameState` size: **920 bytes** (`Copy`)
+- Core rollout (1 thread): **26,147 games/s** · **4.51M steps/s**
+- Core rollout (2 threads, Rayon): **42,473 games/s** · **7.31M steps/s**
+- Core + Transformer feature encoding (2 threads): **20,607 games/s** · **3.54M steps/s**
+- Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
 
-### Apple Silicon (M4 Mac — Native Metal GPU)
+## Usage
+
+### Apple Silicon (M4 Mac — Metal + CubeCL Fusion)
 ```bash
-git clone https://github.com/piovium/retaim-invokation.git
-cd retaim-invokation
-
-# 1. Benchmark engine throughput on M4
 cargo run --release -p retaim-bench -- 16000
 
-# 2. Train pure-Rust Burn Entity Transformer on M4 Metal GPU
 cargo run --release -p retaim-ai --no-default-features --features metal -- \
   train --num-envs 128 --rollout-steps 64 --updates 200 --d-model 128 --layers 3 \
   --save checkpoints/m4_burn
 
-# 3. Evaluate trained checkpoint vs Random & Rust Alpha-Beta Search
 cargo run --release -p retaim-ai --no-default-features --features metal -- \
   eval --checkpoint checkpoints/m4_burn --games 64
 
-# 4. Connect live neural bot directly to genius-invokation server
 cargo run --release -p retaim-ai --no-default-features --features metal -- \
   bot --server http://localhost:3000 --checkpoint checkpoints/m4_burn
 ```
 
-### GCP Spot L4 ($300 Budget — Native CUDA + CubeCL Fusion)
-Recommended VM: **Spot `g2-standard-8` or `g2-standard-16`** (1× NVIDIA L4 24GB, ~$0.25–$0.35/hr → **~850–1,100 GPU-hours** for $300):
-
+### GCP Spot L4 (CUDA + CubeCL Fusion)
 ```bash
 cargo run --release -p retaim-ai --no-default-features --features cuda -- \
   train --num-envs 1024 --rollout-steps 128 --updates 10000 \
@@ -69,34 +47,19 @@ cargo run --release -p retaim-ai --no-default-features --features cuda -- \
   --save checkpoints/gcp_l4_burn
 ```
 
-### Pure-Rust CPU Fallback & Heuristic Server Bot
+### CPU (`flex`) & Heuristic Server Bot
 ```bash
-# Train on CPU (Burn Flex)
 cargo run --release -p retaim-ai -- \
   train --num-envs 32 --rollout-steps 64 --updates 50 --d-model 64 --layers 2
 
-# Connect heuristic bot to existing server (pass --room <id> to join)
 cargo run --release -p retaim-ai -- bot --server http://localhost:3000 --heuristic
 ```
 
----
-
-## Modern Rust Tooling & Checks
-
-Configured with `[workspace.lints]`, `rustfmt.toml`, `deny.toml` (AGPL-3.0 + RustSec), and `.github/workflows/ci.yml`:
+## Development
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo deny check          # optional: cargo install cargo-deny
-cargo nextest run         # optional: cargo install cargo-nextest
-```
-
----
-
-## Syncing New Genshin Card Versions from `piovium/genius-invokation`
-
-```bash
 cargo run -p retaim-data-gen -- ../genius-invokation/packages/data/src
 ```

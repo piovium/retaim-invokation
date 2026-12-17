@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Bit-packed `u64` dice pool and O(1) cost checking / canonical dice payment.
 //!
 //! Layout of `DicePool(u64)`:

@@ -9,7 +9,7 @@ use crate::card_def::Registry;
 use crate::generated_registry::FULL_REGISTRY;
 use crate::types::OfficialId;
 
-/// Default registry pointing to the full 2,004-definition GTS-transpiled static registry.
+/// Default registry pointing to the full 1,998-definition GTS-transpiled static registry.
 pub static CORE_REGISTRY: &Registry = &FULL_REGISTRY;
 
 // ---- Built-in elemental reaction IDs ----

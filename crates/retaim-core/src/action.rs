@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Compact `Action` representation and unified AI action-index bijection.
 //!
 //! Action index layout (`ACTION_SPACE_SIZE = 104`):
