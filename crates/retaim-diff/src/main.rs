@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::cards::{CORE_REGISTRY, META_DECKS};
-use retaim_core::deck_pool::DeckPool;
+use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS};
 use retaim_core::dice::DicePool;
 use retaim_core::engine::{legal_action_mask, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
@@ -439,6 +439,12 @@ fn sync_stochastic_from_ts(rs: &mut GameState, ts: &TsSnapshot) {
             if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
                 let cost_delta = tp.hand_cost_deltas.get(i).copied().unwrap_or(0);
                 let conductive = tp.hand_conductive.get(i).copied().unwrap_or(0);
+                if cid == 111161 {
+                    rp.special_flags |= retaim_core::state::special_flag::HAS_MUTUAL_MENTORSHIP;
+                }
+                if conductive > 0 {
+                    rp.special_flags |= retaim_core::state::special_flag::HAS_HAND_CONDUCTIVE;
+                }
                 rp.hands.push(HandCard {
                     def_idx: idx,
                     cost_delta,
@@ -1150,11 +1156,239 @@ fn describe_legal_diff(only_rs: &[&CanonAction], only_ts: &[&CanonAction], p: &T
     "legal:unknown".into()
 }
 
+/// Certify all 149 playable characters in multi-round lockstep matches (25 squads vs 25 squads = 149 chars covered).
+fn run_certify_chars(
+    oracle: &mut TsOracle,
+    rounds_per_squad: usize,
+    seed: u32,
+    max_steps: usize,
+    always_omni: bool,
+) -> usize {
+    const STAPLE_DECK: [OfficialId; 30] = [
+        332001, 332001, 332002, 332002, 332004, 332004, 332006, 332006, 332008, 332008, 332009,
+        332009, 322001, 322001, 322002, 322002, 322007, 322007, 322008, 322008, 321001, 321001,
+        321004, 321004, 321006, 321006, 333002, 333002, 333003, 333003,
+    ];
+    let n_chars = VERIFIED_CHAR_IDS.len();
+    let mut squads: Vec<[OfficialId; 3]> = Vec::new();
+    let mut idx = 0usize;
+    while idx < n_chars {
+        let c0 = VERIFIED_CHAR_IDS[idx % n_chars];
+        let c1 = VERIFIED_CHAR_IDS[(idx + 1) % n_chars];
+        let c2 = VERIFIED_CHAR_IDS[(idx + 2) % n_chars];
+        squads.push([c0, c1, c2]);
+        idx += 3;
+    }
+    if squads.len() % 2 == 1 {
+        squads.push([
+            VERIFIED_CHAR_IDS[0],
+            VERIFIED_CHAR_IDS[1],
+            VERIFIED_CHAR_IDS[2],
+        ]);
+    }
+
+    let mut rng = MinStdRng::new(seed.max(1));
+    let mut total_games = 0usize;
+    let mut clean_games = 0usize;
+    let mut total_steps = 0usize;
+    let mut legal_mismatches = 0usize;
+    let mut state_mismatches = 0usize;
+    let mut char_stats: BTreeMap<OfficialId, (usize, usize)> = BTreeMap::new(); // (clean_games, total_games)
+    let mut leaderboard: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sample_repros: Vec<String> = Vec::new();
+
+    for rep in 0..rounds_per_squad.max(1) {
+        for pair in squads.as_chunks::<2>().0 {
+            let p0_chars = pair[0];
+            let p1_chars = pair[1];
+            let game_seed = seed
+                .wrapping_add((total_games as u32) * 1009)
+                .wrapping_add((rep as u32) * 7919)
+                .max(1);
+            total_games += 1;
+
+            let mut ts_snap = oracle.call(&StartReq {
+                cmd: "start",
+                p0_chars: &p0_chars,
+                p0_cards: &STAPLE_DECK,
+                p1_chars: &p1_chars,
+                p1_cards: &STAPLE_DECK,
+                always_omni,
+                seed: game_seed,
+                p0_energy: None,
+                p1_energy: None,
+                p1_aura: None,
+                p0_hp: None,
+                p1_hp: None,
+            });
+            if !ts_snap.ok {
+                continue;
+            }
+            let mut rs = init_rust_synced(
+                &p0_chars,
+                &STAPLE_DECK,
+                &p1_chars,
+                &STAPLE_DECK,
+                always_omni,
+                game_seed,
+                &ts_snap,
+            );
+            let mut game_clean = true;
+            let mut trace: Vec<String> = Vec::new();
+
+            for step_idx in 0..max_steps {
+                if ts_snap.waiting == "game_over" || rs.is_terminal() {
+                    break;
+                }
+                total_steps += 1;
+                let ts_set = ts_legal_set(&ts_snap);
+                let rs_set = rs_legal_set(&rs);
+                if ts_set != rs_set {
+                    legal_mismatches += 1;
+                    game_clean = false;
+                    let only_rs: Vec<_> = rs_set.difference(&ts_set).collect();
+                    let only_ts: Vec<_> = ts_set.difference(&rs_set).collect();
+                    let actor = ts_snap.actor.unwrap_or(0) as usize;
+                    let key = describe_legal_diff(&only_rs, &only_ts, &ts_snap.players[actor]);
+                    *leaderboard.entry(key.clone()).or_insert(0) += 1;
+                    if sample_repros.len() < 12 {
+                        sample_repros.push(format!(
+                            "Certify #{total_games} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) LEGAL [{key}] trace={trace:?}"
+                        ));
+                    }
+                    break;
+                }
+                let common: Vec<CanonAction> = ts_set.into_iter().collect();
+                if common.is_empty() {
+                    break;
+                }
+                let act = pick_biased_action(&common, &mut rng);
+                let actor = ts_snap.actor.unwrap_or(0) as usize;
+                let action_label = describe_action(&act, &ts_snap.players[actor]);
+                trace.push(format!("p{actor}:{action_label}"));
+                let prev_round = ts_snap.round;
+                let next_ts = oracle.call(&StepReq {
+                    cmd: "step",
+                    action: act.to_wire(),
+                });
+                step(CORE_REGISTRY, &mut rs, act.to_rust());
+                advance_rust_rerolls(&mut rs);
+                if !next_ts.ok {
+                    break;
+                }
+                let diffs = compare_states(&rs, &next_ts);
+                if !diffs.is_empty() {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    let key = format!(
+                        "state@{} -> {}",
+                        action_label,
+                        diffs[0].split(':').next().unwrap_or("diff")
+                    );
+                    *leaderboard.entry(key).or_insert(0) += 1;
+                    if sample_repros.len() < 12 {
+                        sample_repros.push(format!(
+                            "Certify #{total_games} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) STATE after p{actor}:{action_label}: {} | trace={trace:?}",
+                            diffs.join(" | ")
+                        ));
+                    }
+                    break;
+                }
+                if next_ts.round != prev_round || next_ts.had_subprompt {
+                    sync_stochastic_from_ts(&mut rs, &next_ts);
+                } else {
+                    for p_idx in 0..2 {
+                        let tp = &next_ts.players[p_idx];
+                        let rp = &mut rs.players[p_idx];
+                        if rp.hands.len() == tp.hands.len() {
+                            let old_hands = rp.hands;
+                            rp.hands.clear();
+                            for (i, &cid) in tp.hands.iter().enumerate() {
+                                if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
+                                    let (cost_delta, conductive) = if i < old_hands.len()
+                                        && old_hands.as_slice()[i].def_idx == idx
+                                    {
+                                        (
+                                            old_hands.as_slice()[i].cost_delta,
+                                            old_hands.as_slice()[i].conductive,
+                                        )
+                                    } else {
+                                        (0, 0)
+                                    };
+                                    rp.hands.push(HandCard {
+                                        def_idx: idx,
+                                        cost_delta,
+                                        conductive,
+                                    });
+                                }
+                            }
+                        }
+                        if rp.dice.total() as usize == tp.dice.len() {
+                            rp.dice = dice_from_ts(&tp.dice);
+                        }
+                    }
+                }
+                ts_snap = next_ts;
+            }
+            if game_clean {
+                clean_games += 1;
+            }
+            for &cid in p0_chars.iter().chain(p1_chars.iter()) {
+                let e = char_stats.entry(cid).or_insert((0, 0));
+                e.1 += 1;
+                if game_clean {
+                    e.0 += 1;
+                }
+            }
+        }
+    }
+
+    let exact_steps = total_steps.saturating_sub(legal_mismatches + state_mismatches);
+    let clean_chars = char_stats
+        .values()
+        .filter(|&&(c, t)| c == t && t > 0)
+        .count();
+    println!(
+        "=== CERTIFY-CHARS ({n_chars} playable chars, {total_games} games, always_omni={always_omni}) ==="
+    );
+    println!(
+        "Clean games: {clean_games}/{total_games} ({:.1}%) | 100%-clean chars: {clean_chars}/{n_chars}",
+        100.0 * (clean_games as f64) / (total_games.max(1) as f64)
+    );
+    println!(
+        "Exact steps: {exact_steps}/{total_steps} ({:.1}%) | Legal mismatches: {legal_mismatches} ({:.2}%) | State mismatches: {state_mismatches}",
+        100.0 * (exact_steps as f64) / (total_steps.max(1) as f64),
+        100.0 * (legal_mismatches as f64) / (total_steps.max(1) as f64),
+    );
+    if !leaderboard.is_empty() {
+        let mut ranked: Vec<(String, usize)> = leaderboard.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!("\n--- Top Multi-Turn Divergences Across All 149 Characters ---");
+        for (k, v) in ranked.iter().take(15) {
+            println!("  {:4}x  {k}", v);
+        }
+        println!("\n--- Sample Minimal Reproducers ---");
+        for r in &sample_repros {
+            println!("  {r}");
+        }
+    }
+    legal_mismatches + state_mismatches
+}
+
+fn default_gi_repo_path() -> PathBuf {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vendor = manifest_dir.join("../../vendor/genius-invokation");
+    if vendor.join("packages/core/dist").exists() {
+        return vendor;
+    }
+    PathBuf::from("../genius-invokation")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let subcmd = args.get(1).map(String::as_str).unwrap_or("fuzz");
 
-    let mut gi_repo = PathBuf::from("../genius-invokation");
+    let mut gi_repo = default_gi_repo_path();
     let mut scope = "meta".to_string();
     let mut games = 30usize;
     let mut seed = 1u32;
@@ -1230,8 +1464,13 @@ fn main() {
             always_omni,
             custom_pool.as_ref(),
         ),
+        "certify-chars" => {
+            run_certify_chars(&mut oracle, games.min(5), seed, max_steps, always_omni)
+        }
         other => {
-            eprintln!("Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz");
+            eprintln!(
+                "Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz | certify-chars"
+            );
             std::process::exit(2);
         }
     };

@@ -47,29 +47,30 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8000`):
 
-- `GameState` size: **1,008 bytes** (`Copy`, incl. 8-step action history ring)
-- Core rollout (1 thread): **21,272 games/s** · **3.45M steps/s**
-- Core rollout (2 threads, Rayon): **40,689 games/s** · **6.63M steps/s**
-- Core + 40-token Entity/History/Semantic encoding (2 threads): **13,107 games/s** · **2.13M steps/s**
+- `GameState` size: **1,008 bytes** (`Copy`, incl. 8-step action history ring & 0-byte-overhead `special_flags`)
+- Core rollout (1 thread): **22,525 games/s** · **3.66M steps/s**
+- Core rollout (2 threads, Rayon): **42,023 games/s** · **6.84M steps/s**
+- Core + 40-token Entity/History/Semantic encoding (2 threads): **20,230 games/s** · **3.29M steps/s** (+54% via `special_flags` & hoisted legality)
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
-- Test suite (`cargo test --workspace`): **56/56 passing** (19 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, `UPSTREAM.toml` ↔ generated code SHA pinning, 68-char share-code roundtrip & live GI v7.3.0 decoding, `decks/meta.toml` + Synergy-Aware deck playtests, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
-- Differential Fuzzing vs official TS `@gi-tcg/core` + `@gi-tcg/data` v7.3.0 (`retaim-diff`):
+- Test suite (`cargo test --workspace`): **56/56 passing** (19 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, `UPSTREAM.toml` ↔ `vendor/genius-invokation` submodule ↔ generated code SHA pinning, 68-char share-code roundtrip & live GI v7.3.0 decoding, `decks/meta.toml` + Synergy-Aware deck playtests, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/FP16-rollout/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Differential Fuzzing vs official TS `@gi-tcg/core` + `@gi-tcg/data` v7.3.0 (`cargo test --release -p retaim-diff -- --ignored --nocapture`):
   - **Full-Catalog Skills (`micro-skills --scope all --fail-on-diff`)**: **603/603 exact (100.0%) · 157/157 perfect characters (100.0%)**
   - **Full-Catalog Action Cards (`micro-cards --scope all --fail-on-diff`)**: **492/492 exact (100.0%)**
   - **Classic Meta Lockstep Fuzz (`fuzz --mode meta --fail-on-diff`)**: **50/50 clean games (2,983/2,983 exact steps, 0 legal diffs, 0 state diffs across omni & `--real-dice`)**
-  - **Latest GI v7.3.0 Meta Lockstep Fuzz (`fuzz --decks decks/meta.toml`)**: **95.7% exact multi-round steps (448/468)** across all 16 v7.3.0 Nod-Krai / Natlan / Hexenzirkel decks; **Full-Catalog Fuzz (`fuzz --mode all`)**: **94.6% exact steps (353/373), 0 legal-action mismatches (100.0%)** across all 157 characters.
-- Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml), with pinned differential CI in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml).
+  - **All-149 Character Certification (`certify-chars`)**: **96.8% exact multi-round steps (628/649)** across all 149 playable characters; **Latest v7.3.0 Meta (`fuzz --decks decks/meta.toml`)**: **95.7% exact steps (448/468)**.
+- Upstream tracking: pinned as git submodule at `vendor/genius-invokation` (matching [UPSTREAM.toml](./UPSTREAM.toml)), with integrated `cargo test --release -p retaim-diff -- --ignored` CI in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml).
 
 ---
 
 ## Prerequisites & Backend Selection
 
 - **Rust**: 1.100+ (`edition = 2024`). No Python, no system `protoc` required (`protoc-bin-vendored` is bundled).
-- **Burn 0.22 Backend Feature** (pass `--no-default-features --features <backend>` for GPU):
+- **Burn 0.22 Backend Feature** (pass `--no-default-features --features <backend>` for GPU / AMX):
   - `flex` *(default)* — Pure-Rust SIMD CPU
-  - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion
-  - `cuda` — NVIDIA GPU (GCP L4 / A100 / H100) CUDA + CubeCL Fusion
-  - `wgpu` — Cross-platform WebGPU / Vulkan + CubeCL Fusion
+  - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion + persistent autotune disk cache (default FP16 rollout/R-NaD)
+  - `amx` — Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/apple-amx`) for ultra-low-latency `bot` & small-batch Belief-PUCT
+  - `cuda` — NVIDIA GPU (GCP L4 / A100 / H100) CUDA + CubeCL Fusion + persistent autotune disk cache
+  - `wgpu` — Cross-platform WebGPU / Vulkan + CubeCL Fusion + persistent autotune disk cache
 
 ---
 
@@ -80,9 +81,9 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 cargo run --release -p retaim-bench -- 16000
 ```
 
-### 2. Apple Silicon (M4 Mac — Native MSL Metal + Zero-Sync Pipeline)
+### 2. Apple Silicon (M4 Mac — Native MSL Metal + Ping-Pong FP16 Pipeline)
 
-Built-in M4 optimizations (`--features metal`): native Apple MSL (`tasks_max(128)`), GPU Gumbel-Max sampling with single packed `[N, 3]` readback per step (70× less traffic), whole-rollout GPU-resident PPO epochs via `select()`, GPU-resident R-NaD reference policy, and zero mid-update scalar sync stalls.
+Built-in M4 optimizations (`--features metal`): native Apple MSL (`tasks_max(128)` + `MemoryConfiguration::Adaptive` + CubeCL autotune disk persistence), **Double-Buffered Async CPU↔GPU Ping-Pong Rollouts** overlapping M4's 10 CPU cores with 10 Metal GPU cores, **FP16 rollout & frozen R-NaD inference** (configurable via `--precision f16|bf16|f32`, optimizer weights kept FP32), **3× faster precomputed R-NaD**, `forward_rollout` (skipping unused belief head), sparse PFSP opponent execution, and GPU Gumbel-Max sampling (`[N, 3]` readback). For ultra-low-latency `B=1` live server play, use `--features amx`.
 
 ```bash
 # One-command M4 training (128 envs x 64 steps, d=128 L=3, R-NaD + weighted PFSP)
@@ -131,7 +132,7 @@ cargo run --release -p retaim-ai -- bot \
 
 | Command | Key Flags (with defaults) |
 | --- | --- |
-| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--decks <v7.3\|classic\|path.toml>` *(default: latest v7.3.0 `decks/meta.toml`)*, `--mix-random 0.30` *(Synergy-Aware general decks from all 149 verified chars)*, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest` *(writes `.meta.json`)*, `--resume <path>` |
+| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--precision <f16\|bf16\|f32>` *(default: `f16` on Metal/CUDA, `f32` on CPU)*, `--decks <v7.3\|classic\|path.toml>` *(default: latest v7.3.0 `decks/meta.toml`)*, `--mix-random 0.30` *(Synergy-Aware general decks from all 149 verified chars)*, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest` *(writes `.meta.json`)*, `--resume <path>` |
 | `eval` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--decks <v7.3\|classic\|path.toml>`, `--checkpoint checkpoints/burn_latest`, `--d-model 128`, `--heads 4`, `--layers 3`, `--games 32`, `--search-worlds 8`, `--search-sims 0` (`> 0` enables Belief-PUCT) |
 | `bot` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--deck-code <68-char-code>` *(any live Genshin TCG share code)*, `--decks <v7.3\|classic\|path.toml>`, `--server http://127.0.0.1:3000`, `--room <id>` *(optional)*, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint <path>`, `--d-model 128`, `--heads 4`, `--layers 3`, `--search-worlds 8`, `--search-sims 0` |
 

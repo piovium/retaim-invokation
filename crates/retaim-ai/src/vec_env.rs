@@ -149,15 +149,16 @@ impl RustBatchEnv {
         }
     }
 
-    /// Reset all environments in-place into a pre-allocated `StepBatchOut` (zero heap allocation).
-    pub fn reset_all_into(&mut self, out: &mut StepBatchOut) {
+    /// Reset a sub-range of environments in-place (used for double-buffered async ping-pong rollouts).
+    pub fn reset_range_into(&mut self, range: std::ops::Range<usize>, out: &mut StepBatchOut) {
+        debug_assert_eq!(range.len(), out.next_actors.len());
         out.rewards.fill(0.0);
         out.dones.fill(false);
         out.winners.fill(255);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
 
-        self.envs
+        self.envs[range]
             .par_iter_mut()
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
             .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
@@ -182,14 +183,25 @@ impl RustBatchEnv {
             });
     }
 
-    /// Step all environments in parallel in-place into `out` (zero heap allocations per step).
-    pub fn step_batch_into(&mut self, actions: &[usize], out: &mut StepBatchOut) {
-        debug_assert_eq!(actions.len(), self.envs.len());
+    /// Reset all environments in-place into a pre-allocated `StepBatchOut` (zero heap allocation).
+    pub fn reset_all_into(&mut self, out: &mut StepBatchOut) {
+        self.reset_range_into(0..self.envs.len(), out);
+    }
+
+    /// Step a sub-range of environments in parallel in-place (for CPU↔GPU double-buffered ping-pong).
+    pub fn step_range_into(
+        &mut self,
+        range: std::ops::Range<usize>,
+        actions: &[usize],
+        out: &mut StepBatchOut,
+    ) {
+        debug_assert_eq!(actions.len(), range.len());
+        debug_assert_eq!(out.next_actors.len(), range.len());
         let shaping = self.hp_shaping;
         let pool = &self.deck_pool;
         let mix = self.mix_random;
 
-        self.envs
+        self.envs[range]
             .par_iter_mut()
             .zip(actions.par_iter())
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
@@ -257,6 +269,11 @@ impl RustBatchEnv {
                     }
                 },
             );
+    }
+
+    /// Step all environments in parallel in-place into `out` (zero heap allocations per step).
+    pub fn step_batch_into(&mut self, actions: &[usize], out: &mut StepBatchOut) {
+        self.step_range_into(0..self.envs.len(), actions, out);
     }
 
     pub fn search_actions_batch(&self, depth: u8) -> Vec<usize> {

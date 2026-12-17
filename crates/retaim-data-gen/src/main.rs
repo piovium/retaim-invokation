@@ -1048,10 +1048,14 @@ fn emit_ops_slice(ops: &[String]) -> String {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let src_dir = args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../genius-invokation/packages/data/src"));
+    let src_dir = args.get(1).map(PathBuf::from).unwrap_or_else(|| {
+        let sub = PathBuf::from("vendor/genius-invokation/packages/data/src");
+        if sub.exists() {
+            sub
+        } else {
+            PathBuf::from("../genius-invokation/packages/data/src")
+        }
+    });
     let registry_out = args
         .get(2)
         .map(PathBuf::from)
@@ -1391,6 +1395,9 @@ fn main() {
                             end_ops = vec![
                                 "EffectOp::DamageActive { dmg_type: DamageType::Electro, value: 2 }".into(),
                             ];
+                        } else if hbody.contains("shield === 0") {
+                            // e.g. Baron Bunny only explodes once its shield breaks
+                            continue;
                         } else {
                             end_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
@@ -1740,6 +1747,12 @@ fn main() {
                                     emit_ops_slice(&r_ops)
                                 ));
                             }
+                        } else if ev == "beforeFastSwitch" {
+                            let consume = *is_once || hu > 0;
+                            masks.push("event_mask::MODIFY_ACTION_FAST");
+                            trigs.push(format!(
+                                "TriggerKind::ModifySwitch {{ cost_reduction: 0, make_fast: true, per_round_limit: {hpr}, consume_usage: {consume} }}"
+                            ));
                         } else if ev == "declareEnd" {
                             let d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
@@ -1786,10 +1799,24 @@ fn main() {
                     );
                 }
                 let is_nightsoul = b.body.contains("nightsoulsBlessing");
+                let prepare_skill_idx = if let Some(pos) = b.body.find("prepare ") {
+                    let after = &b.body[pos + "prepare ".len()..];
+                    let sym: String = after
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    resolve_sym(b.file_idx, &sym, &local_syms, &global_syms)
+                        .and_then(|sid| dense.skills.get(&sid).copied())
+                        .map(|idx| idx.to_string())
+                        .unwrap_or_else(|| "crate::types::INVALID_DEF".to_string())
+                } else {
+                    "crate::types::INVALID_DEF".to_string()
+                };
                 status_entries.insert(
                     b.official_id,
                     format!(
-                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, one_duration: {}, is_combat: {}, is_nightsoul: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
+                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, one_duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
                         b.official_id,
                         clean_name,
                         usage,
@@ -1797,6 +1824,7 @@ fn main() {
                         one_dur,
                         is_combat,
                         is_nightsoul,
+                        prepare_skill_idx,
                         lmask,
                         emit_ops_slice(&enter_ops),
                         triggers
@@ -2354,23 +2382,23 @@ fn main() {
     );
     status_entries.insert(
         112083,
-        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: false, is_nightsoul: false, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
+        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
     );
     status_entries.insert(
         106,
-        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, one_duration: true, is_combat: false, is_nightsoul: false, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
+        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, one_duration: true, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
     );
     status_entries.insert(
         111,
-        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
+        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
     );
     status_entries.insert(
         116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, is_nightsoul: false, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
     );
     status_entries.insert(
         117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
     );
 
     let upstream_commit = std::process::Command::new("git")

@@ -390,6 +390,8 @@ pub struct StatusDef {
     pub one_duration: bool,
     pub is_combat: bool,
     pub is_nightsoul: bool,
+    /// If not `INVALID_DEF`, active character automatically casts this prepared skill on their next turn.
+    pub prepare_skill_idx: DefIdx,
     pub listen_mask: u64,
     pub enter_ops: &'static [EffectOp],
     pub triggers: &'static [TriggerKind],

@@ -1181,6 +1181,22 @@ fn upstream_toml_commit_matches_generated_registry_and_share_ids() {
         share_src.contains(&needle),
         "generated_share_ids.rs commit header out of sync with UPSTREAM.toml ({expected_sha})"
     );
+
+    // If the git submodule is initialized, verify its HEAD matches UPSTREAM.toml exactly
+    let sub_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/genius-invokation");
+    if sub_dir.join(".git").exists()
+        && let Ok(out) = std::process::Command::new("git")
+            .args(["-C", sub_dir.to_str().unwrap_or(""), "rev-parse", "HEAD"])
+            .output()
+        && out.status.success()
+    {
+        let sub_sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(
+            sub_sha, expected_sha,
+            "vendor/genius-invokation submodule HEAD ({sub_sha}) does not match UPSTREAM.toml ({expected_sha})"
+        );
+    }
 }
 
 #[test]

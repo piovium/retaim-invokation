@@ -18,11 +18,11 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Crate | Responsibility | Key Entry Points |
 | --- | --- | --- |
 | `crates/retaim-core` | Zero-alloc `Copy` `GameState` (~1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), native 68-char share-code codec, versioned `decks/meta.toml` (16 latest v7.3.0 decks) + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
-| `crates/retaim-data-gen` | Parses official `.gts` files + `share_id.json` (`../genius-invokation/packages/data/src`) and regenerates `generated_registry.rs` + `generated_share_ids.rs` | `src/main.rs` |
+| `crates/retaim-data-gen` | Parses official `.gts` files + `share_id.json` (`vendor/genius-invokation/packages/data/src` submodule) and regenerates `generated_registry.rs` + `generated_share_ids.rs` | `src/main.rs` |
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
-| `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (masked pooling Transformer + Oracle Critic + Belief Head), DeepNash R-NaD + Clipped-Value PPO + win-rate-weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
+| `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (key-padding-masked Transformer + Oracle Critic + Belief Head + FP16 rollout), double-buffered CPU↔GPU ping-pong rollout, precomputed 3× faster DeepNash R-NaD + Clipped-Value PPO + sparse weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
-| `crates/retaim-diff` | Differential Oracle & Lockstep Fuzzer (`tools/ts_oracle_worker.mjs`) verifying `retaim-core` step-by-step against official TS `@gi-tcg/core` + `@gi-tcg/data` (`micro-skills`, `micro-cards`, `fuzz --mode meta --fail-on-diff`) | `src/main.rs`, `tools/ts_oracle_worker.mjs` |
+| `crates/retaim-diff` | Differential Oracle, Lockstep Fuzzer & 149-char Certifier (`tools/ts_oracle_worker.mjs`, integrated `tests/diff_parity.rs`) verifying `retaim-core` step-by-step against pinned `vendor/genius-invokation` submodule | `src/main.rs`, `tests/diff_parity.rs`, `tools/ts_oracle_worker.mjs` |
 
 ---
 
@@ -33,7 +33,8 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Target Hardware | Cargo Flags | Notes |
 | --- | --- | --- |
 | Linux/macOS CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex pure-Rust SIMD CPU |
-| **Apple Silicon (M4 Mac)** | `--no-default-features --features metal` | Native Metal + CubeCL kernel fusion |
+| **Apple Silicon (M4 Mac — Train)** | `--no-default-features --features metal` | Native Metal + CubeCL fusion + persistent autotune cache + default FP16 rollout/R-NaD |
+| **Apple Silicon (M4 Mac — Low-Latency Bot/Search)** | `--no-default-features --features amx` | Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/apple-amx`), zero Metal dispatch overhead |
 | **GCP NVIDIA L4 / A100 / H100** | `--no-default-features --features cuda` | CUDA + CubeCL kernel fusion (requires CUDA toolkit installed) |
 | Vulkan / WebGPU | `--no-default-features --features wgpu` | Cross-platform GPU + CubeCL fusion |
 
@@ -88,6 +89,7 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 | `--resume` | *(none)* | Resume training weights from an existing checkpoint path stem |
 | `--decks` | `v7.3` | Deck pool: `v7.3` (embedded `decks/meta.toml`, 16 current GI v7.3.0 decks), `classic` (8 classic Meta decks), or custom `.toml` path |
 | `--mix-random` | `0.30` | Fraction `[0.0, 1.0]` of episodes using Synergy-Aware General Decks generated from all 149/149 zero-diff verified playable characters |
+| `--precision` | `f16` *(GPU)* / `f32` *(CPU)* | Rollout & frozen R-NaD inference dtype (`f16`, `bf16`, `f32`); optimizer weights always remain FP32 |
 
 Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (cosine annealed to `0.1 * lr`), `gamma = 0.995`, `gae_lambda = 0.95`, `clip_coef = 0.2`, `ent_coef = 0.015`, `vf_coef = 0.5`, `belief_coef = 0.25`, `hp_shaping = 0.015`, `pfsp_pool_size = 8`, `pfsp_snapshot_every = 15`.
 
@@ -127,13 +129,14 @@ cargo run --release -p retaim-ai -- train \
   --eval-every 10 --save checkpoints/smoke
 ```
 
-### B. Apple M4 Mac — Native MSL Metal + Zero-Sync Pipeline (Primary Local Target)
+### B. Apple M4 Mac — Native MSL Metal + Ping-Pong FP16 Pipeline (Primary Local Target)
 
 M4-specific optimizations built into `retaim-ai` when built with `--no-default-features --features metal`:
-- **Native Apple MSL + Command Aggregation**: initializes Metal explicitly with `WgpuBackend::Metal` and `tasks_max(128)` (no WGSL fallback).
-- **Single-Sync GPU Gumbel-Max Rollouts**: categorical sampling & PFSP opponent blending run on the Metal GPU, reducing GPU→CPU syncs from 4 → 1 per step and transfer size by ~70× (`[N, 3]` floats = 1.5 KB at `N=128`).
-- **Whole-Rollout GPU-Resident PPO Epochs**: uploads rollout tensors once per update and gathers minibatches on-GPU via `select()`; R-NaD `pi_reg` stays 100% GPU-resident; `loss.into_scalar()` runs only once per logged update.
-- **ARMv9 NEON CPU Rollouts**: prefix with `RUSTFLAGS="-C target-cpu=native"` for +15–25% faster Rayon environment stepping & encoding on M4 cores.
+- **Native Apple MSL + Persistent Autotune + Adaptive Sub-Slice Pool**: initializes Metal explicitly with `WgpuBackend::Metal`, `MemoryConfiguration::Adaptive`, `tasks_max(128)`, and `burn/persistence` (caches optimal M4 kernel tiles on disk across restarts).
+- **Double-Buffered Async CPU↔GPU Ping-Pong Rollouts**: splits environments into two halves so M4's 10 CPU cores step & encode half B in Rayon while M4's 10 Metal GPU cores run Transformer inference on half A, overlapping CPU and GPU execution.
+- **FP16 Rollout & Precomputed 3× Faster R-NaD**: casts `infer_net`, PFSP snapshots, and frozen `reg_net` to `DType::F16` (2× M4 `simdgroup_matrix` throughput + 2× unified memory bandwidth, keeping optimizer weights FP32); precomputes `all_reg_lp` once per update instead of once per PPO epoch; skips unused belief head during rollout (`forward_rollout`) and runs PFSP opponent sparsely only on `actor == 1`.
+- **Apple AMX/SME Low-Latency Feature (`--features amx`)**: for `B=1` live server `bot` or small-batch Belief-PUCT where Metal command-buffer dispatch dominates.
+- **ARMv9 NEON + P-Core Tuning**: prefix with `RUSTFLAGS="-C target-cpu=native"` (and test `RAYON_NUM_THREADS=4` vs `8` on M4 P-cores vs E-cores).
 
 ```bash
 # 1. Verify native ARMv9 M4 engine speed first
@@ -172,21 +175,25 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
    ```
 3. Join from the web UI using `<ID>`, or join with a second bot (`--room <ID>` or `--heuristic`).
 
-### E. Syncing Upstream `piovium/genius-invokation` Updates (`UPSTREAM.toml`)
-`UPSTREAM.toml` records the exact `genius-invokation` commit currently synced (also stamped in `crates/retaim-core/src/generated_registry.rs`). Whenever upstream updates:
+### E. Syncing Upstream `vendor/genius-invokation` Submodule (`UPSTREAM.toml`)
+The upstream repository is pinned as a git submodule at `vendor/genius-invokation` (and mirrored in `UPSTREAM.toml` + generated headers). Whenever upstream updates:
 ```bash
-# 1. Inspect upstream diff since the recorded commit in UPSTREAM.toml
+# 1. Inspect upstream diff since the pinned submodule commit
+git submodule update --init
 OLD=$(grep '^commit = ' UPSTREAM.toml | cut -d'"' -f2)
-git -C ../genius-invokation pull --ff-only
-git -C ../genius-invokation log --oneline "$OLD"..HEAD -- proto packages/data/src packages/core/src
-git -C ../genius-invokation diff "$OLD"..HEAD -- proto packages/core/src
+git -C vendor/genius-invokation fetch origin main
+git -C vendor/genius-invokation checkout origin/main
+git -C vendor/genius-invokation log --oneline "$OLD"..HEAD -- proto packages/data/src packages/core/src
 
 # 2. Sync proto definitions & regenerate FULL_REGISTRY from .gts
-cp ../genius-invokation/proto/*.proto proto/
-cargo run -p retaim-data-gen -- ../genius-invokation/packages/data/src
+cp vendor/genius-invokation/proto/*.proto proto/
+cargo run --release -p retaim-data-gen
 
-# 3. Review any core rule changes, update UPSTREAM.toml to new HEAD, and verify
+# 3. Update UPSTREAM.toml to new HEAD, rebuild submodule TS packages, and run integrated fuzz parity tests
+pnpm --dir vendor/genius-invokation install --frozen-lockfile
+pnpm --dir vendor/genius-invokation --filter @gi-tcg/core --filter @gi-tcg/data build
 cargo test --workspace
+cargo test --release -p retaim-diff -- --ignored --nocapture
 ```
 
 ---

@@ -17,7 +17,7 @@ use std::time::Instant;
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, FloatDType};
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::deck_pool::DeckPool;
@@ -61,9 +61,27 @@ pub struct PpoConfig {
     pub resume_path: Option<String>,
     /// Deck pool source (`None` / `"v7.3"` -> latest embedded `decks/meta.toml`, `"classic"` -> 8 classic Meta decks, or TOML file path).
     pub decks_path: Option<String>,
-    /// Fraction `[0.0, 1.0]` of training episodes using Synergy-Aware General Decks from all 124 verified characters.
+    /// Fraction `[0.0, 1.0]` of training episodes using Synergy-Aware General Decks from all 149 verified characters.
     pub mix_random: f32,
+    /// Rollout & frozen R-NaD inference precision (`F16` / `BF16` / `F32`; optimizer weights remain FP32).
+    pub infer_dtype: FloatDType,
     pub seed: u32,
+}
+
+pub fn default_infer_dtype() -> FloatDType {
+    if cfg!(any(feature = "metal", feature = "cuda")) {
+        FloatDType::F16
+    } else {
+        FloatDType::F32
+    }
+}
+
+pub fn parse_precision_dtype(spec: &str) -> FloatDType {
+    match spec.to_ascii_lowercase().as_str() {
+        "f16" | "fp16" | "half" => FloatDType::F16,
+        "bf16" | "bfloat16" => FloatDType::BF16,
+        _ => FloatDType::F32,
+    }
 }
 
 impl Default for PpoConfig {
@@ -96,6 +114,7 @@ impl Default for PpoConfig {
             resume_path: None,
             decks_path: None,
             mix_random: 0.30,
+            infer_dtype: default_infer_dtype(),
             seed: 42,
         }
     }
@@ -390,6 +409,75 @@ pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> Re
     cfg.init(device).load_file(path)
 }
 
+/// Enqueue one rollout sub-batch asynchronously onto Metal/CUDA without calling `into_data()`.
+/// Returns a lazy `[B, 3]` packed tensor (`action_f32, chosen_log_prob, value`) so CPU can step
+/// the peer half in parallel before reading back!
+#[allow(clippy::too_many_arguments)]
+fn enqueue_rollout_half(
+    infer_net: &RetaimNet,
+    pfsp_opp_net: Option<&RetaimNet>,
+    pfsp_limit_in_half: usize,
+    out: &StepBatchOut,
+    infer_device: &Device,
+) -> Tensor<2> {
+    let b = out.next_actors.len();
+    let obs_t =
+        Tensor::<1>::from_data(out.actor_obs.as_slice(), infer_device).reshape([b, ACTOR_OBS_DIM]);
+    let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), infer_device)
+        .reshape([b, NUM_ENTITY_TOKENS]);
+    let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), infer_device)
+        .reshape([b, PRIVILEGED_DIM]);
+    let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), infer_device)
+        .reshape([b, ACTION_SPACE_SIZE]);
+
+    // Rollout-only forward (skips unused belief_fc1/fc2; runs in FP16/BF16 on Metal/CUDA!)
+    let (lp_t, val_t) =
+        infer_net.forward_rollout(obs_t.clone(), tok_t.clone(), priv_t, msk_t.clone());
+    let (mut act_f_t, mut chosen_lp_t) = sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
+
+    // Sparse PFSP opponent: run `opp_net` ONLY on envs in `0..pfsp_limit_in_half` where `actor == 1`!
+    if let Some(opp_net) = pfsp_opp_net
+        && pfsp_limit_in_half > 0
+    {
+        let lim = pfsp_limit_in_half.min(b);
+        let opp_indices: Vec<i32> = out.next_actors[..lim]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &a)| (a == 1).then_some(i as i32))
+            .collect();
+        if !opp_indices.is_empty() {
+            let k = opp_indices.len();
+            let idx_t = Tensor::<1, Int>::from_data(opp_indices.as_slice(), infer_device);
+            let opp_obs = obs_t.select(0, idx_t.clone());
+            let opp_tok = tok_t.select(0, idx_t.clone());
+            let opp_msk = msk_t.select(0, idx_t.clone());
+            let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_msk.clone());
+            let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
+
+            // Scatter opponent actions & log-probs into `[b, 1]` via slice-free mask/scatter
+            let mut is_opp_host = vec![0.0f32; b];
+            let mut gather_idx = vec![0i32; b];
+            for (slot_pos, &env_i) in opp_indices.iter().enumerate() {
+                let ei = env_i as usize;
+                is_opp_host[ei] = 1.0;
+                gather_idx[ei] = slot_pos as i32;
+            }
+            let use_opp =
+                Tensor::<1>::from_data(is_opp_host.as_slice(), infer_device).reshape([b, 1]);
+            let keep_self = Tensor::ones_like(&use_opp) - use_opp.clone();
+            let g_idx = Tensor::<1, Int>::from_data(gather_idx.as_slice(), infer_device);
+            let opp_act_full = opp_act_f.select(0, g_idx.clone());
+            let opp_lp_full = opp_lp_f.select(0, g_idx);
+            let _ = k;
+
+            act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
+            chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
+        }
+    }
+
+    Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
+}
+
 pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let deck_pool = resolve_deck_pool(cfg.decks_path.as_deref());
     let train_device = Device::autodiff(infer_device.clone());
@@ -405,8 +493,16 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         }
         None => net_cfg.init(&train_device),
     };
-    // 100% GPU-resident DeepNash R-NaD reference policy (zero CPU roundtrip during training)
-    let mut reg_net = model.valid().to_device(&train_device);
+    let make_infer_net = |m: &RetaimNet| -> RetaimNet {
+        let net = m.valid().to_device(infer_device);
+        if cfg.infer_dtype != FloatDType::F32 {
+            net.cast_float_dtype(cfg.infer_dtype)
+        } else {
+            net
+        }
+    };
+    // Frozen DeepNash R-NaD reference policy on `infer_device` (no autodiff, optional FP16/BF16!)
+    let mut reg_net_infer = make_infer_net(&model);
     let mut optim = AdamWConfig::new()
         .with_weight_decay(1e-4)
         .with_grad_clipping(Some(GradientClippingConfig::Norm(0.5)))
@@ -419,16 +515,22 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         deck_pool.clone(),
         cfg.mix_random,
     );
-    let mut step_out = StepBatchOut::new(cfg.num_envs);
-    env.reset_all_into(&mut step_out);
-    let mut step_acts = vec![57usize; cfg.num_envs];
+    let n = cfg.num_envs;
+    let h0 = if n >= 2 { n / 2 } else { n };
+    let h1 = n - h0;
+    let mut out0 = StepBatchOut::new(h0);
+    let mut out1 = StepBatchOut::new(h1);
+    env.reset_range_into(0..h0, &mut out0);
+    if h1 > 0 {
+        env.reset_range_into(h0..n, &mut out1);
+    }
+    let mut acts0 = vec![57usize; h0];
+    let mut acts1 = vec![57usize; h1];
     let mut rng = MinStdRng::new(cfg.seed.wrapping_mul(997) + 17);
 
     let mut pool: VecDeque<PfspEntry> = VecDeque::with_capacity(cfg.pfsp_pool_size);
-    let pfsp_envs = cfg.num_envs / 4;
-    let mut opp_mask_host = vec![0.0f32; pfsp_envs];
+    let pfsp_envs = (n / 4).min(h0);
 
-    let n = cfg.num_envs;
     let t_steps = cfg.rollout_steps;
     let batch_total = n * t_steps;
     let use_rnad = cfg.rnad_eta > 0.0;
@@ -453,7 +555,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut global_steps = 0usize;
 
     println!(
-        "[Retaim SOTA-v2 Burn-RL] M4-ZeroSync R-NaD+PPO+PFSP | device={infer_device:?} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
+        "[Retaim SOTA-v2 Burn-RL] M4-PingPong R-NaD+PPO+PFSP | device={infer_device:?} | infer={:?} | envs={n} ({h0}+{h1}) | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
+        cfg.infer_dtype,
         cfg.minibatch_size,
         cfg.d_model,
         cfg.n_heads,
@@ -477,116 +580,113 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             && update > 1
             && (update - 1) % cfg.rnad_sync_every == 0
         {
-            reg_net = model.valid().to_device(&train_device);
+            reg_net_infer = make_infer_net(&model);
         }
 
-        let infer_net = model.valid().to_device(infer_device);
+        let infer_net = make_infer_net(&model);
         let pfsp_idx = if pfsp_envs > 0 {
             select_pfsp_idx(&pool, &mut rng)
         } else {
             None
         };
+        let pfsp_net_ref = pfsp_idx.map(|idx| &pool[idx].net);
 
-        // ---- 1. Single-Sync GPU-Gumbel Rollout ----
+        // ---- 1. Double-Buffered Async CPU<->GPU Ping-Pong Rollout ----
         let roll_t0 = Instant::now();
         let mut games_done = 0usize;
         let mut pfsp_self_wins = 0.0f32;
         let mut pfsp_games = 0.0f32;
 
         for t in 0..t_steps {
-            let row_off = t * n;
-            obs_buf[row_off * ACTOR_OBS_DIM..(row_off + n) * ACTOR_OBS_DIM]
-                .copy_from_slice(&step_out.actor_obs);
-            tok_buf[row_off * NUM_ENTITY_TOKENS..(row_off + n) * NUM_ENTITY_TOKENS]
-                .copy_from_slice(&step_out.token_ids);
-            priv_buf[row_off * PRIVILEGED_DIM..(row_off + n) * PRIVILEGED_DIM]
-                .copy_from_slice(&step_out.critic_priv);
-            mask_buf[row_off * ACTION_SPACE_SIZE..(row_off + n) * ACTION_SPACE_SIZE]
-                .copy_from_slice(&step_out.action_mask_f32);
-            actor_id_buf[row_off..row_off + n].copy_from_slice(&step_out.next_actors);
+            let row0 = t * n;
+            // Record half0 observations & enqueue half0 GPU forward asynchronously
+            obs_buf[row0 * ACTOR_OBS_DIM..(row0 + h0) * ACTOR_OBS_DIM]
+                .copy_from_slice(&out0.actor_obs);
+            tok_buf[row0 * NUM_ENTITY_TOKENS..(row0 + h0) * NUM_ENTITY_TOKENS]
+                .copy_from_slice(&out0.token_ids);
+            priv_buf[row0 * PRIVILEGED_DIM..(row0 + h0) * PRIVILEGED_DIM]
+                .copy_from_slice(&out0.critic_priv);
+            mask_buf[row0 * ACTION_SPACE_SIZE..(row0 + h0) * ACTION_SPACE_SIZE]
+                .copy_from_slice(&out0.action_mask_f32);
+            actor_id_buf[row0..row0 + h0].copy_from_slice(&out0.next_actors);
 
-            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
-                .reshape([n, ACTOR_OBS_DIM]);
-            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
-                .reshape([n, NUM_ENTITY_TOKENS]);
-            let priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
-                .reshape([n, PRIVILEGED_DIM]);
-            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
-                .reshape([n, ACTION_SPACE_SIZE]);
+            let packed0_t =
+                enqueue_rollout_half(&infer_net, pfsp_net_ref, pfsp_envs, &out0, infer_device);
 
-            let (lp_t, val_t, _) =
-                infer_net.forward_all(obs_t.clone(), tok_t.clone(), priv_t, msk_t.clone());
-            let (mut act_f_t, mut chosen_lp_t) =
-                sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
-
-            // Blend PFSP opponent sampled actions directly on GPU -> still ONE readback!
-            if let Some(idx) = pfsp_idx {
-                let opp_msk = msk_t.slice([0..pfsp_envs, 0..ACTION_SPACE_SIZE]);
-                let (olp, _) = pool[idx].net.forward_policy(
-                    obs_t.slice([0..pfsp_envs, 0..ACTOR_OBS_DIM]),
-                    tok_t.slice([0..pfsp_envs, 0..NUM_ENTITY_TOKENS]),
-                    opp_msk.clone(),
-                );
-                let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
-
-                for (slot, &actor) in opp_mask_host
-                    .iter_mut()
-                    .zip(step_out.next_actors[..pfsp_envs].iter())
-                {
-                    *slot = if actor == 1 { 1.0 } else { 0.0 };
-                }
-                let use_opp = Tensor::<1>::from_data(opp_mask_host.as_slice(), infer_device)
-                    .reshape([pfsp_envs, 1]);
-                let keep_self = Tensor::ones_like(&use_opp) - use_opp.clone();
-
-                let self_act_head = act_f_t.clone().slice([0..pfsp_envs, 0..1]);
-                let self_lp_head = chosen_lp_t.clone().slice([0..pfsp_envs, 0..1]);
-                let blended_act = self_act_head * keep_self.clone() + opp_act_f * use_opp.clone();
-                let blended_lp = self_lp_head * keep_self + opp_lp_f * use_opp;
-
-                if pfsp_envs < n {
-                    act_f_t =
-                        Tensor::cat(vec![blended_act, act_f_t.slice([pfsp_envs..n, 0..1])], 0);
-                    chosen_lp_t =
-                        Tensor::cat(vec![blended_lp, chosen_lp_t.slice([pfsp_envs..n, 0..1])], 0);
-                } else {
-                    act_f_t = blended_act;
-                    chosen_lp_t = blended_lp;
-                }
+            // While M4 Metal GPU computes half0, step previous step's half1 on Rayon CPU cores!
+            if h1 > 0 && t > 0 {
+                let prev_row1 = (t - 1) * n + h0;
+                env.step_range_into(h0..n, &acts1, &mut out1);
+                rew_buf[prev_row1..prev_row1 + h1].copy_from_slice(&out1.rewards);
+                done_buf[prev_row1..prev_row1 + h1].copy_from_slice(&out1.dones);
+                games_done += out1.dones.iter().filter(|&&d| d).count();
             }
 
-            // Single packed `[N, 3]` GPU -> CPU readback (only 12 bytes per env!)
-            let packed = Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1);
-            let packed_vec: Vec<f32> = packed.into_data().try_to_vec().unwrap();
-
-            for (i, slot) in step_acts.iter_mut().enumerate() {
-                let raw_a = packed_vec[i * 3].round() as usize;
-                let a = raw_a.min(ACTION_SPACE_SIZE - 1);
+            // Read back half0's compact `[h0, 3]` results (overlapped with CPU work above!)
+            let packed0_vec: Vec<f32> = packed0_t.into_data().try_to_vec().unwrap();
+            for (i, slot) in acts0.iter_mut().enumerate() {
+                let a = (packed0_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
                 *slot = a;
-                act_buf[row_off + i] = a as i32;
-                logp_buf[row_off + i] = packed_vec[i * 3 + 1];
-                val_buf[row_off + i] = packed_vec[i * 3 + 2];
+                act_buf[row0 + i] = a as i32;
+                logp_buf[row0 + i] = packed0_vec[i * 3 + 1];
+                val_buf[row0 + i] = packed0_vec[i * 3 + 2];
             }
 
-            env.step_batch_into(&step_acts, &mut step_out);
-            rew_buf[row_off..row_off + n].copy_from_slice(&step_out.rewards);
-            done_buf[row_off..row_off + n].copy_from_slice(&step_out.dones);
-            for (i, (&done, &winner)) in step_out
-                .dones
-                .iter()
-                .zip(step_out.winners.iter())
-                .enumerate()
-            {
-                if done {
-                    games_done += 1;
-                    if i < pfsp_envs && pfsp_idx.is_some() {
-                        pfsp_games += 1.0;
-                        if winner == 0 {
-                            pfsp_self_wins += 1.0;
+            if h1 > 0 {
+                let row1 = row0 + h0;
+                // Record half1 observations & enqueue half1 GPU forward asynchronously
+                obs_buf[row1 * ACTOR_OBS_DIM..(row1 + h1) * ACTOR_OBS_DIM]
+                    .copy_from_slice(&out1.actor_obs);
+                tok_buf[row1 * NUM_ENTITY_TOKENS..(row1 + h1) * NUM_ENTITY_TOKENS]
+                    .copy_from_slice(&out1.token_ids);
+                priv_buf[row1 * PRIVILEGED_DIM..(row1 + h1) * PRIVILEGED_DIM]
+                    .copy_from_slice(&out1.critic_priv);
+                mask_buf[row1 * ACTION_SPACE_SIZE..(row1 + h1) * ACTION_SPACE_SIZE]
+                    .copy_from_slice(&out1.action_mask_f32);
+                actor_id_buf[row1..row1 + h1].copy_from_slice(&out1.next_actors);
+
+                let packed1_t = enqueue_rollout_half(&infer_net, None, 0, &out1, infer_device);
+
+                // While M4 Metal GPU computes half1, step half0 on Rayon CPU cores!
+                env.step_range_into(0..h0, &acts0, &mut out0);
+                rew_buf[row0..row0 + h0].copy_from_slice(&out0.rewards);
+                done_buf[row0..row0 + h0].copy_from_slice(&out0.dones);
+                for (i, (&done, &winner)) in out0.dones.iter().zip(out0.winners.iter()).enumerate()
+                {
+                    if done {
+                        games_done += 1;
+                        if i < pfsp_envs && pfsp_idx.is_some() {
+                            pfsp_games += 1.0;
+                            if winner == 0 {
+                                pfsp_self_wins += 1.0;
+                            }
                         }
                     }
                 }
+
+                // Read back half1's compact `[h1, 3]` results
+                let packed1_vec: Vec<f32> = packed1_t.into_data().try_to_vec().unwrap();
+                for (i, slot) in acts1.iter_mut().enumerate() {
+                    let a = (packed1_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
+                    *slot = a;
+                    act_buf[row1 + i] = a as i32;
+                    logp_buf[row1 + i] = packed1_vec[i * 3 + 1];
+                    val_buf[row1 + i] = packed1_vec[i * 3 + 2];
+                }
+            } else {
+                env.step_range_into(0..h0, &acts0, &mut out0);
+                rew_buf[row0..row0 + h0].copy_from_slice(&out0.rewards);
+                done_buf[row0..row0 + h0].copy_from_slice(&out0.dones);
+                games_done += out0.dones.iter().filter(|&&d| d).count();
             }
+        }
+        // Finish the final step of half1 after the ping-pong loop
+        if h1 > 0 && t_steps > 0 {
+            let last_row1 = (t_steps - 1) * n + h0;
+            env.step_range_into(h0..n, &acts1, &mut out1);
+            rew_buf[last_row1..last_row1 + h1].copy_from_slice(&out1.rewards);
+            done_buf[last_row1..last_row1 + h1].copy_from_slice(&out1.dones);
+            games_done += out1.dones.iter().filter(|&&d| d).count();
         }
         if let Some(idx) = pfsp_idx
             && pfsp_games > 0.0
@@ -599,18 +699,29 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         // ---- 2. Bootstrap final values + Zero-Sum Sign-Aware GAE ----
         let opt_t0 = Instant::now();
-        let next_vals: Vec<f32> = {
-            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
-                .reshape([n, ACTOR_OBS_DIM]);
-            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
-                .reshape([n, NUM_ENTITY_TOKENS]);
-            let priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
-                .reshape([n, PRIVILEGED_DIM]);
-            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
-                .reshape([n, ACTION_SPACE_SIZE]);
-            let (_, v, _) = infer_net.forward_all(obs_t, tok_t, priv_t, msk_t);
-            v.into_data().try_to_vec().unwrap()
-        };
+        let mut next_vals = Vec::with_capacity(n);
+        let mut next_actors = Vec::with_capacity(n);
+        {
+            let eval_boot = |out: &StepBatchOut| -> Vec<f32> {
+                let b = out.next_actors.len();
+                let obs_t = Tensor::<1>::from_data(out.actor_obs.as_slice(), infer_device)
+                    .reshape([b, ACTOR_OBS_DIM]);
+                let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), infer_device)
+                    .reshape([b, NUM_ENTITY_TOKENS]);
+                let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), infer_device)
+                    .reshape([b, PRIVILEGED_DIM]);
+                let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), infer_device)
+                    .reshape([b, ACTION_SPACE_SIZE]);
+                let (_, v) = infer_net.forward_rollout(obs_t, tok_t, priv_t, msk_t);
+                v.into_data().try_to_vec().unwrap()
+            };
+            next_vals.extend(eval_boot(&out0));
+            next_actors.extend_from_slice(&out0.next_actors);
+            if h1 > 0 {
+                next_vals.extend(eval_boot(&out1));
+                next_actors.extend_from_slice(&out1.next_actors);
+            }
+        }
 
         last_gae.fill(0.0);
         for t in (0..t_steps).rev() {
@@ -618,7 +729,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             for (i, gae_slot) in last_gae.iter_mut().enumerate() {
                 let non_term = if done_buf[row + i] { 0.0 } else { 1.0 };
                 let (nv, na) = if t == t_steps - 1 {
-                    (next_vals[i], step_out.next_actors[i])
+                    (next_vals[i], next_actors[i])
                 } else {
                     (val_buf[(t + 1) * n + i], actor_id_buf[(t + 1) * n + i])
                 };
@@ -645,7 +756,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             *a = (*a - adv_mean) / adv_std;
         }
 
-        // ---- 3. Upload Entire Rollout to Metal/CUDA ONCE + GPU `select()` Minibatching ----
+        // ---- 3. Upload Entire Rollout to Metal/CUDA ONCE + Precompute R-NaD ONCE (3x faster!) ----
         let all_obs = Tensor::<1>::from_data(obs_buf.as_slice(), &train_device)
             .reshape([batch_total, ACTOR_OBS_DIM]);
         let all_tok = Tensor::<1, Int>::from_data(tok_buf.as_slice(), &train_device)
@@ -660,6 +771,39 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let all_old_val = Tensor::<1>::from_data(val_buf.as_slice(), &train_device);
         let all_adv = Tensor::<1>::from_data(advantages.as_slice(), &train_device);
         let all_ret = Tensor::<1>::from_data(returns.as_slice(), &train_device);
+
+        // Precompute frozen R-NaD reference log-probs ONCE on `infer_device` (no autodiff, FP16 on Metal/CUDA!)
+        // instead of re-evaluating `reg_net` across every PPO epoch (3x less R-NaD compute!).
+        let all_reg_lp: Option<Tensor<2>> = if use_rnad {
+            let chunk_sz = cfg.minibatch_size.max(256);
+            let mut reg_chunks = Vec::with_capacity(batch_total.div_ceil(chunk_sz));
+            let mut start = 0usize;
+            while start < batch_total {
+                let end = (start + chunk_sz).min(batch_total);
+                let len = end - start;
+                let o_i = Tensor::<1>::from_data(
+                    &obs_buf[start * ACTOR_OBS_DIM..end * ACTOR_OBS_DIM],
+                    infer_device,
+                )
+                .reshape([len, ACTOR_OBS_DIM]);
+                let t_i = Tensor::<1, Int>::from_data(
+                    &tok_buf[start * NUM_ENTITY_TOKENS..end * NUM_ENTITY_TOKENS],
+                    infer_device,
+                )
+                .reshape([len, NUM_ENTITY_TOKENS]);
+                let m_i = Tensor::<1>::from_data(
+                    &mask_buf[start * ACTION_SPACE_SIZE..end * ACTION_SPACE_SIZE],
+                    infer_device,
+                )
+                .reshape([len, ACTION_SPACE_SIZE]);
+                let (lp_i, _) = reg_net_infer.forward_policy(o_i, t_i, m_i);
+                reg_chunks.push(lp_i.to_device(&train_device));
+                start = end;
+            }
+            Some(Tensor::cat(reg_chunks, 0))
+        } else {
+            None
+        };
 
         let mut loss_acc_t: Option<Tensor<1>> = None;
         let mut mb_count = 0usize;
@@ -677,10 +821,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 let old_lp_t = all_old_lp.clone().select(0, idx_t.clone());
                 let old_val_t = all_old_val.clone().select(0, idx_t.clone());
                 let adv_t = all_adv.clone().select(0, idx_t.clone());
-                let ret_t = all_ret.clone().select(0, idx_t);
+                let ret_t = all_ret.clone().select(0, idx_t.clone());
 
                 let (log_probs, values, belief_pred) =
-                    model.forward_all(obs_t.clone(), tok_t.clone(), priv_t.clone(), msk_t.clone());
+                    model.forward_all(obs_t, tok_t, priv_t.clone(), msk_t.clone());
 
                 let new_lp = log_probs.clone().gather(1, act_t).squeeze_dim::<1>(1);
                 let ratio = (new_lp - old_lp_t).exp();
@@ -705,11 +849,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     + belief_loss.mul_scalar(cfg.belief_coef)
                     - entropy.mul_scalar(cfg.ent_coef);
 
-                // 100% GPU-resident DeepNash R-NaD KL(pi_theta || pi_reg) (zero CPU copy)
-                if use_rnad {
-                    let (reg_lp_t, _) =
-                        reg_net.forward_policy(obs_t.detach(), tok_t, msk_t.clone().detach());
-                    let kl_per_state = (probs * (log_probs - reg_lp_t.detach()) * msk_t).sum_dim(1);
+                // Precomputed R-NaD KL(pi_theta || pi_reg) (zero extra forward pass inside epochs!)
+                if let Some(ref reg_lp_all) = all_reg_lp {
+                    let reg_lp_t = reg_lp_all.clone().select(0, idx_t);
+                    let kl_per_state = (probs * (log_probs - reg_lp_t) * msk_t).sum_dim(1);
                     loss = loss + kl_per_state.mean().mul_scalar(cfg.rnad_eta);
                 }
 
@@ -733,7 +876,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             if pool.len() >= cfg.pfsp_pool_size {
                 pool.pop_front();
             }
-            pool.push_back(PfspEntry::new(model.valid().to_device(infer_device)));
+            pool.push_back(PfspEntry::new(make_infer_net(&model)));
         }
 
         if should_log {

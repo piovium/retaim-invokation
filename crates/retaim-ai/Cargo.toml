@@ -10,9 +10,10 @@ workspace = true
 [features]
 default = ["flex"]
 flex = ["burn/flex"]
-metal = ["burn/metal", "burn/fusion"]
-cuda = ["burn/cuda", "burn/fusion"]
-wgpu = ["burn/wgpu", "burn/fusion"]
+amx = ["burn/flex", "burn/apple-amx"]
+metal = ["burn/metal", "burn/fusion", "burn/persistence"]
+cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
+wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
 
 [dependencies]
 retaim-core = { workspace = true }

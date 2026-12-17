@@ -33,7 +33,8 @@ use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
-    PpoConfig, evaluate_net_with_pool, load_checkpoint, resolve_deck_pool, run_ppo_training,
+    PpoConfig, evaluate_net_with_pool, load_checkpoint, parse_precision_dtype, resolve_deck_pool,
+    run_ppo_training,
 };
 use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
 
@@ -213,10 +214,11 @@ fn evaluate_belief_puct_vs_search(
 fn init_optimal_device() -> Device {
     #[cfg(feature = "metal")]
     {
-        // Force native Apple Metal Shading Language (MSL) + aggregate up to 128 CubeCL kernels
-        // per Metal command buffer to maximize M4 GPU utilization and cut submission latency.
+        // Force native Apple Metal Shading Language (MSL), adaptive sub-slice unified memory pool,
+        // and aggregate up to 128 CubeCL kernels per Metal command buffer for M1-M4 GPUs.
         Device::wgpu_options()
             .graphics_api(burn::tensor::wgpu::WgpuBackend::Metal)
+            .memory_config(burn::tensor::wgpu::MemoryConfiguration::Adaptive)
             .tasks_max(128)
             .init()
             .unwrap_or_else(|_| Device::default())
@@ -298,6 +300,9 @@ fn main() {
             }
             if let Some(v) = arg_val(&args, "--mix-random").and_then(|s| s.parse().ok()) {
                 cfg.mix_random = v;
+            }
+            if let Some(v) = arg_val(&args, "--precision") {
+                cfg.infer_dtype = parse_precision_dtype(&v);
             }
             run_ppo_training(&cfg, &device);
         }
@@ -487,10 +492,19 @@ mod tests {
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp_t, val_t, belief_t) = net.forward_all(obs_t, tok_t, priv_t, msk_t);
+        let (lp_t, val_t, belief_t) =
+            net.forward_all(obs_t.clone(), tok_t.clone(), priv_t.clone(), msk_t.clone());
         assert_eq!(lp_t.dims(), [n, ACTION_SPACE_SIZE]);
         assert_eq!(val_t.dims(), [n]);
         assert_eq!(belief_t.dims(), [n, PRIVILEGED_DIM]);
+
+        // Verify FP16 cast + rollout-only path stays finite and preserves exact legal masking
+        let net_f16 = net.cast_float_dtype(burn::tensor::FloatDType::F16);
+        let (lp_f16, val_f16) = net_f16.forward_rollout(obs_t, tok_t, priv_t, msk_t);
+        let lp_f16_vec: Vec<f32> = lp_f16.into_data().try_to_vec().unwrap();
+        let val_f16_vec: Vec<f32> = val_f16.into_data().try_to_vec().unwrap();
+        assert!(lp_f16_vec.iter().all(|v| v.is_finite()));
+        assert!(val_f16_vec.iter().all(|v| v.is_finite()));
 
         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
         let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();

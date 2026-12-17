@@ -1,0 +1,3 @@
+[submodule "vendor/genius-invokation"]
+	path = vendor/genius-invokation
+	url = https://github.com/piovium/genius-invokation.git

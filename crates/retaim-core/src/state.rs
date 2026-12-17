@@ -120,6 +120,30 @@ impl CharacterState {
     }
 }
 
+pub mod special_flag {
+    pub const NONE: u32 = 0;
+    pub const HAS_DILUC_TALENT: u32 = 1 << 0;
+    pub const HAS_SEVENPHASE_FLASH: u32 = 1 << 1;
+    pub const HAS_ALBEDO_TALENT: u32 = 1 << 2;
+    pub const HAS_SOLAR_ISOTOMA: u32 = 1 << 3;
+    pub const HAS_GLADIATOR: u32 = 1 << 4;
+    pub const HAS_EXPLOSIVE_SPARK: u32 = 1 << 5;
+    pub const HAS_ANCIENT_COURTYARD: u32 = 1 << 6;
+    pub const HAS_FLOATING_DREAMS: u32 = 1 << 7;
+    pub const HAS_VETERANS_VISAGE: u32 = 1 << 8;
+    pub const HAS_FLINS: u32 = 1 << 9;
+    pub const HAS_COLUMBINA_TALENT: u32 = 1 << 10;
+    pub const HAS_JADE_CHAMBER: u32 = 1 << 11;
+    pub const HAS_ARTIFACT_ROUND_START: u32 = 1 << 12;
+    pub const HAS_BOUNTIFUL_CORE: u32 = 1 << 13;
+    pub const HAS_GAMBLERS: u32 = 1 << 14;
+    pub const HAS_HAND_CONDUCTIVE: u32 = 1 << 15;
+    pub const HAS_MUTUAL_MENTORSHIP: u32 = 1 << 16;
+    pub const HAS_AYAKA: u32 = 1 << 17;
+    pub const HAS_FROZEN_OR_DISABLE: u32 = 1 << 18;
+    pub const HAS_PREPARED_SKILL: u32 = 1 << 19;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PlayerState {
     pub characters: [CharacterState; MAX_CHARS],
@@ -140,6 +164,8 @@ pub struct PlayerState {
     pub has_defeated_this_round: bool,
     pub has_two_talents_in_deck: bool,
     pub lunar_flags: LunarFlags,
+    /// Cached bitmask of special board/hand effects for 1-cycle fast-path short-circuiting.
+    pub special_flags: u32,
     /// Cached bitmask of all events subscribed by this player's active board entities.
     pub listen_mask: u64,
 }
