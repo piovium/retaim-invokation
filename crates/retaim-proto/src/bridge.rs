@@ -111,8 +111,8 @@ pub fn encode_pb_state_with_history(
     for &d in &p_me.dice {
         my_dice.add(DiceType::from_u8(d as u8), 1);
     }
-    for i in 0..8 {
-        actor_out[7 + i] = my_dice.count_idx(i) as f32 / 8.0;
+    for (i, slot) in actor_out[7..15].iter_mut().enumerate() {
+        *slot = my_dice.count_idx(i) as f32 / 8.0;
     }
     actor_out[15] = p_me.dice.len() as f32 / 16.0;
     actor_out[16] = p_opp.dice.len() as f32 / 16.0;
@@ -264,14 +264,10 @@ pub fn encode_pb_state_with_history(
                 }
             }
             Some(pb::request::Request::SwitchHands(_)) => {
-                for m in 0..32usize {
-                    mask_out[58 + m] = true;
-                }
+                mask_out[58..90].fill(true);
             }
             Some(pb::request::Request::RerollDice(_)) => {
-                for p in 0..14usize {
-                    mask_out[90 + p] = true;
-                }
+                mask_out[90..104].fill(true);
             }
             _ => {}
         }

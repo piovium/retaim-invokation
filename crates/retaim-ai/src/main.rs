@@ -189,30 +189,47 @@ fn evaluate_belief_puct_vs_search(
     (wins as f32) / (num_games.max(1) as f32)
 }
 
+fn init_optimal_device() -> Device {
+    #[cfg(feature = "metal")]
+    {
+        // Force native Apple Metal Shading Language (MSL) + aggregate up to 128 CubeCL kernels
+        // per Metal command buffer to maximize M4 GPU utilization and cut submission latency.
+        Device::wgpu_options()
+            .graphics_api(burn::tensor::wgpu::WgpuBackend::Metal)
+            .tasks_max(128)
+            .init()
+            .unwrap_or_else(|_| Device::default())
+    }
+    #[cfg(not(feature = "metal"))]
+    {
+        Device::default()
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("train");
-    // Burn 0.22 picks enabled GPU (CUDA/Metal/WGPU) before CPU (Flex), or respects `BURN_DEVICE`.
-    let device = Device::default();
+    let device = init_optimal_device();
 
-    let d_model = arg_val(&args, "--d-model")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(128usize);
-    let n_heads = arg_val(&args, "--heads")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(4usize);
-    let n_layers = arg_val(&args, "--layers")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3usize);
+    let d_model_arg = arg_val(&args, "--d-model").and_then(|s| s.parse().ok());
+    let n_heads_arg = arg_val(&args, "--heads").and_then(|s| s.parse().ok());
+    let n_layers_arg = arg_val(&args, "--layers").and_then(|s| s.parse().ok());
 
     match cmd {
         "train" => {
-            let mut cfg = PpoConfig {
-                d_model,
-                n_heads,
-                n_layers,
-                ..PpoConfig::default()
+            let mut cfg = match arg_val(&args, "--preset").as_deref() {
+                Some(p) => PpoConfig::from_preset(p),
+                None => PpoConfig::default(),
             };
+            if let Some(v) = d_model_arg {
+                cfg.d_model = v;
+            }
+            if let Some(v) = n_heads_arg {
+                cfg.n_heads = v;
+            }
+            if let Some(v) = n_layers_arg {
+                cfg.n_layers = v;
+            }
             if let Some(v) = arg_val(&args, "--num-envs").and_then(|s| s.parse().ok()) {
                 cfg.num_envs = v;
             }
@@ -227,6 +244,12 @@ fn main() {
             }
             if let Some(v) = arg_val(&args, "--epochs").and_then(|s| s.parse().ok()) {
                 cfg.ppo_epochs = v;
+            }
+            if let Some(v) = arg_val(&args, "--lr").and_then(|s| s.parse().ok()) {
+                cfg.lr = v;
+            }
+            if let Some(v) = arg_val(&args, "--seed").and_then(|s| s.parse().ok()) {
+                cfg.seed = v;
             }
             if let Some(v) = arg_val(&args, "--eval-every").and_then(|s| s.parse().ok()) {
                 cfg.eval_every = v;
@@ -246,11 +269,21 @@ fn main() {
             if let Some(v) = arg_val(&args, "--save") {
                 cfg.save_path = v;
             }
+            if let Some(v) = arg_val(&args, "--resume") {
+                cfg.resume_path = Some(v);
+            }
             run_ppo_training(&cfg, &device);
         }
         "eval" => {
-            let ckpt = arg_val(&args, "--checkpoint")
-                .unwrap_or_else(|| "checkpoints/burn_latest".to_string());
+            let preset_cfg = match arg_val(&args, "--preset").as_deref() {
+                Some(p) => PpoConfig::from_preset(p),
+                None => PpoConfig::default(),
+            };
+            let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
+            let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
+            let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
+            let ckpt =
+                arg_val(&args, "--checkpoint").unwrap_or_else(|| preset_cfg.save_path.clone());
             let games = arg_val(&args, "--games")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(32usize);
@@ -291,6 +324,13 @@ fn main() {
             }
         }
         "bot" => {
+            let preset_cfg = match arg_val(&args, "--preset").as_deref() {
+                Some(p) => PpoConfig::from_preset(p),
+                None => PpoConfig::default(),
+            };
+            let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
+            let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
+            let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
             let server =
                 arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
             let room_id = arg_val(&args, "--room").and_then(|s| s.parse::<i64>().ok());
@@ -633,6 +673,13 @@ mod tests {
             ckpt_path.exists(),
             "R-NaD training must write final checkpoint"
         );
+        // Verify checkpoint resume path works cleanly
+        let resume_cfg = PpoConfig {
+            total_updates: 1,
+            resume_path: Some(ckpt_path.to_str().unwrap().to_string()),
+            ..cfg
+        };
+        run_ppo_training(&resume_cfg, &device);
         let _ = std::fs::remove_file(&ckpt_path);
     }
 }

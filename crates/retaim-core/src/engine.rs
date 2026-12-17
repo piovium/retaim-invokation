@@ -635,8 +635,7 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
                             });
                         }
                         CardTargetKind::MyAliveChar => {
-                            for c in 0..MAX_CHARS {
-                                let ch = &p.characters[c];
+                            for (c, ch) in p.characters.iter().enumerate() {
                                 if ch.is_alive() && (!cdef.is_food || !ch.satiated) {
                                     out.push(Action::PlayCard {
                                         hand_idx: hand_idx as u8,
@@ -646,8 +645,7 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
                             }
                         }
                         CardTargetKind::MyInjuredChar => {
-                            for c in 0..MAX_CHARS {
-                                let ch = &p.characters[c];
+                            for (c, ch) in p.characters.iter().enumerate() {
                                 if ch.is_alive()
                                     && ch.hp < ch.max_hp
                                     && (!cdef.is_food || !ch.satiated)
@@ -671,8 +669,8 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
                         }
                         CardTargetKind::OppAliveChar => {
                             let opp = &state.players[(who ^ 1) as usize];
-                            for c in 0..MAX_CHARS {
-                                if opp.characters[c].is_alive() {
+                            for (c, ch) in opp.characters.iter().enumerate() {
+                                if ch.is_alive() {
                                     out.push(Action::PlayCard {
                                         hand_idx: hand_idx as u8,
                                         target_slot: (c + 1) as u8,
@@ -777,16 +775,14 @@ pub fn legal_action_mask(reg: &Registry, state: &GameState, mask: &mut [bool; AC
                     match cdef.target_kind {
                         CardTargetKind::None => mask[base] = true,
                         CardTargetKind::MyAliveChar => {
-                            for c in 0..MAX_CHARS {
-                                let ch = &p.characters[c];
+                            for (c, ch) in p.characters.iter().enumerate() {
                                 if ch.is_alive() && (!cdef.is_food || !ch.satiated) {
                                     mask[base + c + 1] = true;
                                 }
                             }
                         }
                         CardTargetKind::MyInjuredChar => {
-                            for c in 0..MAX_CHARS {
-                                let ch = &p.characters[c];
+                            for (c, ch) in p.characters.iter().enumerate() {
                                 if ch.is_alive()
                                     && ch.hp < ch.max_hp
                                     && (!cdef.is_food || !ch.satiated)
@@ -803,8 +799,8 @@ pub fn legal_action_mask(reg: &Registry, state: &GameState, mask: &mut [bool; AC
                             }
                         }
                         CardTargetKind::OppAliveChar => {
-                            for c in 0..MAX_CHARS {
-                                if opp.characters[c].is_alive() {
+                            for (c, ch) in opp.characters.iter().enumerate() {
+                                if ch.is_alive() {
                                     mask[base + c + 1] = true;
                                 }
                             }
@@ -994,8 +990,7 @@ fn start_new_round(reg: &Registry, state: &mut GameState) {
     state.current_turn = first;
     state.first_end_player = 255;
 
-    for p_idx in 0..2 {
-        let p = &mut state.players[p_idx];
+    for p in &mut state.players {
         p.declared_end = false;
         p.plunging = PlungingStatus::None;
         p.skills_used_this_round = 0;

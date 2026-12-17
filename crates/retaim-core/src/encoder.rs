@@ -14,7 +14,7 @@ use crate::action::ACTION_SPACE_SIZE;
 use crate::card_def::{CardDef, EffectOp, Registry, TriggerKind};
 use crate::engine::legal_action_mask;
 use crate::generated_registry::FULL_REGISTRY;
-use crate::state::{GameState, MAX_CHARS, MAX_HISTORY, PlayerState, WaitingFor, history_kind};
+use crate::state::{GameState, MAX_HISTORY, PlayerState, WaitingFor, history_kind};
 use crate::types::INVALID_DEF;
 
 static FULL_CARD_SEMANTICS: LazyLock<Box<[[f32; 7]]>> = LazyLock::new(|| {
@@ -88,8 +88,8 @@ pub fn encode_observation(
     }
 
     // My dice counts (8)
-    for i in 0..8 {
-        actor_out[7 + i] = p_me.dice.count_idx(i) as f32 * 0.125;
+    for (i, slot) in actor_out[7..15].iter_mut().enumerate() {
+        *slot = p_me.dice.count_idx(i) as f32 * 0.125;
     }
     actor_out[15] = p_me.dice.total() as f32 * 0.0625;
     actor_out[16] = p_opp.dice.total() as f32 * 0.0625;
@@ -175,8 +175,7 @@ fn encode_characters(
     start_tok: usize,
 ) {
     let side = if is_me { 1.0 } else { -1.0 };
-    for c in 0..MAX_CHARS {
-        let ch = &p.characters[c];
+    for (c, ch) in p.characters.iter().enumerate() {
         let cdef = &reg.characters[ch.def_idx as usize];
         let tok = start_tok + c;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
