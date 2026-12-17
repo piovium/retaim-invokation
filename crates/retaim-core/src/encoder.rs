@@ -8,8 +8,6 @@
 // - `critic_obs`: [f32; CRITIC_OBS_DIM] — actor_obs + privileged opponent hand/pile features for Critic
 // - `action_mask`: [bool; ACTION_SPACE_SIZE]
 
-use std::sync::LazyLock;
-
 use crate::action::ACTION_SPACE_SIZE;
 use crate::card_def::{CardDef, EffectOp, Registry, TriggerKind};
 use crate::engine::legal_action_mask;
@@ -17,18 +15,19 @@ use crate::generated_registry::FULL_REGISTRY;
 use crate::state::{GameState, MAX_HISTORY, PlayerState, WaitingFor, history_kind};
 use crate::types::INVALID_DEF;
 
-static FULL_CARD_SEMANTICS: LazyLock<Box<[[f32; 7]]>> = LazyLock::new(|| {
-    FULL_REGISTRY
-        .cards
-        .iter()
-        .map(|cdef| {
-            let mut f = [0.0f32; 7];
-            compute_card_semantics(cdef, &mut f);
-            f
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice()
-});
+const NUM_FULL_CARDS: usize = FULL_REGISTRY.cards.len();
+
+/// Compile-time `.rodata` Cardsformer semantic LUT for all 640 cards:
+/// zero `LazyLock` atomic checks, zero heap allocation, static RIP-relative addressing.
+static FULL_CARD_SEMANTICS: [[f32; 7]; NUM_FULL_CARDS] = {
+    let mut table = [[0.0f32; 7]; NUM_FULL_CARDS];
+    let mut i = 0;
+    while i < NUM_FULL_CARDS {
+        table[i] = compute_card_semantics_const(&FULL_REGISTRY.cards[i]);
+        i += 1;
+    }
+    table
+};
 
 /// Global scalar features (phase, round, turn, dice pools, flags).
 pub const GLOBAL_FEAT_DIM: usize = 32;
@@ -82,7 +81,7 @@ pub fn encode_observation_f32_mask(
     let mut bool_mask = [false; ACTION_SPACE_SIZE];
     legal_action_mask(reg, state, &mut bool_mask);
     for (dst, &ok) in mask_out_f32.iter_mut().zip(bool_mask.iter()) {
-        *dst = if ok { 1.0 } else { 0.0 };
+        *dst = f32::from(u8::from(ok));
     }
     encode_observation_features(reg, state, actor_out, token_ids_out, critic_priv_out);
 }
@@ -95,7 +94,7 @@ fn encode_observation_features(
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     critic_priv_out: &mut [f32; PRIVILEGED_DIM],
 ) {
-    // Only zero variable-length tail regions; global [0..32] and all 6 char tokens [32..128] are overwritten in full.
+    // Single contiguous tail zero (compiles to one ERMS/AVX2 memset) while skipping global [0..32] & 6 chars [32..128]
     actor_out[GLOBAL_FEAT_DIM + 6 * TOKEN_FEAT_DIM..].fill(0.0);
     token_ids_out[6..].fill(0);
 
@@ -104,7 +103,7 @@ fn encode_observation_features(
     let p_me = &state.players[me];
     let p_opp = &state.players[opp];
 
-    // ---- 1. Global features [0..32] ----
+    // ---- 1. Global features [0..32] (all 32 floats written directly) ----
     actor_out[0] = state.round as f32 * INV_15;
     actor_out[1] = (state.phase as u8) as f32 * INV_5;
     actor_out[2..7].fill(0.0);
@@ -152,14 +151,13 @@ fn encode_observation_features(
     encode_characters(reg, p_me, true, actor_out, token_ids_out, 0);
     encode_characters(reg, p_opp, false, actor_out, token_ids_out, 3);
 
-    // 2c. My hands (tokens 6..16) — hoist LazyLock deref ONCE outside the hand loop
-    let sem_table: &[[f32; 7]] = &FULL_CARD_SEMANTICS;
+    // 2c. My hands (tokens 6..16) — compile-time .rodata LUT, zero LazyLock atomic check
     for (h, hc) in p_me.hands.as_slice().iter().enumerate() {
         let tok = 6 + h;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         let cdef = &reg.cards[hc.def_idx as usize];
         token_ids_out[tok] = 200 + (hc.def_idx as i32);
-        let sem = &sem_table[hc.def_idx as usize];
+        let sem = &FULL_CARD_SEMANTICS[hc.def_idx as usize];
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0, // present
             cdef.cost.total_dice() as f32 * INV_5,
@@ -259,6 +257,7 @@ fn encode_characters(
     }
 }
 
+#[inline]
 fn encode_summons(
     p: &PlayerState,
     is_me: bool,
@@ -277,6 +276,7 @@ fn encode_summons(
     }
 }
 
+#[inline]
 fn encode_supports(
     p: &PlayerState,
     is_me: bool,
@@ -303,18 +303,19 @@ fn encode_supports(
 /// Cardsformer-style structural mechanic summary for fast generalization across all 640 cards.
 #[inline]
 pub fn encode_card_semantics(cdef: &CardDef, out: &mut [f32]) {
-    compute_card_semantics(cdef, out);
+    let sem = compute_card_semantics_const(cdef);
+    out[..7].copy_from_slice(&sem);
 }
 
-#[inline]
-fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
+const fn compute_card_semantics_const(cdef: &CardDef) -> [f32; 7] {
     let mut dmg = 0i8;
     let mut heal = 0i8;
     let mut draw = 0u8;
     let mut resource = 0u8;
     let mut creates_entity = false;
-    for op in cdef.play_ops {
-        match *op {
+    let mut i = 0;
+    while i < cdef.play_ops.len() {
+        match cdef.play_ops[i] {
             EffectOp::DamageActive { value, .. } | EffectOp::DamageOppStandby { value, .. } => {
                 dmg = dmg.saturating_add(value);
             }
@@ -329,7 +330,7 @@ fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
             }
             EffectOp::TransferStandbyEnergy => resource = resource.saturating_add(2),
             EffectOp::GainShield { value } | EffectOp::AddShieldToCombatStatus { value } => {
-                heal = heal.saturating_add(value)
+                heal = heal.saturating_add(value);
             }
             EffectOp::CreateSummon { .. }
             | EffectOp::AddCombatStatus { .. }
@@ -341,10 +342,13 @@ fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
             EffectOp::CreateHandCard { .. } => draw = draw.saturating_add(1),
             _ => {}
         }
+        i += 1;
     }
-    let has_ongoing = if cdef.ongoing_triggers.iter().any(|tr| {
-        matches!(
-            tr,
+    let mut has_ongoing = false;
+    let mut j = 0;
+    while j < cdef.ongoing_triggers.len() {
+        if matches!(
+            cdef.ongoing_triggers[j],
             TriggerKind::IncreaseDamage { .. }
                 | TriggerKind::ReduceDamage { .. }
                 | TriggerKind::ModifySwitch { .. }
@@ -353,19 +357,21 @@ fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
                 | TriggerKind::EndPhaseOps { .. }
                 | TriggerKind::AfterSkillOps { .. }
                 | TriggerKind::LibenCollect
-        )
-    }) {
-        1.0
-    } else {
-        0.0
-    };
-    out[0] = dmg as f32 * INV_5;
-    out[1] = heal as f32 * 0.25;
-    out[2] = draw as f32 * INV_3;
-    out[3] = resource as f32 * 0.25;
-    out[4] = if creates_entity { 1.0 } else { 0.0 };
-    out[5] = has_ongoing;
-    out[6] = if cdef.is_legend { 1.0 } else { 0.0 };
+        ) {
+            has_ongoing = true;
+            break;
+        }
+        j += 1;
+    }
+    [
+        dmg as f32 * INV_5,
+        heal as f32 * 0.25,
+        draw as f32 * INV_3,
+        resource as f32 * 0.25,
+        if creates_entity { 1.0 } else { 0.0 },
+        if has_ongoing { 1.0 } else { 0.0 },
+        if cdef.is_legend { 1.0 } else { 0.0 },
+    ]
 }
 
 #[inline]

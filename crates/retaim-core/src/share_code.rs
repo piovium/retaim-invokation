@@ -189,4 +189,31 @@ mod tests {
         assert_eq!(chars, [1417, 1418, 1217]);
         assert_eq!(cards.len(), 30);
     }
+
+    #[test]
+    fn share_code_rejects_malformed_inputs_and_preserves_salts() {
+        assert!(decode_share_code(CORE_REGISTRY, "").is_err());
+        assert!(decode_share_code(CORE_REGISTRY, "short").is_err());
+        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(67)).is_err());
+        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(69)).is_err());
+        // Invalid base64 char '!' at length 68
+        let mut bad_b64 = "A".repeat(67);
+        bad_b64.push('!');
+        assert!(decode_share_code(CORE_REGISTRY, &bad_b64).is_err());
+        // All-zero share IDs are unknown -> error
+        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(68)).is_err());
+        // Unknown official ID on encode -> error
+        assert!(encode_share_code(&[999_999, 1301, 1303], &META_DECKS[0].cards).is_err());
+
+        // Salt variation roundtrips (0, 1, 127, 255)
+        let raw = decode_raw_share_ids(
+            "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA",
+        )
+        .unwrap();
+        for salt in [0u8, 1, 127, 255] {
+            let reencoded = encode_raw_share_ids(&raw, salt);
+            assert_eq!(reencoded.len(), 68);
+            assert_eq!(decode_raw_share_ids(&reencoded).unwrap(), raw);
+        }
+    }
 }

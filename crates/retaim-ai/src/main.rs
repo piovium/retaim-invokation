@@ -841,4 +841,74 @@ mod tests {
         );
         assert!((0.0..=1.0).contains(&wr));
     }
+
+    #[test]
+    fn edge_cases_single_env_zero_rnad_invalid_action_and_terminal_puct() {
+        use crate::ppo::{PpoConfig, run_ppo_training};
+        use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
+        use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
+        use retaim_core::engine::new_game;
+        use retaim_core::state::{GameConfig, WaitingFor};
+
+        // 1. num_envs=1 (single-half h1=0), rnad_eta=0.0, pfsp_pool_size=0, minibatch_size=0 clamped
+        let device = Device::default();
+        let ckpt = std::env::temp_dir().join("retaim_edge_single_env.mpk");
+        let cfg = PpoConfig {
+            num_envs: 1,
+            rollout_steps: 4,
+            total_updates: 1,
+            minibatch_size: 0, // must safely clamp to >= 1
+            ppo_epochs: 1,
+            d_model: 32,
+            n_heads: 2,
+            n_layers: 1,
+            rnad_eta: 0.0,
+            pfsp_pool_size: 0,
+            mix_random: 1.5, // must safely clamp to 1.0
+            log_every: 0,
+            eval_every: 0,
+            save_every: 0,
+            save_path: ckpt.to_str().unwrap().to_string(),
+            ..PpoConfig::default()
+        };
+        run_ppo_training(&cfg, &device);
+        let _ = std::fs::remove_file(&ckpt);
+        let _ = std::fs::remove_file(format!("{}.meta.json", ckpt.to_str().unwrap()));
+
+        // 2. Invalid out-of-range action index (999) in RustBatchEnv safely falls back to legal action
+        let mut env = RustBatchEnv::new(1, 11, 0.0);
+        let mut out = StepBatchOut::new(1);
+        env.reset_all_into(&mut out);
+        env.step_batch_into(&[999], &mut out);
+        assert!(out.actor_obs.iter().all(|v| v.is_finite()));
+
+        // 3. Belief-PUCT on terminal state safely returns 57 (DeclareEnd) without panicking
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let mut term = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            1,
+            GameConfig::default(),
+        );
+        term.waiting = WaitingFor::GameOver;
+        term.winner = 0;
+        let act = belief_puct_search(
+            CORE_REGISTRY,
+            &term,
+            &net,
+            &device,
+            BeliefSearchConfig {
+                num_worlds: 2,
+                sims_per_world: 2,
+                c_puct: 1.5,
+            },
+            1,
+        );
+        assert_eq!(act, 57);
+    }
 }

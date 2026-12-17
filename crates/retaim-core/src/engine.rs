@@ -214,6 +214,11 @@ fn draw_cards(p: &mut PlayerState, count: usize) {
 }
 
 /// Recompute a player's `listen_mask` and `special_flags` from all active board entities.
+pub fn recompute_player_masks(reg: &Registry, p: &mut PlayerState) {
+    recompute_listen_mask(reg, p);
+}
+
+/// Recompute a player's `listen_mask` and `special_flags` from all active board entities.
 fn recompute_listen_mask(reg: &Registry, p: &mut PlayerState) {
     let mut mask = 0u64;
     let mut sflags =
@@ -302,8 +307,10 @@ fn recompute_listen_mask(reg: &Registry, p: &mut PlayerState) {
     for st in p.combat_statuses.iter() {
         let sd = &reg.statuses[st.def_idx as usize];
         mask |= sd.listen_mask;
-        if sd.official_id == 300001 {
-            sflags |= special_flag::HAS_ANCIENT_COURTYARD;
+        match sd.official_id {
+            300001 => sflags |= special_flag::HAS_ANCIENT_COURTYARD,
+            111143 => sflags |= special_flag::HAS_CITLALI_ITZPAPA,
+            _ => {}
         }
     }
     p.listen_mask = mask;
@@ -928,7 +935,7 @@ fn compute_skill_cost(
         }
     }
 
-    // Character status cost reduction (Northern Smoked Chicken etc.)
+    // Character & combat status cost reduction (Northern Smoked Chicken, FlyingCloudFlagFormation, WindsOfHarmony, etc.)
     if sdef.skill_type == SkillType::Normal {
         for st in active.statuses.iter() {
             for tr in reg.statuses[st.def_idx as usize].triggers {
@@ -939,6 +946,22 @@ fn compute_skill_cost(
                 } = *tr
                 {
                     cost = cost.reduce(cost_reduction, true);
+                }
+            }
+        }
+        for st in p.combat_statuses.iter() {
+            let sdef_st = &reg.statuses[st.def_idx as usize];
+            if sdef_st.official_id == 116073 && p.hands.len() > 1 {
+                continue;
+            }
+            for tr in sdef_st.triggers {
+                if let TriggerKind::ModifyCardOrSkillCost {
+                    for_skill: true,
+                    cost_reduction,
+                    ..
+                } = *tr
+                {
+                    cost = cost.reduce(cost_reduction, false);
                 }
             }
         }
@@ -1043,6 +1066,38 @@ fn consume_skill_cost_modifiers(
                 removed_any = true;
             } else {
                 i += 1;
+            }
+        }
+        let hands_len = p.hands.len();
+        let mut ci = 0;
+        while ci < p.combat_statuses.len() {
+            let st = p.combat_statuses.as_slice()[ci];
+            let sdef_st = &reg.statuses[st.def_idx as usize];
+            if sdef_st.official_id == 116073 && hands_len > 1 {
+                ci += 1;
+                continue;
+            }
+            let mut remove = false;
+            for tr in sdef_st.triggers {
+                if let TriggerKind::ModifyCardOrSkillCost {
+                    for_skill: true,
+                    consume_usage: true,
+                    ..
+                } = *tr
+                {
+                    let st_mut = p.combat_statuses.get_mut(ci).unwrap();
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        remove = true;
+                    }
+                    break;
+                }
+            }
+            if remove {
+                p.combat_statuses.remove(ci);
+                removed_any = true;
+            } else {
+                ci += 1;
             }
         }
     }
@@ -2551,6 +2606,13 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                         }
                     }
                     state.push_history(who, history_kind::PLAY_CARD, spent, hc.def_idx);
+                    if cdef.official_id == 213151
+                        && (state.players[who as usize].special_flags
+                            & special_flag::HAS_CITLALI_ITZPAPA)
+                            != 0
+                    {
+                        trigger_citlali_nightsoul_gain(reg, state, who);
+                    }
                 } else {
                     ends_turn = false;
                 }
@@ -3894,6 +3956,9 @@ fn execute_ops(
                         }
                         _ => {}
                     }
+                    if let Some(r) = reaction {
+                        fire_reaction_blessing_supports(reg, &mut state.players[who as usize], r);
+                    }
                 }
             }
             EffectOp::CreateHandCard { card_idx } => {
@@ -4989,39 +5054,87 @@ fn apply_damage(
             Reaction::Melt | Reaction::Vaporize => {}
         }
         // Elemental Blessing support `on dealReaction` (dispose & add first candidate blessing card)
-        if (state.players[attacker as usize].listen_mask & event_mask::ON_AFTER_DAMAGE) != 0 {
-            let rbit = r.bit();
-            let mut si = 0;
-            while si < state.players[attacker as usize].supports.len() {
-                let sp = state.players[attacker as usize].supports.as_slice()[si];
-                let mut matched_card: Option<DefIdx> = None;
-                for tr in reg.cards[sp.def_idx as usize].ongoing_triggers {
-                    if let TriggerKind::OnReactionDisposeCreateCard {
-                        reaction_mask,
-                        card_idx,
-                    } = *tr
-                        && (reaction_mask & rbit) != 0
-                    {
-                        matched_card = Some(card_idx);
-                        break;
-                    }
-                }
-                if let Some(cidx) = matched_card {
-                    let att = &mut state.players[attacker as usize];
-                    att.supports.remove(si);
-                    if att.hands.len() < MAX_HANDS {
-                        att.hands.push(HandCard {
-                            def_idx: cidx,
-                            cost_delta: 0,
-                            conductive: 0,
-                        });
-                    }
-                    recompute_listen_mask(reg, att);
-                } else {
-                    si += 1;
-                }
+        fire_reaction_blessing_supports(reg, &mut state.players[attacker as usize], r);
+        if (state.players[attacker as usize].special_flags & special_flag::HAS_CITLALI_ITZPAPA) != 0
+        {
+            trigger_citlali_nightsoul_gain(reg, state, attacker);
+        }
+    }
+}
+
+#[inline]
+fn fire_reaction_blessing_supports(reg: &Registry, p: &mut PlayerState, r: Reaction) {
+    if (p.listen_mask & event_mask::ON_AFTER_DAMAGE) == 0 {
+        return;
+    }
+    let rbit = r.bit();
+    let mut si = 0;
+    while si < p.supports.len() {
+        let sp = p.supports.as_slice()[si];
+        let mut matched_card: Option<DefIdx> = None;
+        for tr in reg.cards[sp.def_idx as usize].ongoing_triggers {
+            if let TriggerKind::OnReactionDisposeCreateCard {
+                reaction_mask,
+                card_idx,
+            } = *tr
+                && (reaction_mask & rbit) != 0
+            {
+                matched_card = Some(card_idx);
+                break;
             }
         }
+        if let Some(cidx) = matched_card {
+            p.supports.remove(si);
+            if p.hands.len() < MAX_HANDS {
+                p.hands.push(HandCard {
+                    def_idx: cidx,
+                    cost_delta: 0,
+                    conductive: 0,
+                });
+            }
+            recompute_listen_mask(reg, p);
+        } else {
+            si += 1;
+        }
+    }
+}
+
+/// Citlali (1114) `SongsOfProfoundMystery` + `Itzpapa` (111143): once/round on selectCard or reaction,
+/// Citlali gains +1 Nightsoul; reaching 2 Nightsoul fires 1 Cryo damage to opp active.
+#[inline]
+fn trigger_citlali_nightsoul_gain(reg: &Registry, state: &mut GameState, who: u8) {
+    let mut hit_two = false;
+    let p = &mut state.players[who as usize];
+    'outer: for ch in &mut p.characters {
+        if !ch.is_alive() || reg.characters[ch.def_idx as usize].official_id != 1114 {
+            continue;
+        }
+        for st in ch.statuses.iter_mut() {
+            if reg.statuses[st.def_idx as usize].official_id == 111141 && st.round_used == 0 {
+                st.round_used = 1;
+                if st.counter < 2 {
+                    st.counter += 1;
+                    if st.counter == 2 {
+                        hit_two = true;
+                    }
+                }
+                break 'outer;
+            }
+        }
+    }
+    if hit_two {
+        let opp = who ^ 1;
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Cryo,
+            1,
+            SkillType::Passive,
+        );
     }
 }
 
@@ -5427,8 +5540,10 @@ fn add_combat_status(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
         counter: 0,
     });
     p.listen_mask |= sdef.listen_mask;
-    if sdef.official_id == 300001 {
-        p.special_flags |= special_flag::HAS_ANCIENT_COURTYARD;
+    match sdef.official_id {
+        300001 => p.special_flags |= special_flag::HAS_ANCIENT_COURTYARD,
+        111143 => p.special_flags |= special_flag::HAS_CITLALI_ITZPAPA,
+        _ => {}
     }
 }
 
@@ -5454,7 +5569,7 @@ fn add_char_status(reg: &Registry, p: &mut PlayerState, char_idx: usize, def_idx
         usage: sdef.initial_usage,
         round_used: 0,
         duration: if sdef.one_duration { 1 } else { 0 },
-        counter: 0,
+        counter: if sdef.official_id == 111141 { 1 } else { 0 },
     });
     p.listen_mask |= sdef.listen_mask;
     match sdef.official_id {

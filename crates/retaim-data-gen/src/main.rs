@@ -1786,6 +1786,12 @@ fn main() {
                             trigs.push(format!(
                                 "TriggerKind::ModifySwitch {{ cost_reduction: 0, make_fast: true, per_round_limit: {hpr}, consume_usage: {consume} }}"
                             ));
+                        } else if ev == "deductOmniDiceSwitch" {
+                            let consume = *is_once || hu > 0;
+                            masks.push("event_mask::MODIFY_ACTION_COST");
+                            trigs.push(format!(
+                                "TriggerKind::ModifySwitch {{ cost_reduction: 1, make_fast: false, per_round_limit: {hpr}, consume_usage: {consume} }}"
+                            ));
                         } else if ev == "declareEnd" {
                             let d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
@@ -2756,5 +2762,24 @@ define skill {
         let selected = select_default_branches(body);
         assert!(selected.contains("DamageType.Pyro, 3"));
         assert!(!selected.contains("DamageType.Pyro, 5"));
+    }
+
+    #[test]
+    fn parser_edge_cases_empty_unclosed_comment_and_missing_id() {
+        assert_eq!(strip_comments(""), "");
+        assert_eq!(strip_comments("abc /* unclosed comment"), "abc ");
+        let mut blocks = Vec::new();
+        extract_blocks(0, "", &mut blocks);
+        assert!(blocks.is_empty());
+
+        // Block without `id <N> as <Name>;` is safely ignored without panicking
+        extract_blocks(0, "define skill { skillType normal; };", &mut blocks);
+        assert!(blocks.is_empty());
+
+        // Cost inside nested hook block must NOT overwrite top-level card cost
+        let nested = "cost DiceType.Hydro, 2;\non endPhase {\n  cost DiceType.Pyro, 9;\n};\n";
+        let c = parse_cost(nested);
+        assert_eq!(c.elem_type, "DiceType::Hydro");
+        assert_eq!(c.elem_count, 2);
     }
 }

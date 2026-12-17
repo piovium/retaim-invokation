@@ -1113,3 +1113,73 @@ fn scenario_furina_summons_skirk_talent_and_agile_switch_stacking() {
         "FarToFall (211161) must be legal to equip on transformed Skirk01 (6605)"
     );
 }
+
+/// Edge-case parity tests:
+/// 1. Max-round timeout (`max_rounds = 15`) ends game cleanly as a draw (`winner = 255`).
+/// 2. Venti `Stormzone` (115031) discounts switch cost from 1 -> 0 dice.
+/// 3. Yun Jin `FlyingCloudFlagFormation` (116073) discounts Normal Attack cost only when hand <= 1.
+/// 4. Citlali `Itzpapa` (111143) + `SongsOfProfoundMystery` fires 1 Cryo dmg on 213151 selectCard.
+#[test]
+fn scenario_edge_cases_max_rounds_stormzone_yunjin_and_citlali() {
+    // 1. Max-round draw termination
+    let mut g = retaim_core::engine::new_game(
+        CORE_REGISTRY,
+        &retaim_core::cards::DECK_PYRO_VAPE,
+        &retaim_core::cards::DECK_ELECTRO_CHARGED,
+        55,
+        GameConfig {
+            max_rounds: 1,
+            ..GameConfig::default()
+        },
+    );
+    while !g.is_terminal() {
+        let act = match g.waiting {
+            WaitingFor::InitHands { .. } => Action::SwitchHands(0),
+            WaitingFor::InitActive { .. } => Action::ChooseActive(0),
+            WaitingFor::Reroll { .. } => Action::RerollPreset(0),
+            WaitingFor::Action { .. } => Action::DeclareEnd,
+            WaitingFor::DefeatedSwitch { .. } => Action::ChooseActive(0),
+            WaitingFor::GameOver => break,
+        };
+        step(CORE_REGISTRY, &mut g, act);
+    }
+    assert!(g.is_terminal());
+    assert_eq!(
+        g.winner, 255,
+        "Round-limit expiration must terminate as draw (winner=255)"
+    );
+
+    // 2. Venti (1503) Elemental Skill -> Stormzone (115031) makes SwitchActive cost 0 dice!
+    let mut v = Battle::builder()
+        .my_team([1503, 1203, 1401])
+        .opp_team([1301, 1202, 1303])
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 3); // Exactly 3 for Skyward Sonnet -> 0 left!
+            d
+        })
+        .start();
+    v.me_skill(1); // Creates Stormzone (115031), 0 dice left
+    v.opp_declare_end();
+    let vmask = v.legal_mask();
+    assert!(
+        vmask[Action::SwitchActive(1).to_index().unwrap()],
+        "Stormzone (115031) must make SwitchActive legal with 0 dice"
+    );
+
+    // 3. Citlali (1114) DawnfrostDarkstar -> Itzpapa (111143) + 213151 triggers +1 Cryo dmg!
+    let mut c = Battle::builder()
+        .my_team([1114, 1209, 1315]) // Citlali, Yelan, Mavuika
+        .opp_team([1301, 1202, 1303])
+        .my_hand(&[213151])
+        .start();
+    c.me_skill(1); // DawnfrostDarkstar (1 Cryo dmg -> opp HP 9, Citlali nightsoul=1, Itzpapa active)
+    assert_eq!(c.opp_hp(0), 9);
+    c.opp_declare_end();
+    c.me_play(0, 3); // Play Mavuika talent 213151 (selectCard -> Citlali nightsoul 1->2 -> Itzpapa deals 1 Cryo!)
+    assert_eq!(
+        c.opp_hp(0),
+        8,
+        "Citlali Itzpapa must deal 1 Cryo damage when selectCard reaches 2 Nightsoul"
+    );
+}

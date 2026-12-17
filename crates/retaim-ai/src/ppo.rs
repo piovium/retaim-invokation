@@ -527,14 +527,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         .with_grad_clipping(Some(GradientClippingConfig::Norm(0.5)))
         .init();
 
+    let n = cfg.num_envs.max(1);
     let mut env = RustBatchEnv::with_decks(
-        cfg.num_envs,
+        n,
         cfg.seed,
         cfg.hp_shaping,
         deck_pool.clone(),
         cfg.mix_random,
     );
-    let n = cfg.num_envs;
     let h0 = if n >= 2 { n / 2 } else { n };
     let h1 = n - h0;
     let mut out0 = StepBatchOut::new(h0);
@@ -550,7 +550,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut pool: VecDeque<PfspEntry> = VecDeque::with_capacity(cfg.pfsp_pool_size);
     let pfsp_envs = (n / 4).min(h0);
 
-    let t_steps = cfg.rollout_steps;
+    let t_steps = cfg.rollout_steps.max(1);
     let batch_total = n * t_steps;
     let use_rnad = cfg.rnad_eta > 0.0;
 
@@ -843,9 +843,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let mut loss_acc_t: Option<Tensor<1>> = None;
         let mut mb_count = 0usize;
 
+        let mb_size = cfg.minibatch_size.clamp(1, batch_total);
         for _ in 0..cfg.ppo_epochs {
             rng.shuffle(&mut perm);
-            for chunk in perm.chunks(cfg.minibatch_size) {
+            for chunk in perm.chunks(mb_size) {
                 let idx_t = Tensor::<1, Int>::from_data(chunk, &train_device);
 
                 let obs_t = all_obs.clone().select(0, idx_t.clone());

@@ -72,7 +72,12 @@ impl DeckPool {
         let mut cum = Vec::with_capacity(decks.len());
         let mut acc = 0.0f32;
         for d in &decks {
-            acc += d.weight.max(0.01);
+            let w = if d.weight.is_finite() {
+                d.weight.max(0.01)
+            } else {
+                1.0
+            };
+            acc += w;
             cum.push(acc);
         }
         Ok(Self {
@@ -459,6 +464,41 @@ mod tests {
             for (&cid, &cnt) in &counts {
                 assert!(cnt <= 2, "card {cid} exceeded 2 copies ({cnt})");
             }
+        }
+    }
+
+    #[test]
+    fn deck_pool_handles_empty_malformed_and_non_finite_weights() {
+        assert!(DeckPool::from_owned("empty", vec![]).is_err());
+        assert!(DeckPool::from_toml_str(CORE_REGISTRY, "empty", "# comments only\n").is_err());
+        assert!(
+            DeckPool::from_toml_str(
+                CORE_REGISTRY,
+                "bad",
+                "[[deck]]\nname = \"Bad\"\nshare_code = \"not_a_code\"\n"
+            )
+            .is_err()
+        );
+
+        let d0 = OwnedDeckSpec {
+            weight: f32::NAN,
+            ..OwnedDeckSpec::from(&META_DECKS[0])
+        };
+        let d1 = OwnedDeckSpec {
+            weight: -10.0,
+            ..OwnedDeckSpec::from(&META_DECKS[1])
+        };
+        let d2 = OwnedDeckSpec {
+            weight: f32::INFINITY,
+            ..OwnedDeckSpec::from(&META_DECKS[2])
+        };
+        let pool = DeckPool::from_owned("sanitized", vec![d0, d1, d2]).unwrap();
+        assert!(!pool.is_empty());
+        assert!(pool.total_weight.is_finite() && pool.total_weight > 0.0);
+        let mut rng = MinStdRng::new(7);
+        for _ in 0..20 {
+            let sampled = pool.sample(&mut rng);
+            assert_eq!(sampled.cards.len(), 30);
         }
     }
 }

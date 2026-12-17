@@ -105,7 +105,10 @@ impl WorldTree {
         path.clear();
         let mut cur = 0usize;
         loop {
-            if !self.nodes[cur].expanded || self.nodes[cur].terminal_value.is_some() {
+            if !self.nodes[cur].expanded
+                || self.nodes[cur].terminal_value.is_some()
+                || self.nodes[cur].edges.is_empty()
+            {
                 return cur;
             }
             let total_visits: u32 = self.nodes[cur].edges.iter().map(|e| e.visits).sum();
@@ -168,15 +171,21 @@ impl WorldTree {
         }
         let mut max_lp = f32::NEG_INFINITY;
         for (a, &ok) in mask_row.iter().enumerate() {
-            if ok && log_probs_row[a] > max_lp {
-                max_lp = log_probs_row[a];
+            let lp = log_probs_row[a];
+            if ok && lp.is_finite() && lp > max_lp {
+                max_lp = lp;
             }
         }
         let mut sum = 0.0f32;
         node.edges.clear();
         for (a, &ok) in mask_row.iter().enumerate() {
             if ok {
-                let p = (log_probs_row[a] - max_lp).exp();
+                let lp = log_probs_row[a];
+                let p = if lp.is_finite() && max_lp.is_finite() {
+                    (lp - max_lp).exp()
+                } else {
+                    0.0
+                };
                 sum += p;
                 node.edges.push(Edge {
                     action_idx: a as u8,
@@ -187,7 +196,7 @@ impl WorldTree {
                 });
             }
         }
-        if sum > 0.0 {
+        if sum.is_finite() && sum > 0.0 {
             let inv = 1.0 / sum;
             for e in &mut node.edges {
                 e.prior *= inv;

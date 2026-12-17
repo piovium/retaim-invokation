@@ -892,3 +892,65 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
         "opponent's tuned card def_idx must be masked to 0 (zero hidden info leak)"
     );
 }
+
+#[test]
+fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
+    use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+    use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
+    use retaim_core::engine::legal_action_mask;
+    use retaim_proto::bridge::{
+        LiveHistoryTracker, choose_heuristic_response, encode_pb_state,
+        reconstruct_shadow_game_state, rl_index_to_pb_response,
+    };
+
+    // 1. Empty state (player.len() < 2) and empty/None requests never panic
+    let empty_state = pb::State::default();
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    encode_pb_state(&empty_state, 0, None, &mut obs, &mut tok, &mut mask);
+    assert!(obs.iter().all(|&v| v == 0.0));
+    assert!(mask.iter().all(|&m| !m));
+
+    let empty_req = pb::Request { request: None };
+    let _ = choose_heuristic_response(&empty_state, 0, &empty_req);
+    let _ = rl_index_to_pb_response(&empty_state, 0, &empty_req, 999);
+    let tracker = LiveHistoryTracker::new();
+    assert!(reconstruct_shadow_game_state(&empty_state, 0, &empty_req, &tracker).is_none());
+
+    // 2. Shadow state with Frozen (106) and lagging active_character_id on defeated char:
+    //    must recover active_idx to an alive char AND populate special_flags (HAS_FROZEN_OR_DISABLE)
+    let mut st = sample_pb_state();
+    // Point P0 active_character_id to defeated slot 2 (id 103) -> must recover to alive slot 0
+    st.player[0].active_character_id = Some(103);
+    // Attach Frozen (106) to slot 0
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 9001,
+        definition_id: 106,
+        variable_value: Some(1),
+        ..Default::default()
+    });
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let shadow = reconstruct_shadow_game_state(&st, 0, &act_req, &tracker)
+        .expect("shadow state must recover from defeated active_character_id");
+    assert_eq!(shadow.players[0].active_idx, 0);
+    assert_ne!(
+        shadow.players[0].special_flags & retaim_core::state::special_flag::HAS_FROZEN_OR_DISABLE,
+        0,
+        "reconstruct_shadow_game_state must populate HAS_FROZEN_OR_DISABLE"
+    );
+    let mut smask = [false; ACTION_SPACE_SIZE];
+    legal_action_mask(retaim_core::cards::CORE_REGISTRY, &shadow, &mut smask);
+    assert!(
+        !smask[Action::UseSkill(0).to_index().unwrap()],
+        "Frozen active character in shadow state must have skills masked illegal"
+    );
+}

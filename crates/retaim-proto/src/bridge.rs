@@ -801,8 +801,14 @@ pub fn reconstruct_shadow_game_state(
                 });
             }
         }
-        // Populate listen_mask conservatively so all board triggers fire in shadow rollouts
-        ps.listen_mask = u64::MAX;
+        // Ensure active_idx points to an alive character when server snapshot omits or lags active_character_id
+        if !ps.characters[ps.active_idx as usize].is_alive()
+            && let Some(first_alive) = ps.characters.iter().position(|c| c.is_alive())
+        {
+            ps.active_idx = first_alive as u8;
+        }
+        // Populate exact listen_mask and special_flags so live Belief-PUCT matches core rules & speed
+        retaim_core::engine::recompute_player_masks(reg, &mut ps);
         players[p_idx] = ps;
     }
 
