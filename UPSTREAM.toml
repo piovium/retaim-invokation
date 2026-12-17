@@ -1,9 +1,10 @@
-# Upstream `piovium/genius-invokation` revision synced into `retaim-invokation`.
+# Upstream `piovium/genius-invokation` revision pinned at submodule `vendor/genius-invokation`.
 #
 # To inspect upstream changes since this revision before syncing:
-#   git -C ../genius-invokation pull --ff-only
-#   git -C ../genius-invokation log --oneline <commit>..HEAD -- proto packages/data/src packages/core/src
-#   git -C ../genius-invokation diff <commit>..HEAD -- proto packages/core/src
+#   git submodule update --init
+#   git -C vendor/genius-invokation fetch origin main
+#   git -C vendor/genius-invokation log --oneline <commit>..origin/main -- proto packages/data/src packages/core/src
+#   git -C vendor/genius-invokation diff <commit>..origin/main -- proto packages/core/src
 
 repo = "https://github.com/piovium/genius-invokation"
 branch = "main"

@@ -8,7 +8,9 @@ use rayon::prelude::*;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
 use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
-use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
+};
 use retaim_core::engine::{legal_actions, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
@@ -168,18 +170,14 @@ impl RustBatchEnv {
             .for_each(|(((((slot, a_out), t_out), c_out), m_out), actor_out)| {
                 slot.reset(pool, mix);
                 *actor_out = slot.state.current_actor().unwrap_or(0);
-                let mut bool_mask = [false; ACTION_SPACE_SIZE];
-                encode_observation(
+                encode_observation_f32_mask(
                     CORE_REGISTRY,
                     &slot.state,
                     a_out.try_into().unwrap(),
                     t_out.try_into().unwrap(),
                     c_out.try_into().unwrap(),
-                    &mut bool_mask,
+                    m_out.try_into().unwrap(),
                 );
-                for (dst, &ok) in m_out.iter_mut().zip(bool_mask.iter()) {
-                    *dst = if ok { 1.0 } else { 0.0 };
-                }
             });
     }
 
@@ -255,18 +253,14 @@ impl RustBatchEnv {
                     }
 
                     *n_act = slot.state.current_actor().unwrap_or(0);
-                    let mut bool_mask = [false; ACTION_SPACE_SIZE];
-                    encode_observation(
+                    encode_observation_f32_mask(
                         CORE_REGISTRY,
                         &slot.state,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
                         c_out.try_into().unwrap(),
-                        &mut bool_mask,
+                        m_out.try_into().unwrap(),
                     );
-                    for (dst, &ok) in m_out.iter_mut().zip(bool_mask.iter()) {
-                        *dst = if ok { 1.0 } else { 0.0 };
-                    }
                 },
             );
     }

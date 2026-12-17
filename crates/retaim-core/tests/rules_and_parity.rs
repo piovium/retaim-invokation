@@ -1234,7 +1234,7 @@ fn v73_meta_toml_decks_and_synergy_decks_play_cleanly() {
         assert!(st.is_terminal(), "deck {} did not terminate", d0.name);
     }
 
-    // 2. Synergy-Aware General Decks from all 124 verified characters play cleanly
+    // 2. Synergy-Aware General Decks from all 149 verified playable characters play cleanly
     for g in 0..16u32 {
         let d0 = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
         let d1 = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);

@@ -409,6 +409,23 @@ pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> Re
     cfg.init(device).load_file(path)
 }
 
+/// Pre-allocated host scratch buffers reused across every ping-pong rollout step (zero per-step heap allocs).
+struct RolloutScratch {
+    opp_indices: Vec<i32>,
+    is_opp_host: Vec<f32>,
+    gather_idx: Vec<i32>,
+}
+
+impl RolloutScratch {
+    fn new(max_half: usize) -> Self {
+        Self {
+            opp_indices: Vec::with_capacity(max_half),
+            is_opp_host: vec![0.0; max_half],
+            gather_idx: vec![0; max_half],
+        }
+    }
+}
+
 /// Enqueue one rollout sub-batch asynchronously onto Metal/CUDA without calling `into_data()`.
 /// Returns a lazy `[B, 3]` packed tensor (`action_f32, chosen_log_prob, value`) so CPU can step
 /// the peer half in parallel before reading back!
@@ -419,6 +436,7 @@ fn enqueue_rollout_half(
     pfsp_limit_in_half: usize,
     out: &StepBatchOut,
     infer_device: &Device,
+    scratch: &mut RolloutScratch,
 ) -> Tensor<2> {
     let b = out.next_actors.len();
     let obs_t =
@@ -440,35 +458,36 @@ fn enqueue_rollout_half(
         && pfsp_limit_in_half > 0
     {
         let lim = pfsp_limit_in_half.min(b);
-        let opp_indices: Vec<i32> = out.next_actors[..lim]
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &a)| (a == 1).then_some(i as i32))
-            .collect();
-        if !opp_indices.is_empty() {
-            let k = opp_indices.len();
-            let idx_t = Tensor::<1, Int>::from_data(opp_indices.as_slice(), infer_device);
+        scratch.opp_indices.clear();
+        scratch.opp_indices.extend(
+            out.next_actors[..lim]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &a)| (a == 1).then_some(i as i32)),
+        );
+        if !scratch.opp_indices.is_empty() {
+            let idx_t = Tensor::<1, Int>::from_data(scratch.opp_indices.as_slice(), infer_device);
             let opp_obs = obs_t.select(0, idx_t.clone());
             let opp_tok = tok_t.select(0, idx_t.clone());
             let opp_msk = msk_t.select(0, idx_t.clone());
             let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_msk.clone());
             let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
 
-            // Scatter opponent actions & log-probs into `[b, 1]` via slice-free mask/scatter
-            let mut is_opp_host = vec![0.0f32; b];
-            let mut gather_idx = vec![0i32; b];
-            for (slot_pos, &env_i) in opp_indices.iter().enumerate() {
+            // Scatter opponent actions & log-probs into `[b, 1]` via pre-allocated scratch buffers
+            let is_opp = &mut scratch.is_opp_host[..b];
+            let gather = &mut scratch.gather_idx[..b];
+            is_opp.fill(0.0);
+            gather.fill(0);
+            for (slot_pos, &env_i) in scratch.opp_indices.iter().enumerate() {
                 let ei = env_i as usize;
-                is_opp_host[ei] = 1.0;
-                gather_idx[ei] = slot_pos as i32;
+                is_opp[ei] = 1.0;
+                gather[ei] = slot_pos as i32;
             }
-            let use_opp =
-                Tensor::<1>::from_data(is_opp_host.as_slice(), infer_device).reshape([b, 1]);
+            let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([b, 1]);
             let keep_self = Tensor::ones_like(&use_opp) - use_opp.clone();
-            let g_idx = Tensor::<1, Int>::from_data(gather_idx.as_slice(), infer_device);
+            let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
             let opp_act_full = opp_act_f.select(0, g_idx.clone());
             let opp_lp_full = opp_lp_f.select(0, g_idx);
-            let _ = k;
 
             act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
             chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
@@ -550,6 +569,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut returns = vec![0.0f32; batch_total];
     let mut last_gae = vec![0.0f32; n];
     let mut perm: Vec<i32> = (0..batch_total as i32).collect();
+    let mut rollout_scratch = RolloutScratch::new(h0.max(h1));
+    let mut next_vals = Vec::with_capacity(n);
+    let mut next_actors = Vec::with_capacity(n);
 
     let start_time = Instant::now();
     let mut global_steps = 0usize;
@@ -610,8 +632,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 .copy_from_slice(&out0.action_mask_f32);
             actor_id_buf[row0..row0 + h0].copy_from_slice(&out0.next_actors);
 
-            let packed0_t =
-                enqueue_rollout_half(&infer_net, pfsp_net_ref, pfsp_envs, &out0, infer_device);
+            let packed0_t = enqueue_rollout_half(
+                &infer_net,
+                pfsp_net_ref,
+                pfsp_envs,
+                &out0,
+                infer_device,
+                &mut rollout_scratch,
+            );
 
             // While M4 Metal GPU computes half0, step previous step's half1 on Rayon CPU cores!
             if h1 > 0 && t > 0 {
@@ -645,7 +673,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     .copy_from_slice(&out1.action_mask_f32);
                 actor_id_buf[row1..row1 + h1].copy_from_slice(&out1.next_actors);
 
-                let packed1_t = enqueue_rollout_half(&infer_net, None, 0, &out1, infer_device);
+                let packed1_t = enqueue_rollout_half(
+                    &infer_net,
+                    None,
+                    0,
+                    &out1,
+                    infer_device,
+                    &mut rollout_scratch,
+                );
 
                 // While M4 Metal GPU computes half1, step half0 on Rayon CPU cores!
                 env.step_range_into(0..h0, &acts0, &mut out0);
@@ -699,8 +734,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         // ---- 2. Bootstrap final values + Zero-Sum Sign-Aware GAE ----
         let opt_t0 = Instant::now();
-        let mut next_vals = Vec::with_capacity(n);
-        let mut next_actors = Vec::with_capacity(n);
+        next_vals.clear();
+        next_actors.clear();
         {
             let eval_boot = |out: &StepBatchOut| -> Vec<f32> {
                 let b = out.next_actors.len();

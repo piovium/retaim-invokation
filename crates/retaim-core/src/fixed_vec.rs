@@ -137,3 +137,41 @@ impl<T: Copy + PartialEq, const N: usize> PartialEq for FixedVec<T, N> {
 }
 
 impl<T: Copy + Eq, const N: usize> Eq for FixedVec<T, N> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_vec_push_pop_remove_swap_and_capacity() {
+        let mut v = FixedVec::<u16, 4>::new();
+        assert!(v.is_empty());
+        assert!(!v.is_full());
+        assert_eq!(v.pop(), None);
+
+        assert!(v.push(10));
+        assert!(v.push(20));
+        assert!(v.push(30));
+        assert!(v.push(40));
+        assert!(v.is_full());
+        assert!(!v.push(50)); // capacity overflow safely rejected
+        assert_eq!(v.as_slice(), &[10, 20, 30, 40]);
+
+        assert_eq!(v.get(2), Some(&30));
+        assert_eq!(v.get(4), None);
+        *v.get_mut(1).unwrap() = 25;
+        assert_eq!(v.remove(1), 25);
+        assert_eq!(v.as_slice(), &[10, 30, 40]);
+
+        assert_eq!(v.swap_remove(0), 10);
+        assert_eq!(v.as_slice(), &[40, 30]);
+        assert_eq!(v.pop(), Some(30));
+        assert_eq!(v.len(), 1);
+
+        let v2 = v; // Copy semantics
+        assert_eq!(v, v2);
+        v.clear();
+        assert!(v.is_empty());
+        assert_eq!(v2.as_slice(), &[40]);
+    }
+}

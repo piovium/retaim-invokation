@@ -142,6 +142,7 @@ pub mod special_flag {
     pub const HAS_AYAKA: u32 = 1 << 17;
     pub const HAS_FROZEN_OR_DISABLE: u32 = 1 << 18;
     pub const HAS_PREPARED_SKILL: u32 = 1 << 19;
+    pub const HAS_GOLDEN_TROUPE: u32 = 1 << 20;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -97,3 +97,39 @@ impl Action {
 }
 
 pub type ActionBuf = FixedVec<Action, MAX_LEGAL_ACTIONS>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_index_exhaustive_bijection_and_bounds() {
+        for idx in 0..ACTION_SPACE_SIZE {
+            let act_choose = Action::from_index(idx, true).expect("valid index (choose=true)");
+            assert_eq!(act_choose.to_index(), Some(idx));
+            let act_switch = Action::from_index(idx, false).expect("valid index (choose=false)");
+            assert_eq!(act_switch.to_index(), Some(idx));
+            if idx < 3 {
+                assert_eq!(act_choose, Action::ChooseActive(idx as u8));
+                assert_eq!(act_switch, Action::SwitchActive(idx as u8));
+            } else {
+                assert_eq!(act_choose, act_switch);
+            }
+        }
+        assert_eq!(Action::from_index(ACTION_SPACE_SIZE, false), None);
+        assert_eq!(Action::from_index(usize::MAX, true), None);
+        assert_eq!(Action::ChooseActive(3).to_index(), None);
+        assert_eq!(Action::UseSkill(4).to_index(), None);
+        assert_eq!(
+            Action::PlayCard {
+                hand_idx: 10,
+                target_slot: 0
+            }
+            .to_index(),
+            None
+        );
+        assert_eq!(Action::SwitchHands(32).to_index(), None);
+        assert_eq!(Action::RerollPreset(14).to_index(), None);
+        assert_eq!(Action::RerollKeepMask(0x7F).to_index(), None);
+    }
+}

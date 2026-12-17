@@ -205,12 +205,15 @@ Run before every commit:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# Optional full TS-oracle parity suite (requires built vendor/genius-invokation submodule):
+cargo test --release -p retaim-diff -- --ignored --nocapture
 ```
 
-Critical invariants enforced by the test suite (56 tests across `retaim-core`, `retaim-proto`, `retaim-ai`):
-1. **`GameState` stays `Copy` and compact** (≤ 1 KB; currently 1,008 bytes including `HistoryEntry` ring).
+Critical invariants enforced across **all 6 crates** (**73 pure-Rust tests + 6 integrated TS-oracle tests = 79 total**, 0 untested crates):
+1. **`GameState` stays `Copy` and compact** (≤ 1 KB; currently 1,008 bytes including `HistoryEntry` ring & 0-byte-overhead `special_flags`).
 2. **Zero dangling `DefIdx` & sorted tables**: all 5 tables in `FULL_REGISTRY` are strictly sorted by `official_id`; every character has ≥ 3 valid skills; all `EffectOp` indices are pre-resolved and bounds-checked.
-3. **Exact `legal_action_mask` ↔ `legal_actions` parity** across all game phases (verified over 200 full games / >30k states).
+3. **Exact `legal_action_mask` ↔ `legal_actions` parity** across all game phases (verified over 200 full games / >30k states), plus bit-exact `encode_observation` ↔ `encode_observation_f32_mask` equivalence even from dirty buffers.
 4. **Zero hidden-info leak**: opponent's `ElementalTuning` discarded card ID is always masked to `0` in `encoder.rs` and `bridge.rs`; `determinize_for_observer` never leaks opponent hand order or own topdeck order.
-5. **100% legal server RPC responses**: `rl_index_to_pb_response` never rerolls Omni or unowned dice, never returns `validity != VALID`, and safely falls back on any out-of-range RL index.
-6. **Workspace lints**: `unused_imports = "deny"`, `clippy::correctness = "deny"`, `clippy::all + perf` treated as errors in CI, and AGPL-3.0-or-later SPDX header on every `.rs` file.
+5. **100% legal server RPC responses**: `rl_index_to_pb_response` and `choose_heuristic_response` never reroll Omni or unowned dice, never return `validity != VALID`, and safely fall back on any out-of-range RL index.
+6. **Zero per-step heap allocations & ping-pong determinism**: `step_range_into` produces bit-exact observations and rewards compared to `step_batch_into`; `RolloutScratch` reuses host buffers across every rollout step.
+7. **Workspace lints**: `unused_imports = "deny"`, `clippy::correctness = "deny"`, `clippy::all + perf` treated as errors in CI, and AGPL-3.0-or-later SPDX header on every `.rs` file.

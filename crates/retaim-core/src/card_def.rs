@@ -105,6 +105,19 @@ pub enum EffectOp {
         plunging_val: i8,
         normal_val: i8,
     },
+    DamageActiveIfSummon {
+        summon_idx: DefIdx,
+        dmg_type: DamageType,
+        value_with: i8,
+        value_without: i8,
+    },
+    GainEnergyIfNoSummon {
+        summon_idx: DefIdx,
+        value: u8,
+    },
+    FurinaSalonTick,
+    FurinaSingerTick,
+    SnappySilhouetteTick,
     HealTarget {
         value: i8,
     },
@@ -312,6 +325,9 @@ pub enum TriggerKind {
         switch_to_owner: bool,
         ops: &'static [EffectOp],
     },
+    OnSwitchActiveOps {
+        ops: &'static [EffectOp],
+    },
     OnDamagedOps {
         per_round_limit: u8,
         ops: &'static [EffectOp],
@@ -387,6 +403,7 @@ pub struct StatusDef {
     pub name: &'static str,
     pub initial_usage: u8,
     pub max_usage: u8,
+    pub append_usage: bool,
     pub one_duration: bool,
     pub is_combat: bool,
     pub is_nightsoul: bool,

@@ -791,3 +791,104 @@ fn live_history_tracker_and_shadow_game_state_reconstruction() {
         "reconstructed shadow state must have >= 1 legal action"
     );
 }
+
+#[test]
+fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
+    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
+    use retaim_core::state::{HistoryEntry, history_kind};
+    use retaim_proto::bridge::{choose_heuristic_response, encode_pb_state_with_history};
+
+    let st = sample_pb_state();
+
+    // 1. SwitchHands
+    let sh_req = pb::Request {
+        request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
+    };
+    let sh_resp = choose_heuristic_response(&st, 0, &sh_req);
+    assert!(matches!(
+        sh_resp.response,
+        Some(pb::response::Response::SwitchHands(_))
+    ));
+
+    // 2. ChooseActive
+    let ca_req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![101, 102],
+            },
+        )),
+    };
+    let Some(pb::response::Response::ChooseActive(ca)) =
+        choose_heuristic_response(&st, 0, &ca_req).response
+    else {
+        panic!("expected ChooseActive response");
+    };
+    assert!([101, 102].contains(&ca.active_character_id));
+
+    // 3. RerollDice
+    let rr_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    let Some(pb::response::Response::RerollDice(rr)) =
+        choose_heuristic_response(&st, 0, &rr_req).response
+    else {
+        panic!("expected RerollDice response");
+    };
+    assert!(
+        !rr.dice_to_reroll.contains(&(pb::DiceType::Omni as i32)),
+        "heuristic must never reroll Omni dice"
+    );
+
+    // 4. Action (must pick a valid action, never an invalid one)
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                pb::Action {
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 13013,
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::NoEnergy as i32,
+                    ..Default::default()
+                },
+                pb::Action {
+                    action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                    validity: pb::ActionValidity::Valid as i32,
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    let Some(pb::response::Response::Action(act)) =
+        choose_heuristic_response(&st, 0, &act_req).response
+    else {
+        panic!("expected Action response");
+    };
+    assert_eq!(act.chosen_action_index, 1);
+
+    // 5. Opponent Elemental Tuning in live history MUST zero-leak hidden card def_idx!
+    let opp_tune = [HistoryEntry {
+        who: 1,
+        kind: history_kind::ELEMENTAL_TUNING,
+        round: 2,
+        meta: 1,
+        def_idx: 42,
+    }];
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    encode_pb_state_with_history(
+        &st,
+        0,
+        Some(&act_req),
+        &opp_tune,
+        &mut obs,
+        &mut tok,
+        &mut mask,
+    );
+    assert_eq!(
+        tok[32], 0,
+        "opponent's tuned card def_idx must be masked to 0 (zero hidden info leak)"
+    );
+}

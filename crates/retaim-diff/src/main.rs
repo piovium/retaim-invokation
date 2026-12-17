@@ -1479,3 +1479,126 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retaim_core::cards::{DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
+    use retaim_core::engine::new_game;
+    use retaim_core::state::GameConfig;
+
+    #[test]
+    fn dice_and_aura_from_ts_map_every_official_enum_value() {
+        let pool = dice_from_ts(&[1, 2, 3, 4, 5, 6, 7, 8, 8, 99]);
+        assert_eq!(pool.total(), 9);
+        assert_eq!(pool.count(DiceType::Cryo), 1);
+        assert_eq!(pool.count(DiceType::Hydro), 1);
+        assert_eq!(pool.count(DiceType::Pyro), 1);
+        assert_eq!(pool.count(DiceType::Electro), 1);
+        assert_eq!(pool.count(DiceType::Anemo), 1);
+        assert_eq!(pool.count(DiceType::Geo), 1);
+        assert_eq!(pool.count(DiceType::Dendro), 1);
+        assert_eq!(pool.omni(), 2);
+
+        assert_eq!(aura_from_ts(0), Aura::None);
+        assert_eq!(aura_from_ts(1), Aura::Cryo);
+        assert_eq!(aura_from_ts(2), Aura::Hydro);
+        assert_eq!(aura_from_ts(3), Aura::Pyro);
+        assert_eq!(aura_from_ts(4), Aura::Electro);
+        assert_eq!(aura_from_ts(7), Aura::Dendro);
+        assert_eq!(aura_from_ts(8), Aura::CryoDendro);
+        assert_eq!(aura_from_ts(255), Aura::None);
+    }
+
+    #[test]
+    fn canon_action_wire_and_rust_conversions_and_legal_sets() {
+        let actions = [
+            CanonAction::ChooseActive(1),
+            CanonAction::UseSkill(2),
+            CanonAction::SwitchActive(0),
+            CanonAction::PlayCard {
+                hand_idx: 3,
+                target_slot: 2,
+            },
+            CanonAction::ElementalTuning(4),
+            CanonAction::DeclareEnd,
+        ];
+        for a in &actions {
+            let wire = a.to_wire();
+            let rust = a.to_rust();
+            assert!(wire.kind.len() > 3);
+            assert!(rust.to_index().is_some());
+        }
+
+        let snap = TsSnapshot {
+            ok: true,
+            error: None,
+            round: 1,
+            waiting: "action".into(),
+            actor: Some(0),
+            winner: None,
+            rng: 1,
+            had_subprompt: false,
+            players: vec![],
+            legal: vec![
+                TsLegalAction {
+                    kind: "useSkill".into(),
+                    slot: Some(1),
+                    skill_id: Some(13012),
+                    hand_idx: None,
+                    card_id: None,
+                    target_slot: None,
+                },
+                TsLegalAction {
+                    kind: "playCard".into(),
+                    slot: None,
+                    skill_id: None,
+                    hand_idx: Some(0),
+                    card_id: Some(332004),
+                    target_slot: Some(1),
+                },
+                TsLegalAction {
+                    kind: "elementalTuning".into(),
+                    slot: None,
+                    skill_id: None,
+                    hand_idx: Some(2),
+                    card_id: Some(332001),
+                    target_slot: None,
+                },
+                TsLegalAction {
+                    kind: "declareEnd".into(),
+                    slot: None,
+                    skill_id: None,
+                    hand_idx: None,
+                    card_id: None,
+                    target_slot: None,
+                },
+            ],
+        };
+        let ts_set = ts_legal_set(&snap);
+        assert_eq!(ts_set.len(), 4);
+        assert!(ts_set.contains(&CanonAction::UseSkill(1)));
+        assert!(ts_set.contains(&CanonAction::PlayCard {
+            hand_idx: 0,
+            target_slot: 1,
+        }));
+        assert!(ts_set.contains(&CanonAction::ElementalTuning(2)));
+        assert!(ts_set.contains(&CanonAction::DeclareEnd));
+
+        let mut rs = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            1,
+            GameConfig {
+                always_omni: true,
+                ..GameConfig::default()
+            },
+        );
+        rs.waiting = WaitingFor::InitActive { who: 0 };
+        let init_set = rs_legal_set(&rs);
+        assert_eq!(init_set.len(), 3);
+        assert!(init_set.contains(&CanonAction::ChooseActive(0)));
+        assert!(init_set.contains(&CanonAction::ChooseActive(2)));
+    }
+}

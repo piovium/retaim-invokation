@@ -739,4 +739,106 @@ mod tests {
         let _ = std::fs::remove_file(&ckpt_path);
         let _ = std::fs::remove_file(&meta_path);
     }
+
+    #[test]
+    fn presets_precision_deck_pool_argmax_and_range_step_equivalence() {
+        use crate::ppo::{
+            PpoConfig, argmax_masked, evaluate_net_with_pool, parse_precision_dtype,
+            resolve_deck_pool,
+        };
+        use burn::tensor::FloatDType;
+
+        // 1. All 4 hardware presets (`m4`, `m4-pro`, `l4`, `cpu`) produce exact expected configs
+        for (name, exp_envs, exp_d) in [
+            ("m4", 128, 128),
+            ("m4-pro", 256, 192),
+            ("l4", 1024, 256),
+            ("cpu", 32, 64),
+        ] {
+            let c = PpoConfig::from_preset(name);
+            assert_eq!(c.num_envs, exp_envs);
+            assert_eq!(c.d_model, exp_d);
+            assert!(c.num_envs >= 2 && c.num_envs.is_multiple_of(2));
+            assert!(c.rollout_steps >= 16);
+            assert!(c.d_model > 0 && c.d_model.is_multiple_of(c.n_heads));
+        }
+        #[cfg(feature = "metal")]
+        assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F16);
+        #[cfg(feature = "cuda")]
+        assert_eq!(PpoConfig::from_preset("l4").infer_dtype, FloatDType::F16);
+        #[cfg(not(any(feature = "metal", feature = "cuda")))]
+        assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F32);
+
+        // 2. Precision parser
+        assert_eq!(parse_precision_dtype("f16"), FloatDType::F16);
+        assert_eq!(parse_precision_dtype("FP16"), FloatDType::F16);
+        assert_eq!(parse_precision_dtype("bf16"), FloatDType::BF16);
+        assert_eq!(parse_precision_dtype("f32"), FloatDType::F32);
+        assert_eq!(parse_precision_dtype("unknown"), FloatDType::F32);
+
+        // 3. Deck pool resolver
+        assert_eq!(resolve_deck_pool(None).len(), 16);
+        assert_eq!(resolve_deck_pool(Some("v7.3")).len(), 16);
+        assert_eq!(resolve_deck_pool(Some("classic")).len(), 8);
+
+        // 4. Masked argmax respects illegal mask
+        let mut lp = vec![-5.0f32; ACTION_SPACE_SIZE];
+        let mut mask = vec![0.0f32; ACTION_SPACE_SIZE];
+        lp[3] = 10.0; // illegal
+        lp[4] = -1.2; // legal best
+        lp[57] = -2.5; // legal worse
+        mask[4] = 1.0;
+        mask[57] = 1.0;
+        assert_eq!(argmax_masked(&lp, &mask), 4);
+
+        // 5. Double-buffered `step_range_into` produces bit-exact results vs `step_batch_into`
+        let mut env_full = RustBatchEnv::new(4, 2026, 0.01);
+        let mut env_split = RustBatchEnv::new(4, 2026, 0.01);
+        let mut full_out = StepBatchOut::new(4);
+        let mut out0 = StepBatchOut::new(2);
+        let mut out1 = StepBatchOut::new(2);
+        env_full.reset_all_into(&mut full_out);
+        env_split.reset_range_into(0..2, &mut out0);
+        env_split.reset_range_into(2..4, &mut out1);
+        assert_eq!(
+            &full_out.actor_obs[..2 * ACTOR_OBS_DIM],
+            out0.actor_obs.as_slice()
+        );
+        assert_eq!(
+            &full_out.actor_obs[2 * ACTOR_OBS_DIM..],
+            out1.actor_obs.as_slice()
+        );
+
+        let acts = vec![58usize, 59, 60, 61];
+        env_full.step_batch_into(&acts, &mut full_out);
+        env_split.step_range_into(0..2, &acts[0..2], &mut out0);
+        env_split.step_range_into(2..4, &acts[2..4], &mut out1);
+        assert_eq!(
+            &full_out.actor_obs[..2 * ACTOR_OBS_DIM],
+            out0.actor_obs.as_slice()
+        );
+        assert_eq!(
+            &full_out.actor_obs[2 * ACTOR_OBS_DIM..],
+            out1.actor_obs.as_slice()
+        );
+        assert_eq!(&full_out.rewards[0..2], out0.rewards.as_slice());
+        assert_eq!(&full_out.rewards[2..4], out1.rewards.as_slice());
+
+        // 6. Evaluator smoke test
+        let device = Device::default();
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let wr = evaluate_net_with_pool(
+            &net,
+            &device,
+            false,
+            2,
+            1,
+            &resolve_deck_pool(Some("classic")),
+        );
+        assert!((0.0..=1.0).contains(&wr));
+    }
 }

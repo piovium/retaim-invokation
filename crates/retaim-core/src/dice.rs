@@ -50,6 +50,18 @@ impl DicePool {
         self.count_idx(7)
     }
 
+    /// O(1) bitmask check: true if `self` holds at least one non-Omni die whose element differs from `elem`.
+    #[inline(always)]
+    pub const fn has_non_omni_other_than(self, elem: DiceType) -> bool {
+        const ALL_ELEMS_MASK: u64 = (1u64 << (7 * DicePool::SLOT_BITS)) - 1;
+        let exclude = if matches!(elem, DiceType::Unspecified | DiceType::Omni) {
+            0
+        } else {
+            Self::SLOT_MASK << (elem.idx() as u32 * Self::SLOT_BITS)
+        };
+        (self.0 & (ALL_ELEMS_MASK & !exclude)) != 0
+    }
+
     #[inline(always)]
     pub fn add(&mut self, dice: DiceType, amount: u8) {
         if amount == 0 || matches!(dice, DiceType::Unspecified) {
@@ -520,5 +532,38 @@ mod tests {
         assert_eq!(used.count(DiceType::Pyro), 1);
         assert_eq!(used.count(DiceType::Geo), 2);
         assert_eq!(used.omni(), 0);
+    }
+
+    #[test]
+    fn has_non_omni_other_than_matches_exact_bitmask_across_all_elements() {
+        let elems = [
+            DiceType::Cryo,
+            DiceType::Hydro,
+            DiceType::Pyro,
+            DiceType::Electro,
+            DiceType::Anemo,
+            DiceType::Geo,
+            DiceType::Dendro,
+        ];
+        let mut omni_only = DicePool::empty();
+        omni_only.add(DiceType::Omni, 8);
+        for e in elems {
+            assert!(!omni_only.has_non_omni_other_than(e));
+        }
+
+        for (i, &held) in elems.iter().enumerate() {
+            let mut pool = DicePool::empty();
+            pool.add(DiceType::Omni, 3);
+            pool.add(held, 2);
+            for (j, &active) in elems.iter().enumerate() {
+                assert_eq!(
+                    pool.has_non_omni_other_than(active),
+                    i != j,
+                    "held={held:?} active={active:?}"
+                );
+            }
+            assert!(pool.has_non_omni_other_than(DiceType::Omni));
+            assert!(pool.has_non_omni_other_than(DiceType::Unspecified));
+        }
     }
 }

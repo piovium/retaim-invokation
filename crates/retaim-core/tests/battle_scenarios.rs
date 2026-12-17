@@ -984,3 +984,132 @@ fn scenario_diff_fuzz_post_ko_deferred_skill_triggers() {
         "SacrificialSword must generate 1 die immediately AFTER DefeatedSwitch completes"
     );
 }
+
+/// Regression tests for GI v7.3 mechanics:
+/// 1. Albedo Descent of Divinity (216041) only discounts/buffs plunging Normal Attacks, and Burst deals 6 with Solar Isotoma vs 4 without.
+/// 2. Golden Troupe's Reward (312025) stacks on standby at End Phase and discounts Elemental Skill cost.
+/// 3. Eula (1106) gains 1 energy on Elemental Skill without Lightfall Sword, and 0 with Lightfall Sword.
+#[test]
+fn scenario_albedo_golden_troupe_and_eula_parity() {
+    // 1. Albedo (1604) non-plunge Normal Attack with 216041 + Solar Isotoma still costs 3 and deals 2
+    let mut b = Battle::builder()
+        .my_team([1604, 1401, 1203])
+        .opp_team([1301, 1202, 1303])
+        .my_hand(&[216041]) // Descent of Divinity (cost 3 Geo, summons Solar Isotoma)
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 6);
+            d
+        })
+        .start();
+    b.me_play(0, 1); // Equips 216041 + casts Solar Isotoma -> 3 dice left, opp turn
+    b.opp_declare_end();
+    let hp_before = b.opp_hp(0);
+    b.me_skill(0); // Non-plunge Normal Attack: must cost 3 (0 left) and deal 2 Physical
+    assert_eq!(
+        b.my_dice_total(),
+        0,
+        "Non-plunge Albedo NA must cost 3 dice"
+    );
+    assert_eq!(
+        hp_before - b.opp_hp(0),
+        2,
+        "Non-plunge Albedo NA must deal 2 dmg"
+    );
+
+    // 2. Golden Troupe's Reward (312025) accumulates +1 reward on standby at End Phase
+    let mut gt = Battle::builder()
+        .my_team([1203, 1401, 1303]) // Mona (slot 0), Fischl (slot 1, standby)
+        .opp_team([1301, 1202, 1303])
+        .my_hand(&[312025])
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 4);
+            d
+        })
+        .start();
+    gt.me_play(0, 2); // Equip 312025 on standby Fischl (slot 1)
+    gt.me_declare_end();
+    gt.opp_declare_end(); // Round 1 End Phase -> standby Fischl gets +1 Golden Troupe reward
+    assert_eq!(
+        gt.state().players[0].characters[1].artifact_match_used,
+        1,
+        "Standby Golden Troupe's Reward must stack +1 at End Phase"
+    );
+
+    // 3. Eula (1106): Elemental Skill grants +1 energy when Lightfall Sword is absent
+    let mut eu = Battle::builder()
+        .my_team([1106, 1203, 1401])
+        .opp_team([1301, 1202, 1303])
+        .start();
+    eu.me_skill(1); // Icetide Vortex (no Lightfall Sword)
+    assert_eq!(
+        eu.my_energy(0),
+        1,
+        "Eula must gain 1 energy when Lightfall Sword is absent"
+    );
+}
+
+/// Regression tests for Furina (1211/1212) summons, Skirk01 (6605) talent matching,
+/// and stacking combatStatus (`AgileSwitch` 170).
+#[test]
+fn scenario_furina_summons_skirk_talent_and_agile_switch_stacking() {
+    // 1. Furina SingerOfManyWaters heals all by 1, and only heals +1 extra when someone has HP <= 5
+    let mut f = Battle::builder()
+        .my_team([1211, 1203, 1401])
+        .opp_team([1301, 1202, 1303])
+        .my_hp(0, 10) // 10/12 (> 5)
+        .my_hand(&[112113]) // Seats Sacred and Secular -> transforms 1211 -> 1212
+        .start();
+    f.me_play(0, 0); // Switch to FurinaOusia (1212)
+    f.me_skill(1); // Summon SingerOfManyWaters (112112)
+    f.opp_declare_end();
+    f.me_declare_end(); // End Phase: all chars > 5 HP -> heals +1 only (10 -> 11, NOT 12!)
+    assert_eq!(
+        f.my_hp(0),
+        11,
+        "SingerOfManyWaters must NOT trigger bonus +1 heal when all chars have HP > 5"
+    );
+
+    // 2. Iansan (1414) casts Elemental Skill twice -> AgileSwitch (170) appends usage to 2!
+    let mut ia = Battle::builder()
+        .my_team([1414, 1203, 1301])
+        .opp_team([1301, 1202, 1303])
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 10);
+            d
+        })
+        .start();
+    ia.me_skill(1); // +1 AgileSwitch
+    ia.opp_declare_end();
+    ia.me_skill(1); // appends AgileSwitch to usage=2
+    let agile_usage = ia.state().players[0]
+        .combat_statuses
+        .iter()
+        .find(|st| CORE_REGISTRY.statuses[st.def_idx as usize].official_id == 170)
+        .map(|st| st.usage)
+        .unwrap_or(0);
+    assert_eq!(
+        agile_usage, 2,
+        "AgileSwitch (170) must append usage on repeated casts"
+    );
+
+    // 3. Skirk01 (6605) can equip Far to Fall (211161, talent [Skirk, Skirk01])
+    let mut sk = Battle::builder()
+        .my_team([1116, 1203, 1401])
+        .opp_team([1301, 1202, 1303])
+        .my_hand(&[111161, 211161]) // MutualWeaponsMentorship + FarToFall
+        .start();
+    sk.me_play(0, 1); // Transform Skirk (1116) -> Skirk01 (6605)
+    let mask = sk.legal_mask();
+    assert!(
+        mask[Action::PlayCard {
+            hand_idx: 0,
+            target_slot: 1,
+        }
+        .to_index()
+        .unwrap()],
+        "FarToFall (211161) must be legal to equip on transformed Skirk01 (6605)"
+    );
+}

@@ -65,10 +65,39 @@ pub fn encode_observation(
     critic_priv_out: &mut [f32; PRIVILEGED_DIM],
     mask_out: &mut [bool; ACTION_SPACE_SIZE],
 ) {
-    actor_out.fill(0.0);
-    token_ids_out.fill(0);
-    critic_priv_out.fill(0.0);
     legal_action_mask(reg, state, mask_out);
+    encode_observation_features(reg, state, actor_out, token_ids_out, critic_priv_out);
+}
+
+/// Encode observation and write `f32` legal mask (`1.0`/`0.0`) directly for Burn tensor ingestion.
+#[inline]
+pub fn encode_observation_f32_mask(
+    reg: &Registry,
+    state: &GameState,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    critic_priv_out: &mut [f32; PRIVILEGED_DIM],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) {
+    let mut bool_mask = [false; ACTION_SPACE_SIZE];
+    legal_action_mask(reg, state, &mut bool_mask);
+    for (dst, &ok) in mask_out_f32.iter_mut().zip(bool_mask.iter()) {
+        *dst = if ok { 1.0 } else { 0.0 };
+    }
+    encode_observation_features(reg, state, actor_out, token_ids_out, critic_priv_out);
+}
+
+#[inline]
+fn encode_observation_features(
+    reg: &Registry,
+    state: &GameState,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    critic_priv_out: &mut [f32; PRIVILEGED_DIM],
+) {
+    // Only zero variable-length tail regions; global [0..32] and all 6 char tokens [32..128] are overwritten in full.
+    actor_out[GLOBAL_FEAT_DIM + 6 * TOKEN_FEAT_DIM..].fill(0.0);
+    token_ids_out[6..].fill(0);
 
     let me = state.current_actor().unwrap_or(0) as usize;
     let opp = me ^ 1;
@@ -78,6 +107,7 @@ pub fn encode_observation(
     // ---- 1. Global features [0..32] ----
     actor_out[0] = state.round as f32 * INV_15;
     actor_out[1] = (state.phase as u8) as f32 * INV_5;
+    actor_out[2..7].fill(0.0);
     match state.waiting {
         WaitingFor::InitHands { .. } => actor_out[2] = 1.0,
         WaitingFor::InitActive { .. } => actor_out[3] = 1.0,
@@ -117,28 +147,38 @@ pub fn encode_observation(
     actor_out[30] = p_me.combat_statuses.len() as f32 * 0.125;
     actor_out[31] = p_opp.combat_statuses.len() as f32 * 0.125;
 
-    // ---- 2. Entity Tokens (32 x 16) ----
+    // ---- 2. Entity Tokens (40 x 16) ----
     // 2a. My 3 characters (tokens 0..3) & Opp 3 characters (tokens 3..6)
     encode_characters(reg, p_me, true, actor_out, token_ids_out, 0);
     encode_characters(reg, p_opp, false, actor_out, token_ids_out, 3);
 
-    // 2c. My hands (tokens 6..16) — iterate only occupied slots since buffer is zeroed
+    // 2c. My hands (tokens 6..16) — hoist LazyLock deref ONCE outside the hand loop
+    let sem_table: &[[f32; 7]] = &FULL_CARD_SEMANTICS;
     for (h, hc) in p_me.hands.as_slice().iter().enumerate() {
         let tok = 6 + h;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         let cdef = &reg.cards[hc.def_idx as usize];
         token_ids_out[tok] = 200 + (hc.def_idx as i32);
-        actor_out[base] = 1.0; // present
-        actor_out[base + 1] = cdef.cost.total_dice() as f32 * INV_5;
-        actor_out[base + 2] = cdef.cost.aligned as f32 * INV_3;
-        actor_out[base + 3] = cdef.cost.void as f32 * INV_3;
-        actor_out[base + 4] = if cdef.is_fast { 1.0 } else { 0.0 };
-        actor_out[base + 5] = if cdef.is_food { 1.0 } else { 0.0 };
-        actor_out[base + 6] = (cdef.kind as u8) as f32 * INV_6;
-        actor_out[base + 7] = hc.cost_delta as f32 * INV_3;
-        actor_out[base + 8] = h as f32 * INV_10;
-        let sem = &FULL_CARD_SEMANTICS[hc.def_idx as usize];
-        actor_out[base + 9..base + 16].copy_from_slice(sem);
+        let sem = &sem_table[hc.def_idx as usize];
+        let row: [f32; TOKEN_FEAT_DIM] = [
+            1.0, // present
+            cdef.cost.total_dice() as f32 * INV_5,
+            cdef.cost.aligned as f32 * INV_3,
+            cdef.cost.void as f32 * INV_3,
+            if cdef.is_fast { 1.0 } else { 0.0 },
+            if cdef.is_food { 1.0 } else { 0.0 },
+            (cdef.kind as u8) as f32 * INV_6,
+            hc.cost_delta as f32 * INV_3,
+            h as f32 * INV_10,
+            sem[0],
+            sem[1],
+            sem[2],
+            sem[3],
+            sem[4],
+            sem[5],
+            sem[6],
+        ];
+        actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
     }
 
     // 2d. My 4 summons (tokens 16..20) & Opp 4 summons (tokens 20..24)
@@ -156,16 +196,21 @@ pub fn encode_observation(
     for (i, slot) in critic_priv_out.iter_mut().enumerate().take(8) {
         *slot = p_opp.dice.count_idx(i) as f32 * 0.125;
     }
+    let opp_hand_len = p_opp.hands.len();
     for (h, hc) in p_opp.hands.as_slice().iter().enumerate() {
         let cdef = &reg.cards[hc.def_idx as usize];
         let off = 8 + h * 4;
-        critic_priv_out[off] = 1.0;
-        critic_priv_out[off + 1] = cdef.cost.total_dice() as f32 * INV_5;
-        critic_priv_out[off + 2] = if cdef.is_food { 1.0 } else { 0.0 };
-        critic_priv_out[off + 3] = if cdef.is_fast { 1.0 } else { 0.0 };
+        critic_priv_out[off..off + 4].copy_from_slice(&[
+            1.0,
+            cdef.cost.total_dice() as f32 * INV_5,
+            if cdef.is_food { 1.0 } else { 0.0 },
+            if cdef.is_fast { 1.0 } else { 0.0 },
+        ]);
     }
+    critic_priv_out[8 + opp_hand_len * 4..].fill(0.0);
 }
 
+#[inline]
 fn encode_characters(
     reg: &Registry,
     p: &PlayerState,
@@ -180,34 +225,37 @@ fn encode_characters(
         let tok = start_tok + c;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         token_ids_out[tok] = 1 + (ch.def_idx as i32);
-        actor_out[base] = 1.0; // present
-        actor_out[base + 1] = side;
-        actor_out[base + 2] = if ch.is_alive() { 1.0 } else { 0.0 };
-        actor_out[base + 3] = if p.active_idx as usize == c { 1.0 } else { 0.0 };
-        actor_out[base + 4] = ch.hp as f32 * INV_12;
-        actor_out[base + 5] = ch.max_hp as f32 * INV_12;
-        actor_out[base + 6] = ch.energy as f32 * INV_3;
-        actor_out[base + 7] = ch.max_energy as f32 * INV_3;
-        actor_out[base + 8] = (cdef.element as u8) as f32 * 0.125;
-        actor_out[base + 9] = (ch.aura.table_idx() as f32) * INV_6;
-        actor_out[base + 10] = if ch.satiated { 1.0 } else { 0.0 };
-        actor_out[base + 11] = ch.statuses.len() as f32 * 0.125;
-        actor_out[base + 12] = c as f32 * 0.5;
-        actor_out[base + 13] = if ch.weapon_idx != crate::types::INVALID_DEF {
-            1.0
-        } else {
-            0.0
-        };
-        actor_out[base + 14] = if ch.artifact_idx != crate::types::INVALID_DEF {
-            1.0
-        } else {
-            0.0
-        };
-        actor_out[base + 15] = if ch.talent_idx != crate::types::INVALID_DEF {
-            1.0
-        } else {
-            0.0
-        };
+        let row: [f32; TOKEN_FEAT_DIM] = [
+            1.0, // present
+            side,
+            if ch.is_alive() { 1.0 } else { 0.0 },
+            if p.active_idx as usize == c { 1.0 } else { 0.0 },
+            ch.hp as f32 * INV_12,
+            ch.max_hp as f32 * INV_12,
+            ch.energy as f32 * INV_3,
+            ch.max_energy as f32 * INV_3,
+            (cdef.element as u8) as f32 * 0.125,
+            (ch.aura.table_idx() as f32) * INV_6,
+            if ch.satiated { 1.0 } else { 0.0 },
+            ch.statuses.len() as f32 * 0.125,
+            c as f32 * 0.5,
+            if ch.weapon_idx != INVALID_DEF {
+                1.0
+            } else {
+                0.0
+            },
+            if ch.artifact_idx != INVALID_DEF {
+                1.0
+            } else {
+                0.0
+            },
+            if ch.talent_idx != INVALID_DEF {
+                1.0
+            } else {
+                0.0
+            },
+        ];
+        actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
     }
 }
 
@@ -252,7 +300,7 @@ fn encode_supports(
     }
 }
 
-/// Cardsformer-style structural mechanic summary for fast generalization across all 629 cards.
+/// Cardsformer-style structural mechanic summary for fast generalization across all 640 cards.
 #[inline]
 pub fn encode_card_semantics(cdef: &CardDef, out: &mut [f32]) {
     compute_card_semantics(cdef, out);
@@ -357,6 +405,79 @@ fn encode_history(
         let kind_slot = (entry.kind as usize).saturating_sub(1);
         if kind_slot < 5 {
             actor_out[base + 6 + kind_slot] = 1.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
+    use crate::engine::{new_game, step};
+    use crate::rng::MinStdRng;
+    use crate::state::GameConfig;
+
+    #[test]
+    fn encode_observation_and_f32_mask_are_bit_exact_and_finite() {
+        let mut state = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            99,
+            GameConfig::default(),
+        );
+        let mut rng = MinStdRng::new(99);
+        let mut a1 = [1.234f32; ACTOR_OBS_DIM];
+        let mut t1 = [999i32; NUM_ENTITY_TOKENS];
+        let mut c1 = [5.678f32; PRIVILEGED_DIM];
+        let mut m_bool = [true; ACTION_SPACE_SIZE];
+
+        let mut a2 = [-9.876f32; ACTOR_OBS_DIM];
+        let mut t2 = [-777i32; NUM_ENTITY_TOKENS];
+        let mut c2 = [-3.210f32; PRIVILEGED_DIM];
+        let mut m_f32 = [-1.0f32; ACTION_SPACE_SIZE];
+
+        for _ in 0..40 {
+            if state.is_terminal() {
+                break;
+            }
+            encode_observation(
+                CORE_REGISTRY,
+                &state,
+                &mut a1,
+                &mut t1,
+                &mut c1,
+                &mut m_bool,
+            );
+            encode_observation_f32_mask(
+                CORE_REGISTRY,
+                &state,
+                &mut a2,
+                &mut t2,
+                &mut c2,
+                &mut m_f32,
+            );
+            assert_eq!(a1, a2, "actor_obs mismatch even from dirty buffers");
+            assert_eq!(t1, t2, "token_ids mismatch even from dirty buffers");
+            assert_eq!(c1, c2, "critic_priv mismatch even from dirty buffers");
+            assert!(a1.iter().all(|v| v.is_finite()));
+            assert!(c1.iter().all(|v| v.is_finite()));
+            for i in 0..ACTION_SPACE_SIZE {
+                assert_eq!(m_f32[i], if m_bool[i] { 1.0 } else { 0.0 });
+            }
+
+            let valid: Vec<usize> = m_bool
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &ok)| ok.then_some(i))
+                .collect();
+            let chosen = valid[rng.next_bound(valid.len())];
+            let is_choose = matches!(
+                state.waiting,
+                WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
+            );
+            let act = crate::action::Action::from_index(chosen, is_choose).unwrap();
+            step(CORE_REGISTRY, &mut state, act);
         }
     }
 }

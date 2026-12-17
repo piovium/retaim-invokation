@@ -47,7 +47,7 @@ pub fn evaluate_heuristic(state: &GameState, perspective: u8) -> f32 {
 }
 
 /// Depth-limited negamax search with alpha-beta pruning (for deterministic action-phase tactics).
-/// Because `GameState` is `Copy` (~2.5KB), branching is a flat memcpy with zero heap allocations.
+/// Because `GameState` is `Copy` (~1KB), branching is a flat memcpy with zero heap allocations.
 pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Action, f32) {
     let mut actions = ActionBuf::new();
     legal_actions(reg, state, &mut actions);
@@ -123,5 +123,82 @@ fn alphabeta(
             }
         }
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
+    use crate::dice::DicePool;
+    use crate::engine::{legal_actions, new_game, step};
+    use crate::state::{GameConfig, WaitingFor};
+    use crate::types::{DiceType, Phase};
+
+    #[test]
+    fn evaluate_heuristic_is_antisymmetric_and_handles_terminal() {
+        let mut state = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            42,
+            GameConfig::default(),
+        );
+        let h0 = evaluate_heuristic(&state, 0);
+        let h1 = evaluate_heuristic(&state, 1);
+        assert!((h0 + h1).abs() < 1e-4);
+
+        state.waiting = WaitingFor::GameOver;
+        state.winner = 0;
+        assert_eq!(evaluate_heuristic(&state, 0), 1000.0);
+        assert_eq!(evaluate_heuristic(&state, 1), -1000.0);
+        state.winner = 255;
+        assert_eq!(evaluate_heuristic(&state, 0), 0.0);
+    }
+
+    #[test]
+    fn search_best_action_finds_immediate_lethal_and_returns_legal_action() {
+        let mut state = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            7,
+            GameConfig {
+                always_omni: true,
+                ..GameConfig::default()
+            },
+        );
+        state.phase = Phase::Action;
+        state.waiting = WaitingFor::Action { who: 0 };
+        state.players[0].active_idx = 0;
+        state.players[0].dice = DicePool::empty();
+        state.players[0].dice.add(DiceType::Omni, 8);
+        state.players[0].hands.clear();
+        state.players[1].active_idx = 0;
+        // Opponent has only 1 alive character at 2 HP -> any skill is immediate lethal!
+        state.players[1].characters[0].hp = 2;
+        state.players[1].characters[1].hp = 0;
+        state.players[1].characters[1].alive = false;
+        state.players[1].characters[2].hp = 0;
+        state.players[1].characters[2].alive = false;
+
+        let (best, val) = search_best_action(CORE_REGISTRY, &state, 2);
+        let mut legal = ActionBuf::new();
+        legal_actions(CORE_REGISTRY, &state, &mut legal);
+        assert!(legal.as_slice().contains(&best));
+        assert!(
+            matches!(best, Action::UseSkill(_)),
+            "expected lethal skill, got {best:?}"
+        );
+        assert_eq!(val, 1000.0);
+
+        let mut next = state;
+        let out = step(CORE_REGISTRY, &mut next, best);
+        assert!(out.terminal && out.winner == 0);
+
+        // Terminal state safely returns DeclareEnd with 0.0
+        let (term_act, term_val) = search_best_action(CORE_REGISTRY, &next, 2);
+        assert_eq!(term_act, Action::DeclareEnd);
+        assert_eq!(term_val, 0.0);
     }
 }

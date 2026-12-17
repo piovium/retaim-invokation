@@ -79,3 +79,18 @@ fn diff_parity_classic_meta_lockstep_fuzz_real_dice() {
 fn diff_parity_certify_all_149_playable_chars() {
     run_retaim_diff(&["certify-chars", "--games", "1", "--max-steps", "40"]);
 }
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_v73_meta_toml_decks() {
+    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/meta.toml");
+    run_retaim_diff(&[
+        "fuzz",
+        "--decks",
+        decks.to_str().unwrap(),
+        "--games",
+        "10",
+        "--max-steps",
+        "30",
+    ]);
+}

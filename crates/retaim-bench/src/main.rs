@@ -183,3 +183,73 @@ fn main() {
     run_benchmark(num_games, false);
     run_benchmark(num_games, true);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_random_from_mask_always_returns_legal_action_across_full_game() {
+        let mut state = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            1234,
+            GameConfig::default(),
+        );
+        let mut rng = MinStdRng::new(5678);
+        let mut a_obs = [0.0f32; ACTOR_OBS_DIM];
+        let mut t_ids = [0i32; NUM_ENTITY_TOKENS];
+        let mut c_priv = [0.0f32; PRIVILEGED_DIM];
+        let mut mask = [false; ACTION_SPACE_SIZE];
+        let mut buf = ActionBuf::new();
+
+        let mut steps = 0usize;
+        while !state.is_terminal() && steps < 400 {
+            encode_observation(
+                CORE_REGISTRY,
+                &state,
+                &mut a_obs,
+                &mut t_ids,
+                &mut c_priv,
+                &mut mask,
+            );
+            let act = pick_random_from_mask(&state, &mask, &mut rng);
+            legal_actions(CORE_REGISTRY, &state, &mut buf);
+            assert!(
+                buf.as_slice().contains(&act),
+                "picked action {act:?} not in legal_actions"
+            );
+            step(CORE_REGISTRY, &mut state, act);
+            steps += 1;
+        }
+        assert!(
+            steps > 10,
+            "game must advance cleanly across multiple rounds"
+        );
+    }
+
+    #[test]
+    fn raw_and_encoded_rollouts_are_deterministic_for_same_seed() {
+        let roll = |seed: u32| -> (u32, u8) {
+            let mut state = new_game(
+                CORE_REGISTRY,
+                &META_DECKS[0],
+                &META_DECKS[1],
+                seed,
+                GameConfig::default(),
+            );
+            let mut rng = MinStdRng::new(seed * 37 + 1);
+            let mut buf = ActionBuf::new();
+            let mut steps = 0u32;
+            while !state.is_terminal() && steps < 500 {
+                legal_actions(CORE_REGISTRY, &state, &mut buf);
+                let act = buf.as_slice()[rng.next_bound(buf.len())];
+                step(CORE_REGISTRY, &mut state, act);
+                steps += 1;
+            }
+            (steps, state.winner)
+        };
+        assert_eq!(roll(77), roll(77));
+    }
+}

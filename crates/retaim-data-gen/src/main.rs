@@ -4,7 +4,7 @@
 // Full GamingTS (.gts) -> Executable Rust `Registry` transpiler.
 // Scans `genius-invokation/packages/data/src/**/*.gts` (excluding `old_versions`)
 // and emits `crates/retaim-core/src/generated_registry.rs` (`FULL_REGISTRY` covering
-// all 156 characters, 607 skills, 107 summons, 500 statuses, and 628 action cards).
+// all 157 characters, 612 skills, 112 summons, 502 statuses, and 640 action cards).
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -139,7 +139,7 @@ fn extract_blocks(file_idx: usize, src: &str, out: &mut Vec<RawBlock>) {
     let bytes = clean.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if clean[i..].starts_with("define ") {
+        if bytes[i] == b'd' && clean[i..].starts_with("define ") {
             let after = i + "define ".len();
             if let Some(brace_rel) = clean[after..].find('{') {
                 let kind = clean[after..after + brace_rel].trim().to_string();
@@ -1321,6 +1321,12 @@ fn main() {
                         ));
                     }
                     v
+                } else if b.official_id == 16043 {
+                    // Albedo Rite of Progeniture: Tectonic Tide (6 Geo if Solar Isotoma on field else 4 Geo)
+                    let sm_idx = dense.summons.get(&116041).copied().unwrap_or(0);
+                    vec![format!(
+                        "EffectOp::DamageActiveIfSummon {{ summon_idx: {sm_idx}, dmg_type: DamageType::Geo, value_with: 6, value_without: 4 }}"
+                    )]
                 } else if b.official_id == 16092 {
                     // Chiori Fluttering Hasode
                     vec!["EffectOp::ChioriSummon".into()]
@@ -1342,6 +1348,14 @@ fn main() {
                 } else {
                     extract_ops(b.file_idx, &b.body, &local_syms, &global_syms, &dense)
                 };
+                if b.official_id == 11061 || b.official_id == 11062 {
+                    // Eula Normal/Elemental: noEnergy if LightfallSword is on field, else +1 energy
+                    if let Some(&sm_idx) = dense.summons.get(&111062) {
+                        ops.push(format!(
+                            "EffectOp::GainEnergyIfNoSummon {{ summon_idx: {sm_idx}, value: 1 }}"
+                        ));
+                    }
+                }
                 if b.official_id == 11162 {
                     // Skirk Havoc: Warp grants +2 Serpent's Subtlety (max 7)
                     ops.insert(
@@ -1433,7 +1447,11 @@ fn main() {
                 } else {
                     lmask_parts.join(" | ")
                 };
-                let trig = if !end_ops.is_empty() {
+                let trig = if b.official_id == 112111 {
+                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::FurinaSalonTick] }".to_string()
+                } else if b.official_id == 112112 {
+                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::FurinaSingerTick] }".to_string()
+                } else if !end_ops.is_empty() {
                     format!(
                         "TriggerKind::EndPhaseOps {{ ops: {} }}",
                         emit_ops_slice(&end_ops)
@@ -1535,6 +1553,7 @@ fn main() {
                         if ev == "increaseSkillDamage" || ev == "increaseDamage" {
                             if hbody.contains("getReaction()")
                                 || hbody.contains("isUsingPlunging")
+                                || hbody.contains("isUsingChargedSkill")
                                 || hbody.contains("variables.")
                                 || hbody.contains("hasStatus(")
                             {
@@ -1600,12 +1619,11 @@ fn main() {
                             || ev == "deductOmniDiceSkill"
                             || ev == "deductElementDice"
                         {
-                            if b.official_id == 312029 {
-                                // Gladiator's Triumphus (normal attack && hands <= 2) handled in engine.rs
-                                continue;
-                            }
-                            if b.official_id == 111162 {
-                                // SevenphaseFlash dynamically spends min(2, special_energy) in engine.rs
+                            if b.official_id == 312029
+                                || b.official_id == 111162
+                                || hbody.contains("isUsingPlunging")
+                                || hbody.contains("isUsingChargedSkill")
+                            {
                                 continue;
                             }
                             let consume = *is_once || hu > 0;
@@ -1718,6 +1736,11 @@ fn main() {
                                 trigs.push(
                                     "TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActiveFromCounter { dmg_type: DamageType::Dendro }] }".to_string(),
                                 );
+                            } else if b.official_id == 111101 {
+                                masks.push("event_mask::ON_END_PHASE");
+                                trigs.push(
+                                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::SnappySilhouetteTick] }".to_string(),
+                                );
                             } else {
                                 let e_ops = extract_ops(
                                     b.file_idx,
@@ -1733,6 +1756,16 @@ fn main() {
                                         emit_ops_slice(&e_ops)
                                     ));
                                 }
+                            }
+                        } else if ev == "switchActive" && is_combat {
+                            let s_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
+                            if !s_ops.is_empty() {
+                                masks.push("event_mask::ON_SWITCH_ACTIVE");
+                                trigs.push(format!(
+                                    "TriggerKind::OnSwitchActiveOps {{ ops: {} }}",
+                                    emit_ops_slice(&s_ops)
+                                ));
                             }
                         } else if ev == "actionPhase" {
                             let mut r_ops =
@@ -1813,14 +1846,24 @@ fn main() {
                 } else {
                     "crate::types::INVALID_DEF".to_string()
                 };
+                let (append_usage, max_usage) = if let Some(pos) = b.body.find("append ")
+                    && let Some(mv) = parse_first_int(&b.body[pos + 7..])
+                {
+                    (true, (mv.clamp(1, 15) as u8).max(usage))
+                } else if b.body.contains("append;") {
+                    (true, usage.max(9))
+                } else {
+                    (false, usage.max(2))
+                };
                 status_entries.insert(
                     b.official_id,
                     format!(
-                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, one_duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
+                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, one_duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
                         b.official_id,
                         clean_name,
                         usage,
-                        usage.max(2),
+                        max_usage,
+                        append_usage,
                         one_dur,
                         is_combat,
                         is_nightsoul,
@@ -2186,6 +2229,7 @@ fn main() {
                         } else if ev == "increaseSkillDamage" || ev == "increaseDamage" {
                             if hbody.contains("variables.")
                                 || hbody.contains("isUsingChargedSkill")
+                                || hbody.contains("isUsingPlunging")
                                 || hbody.contains("aura ===")
                                 || hbody.contains("hands.length <=")
                                 || hbody.contains("via.definition.id ===")
@@ -2215,12 +2259,11 @@ fn main() {
                             || ev == "deductOmniDiceSkill"
                             || ev == "deductElementDice"
                         {
-                            if b.official_id == 312029 {
-                                // Gladiator's Triumphus (normal attack && hands <= 2) handled in engine.rs
-                                continue;
-                            }
-                            if b.official_id == 111162 {
-                                // SevenphaseFlash dynamically spends min(2, special_energy) in engine.rs
+                            if b.official_id == 312029
+                                || b.official_id == 111162
+                                || hbody.contains("isUsingPlunging")
+                                || hbody.contains("isUsingChargedSkill")
+                            {
                                 continue;
                             }
                             let pr = if hpr > 0 { hpr } else { 1 };
@@ -2382,23 +2425,23 @@ fn main() {
     );
     status_entries.insert(
         112083,
-        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
+        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: false, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
     );
     status_entries.insert(
         106,
-        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, one_duration: true, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
+        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: true, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
     );
     status_entries.insert(
         111,
-        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
+        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, append_usage: true, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
     );
     status_entries.insert(
         116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
     );
     status_entries.insert(
         117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, append_usage: false, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
     );
 
     let upstream_commit = std::process::Command::new("git")
@@ -2621,4 +2664,97 @@ fn emit_share_ids(share_json: &Path, out_path: &Path, upstream_commit: Option<&s
 
     fs::write(out_path, out).expect("failed to write generated_share_ids.rs");
     by_share.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_comments_and_extract_blocks_handle_utf8_and_strings() {
+        let src = r#"
+// line comment with UTF-8: 优菈 æ
+/* block comment { define skill { id 999 as Ignored; }; } */
+define skill {
+  id 11062 as IcetideVortex;
+  skillType elemental;
+  cost DiceType.Cryo, 3;
+  // comment with brace }
+  const label = "æ } define character";
+  :damage(DamageType.Cryo, 3);
+};
+"#;
+        let stripped = strip_comments(src);
+        assert!(!stripped.contains("Ignored"));
+        assert!(stripped.contains("IcetideVortex"));
+
+        let mut blocks = Vec::new();
+        extract_blocks(0, src, &mut blocks);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind, "skill");
+        assert_eq!(blocks[0].official_id, 11062);
+        assert_eq!(blocks[0].name, "IcetideVortex");
+    }
+
+    #[test]
+    fn parse_cost_usage_skill_filter_weapon_tag_and_hooks() {
+        let skill_body = r#"
+  cost DiceType.Pyro, 2;
+  cost DiceType.Void, 1;
+  cost DiceType.Energy, 2;
+  cost DiceType.Legend, 1;
+"#;
+        let c = parse_cost(skill_body);
+        assert_eq!(c.elem_type, "DiceType::Pyro");
+        assert_eq!(c.elem_count, 2);
+        assert_eq!(c.void, 1);
+        assert_eq!(c.energy, 2);
+        assert_eq!(c.legend, 1);
+
+        let aligned_cost = parse_cost("cost DiceType.Aligned, 3;");
+        assert_eq!(aligned_cost.aligned, 3);
+
+        assert_eq!(parse_usage("usage 3;"), (3, 0));
+        assert_eq!(parse_usage("usage perRound, 2;"), (0, 2));
+        assert_eq!(
+            parse_skill_filter(":e.isSkillType(\"normal\")"),
+            "Some(SkillType::Normal)"
+        );
+        assert_eq!(
+            parse_skill_filter(":e.viaSkillType(\"burst\")"),
+            "Some(SkillType::Burst)"
+        );
+        assert_eq!(parse_skill_filter("unfiltered"), "None");
+        assert_eq!(parse_weapon_tag("weapon claymore;"), 1 << 1);
+        assert_eq!(parse_weapon_tag("weapon catalyst;"), 1 << 4);
+        assert_eq!(parse_weapon_tag("artifact;"), 0);
+        assert_eq!(parse_first_int("  -12, foo"), Some(-12));
+        assert_eq!(emit_ops_slice(&[]), "&[]");
+        assert_eq!(emit_ops_slice(&["A".into(), "B".into()]), "&[A, B]");
+
+        let hook_src = r#"
+  on endPhase { usage 2; :damage(DamageType.Cryo, 1); };
+  once beforeFastSwitch { :e.setFastAction(); };
+"#;
+        let hooks = extract_hooks(hook_src);
+        assert_eq!(hooks.len(), 2);
+        assert!(!hooks[0].0);
+        assert_eq!(hooks[0].1, "endPhase");
+        assert!(hooks[1].0);
+        assert_eq!(hooks[1].1, "beforeFastSwitch");
+    }
+
+    #[test]
+    fn select_default_branches_picks_else_branch_cleanly() {
+        let body = r#"
+  if (:self.hasStatus(Foo)) {
+    :damage(DamageType.Pyro, 5);
+  } else {
+    :damage(DamageType.Pyro, 3);
+  }
+"#;
+        let selected = select_default_branches(body);
+        assert!(selected.contains("DamageType.Pyro, 3"));
+        assert!(!selected.contains("DamageType.Pyro, 5"));
+    }
 }
