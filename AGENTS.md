@@ -17,7 +17,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Crate | Responsibility | Key Entry Points |
 | --- | --- | --- |
-| `crates/retaim-core` | 968-byte `Copy` `GameState` (incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (156 chars / 607 skills / 629 cards / 107 summons / 500 statuses), 8-deck Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs` |
+| `crates/retaim-core` | 968-byte `Copy` `GameState` (incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), 8-deck Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs` |
 | `crates/retaim-data-gen` | Parses official `.gts` files (`../genius-invokation/packages/data/src`) and regenerates `crates/retaim-core/src/generated_registry.rs` | `src/main.rs` |
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (masked pooling Transformer + Oracle Critic + Belief Head), DeepNash R-NaD + Clipped-Value PPO + win-rate-weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
@@ -166,11 +166,21 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
    ```
 3. Join from the web UI using `<ID>`, or join with a second bot (`--room <ID>` or `--heuristic`).
 
-### E. Updating Official Card Data from `.gts`
-Whenever `../genius-invokation/packages/data/src` updates to a new game patch:
+### E. Syncing Upstream `piovium/genius-invokation` Updates (`UPSTREAM.toml`)
+`UPSTREAM.toml` records the exact `genius-invokation` commit currently synced (also stamped in `crates/retaim-core/src/generated_registry.rs`). Whenever upstream updates:
 ```bash
+# 1. Inspect upstream diff since the recorded commit in UPSTREAM.toml
+OLD=$(grep '^commit = ' UPSTREAM.toml | cut -d'"' -f2)
+git -C ../genius-invokation pull --ff-only
+git -C ../genius-invokation log --oneline "$OLD"..HEAD -- proto packages/data/src packages/core/src
+git -C ../genius-invokation diff "$OLD"..HEAD -- proto packages/core/src
+
+# 2. Sync proto definitions & regenerate FULL_REGISTRY from .gts
+cp ../genius-invokation/proto/*.proto proto/
 cargo run -p retaim-data-gen -- ../genius-invokation/packages/data/src
-cargo test -p retaim-core
+
+# 3. Review any core rule changes, update UPSTREAM.toml to new HEAD, and verify
+cargo test --workspace
 ```
 
 ---

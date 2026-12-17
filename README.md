@@ -16,7 +16,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
                                       ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  crates/retaim-core   (968B Copy GameState · SWAR u64 Dice · 9.45M steps/s)  │
-│  · 1,999 official defs (156 chars / 607 skills / 629 cards / 107 / 500)      │
+│  · 2,023 official defs (157 chars / 612 skills / 640 cards / 112 / 502)      │
 │  · 17+3 O(1) reactions · 8-step Action History ring · Info-Set Determinizer  │
 │  · 40-token Entity + History + Cardsformer LUT Encoder · Alpha-Beta Search   │
 └──────────────────────────┬─────────────────────────────┬─────────────────────┘
@@ -34,7 +34,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 | Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 1,999-definition GTS registry, 8-archetype Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 2,023-definition GTS registry (GI v7.3.0), 8-archetype Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
 | `crates/retaim-data-gen` | GamingTS (`.gts`) → Rust static `FULL_REGISTRY` transpiler |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
@@ -51,7 +51,8 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 - Core rollout (2 threads, Rayon): **56,045 games/s** · **9.45M steps/s**
 - Core + 40-token Entity/History/Semantic encoding (2 threads): **21,715 games/s** · **3.65M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
-- Test suite (`cargo test --workspace`): **31/31 passing** (core rules & all 17+3 reactions, 200-game action-mask parity, 1,999-entry registry invariants, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Test suite (`cargo test --workspace`): **31/31 passing** (core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml).
 
 ---
 

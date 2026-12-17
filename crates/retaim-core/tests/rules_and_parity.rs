@@ -921,12 +921,12 @@ fn full_registry_invariants_and_zero_dangling_indices() {
 fn golden_official_character_and_card_definitions_parity() {
     let reg = CORE_REGISTRY;
 
-    // Golden characters: (official_id, element, max_hp, max_energy, min_skills)
+    // Golden characters (GI v7.3.0): (official_id, element, max_hp, max_energy, min_skills)
     let golden_chars = [
         (1101, DiceType::Cryo, 12, 3, 4),    // Ganyu
-        (1105, DiceType::Cryo, 10, 3, 4),    // Kamisato Ayaka
-        (1202, DiceType::Hydro, 10, 2, 3),   // Xingqiu
-        (1203, DiceType::Hydro, 10, 3, 4),   // Mona
+        (1105, DiceType::Cryo, 11, 3, 4),    // Kamisato Ayaka (v7.3.0: 11 HP)
+        (1202, DiceType::Hydro, 11, 2, 3),   // Xingqiu (v7.3.0: 11 HP)
+        (1203, DiceType::Hydro, 11, 3, 4),   // Mona (v7.3.0: 11 HP)
         (1208, DiceType::Hydro, 10, 2, 3),   // Nilou
         (1301, DiceType::Pyro, 10, 3, 3),    // Diluc
         (1303, DiceType::Pyro, 10, 2, 3),    // Bennett
@@ -934,6 +934,7 @@ fn golden_official_character_and_card_definitions_parity() {
         (1403, DiceType::Electro, 10, 3, 3), // Keqing
         (1501, DiceType::Anemo, 10, 2, 3),   // Sucrose
         (1603, DiceType::Geo, 12, 3, 4),     // Zhongli
+        (1614, DiceType::Geo, 11, 2, 4),     // Linnea (added in GI v7.3.0)
         (1701, DiceType::Dendro, 11, 2, 3),  // Collei
     ];
     for (id, elem, hp, energy, min_skills) in golden_chars {

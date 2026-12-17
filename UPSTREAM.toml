@@ -7,9 +7,10 @@
 
 repo = "https://github.com/piovium/genius-invokation"
 branch = "main"
-game_version = "v7.2.0"
-commit = "f11159071802bd6e8b5533d453c61d493c2b549e"
-short_commit = "f1115907"
-commit_date = "2026-12-14T00:11:31+08:00"
-commit_subject = "hotfix: missing misaligned cchk.toml"
+game_version = "v7.3.0"
+commit = "b21dfa2978c1ee0d706b3ae8d3afbcd7aef33ec1"
+short_commit = "b21dfa29"
+commit_date = "2026-12-17T19:22:45+08:00"
+commit_subject = "feat(core, web-ui): Preview Hint (#1224)"
+previous_commit = "f11159071802bd6e8b5533d453c61d493c2b549e"
 synced_paths = ["proto", "packages/data/src", "packages/core/src"]
