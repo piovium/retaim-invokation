@@ -39,6 +39,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
 | `crates/retaim-bench` | Core engine & search throughput benchmark |
+| `crates/retaim-diff` | Rust ↔ official TS (`@gi-tcg/core` + `@gi-tcg/data`) Micro-Oracle & Lockstep Differential Fuzzer (`tools/ts_oracle_worker.mjs`) |
 
 ---
 
@@ -51,7 +52,8 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 - Core rollout (2 threads, Rayon): **56,045 games/s** · **9.45M steps/s**
 - Core + 40-token Entity/History/Semantic encoding (2 threads): **21,715 games/s** · **3.65M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
-- Test suite (`cargo test --workspace`): **46/46 passing** (15 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants & TS differential parity regressions, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Test suite (`cargo test --workspace`): **50/50 passing** (19 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants & TS differential parity regressions, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Differential Fuzzing vs official TS `@gi-tcg/core` v7.3.0 (`retaim-diff`): **47/47 Meta skills (100.0%)**, **28/28 Meta cards (100.0%)**, **65/65 full multi-round Meta games (3,876/3,876 consecutive steps, 0 legal mismatches, 0 state mismatches across both omni and `--real-dice`)**, plus **548/603 skills (90.9%) / 118/157 perfect characters** across the full official catalog.
 - Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml).
 
 ---

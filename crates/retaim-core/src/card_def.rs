@@ -50,11 +50,13 @@ pub enum EffectOp {
     AddCharStatus { status_idx: DefIdx, on_opp: bool },
     ConvertToOmni { count: u8 },
     SwitchNextMyChar,
-    ForceSwitchOpp,
+    ForceSwitchOpp { prev: bool },
     ApplySelfAura { dmg_type: DamageType },
     CreateHandCard { card_idx: DefIdx },
     TriggerSkill { skill_idx: DefIdx },
     GainShield { value: i8 },
+    AddShieldToCombatStatus { value: i8 },
+    TransferStandbyEnergy,
     IncreaseMaxHp { value: i8 },
     DiscardLowestHand,
 }
@@ -97,6 +99,8 @@ pub enum TriggerKind {
         elem_mask: u16,
         consume_usage: bool,
         per_round_limit: u8,
+        min_hp: u8,
+        require_shield: bool,
     },
     DoubleDamage {
         consume_usage: bool,
@@ -128,6 +132,8 @@ pub enum TriggerKind {
     ModifyCardOrSkillCost {
         for_skill: bool,
         for_card: bool,
+        for_talent: bool,
+        elem_filter: DiceType,
         cost_reduction: u8,
         per_round_limit: u8,
         consume_usage: bool,
@@ -141,6 +147,7 @@ pub struct SummonDef {
     pub name: &'static str,
     pub initial_usage: u8,
     pub max_usage: u8,
+    pub append_usage: bool,
     pub listen_mask: u64,
     pub trigger: TriggerKind,
 }
@@ -173,7 +180,7 @@ pub struct CardDef {
     pub play_ops: &'static [EffectOp],
     pub initial_usage: u8,
     pub listen_mask: u64,
-    pub ongoing_trigger: Option<TriggerKind>,
+    pub ongoing_triggers: &'static [TriggerKind],
 }
 
 /// Static registry sorted by `official_id` with pre-resolved system indices for O(1) execution.
@@ -190,6 +197,15 @@ pub struct Registry {
     pub catalyze_field_idx: DefIdx,
     pub reflection_summon_idx: DefIdx,
     pub inspiration_field_idx: DefIdx,
+    pub ayaka_infusion_idx: DefIdx,
+    pub ayaka_senho_idx: DefIdx,
+    pub oz_summon_idx: DefIdx,
+    pub oz01_summon_idx: DefIdx,
+    pub golden_chalice_idx: DefIdx,
+    pub bountiful_core_idx: DefIdx,
+    pub lingering_aeon_idx: DefIdx,
+    pub electro_infusion_idx: DefIdx,
+    pub lightning_stiletto_card_idx: DefIdx,
 }
 
 impl Registry {

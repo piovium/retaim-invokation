@@ -6826,7 +6826,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::ForceSwitchOpp,
+            EffectOp::ForceSwitchOpp { prev: true },
         ],
     },
     SkillDef {
@@ -6886,7 +6886,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::ForceSwitchOpp,
+            EffectOp::ForceSwitchOpp { prev: false },
         ],
     },
     SkillDef {
@@ -11909,10 +11909,13 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::DamageActive {
-            dmg_type: DamageType::Electro,
-            value: 3,
-        }],
+        ops: &[
+            EffectOp::DamageActive {
+                dmg_type: DamageType::Electro,
+                value: 3,
+            },
+            EffectOp::TransferStandbyEnergy,
+        ],
     },
     SkillDef {
         official_id: 24063,
@@ -13411,7 +13414,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111152,
@@ -13438,7 +13441,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111153,
@@ -13465,7 +13468,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111154,
@@ -13492,7 +13495,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111155,
@@ -13519,7 +13522,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111159,
@@ -13543,7 +13546,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111161,
@@ -13570,7 +13573,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 111163,
@@ -13594,7 +13597,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 112113,
@@ -13618,7 +13621,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 112131,
@@ -13642,7 +13645,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 3 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 112132,
@@ -13669,7 +13672,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 112133,
@@ -13696,7 +13699,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 112142,
@@ -13720,7 +13723,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 113131,
@@ -13747,7 +13750,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 113154,
@@ -13771,7 +13774,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 113155,
@@ -13795,7 +13798,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 113156,
@@ -13819,7 +13822,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 114031,
@@ -13836,17 +13839,14 @@ static GEN_CARDS: &[CardDef] = &[
         is_fast: false,
         is_food: false,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyMatchingChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
-        talent_char_id: 0,
-        play_ops: &[
-            EffectOp::SwitchNextMyChar,
-            EffectOp::TriggerSkill { skill_idx: 205 },
-        ],
+        talent_char_id: 1403,
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 205 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115102,
@@ -13870,7 +13870,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115112,
@@ -13894,7 +13894,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115113,
@@ -13921,7 +13921,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115114,
@@ -13948,7 +13948,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115115,
@@ -13975,7 +13975,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115116,
@@ -14002,7 +14002,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115117,
@@ -14029,7 +14029,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115142,
@@ -14056,7 +14056,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115152,
@@ -14080,7 +14080,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115161,
@@ -14113,7 +14113,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115162,
@@ -14146,7 +14146,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115163,
@@ -14179,7 +14179,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115164,
@@ -14212,7 +14212,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115165,
@@ -14245,7 +14245,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115172,
@@ -14269,7 +14269,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115173,
@@ -14296,7 +14296,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 115174,
@@ -14323,7 +14323,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116081,
@@ -14353,7 +14353,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116102,
@@ -14377,7 +14377,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116112,
@@ -14401,7 +14401,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116121,
@@ -14428,7 +14428,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116143,
@@ -14452,7 +14452,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 63 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116144,
@@ -14482,7 +14482,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116146,
@@ -14506,7 +14506,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116147,
@@ -14530,7 +14530,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 65 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 116149,
@@ -14554,7 +14554,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 61 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 117121,
@@ -14578,7 +14578,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 421 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121051,
@@ -14610,7 +14610,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121054,
@@ -14634,7 +14634,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 368 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121055,
@@ -14658,7 +14658,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 369 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121056,
@@ -14682,7 +14682,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 370 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121057,
@@ -14706,7 +14706,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 371 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121058,
@@ -14730,7 +14730,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 372 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 121059,
@@ -14754,7 +14754,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 373 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 122051,
@@ -14778,7 +14778,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 123031,
@@ -14802,7 +14802,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 124051,
@@ -14832,7 +14832,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 127021,
@@ -14856,7 +14856,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 100 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 127032,
@@ -14880,7 +14880,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133085,
@@ -14904,7 +14904,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133086,
@@ -14928,7 +14928,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133087,
@@ -14952,7 +14952,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133088,
@@ -14976,7 +14976,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133089,
@@ -15000,7 +15000,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133090,
@@ -15024,7 +15024,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133091,
@@ -15048,7 +15048,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133092,
@@ -15072,7 +15072,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133093,
@@ -15096,7 +15096,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133094,
@@ -15120,7 +15120,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133095,
@@ -15144,7 +15144,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133096,
@@ -15168,7 +15168,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133097,
@@ -15192,7 +15192,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133098,
@@ -15216,7 +15216,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 133099,
@@ -15240,7 +15240,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211011,
@@ -15264,7 +15264,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211021,
@@ -15288,7 +15288,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 5 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211031,
@@ -15312,11 +15312,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 8 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 211041,
@@ -15340,7 +15340,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 11 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211051,
@@ -15364,7 +15364,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211061,
@@ -15388,7 +15388,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211071,
@@ -15412,7 +15412,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 22 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211081,
@@ -15436,7 +15436,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 26 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211091,
@@ -15460,7 +15460,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 28 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211101,
@@ -15484,11 +15484,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 31 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 211111,
@@ -15512,13 +15512,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 33 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 211121,
@@ -15542,11 +15544,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 40 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
             ops: &[EffectOp::DrawCards { count: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 211131,
@@ -15570,11 +15572,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 43 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::CreateHandCard { card_idx: 543 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 211141,
@@ -15598,7 +15600,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211151,
@@ -15622,7 +15624,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 50 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211161,
@@ -15646,7 +15648,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 211171,
@@ -15670,7 +15672,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 61 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212011,
@@ -15694,7 +15696,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 65 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212021,
@@ -15718,7 +15720,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 68 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212031,
@@ -15742,13 +15744,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 72 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 212032,
@@ -15774,14 +15778,23 @@ static GEN_CARDS: &[CardDef] = &[
             EffectOp::TriggerSkill { skill_idx: 70 },
         ],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
-            for_skill: true,
-            for_card: false,
-            cost_reduction: 1,
-            per_round_limit: 1,
-            consume_usage: false,
-        }),
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::ModifyCardOrSkillCost {
+                for_skill: true,
+                for_card: false,
+                for_talent: false,
+                elem_filter: DiceType::Unspecified,
+                cost_reduction: 1,
+                per_round_limit: 1,
+                consume_usage: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Normal),
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 360 }],
+            },
+        ],
     },
     CardDef {
         official_id: 212041,
@@ -15805,12 +15818,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 75 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
                 value: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 212051,
@@ -15834,7 +15847,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 82 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212061,
@@ -15858,14 +15871,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 84 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 361,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 212071,
@@ -15889,7 +15902,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 88 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212081,
@@ -15913,7 +15926,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 91 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212091,
@@ -15937,7 +15950,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 94 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212101,
@@ -15961,14 +15974,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 97 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 80,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 212111,
@@ -15992,14 +16005,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 108 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 83,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 212131,
@@ -16023,11 +16036,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 110 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCombatStatus { status_idx: 85 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 212141,
@@ -16051,7 +16064,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212151,
@@ -16075,7 +16088,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 121 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 212161,
@@ -16099,13 +16112,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 124 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 212171,
@@ -16129,7 +16144,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 127 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213011,
@@ -16153,7 +16168,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 134 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213021,
@@ -16177,7 +16192,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 137 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213031,
@@ -16201,7 +16216,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 141 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213041,
@@ -16225,7 +16240,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 143 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213051,
@@ -16249,7 +16264,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 146 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213061,
@@ -16273,7 +16288,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 149 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213062,
@@ -16300,14 +16315,14 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
                 value: 2,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 213071,
@@ -16331,13 +16346,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 152 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 213081,
@@ -16361,13 +16378,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 154 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 213091,
@@ -16391,9 +16410,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 158 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 213101,
@@ -16417,13 +16436,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 163 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 213111,
@@ -16447,7 +16468,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 168 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213121,
@@ -16471,13 +16492,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 169 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 213131,
@@ -16501,7 +16524,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213141,
@@ -16528,7 +16551,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213151,
@@ -16552,7 +16575,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 213161,
@@ -16575,14 +16598,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1316,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 190 }],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::HealTarget { value: 2 }],
+            },
+        ],
     },
     CardDef {
         official_id: 213171,
@@ -16606,11 +16638,18 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
-            skill_filter: None,
-            per_round_limit: 1,
-            ops: &[EffectOp::AddCombatStatus { status_idx: 132 }],
-        }),
+        ongoing_triggers: &[
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 132 }],
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 133 }],
+            },
+        ],
     },
     CardDef {
         official_id: 213172,
@@ -16634,7 +16673,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214011,
@@ -16658,7 +16697,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 199 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214012,
@@ -16682,13 +16721,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 26 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 214021,
@@ -16712,11 +16753,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 202 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::GainEnergy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 214022,
@@ -16743,13 +16784,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 214031,
@@ -16773,7 +16816,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 205 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214041,
@@ -16797,13 +16840,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 208 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 214051,
@@ -16827,7 +16872,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 212 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214061,
@@ -16851,7 +16896,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 216 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214071,
@@ -16875,7 +16920,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 220 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214081,
@@ -16899,7 +16944,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 224 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214091,
@@ -16923,7 +16968,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214101,
@@ -16947,7 +16992,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 230 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214111,
@@ -16971,13 +17016,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 233 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 214121,
@@ -17001,14 +17048,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 235 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 152,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 214131,
@@ -17032,7 +17079,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214141,
@@ -17056,7 +17103,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 243 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214151,
@@ -17080,13 +17127,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Burst),
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 214161,
@@ -17110,7 +17159,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214171,
@@ -17134,7 +17183,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 214181,
@@ -17158,7 +17207,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215011,
@@ -17182,7 +17231,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 272 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215012,
@@ -17206,13 +17255,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 38 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 215021,
@@ -17236,7 +17287,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 275 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215031,
@@ -17260,7 +17311,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 277 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215032,
@@ -17284,7 +17335,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 41 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215041,
@@ -17308,7 +17359,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 281 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215051,
@@ -17332,7 +17383,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 283 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215061,
@@ -17356,7 +17407,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 287 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215071,
@@ -17380,7 +17431,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 290 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215081,
@@ -17404,7 +17455,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 294 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215091,
@@ -17428,7 +17479,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 298 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215101,
@@ -17452,13 +17503,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 300 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 215111,
@@ -17482,7 +17535,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215121,
@@ -17506,11 +17559,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 307 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::AddCombatStatus { status_idx: 192 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 215131,
@@ -17534,7 +17587,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 310 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215141,
@@ -17558,13 +17611,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 315 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 215151,
@@ -17588,7 +17643,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215161,
@@ -17612,7 +17667,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 321 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215171,
@@ -17636,7 +17691,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 326 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 215172,
@@ -17660,7 +17715,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 32 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216011,
@@ -17684,7 +17739,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 331 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216021,
@@ -17708,11 +17763,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 334 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::HealAllMy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 216031,
@@ -17736,13 +17791,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 338 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
-        }),
+            min_hp: 7,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 216041,
@@ -17765,14 +17822,27 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1604,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 341 }],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
-            for_skill: true,
-            for_card: false,
-            cost_reduction: 1,
-            per_round_limit: 1,
-            consume_usage: false,
-        }),
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        ongoing_triggers: &[
+            TriggerKind::ModifyCardOrSkillCost {
+                for_skill: true,
+                for_card: false,
+                for_talent: false,
+                elem_filter: DiceType::Unspecified,
+                cost_reduction: 1,
+                per_round_limit: 1,
+                consume_usage: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 216042,
@@ -17796,7 +17866,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 49 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216051,
@@ -17820,7 +17890,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 343 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216061,
@@ -17844,7 +17914,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 347 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216071,
@@ -17868,7 +17938,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 351 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216081,
@@ -17892,11 +17962,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 355 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 216091,
@@ -17920,7 +17990,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 359 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216101,
@@ -17944,7 +18014,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216111,
@@ -17968,7 +18038,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 365 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216121,
@@ -17992,7 +18062,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 234 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 216141,
@@ -18019,13 +18089,15 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 217011,
@@ -18049,7 +18121,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 378 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217021,
@@ -18073,13 +18145,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 381 }],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 217031,
@@ -18103,7 +18177,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 386 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217041,
@@ -18127,7 +18201,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 388 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217051,
@@ -18151,7 +18225,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 392 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217061,
@@ -18175,7 +18249,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 395 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217071,
@@ -18199,7 +18273,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 397 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217081,
@@ -18223,7 +18297,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 400 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217091,
@@ -18247,7 +18321,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217101,
@@ -18271,7 +18345,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217111,
@@ -18295,7 +18369,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 412 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 217121,
@@ -18319,7 +18393,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 221011,
@@ -18343,7 +18417,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 423 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 221021,
@@ -18370,7 +18444,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 221031,
@@ -18397,7 +18471,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 221041,
@@ -18421,7 +18495,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 435 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 221051,
@@ -18445,7 +18519,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 45 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222011,
@@ -18469,7 +18543,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 445 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222021,
@@ -18493,7 +18567,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 447 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222031,
@@ -18520,7 +18594,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222041,
@@ -18544,7 +18618,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 457 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222051,
@@ -18568,7 +18642,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 462 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222061,
@@ -18595,7 +18669,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222071,
@@ -18619,7 +18693,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 222081,
@@ -18643,7 +18717,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223011,
@@ -18667,7 +18741,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 484 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223021,
@@ -18694,7 +18768,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223031,
@@ -18718,7 +18792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 493 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223041,
@@ -18744,7 +18818,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223051,
@@ -18768,7 +18842,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 223061,
@@ -18792,7 +18866,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 509 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224011,
@@ -18822,7 +18896,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224021,
@@ -18846,7 +18920,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 518 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224031,
@@ -18873,7 +18947,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224041,
@@ -18897,7 +18971,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 527 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224051,
@@ -18921,7 +18995,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 224061,
@@ -18945,7 +19019,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 324 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 225011,
@@ -18969,7 +19043,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 540 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 225021,
@@ -18993,7 +19067,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 544 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 225031,
@@ -19017,7 +19091,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 225041,
@@ -19041,7 +19115,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 555 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::AddCharStatus {
                     status_idx: 16,
@@ -19052,7 +19126,7 @@ static GEN_CARDS: &[CardDef] = &[
                     on_opp: false,
                 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 226011,
@@ -19076,7 +19150,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 562 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 226022,
@@ -19109,7 +19183,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 226031,
@@ -19133,7 +19207,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 569 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 226041,
@@ -19159,11 +19233,11 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Geo,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 226051,
@@ -19187,13 +19261,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 227011,
@@ -19217,7 +19293,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 582 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 227021,
@@ -19241,13 +19317,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 227031,
@@ -19271,7 +19349,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 590 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 227041,
@@ -19295,7 +19373,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 227051,
@@ -19319,7 +19397,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 300006,
@@ -19343,12 +19421,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 381,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 300008,
@@ -19372,7 +19450,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 300009,
@@ -19396,7 +19474,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301020,
@@ -19427,7 +19505,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301033,
@@ -19451,7 +19529,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 101 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301034,
@@ -19475,7 +19553,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 102 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301035,
@@ -19499,7 +19577,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 103 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301036,
@@ -19523,7 +19601,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 104 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301038,
@@ -19553,7 +19631,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301039,
@@ -19583,7 +19661,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301043,
@@ -19607,7 +19685,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301044,
@@ -19631,7 +19709,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 301045,
@@ -19655,7 +19733,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302202,
@@ -19682,7 +19760,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302203,
@@ -19706,7 +19784,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 426 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302206,
@@ -19730,7 +19808,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302207,
@@ -19754,7 +19832,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302208,
@@ -19778,7 +19856,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302209,
@@ -19802,7 +19880,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302210,
@@ -19826,7 +19904,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 430 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302211,
@@ -19850,7 +19928,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302212,
@@ -19874,7 +19952,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302213,
@@ -19898,7 +19976,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302214,
@@ -19926,7 +20004,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302215,
@@ -19954,7 +20032,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302218,
@@ -19978,7 +20056,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302220,
@@ -20002,9 +20080,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302221,
@@ -20028,9 +20106,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 4 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302222,
@@ -20054,9 +20132,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 6 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302223,
@@ -20080,9 +20158,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302224,
@@ -20106,9 +20184,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 4 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302225,
@@ -20132,9 +20210,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 5 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302226,
@@ -20158,12 +20236,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302227,
@@ -20187,12 +20265,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 2,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302228,
@@ -20216,12 +20294,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 3,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 302229,
@@ -20248,7 +20326,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302230,
@@ -20272,7 +20350,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 302231,
@@ -20296,7 +20374,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303041,
@@ -20320,7 +20398,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303042,
@@ -20344,7 +20422,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303051,
@@ -20368,7 +20446,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303052,
@@ -20392,13 +20470,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Pyro,
             cost_reduction: 1,
             per_round_limit: 2,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 303061,
@@ -20422,7 +20502,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303062,
@@ -20446,7 +20526,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303071,
@@ -20470,13 +20550,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
-        }),
+            min_hp: 0,
+            require_shield: true,
+        }],
     },
     CardDef {
         official_id: 303072,
@@ -20500,7 +20582,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303081,
@@ -20524,12 +20606,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
                 value: 2,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 303082,
@@ -20553,7 +20635,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
             ops: &[
@@ -20564,7 +20646,7 @@ static GEN_CARDS: &[CardDef] = &[
                 EffectOp::DrawCards { count: 1 },
                 EffectOp::HealTarget { value: 1 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 303091,
@@ -20587,8 +20669,10 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        listen_mask: event_mask::ON_END_PHASE,
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
+            ops: &[EffectOp::GainEnergy { value: 1 }],
+        }],
     },
     CardDef {
         official_id: 303092,
@@ -20612,7 +20696,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303101,
@@ -20636,7 +20720,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303102,
@@ -20660,13 +20744,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 303111,
@@ -20690,13 +20776,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 303121,
@@ -20720,7 +20808,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303122,
@@ -20744,7 +20832,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303131,
@@ -20768,7 +20856,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 303141,
@@ -20792,14 +20880,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::ApplySelfAura {
                     dmg_type: DamageType::Cryo,
                 },
                 EffectOp::HealTarget { value: 2 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 303142,
@@ -20822,14 +20910,24 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_INCREASE_DAMAGE,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::EndPhaseOps {
+                ops: &[EffectOp::DamageActive {
+                    dmg_type: DamageType::Physical,
+                    value: 0,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 303230,
@@ -20863,7 +20961,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 311101,
@@ -20887,13 +20985,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311102,
@@ -20916,14 +21016,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311103,
@@ -20947,13 +21059,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311104,
@@ -20977,13 +21102,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 2,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311105,
@@ -21007,13 +21145,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311106,
@@ -21037,13 +21177,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311107,
@@ -21066,14 +21208,27 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::ModifyCardOrSkillCost {
+                for_skill: true,
+                for_card: false,
+                for_talent: false,
+                elem_filter: DiceType::Unspecified,
+                cost_reduction: 1,
+                per_round_limit: 2,
+                consume_usage: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311108,
@@ -21097,13 +21252,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311109,
@@ -21127,7 +21284,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 311110,
@@ -21154,12 +21311,12 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 5,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 311111,
@@ -21183,13 +21340,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
-        }),
+            min_hp: 11,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311112,
@@ -21213,7 +21372,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 311201,
@@ -21237,13 +21396,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311202,
@@ -21266,14 +21427,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311203,
@@ -21297,13 +21470,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311204,
@@ -21327,13 +21513,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 2,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311205,
@@ -21356,14 +21555,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Burst),
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 397 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311206,
@@ -21390,13 +21598,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311207,
@@ -21420,13 +21630,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311208,
@@ -21450,13 +21662,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 11,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311209,
@@ -21480,13 +21694,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311301,
@@ -21510,13 +21726,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311302,
@@ -21539,14 +21757,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311303,
@@ -21570,13 +21800,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311304,
@@ -21600,13 +21832,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311305,
@@ -21629,14 +21874,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 259 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311306,
@@ -21659,14 +21913,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCharStatus {
+                    status_idx: 400,
+                    on_opp: false,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311307,
@@ -21693,13 +21959,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311308,
@@ -21723,13 +21991,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311309,
@@ -21753,13 +22023,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311310,
@@ -21783,13 +22055,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311401,
@@ -21813,13 +22087,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311402,
@@ -21846,13 +22122,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311403,
@@ -21876,13 +22154,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311404,
@@ -21905,14 +22196,32 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: true,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::AddShieldToCombatStatus { value: 1 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311405,
@@ -21935,14 +22244,21 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_ROUND_START,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::RoundStartOps {
+                ops: &[EffectOp::GainEnergy { value: 1 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311406,
@@ -21969,13 +22285,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311407,
@@ -21999,13 +22317,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311408,
@@ -22029,13 +22349,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311409,
@@ -22059,13 +22381,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311501,
@@ -22089,13 +22413,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311502,
@@ -22118,14 +22444,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311503,
@@ -22148,14 +22486,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 2,
+                ops: &[EffectOp::HealTarget { value: 1 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311504,
@@ -22179,13 +22526,26 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311505,
@@ -22208,14 +22568,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Elemental),
+                per_round_limit: 1,
+                ops: &[EffectOp::GainEnergy { value: 1 }],
+            },
+        ],
     },
     CardDef {
         official_id: 311506,
@@ -22238,14 +22607,26 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Normal),
+                per_round_limit: 2,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 311507,
@@ -22272,13 +22653,15 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 311508,
@@ -22301,14 +22684,27 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
-            for_skill: true,
-            for_card: false,
-            cost_reduction: 1,
-            per_round_limit: 1,
-            consume_usage: false,
-        }),
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        ongoing_triggers: &[
+            TriggerKind::ModifyCardOrSkillCost {
+                for_skill: true,
+                for_card: false,
+                for_talent: false,
+                elem_filter: DiceType::Unspecified,
+                cost_reduction: 1,
+                per_round_limit: 1,
+                consume_usage: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 311509,
@@ -22332,13 +22728,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312001,
@@ -22362,11 +22760,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 3,
             ops: &[EffectOp::HealTarget { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312002,
@@ -22390,11 +22788,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312003,
@@ -22418,11 +22816,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::HealAllMy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312004,
@@ -22446,7 +22844,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312005,
@@ -22470,14 +22868,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 3,
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312006,
@@ -22501,11 +22899,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::GainEnergy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312007,
@@ -22529,11 +22927,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::GainEnergy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312008,
@@ -22556,12 +22954,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
-            skill_filter: Some(SkillType::Burst),
-            per_round_limit: 1,
-            ops: &[EffectOp::GainEnergy { value: 1 }],
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Burst),
+                per_round_limit: 1,
+                ops: &[EffectOp::GainEnergy { value: 1 }],
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 2,
+                skill_filter: Some(SkillType::Burst),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 312009,
@@ -22585,12 +22994,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 408,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312010,
@@ -22614,12 +23023,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 408,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312011,
@@ -22643,7 +23052,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312012,
@@ -22667,7 +23076,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312013,
@@ -22691,7 +23100,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312014,
@@ -22715,13 +23124,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312015,
@@ -22745,13 +23156,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312016,
@@ -22775,13 +23188,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312017,
@@ -22805,7 +23220,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312018,
@@ -22832,7 +23247,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312019,
@@ -22856,11 +23271,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312020,
@@ -22884,11 +23299,21 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
-            skill_filter: Some(SkillType::Normal),
-            per_round_limit: 1,
-            ops: &[EffectOp::DrawCards { count: 1 }],
-        }),
+        ongoing_triggers: &[
+            TriggerKind::AfterSkillOps {
+                skill_filter: Some(SkillType::Normal),
+                per_round_limit: 1,
+                ops: &[EffectOp::DrawCards { count: 1 }],
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 1,
+                ops: &[EffectOp::GenerateDice {
+                    dice_type: DiceType::Unspecified,
+                    count: 1,
+                }],
+            },
+        ],
     },
     CardDef {
         official_id: 312021,
@@ -22912,7 +23337,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312022,
@@ -22936,9 +23361,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312023,
@@ -22962,7 +23387,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312024,
@@ -22986,7 +23411,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312025,
@@ -23010,7 +23435,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312026,
@@ -23034,7 +23459,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312027,
@@ -23058,9 +23483,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCombatStatus { status_idx: 415 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312028,
@@ -23084,7 +23509,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::GenerateDice {
                     dice_type: DiceType::Omni,
@@ -23092,7 +23517,7 @@ static GEN_CARDS: &[CardDef] = &[
                 },
                 EffectOp::DrawCards { count: 1 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 312029,
@@ -23116,13 +23541,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312030,
@@ -23146,7 +23573,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312031,
@@ -23170,7 +23597,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312032,
@@ -23194,7 +23621,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312033,
@@ -23218,7 +23645,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312034,
@@ -23242,7 +23669,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312035,
@@ -23266,7 +23693,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312036,
@@ -23290,14 +23717,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 5,
                 on_opp: true,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312037,
@@ -23321,14 +23748,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 414,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312038,
@@ -23352,13 +23779,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312039,
@@ -23382,7 +23811,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[
@@ -23392,7 +23821,7 @@ static GEN_CARDS: &[CardDef] = &[
                 },
                 EffectOp::AddCombatStatus { status_idx: 413 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 312040,
@@ -23416,7 +23845,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 312041,
@@ -23440,11 +23869,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::AddCombatStatus { status_idx: 416 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312043,
@@ -23468,13 +23897,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
     CardDef {
         official_id: 312044,
@@ -23497,14 +23928,23 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 1,
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 1,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::AfterSkillOps {
+                skill_filter: None,
+                per_round_limit: 1,
+                ops: &[EffectOp::AddCombatStatus { status_idx: 6 }],
+            },
+        ],
     },
     CardDef {
         official_id: 312045,
@@ -23527,14 +23967,36 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 1,
-            skill_filter: None,
-            elem_mask: 0,
-            consume_usage: false,
-            per_round_limit: 0,
-        }),
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        ongoing_triggers: &[
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+            TriggerKind::ModifyCardOrSkillCost {
+                for_skill: true,
+                for_card: false,
+                for_talent: false,
+                elem_filter: DiceType::Unspecified,
+                cost_reduction: 1,
+                per_round_limit: 2,
+                consume_usage: false,
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: Some(SkillType::Normal),
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 2,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 312046,
@@ -23558,9 +24020,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 312047,
@@ -23583,10 +24045,21 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
-            ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_ROUND_START,
+        ongoing_triggers: &[
+            TriggerKind::RoundStartOps {
+                ops: &[EffectOp::HealTarget { value: 2 }],
+            },
+            TriggerKind::IncreaseDamage {
+                delta: 1,
+                skill_filter: None,
+                elem_mask: 0,
+                consume_usage: false,
+                per_round_limit: 0,
+                min_hp: 0,
+                require_shield: false,
+            },
+        ],
     },
     CardDef {
         official_id: 312101,
@@ -23610,13 +24083,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Cryo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312102,
@@ -23640,13 +24115,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Cryo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312201,
@@ -23670,13 +24147,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Hydro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312202,
@@ -23700,13 +24179,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Hydro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312301,
@@ -23730,13 +24211,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Pyro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312302,
@@ -23760,13 +24243,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Pyro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312401,
@@ -23790,13 +24275,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Electro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312402,
@@ -23820,13 +24307,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Electro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312501,
@@ -23850,13 +24339,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Anemo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312502,
@@ -23880,13 +24371,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Anemo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312601,
@@ -23910,13 +24403,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Geo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312602,
@@ -23940,13 +24435,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Geo,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312701,
@@ -23970,13 +24467,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Dendro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 312702,
@@ -24000,13 +24499,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: true,
+            elem_filter: DiceType::Dendro,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 313001,
@@ -24030,7 +24531,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313002,
@@ -24054,7 +24555,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313003,
@@ -24078,7 +24579,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313004,
@@ -24102,7 +24603,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313005,
@@ -24126,7 +24627,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313006,
@@ -24153,7 +24654,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313007,
@@ -24180,7 +24681,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313008,
@@ -24204,7 +24705,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313009,
@@ -24228,7 +24729,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 422 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 313010,
@@ -24252,7 +24753,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321001,
@@ -24276,9 +24777,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321002,
@@ -24302,7 +24803,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321003,
@@ -24326,12 +24827,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321004,
@@ -24355,12 +24856,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 255,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifySwitch {
+        ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
             make_fast: false,
             per_round_limit: 2,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 321005,
@@ -24384,9 +24885,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealAllMy { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321006,
@@ -24410,9 +24911,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321007,
@@ -24436,12 +24937,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321008,
@@ -24465,14 +24966,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321009,
@@ -24496,9 +24997,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealAllMy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321010,
@@ -24522,7 +25023,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321011,
@@ -24546,7 +25047,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321012,
@@ -24570,13 +25071,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 4,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 321013,
@@ -24600,7 +25103,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321014,
@@ -24624,7 +25127,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321015,
@@ -24648,7 +25151,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321016,
@@ -24672,9 +25175,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321017,
@@ -24698,7 +25201,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321018,
@@ -24722,7 +25225,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321019,
@@ -24746,7 +25249,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321020,
@@ -24770,7 +25273,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321021,
@@ -24794,7 +25297,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321022,
@@ -24818,7 +25321,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321023,
@@ -24842,12 +25345,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321024,
@@ -24871,7 +25374,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321025,
@@ -24895,7 +25398,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321026,
@@ -24919,7 +25422,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321027,
@@ -24943,7 +25446,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321028,
@@ -24967,7 +25470,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321029,
@@ -24991,7 +25494,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321030,
@@ -25015,7 +25518,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 234 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321031,
@@ -25039,7 +25542,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321032,
@@ -25063,7 +25566,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321033,
@@ -25090,7 +25593,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321034,
@@ -25114,7 +25617,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321035,
@@ -25138,12 +25641,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 321036,
@@ -25167,7 +25670,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321037,
@@ -25194,7 +25697,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321038,
@@ -25218,7 +25721,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321039,
@@ -25242,7 +25745,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321040,
@@ -25266,7 +25769,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321041,
@@ -25290,7 +25793,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321042,
@@ -25314,7 +25817,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 321043,
@@ -25338,7 +25841,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322001,
@@ -25362,12 +25865,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
                 count: 2,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322002,
@@ -25391,12 +25894,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 255,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
-        ongoing_trigger: Some(TriggerKind::ModifySwitch {
+        ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
             make_fast: true,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 322003,
@@ -25420,7 +25923,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322004,
@@ -25444,7 +25947,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322005,
@@ -25468,7 +25971,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322006,
@@ -25492,7 +25995,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322007,
@@ -25516,7 +26019,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::DrawCards { count: 1 },
                 EffectOp::GenerateDice {
@@ -25524,7 +26027,7 @@ static GEN_CARDS: &[CardDef] = &[
                     count: 1,
                 },
             ],
-        }),
+        }],
     },
     CardDef {
         official_id: 322008,
@@ -25548,7 +26051,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::LibenCollect),
+        ongoing_triggers: &[TriggerKind::LibenCollect],
     },
     CardDef {
         official_id: 322009,
@@ -25572,11 +26075,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 2 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322010,
@@ -25600,13 +26103,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 322011,
@@ -25630,9 +26135,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::GainEnergy { value: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322012,
@@ -25656,7 +26161,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322013,
@@ -25680,7 +26185,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322014,
@@ -25704,12 +26209,12 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
+        ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322015,
@@ -25733,7 +26238,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322016,
@@ -25757,7 +26262,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322017,
@@ -25781,14 +26286,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 1,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322018,
@@ -25812,7 +26317,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322019,
@@ -25836,7 +26341,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322020,
@@ -25860,7 +26365,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322021,
@@ -25884,7 +26389,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322022,
@@ -25908,14 +26413,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 427,
                 on_opp: false,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322023,
@@ -25939,7 +26444,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322024,
@@ -25963,7 +26468,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322025,
@@ -25987,9 +26492,9 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
-        ongoing_trigger: Some(TriggerKind::EndPhaseOps {
+        ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 1 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 322026,
@@ -26013,7 +26518,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322027,
@@ -26037,7 +26542,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322028,
@@ -26061,7 +26566,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322029,
@@ -26085,7 +26590,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322030,
@@ -26112,7 +26617,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322031,
@@ -26136,7 +26641,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322032,
@@ -26160,7 +26665,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322033,
@@ -26184,7 +26689,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322034,
@@ -26208,7 +26713,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 322035,
@@ -26232,7 +26737,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323001,
@@ -26256,14 +26761,14 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
                 count: 3,
             }],
-        }),
+        }],
     },
     CardDef {
         official_id: 323002,
@@ -26287,7 +26792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323003,
@@ -26311,7 +26816,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323004,
@@ -26335,11 +26840,11 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
+        ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 3 }],
-        }),
+        }],
     },
     CardDef {
         official_id: 323005,
@@ -26363,7 +26868,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323006,
@@ -26387,7 +26892,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323007,
@@ -26411,7 +26916,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 323008,
@@ -26435,13 +26940,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 1,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 330001,
@@ -26465,7 +26972,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 376 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330002,
@@ -26492,7 +26999,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330003,
@@ -26516,7 +27023,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330004,
@@ -26540,7 +27047,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 377 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330005,
@@ -26564,7 +27071,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330006,
@@ -26588,7 +27095,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 378 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330007,
@@ -26615,7 +27122,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330008,
@@ -26639,7 +27146,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330009,
@@ -26669,7 +27176,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330010,
@@ -26693,7 +27200,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330011,
@@ -26717,7 +27224,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330012,
@@ -26741,7 +27248,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330013,
@@ -26765,7 +27272,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 382 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330014,
@@ -26792,7 +27299,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 330015,
@@ -26816,7 +27323,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 501 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331004,
@@ -26840,7 +27347,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331005,
@@ -26864,7 +27371,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331006,
@@ -26888,7 +27395,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331007,
@@ -26912,7 +27419,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331008,
@@ -26936,7 +27443,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331009,
@@ -26960,7 +27467,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331010,
@@ -26984,7 +27491,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331011,
@@ -27008,7 +27515,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331012,
@@ -27032,7 +27539,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331013,
@@ -27056,7 +27563,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331014,
@@ -27080,7 +27587,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331101,
@@ -27107,7 +27614,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331102,
@@ -27134,7 +27641,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331201,
@@ -27161,7 +27668,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331202,
@@ -27188,7 +27695,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331301,
@@ -27215,7 +27722,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331302,
@@ -27242,7 +27749,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331401,
@@ -27269,7 +27776,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331402,
@@ -27296,7 +27803,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331501,
@@ -27323,7 +27830,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331502,
@@ -27351,7 +27858,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331601,
@@ -27378,7 +27885,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331602,
@@ -27402,7 +27909,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 438 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331701,
@@ -27429,7 +27936,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331702,
@@ -27457,7 +27964,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331721,
@@ -27481,7 +27988,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331801,
@@ -27505,7 +28012,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 442 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331802,
@@ -27529,7 +28036,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 443 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331803,
@@ -27553,7 +28060,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331804,
@@ -27577,7 +28084,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331805,
@@ -27601,7 +28108,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealAllMy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331806,
@@ -27628,7 +28135,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 331807,
@@ -27652,7 +28159,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 444 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332001,
@@ -27679,7 +28186,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332002,
@@ -27703,7 +28210,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 446 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332003,
@@ -27727,7 +28234,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332004,
@@ -27751,7 +28258,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332005,
@@ -27782,7 +28289,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332006,
@@ -27806,7 +28313,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 448 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332007,
@@ -27830,7 +28337,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 449 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332008,
@@ -27851,10 +28358,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[],
+        play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332009,
@@ -27875,10 +28382,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[],
+        play_ops: &[EffectOp::TransferStandbyEnergy],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332010,
@@ -27902,7 +28409,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332011,
@@ -27926,7 +28433,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332012,
@@ -27950,7 +28457,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332013,
@@ -27974,7 +28481,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332014,
@@ -27998,7 +28505,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332015,
@@ -28022,7 +28529,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332016,
@@ -28046,7 +28553,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332017,
@@ -28070,7 +28577,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::SwitchNextMyChar],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332018,
@@ -28097,7 +28604,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332019,
@@ -28124,7 +28631,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332020,
@@ -28151,7 +28658,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332021,
@@ -28175,7 +28682,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 425 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332022,
@@ -28199,7 +28706,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 455 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332023,
@@ -28223,7 +28730,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 456 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332024,
@@ -28247,7 +28754,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 463 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332025,
@@ -28271,7 +28778,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 458 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332026,
@@ -28295,7 +28802,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 459 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332027,
@@ -28322,7 +28829,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332028,
@@ -28352,7 +28859,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332029,
@@ -28376,7 +28883,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 461 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332030,
@@ -28400,7 +28907,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332031,
@@ -28424,7 +28931,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332032,
@@ -28448,7 +28955,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 4 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332033,
@@ -28472,7 +28979,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 4 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332034,
@@ -28496,7 +29003,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 4 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332035,
@@ -28520,7 +29027,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 4 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332036,
@@ -28544,7 +29051,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 464 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332037,
@@ -28574,7 +29081,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332039,
@@ -28598,7 +29105,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332040,
@@ -28622,7 +29129,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332041,
@@ -28646,7 +29153,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332042,
@@ -28670,7 +29177,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 466 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332043,
@@ -28697,7 +29204,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332044,
@@ -28721,7 +29228,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332045,
@@ -28745,7 +29252,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 467 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332046,
@@ -28772,7 +29279,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332048,
@@ -28799,7 +29306,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332049,
@@ -28823,7 +29330,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 472 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332050,
@@ -28850,7 +29357,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332051,
@@ -28874,7 +29381,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateSummon { summon_idx: 111 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332052,
@@ -28901,7 +29408,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332053,
@@ -28925,7 +29432,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332054,
@@ -28955,7 +29462,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332055,
@@ -28989,7 +29496,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332056,
@@ -29016,7 +29523,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332057,
@@ -29043,7 +29550,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332058,
@@ -29067,7 +29574,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 473 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332059,
@@ -29091,7 +29598,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332060,
@@ -29115,7 +29622,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332061,
@@ -29139,7 +29646,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332062,
@@ -29163,7 +29670,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332063,
@@ -29193,7 +29700,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332064,
@@ -29217,7 +29724,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 474 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332065,
@@ -29241,7 +29748,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332066,
@@ -29268,7 +29775,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 332067,
@@ -29292,7 +29799,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333001,
@@ -29319,7 +29826,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333002,
@@ -29346,7 +29853,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333003,
@@ -29373,7 +29880,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333004,
@@ -29400,7 +29907,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333005,
@@ -29424,7 +29931,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333006,
@@ -29448,7 +29955,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333007,
@@ -29478,7 +29985,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333008,
@@ -29505,7 +30012,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333009,
@@ -29536,7 +30043,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333010,
@@ -29563,7 +30070,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333011,
@@ -29590,7 +30097,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333012,
@@ -29617,7 +30124,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333013,
@@ -29644,7 +30151,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333014,
@@ -29674,7 +30181,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333015,
@@ -29704,7 +30211,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333016,
@@ -29731,7 +30238,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333017,
@@ -29755,7 +30262,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333018,
@@ -29782,7 +30289,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333019,
@@ -29806,7 +30313,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333020,
@@ -29830,7 +30337,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333021,
@@ -29854,7 +30361,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333022,
@@ -29881,7 +30388,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333023,
@@ -29908,7 +30415,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333024,
@@ -29935,7 +30442,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333025,
@@ -29962,7 +30469,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333026,
@@ -29986,7 +30493,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333027,
@@ -30013,7 +30520,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333028,
@@ -30043,7 +30550,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333029,
@@ -30070,7 +30577,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333030,
@@ -30105,7 +30612,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 333031,
@@ -30132,7 +30639,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
-        ongoing_trigger: None,
+        ongoing_triggers: &[],
     },
     CardDef {
         official_id: 3003112,
@@ -30156,13 +30663,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
-        ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
+        ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 2,
             consume_usage: false,
-        }),
+        }],
     },
     CardDef {
         official_id: 3003132,
@@ -30186,13 +30695,15 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
-        ongoing_trigger: Some(TriggerKind::IncreaseDamage {
+        ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
-        }),
+            min_hp: 0,
+            require_shield: false,
+        }],
     },
 ];
 
@@ -30202,6 +30713,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "BurningFlame",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30215,6 +30727,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Thundercloud",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30223,6 +30736,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Moondrift",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30231,6 +30745,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "SacredCryoPearl",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30250,6 +30765,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DrunkenMist",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30266,6 +30782,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "FrostflakeSekiNoTo",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30279,6 +30796,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LightfallSword",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30292,6 +30810,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TalismanSpirit",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30305,6 +30824,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HeraldOfFrost",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30318,6 +30838,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "CelestialDreamsphere",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30331,6 +30852,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "NewsflashField",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30347,6 +30869,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "EvercoldFrostlance",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30363,6 +30886,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "CookingMekColdStorageMode",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30376,6 +30900,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "MelodyLoop",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::ApplySelfAura {
@@ -30388,6 +30913,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Reflection",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30400,7 +30926,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 112051,
         name: "BakeKurage",
         initial_usage: 2,
-        max_usage: 2,
+        max_usage: 4,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30417,6 +30944,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "GardenOfPurity",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30429,8 +30957,9 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 112082,
         name: "BountifulCore",
         initial_usage: 1,
-        max_usage: 2,
-        listen_mask: event_mask::ON_END_PHASE,
+        max_usage: 3,
+        append_usage: true,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_DECLARE_END,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -30442,7 +30971,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 112111,
         name: "SalonMembers",
         initial_usage: 2,
-        max_usage: 2,
+        max_usage: 4,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30461,7 +30991,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 112112,
         name: "SingerOfManyWaters",
         initial_usage: 2,
-        max_usage: 2,
+        max_usage: 4,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30475,6 +31006,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "SharkMissile",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30488,6 +31020,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "CoolYourJetsDucky",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30501,6 +31034,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Guoba",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30514,6 +31048,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "BaronBunny",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30527,6 +31062,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "FierySanctumField",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30540,6 +31076,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "GrinmalkinHat",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30553,6 +31090,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Oz",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30566,6 +31104,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Oz01",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30579,6 +31118,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TenguJuuraiAmbush",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30598,6 +31138,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TenguJuuraiStormcluster",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30617,6 +31158,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "EyeOfStormyJudgment",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30629,7 +31171,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 114081,
         name: "SesshouSakura",
         initial_usage: 3,
-        max_usage: 3,
+        max_usage: 6,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30638,6 +31181,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LightningRoseSummon",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30651,6 +31195,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "AftersalesServiceRounds",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30664,6 +31209,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Jinni",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::GainEnergy { value: 1 }],
@@ -30674,6 +31220,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Jinni01",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30682,6 +31229,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "SupersonicOculus",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30695,6 +31243,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Birgitta",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30708,14 +31257,21 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LargeWindSpirit",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
-        trigger: TriggerKind::None,
+        trigger: TriggerKind::EndPhaseOps {
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Anemo,
+                value: 2,
+            }],
+        },
     },
     SummonDef {
         official_id: 115012,
         name: "LargeWindSpirit01",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30724,6 +31280,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DandelionField",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30740,6 +31297,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Stormeye",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SwitchNextMyChar],
@@ -30750,6 +31308,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "AutumnWhirlwind",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30758,6 +31317,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "MujimujiDaruma",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30774,6 +31334,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "BogglecatBox",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30782,6 +31343,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DazzlingPolyhedron",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30795,6 +31357,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DazzlingPolyhedron01",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30808,6 +31371,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "MiniBaku",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -30816,6 +31380,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "StoneStele",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30829,6 +31394,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "SolarIsotoma",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30842,6 +31408,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "Ushi",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30861,6 +31428,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "GeneralsGlory",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30877,6 +31445,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "RosulaDorataSalute",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -30893,6 +31462,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "GrouchyKnifewieldingTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30906,6 +31476,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "NothingToSeeHereTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30919,6 +31490,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "EffortlesslyOutclassingOpponentsTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30932,6 +31504,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TranquillyTakingTenTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30945,6 +31518,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "FightingWithHerEyesShutTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30958,6 +31532,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "BombasticSideeyeTamoto",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30971,6 +31546,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ChiorisAutomatonDolls",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -30984,6 +31560,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TurboTwirlyLetItRip",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31003,6 +31580,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "SilverCapybaraSummon",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 1 }],
@@ -31013,6 +31591,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LumiStandardPowerForm",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31026,6 +31605,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LumiSuperPowerForm",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31039,6 +31619,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "RarecoloredCapybara",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31047,6 +31628,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "FierceCompanionSummon",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31055,6 +31637,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "CuileinAnbar",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31068,6 +31651,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ClusterbloomArrow",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31081,6 +31665,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "YueguiThrowingMode",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31097,6 +31682,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "YueguiThrowingMode01",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31113,6 +31699,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "GossamerSprite",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31129,6 +31716,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "AlmightyDragonlordAjaw",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31147,7 +31735,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 117101,
         name: "LumidouceCaseLevel1",
         initial_usage: 3,
-        max_usage: 3,
+        max_usage: 6,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31160,7 +31749,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 117102,
         name: "LumidouceCaseLevel2",
         initial_usage: 3,
-        max_usage: 3,
+        max_usage: 6,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31174,6 +31764,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "LumidouceCaseLevel3",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31186,7 +31777,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         official_id: 121011,
         name: "CryoCicins",
         initial_usage: 2,
-        max_usage: 2,
+        max_usage: 3,
+        append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31200,6 +31792,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "PiercingIceridge",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31213,6 +31806,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "RadiantReflection",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31221,6 +31815,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OceanicMimicRaptorPreview",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31234,6 +31829,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OceanicMimicSquirrel",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31247,6 +31843,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OceanicMimicRaptor",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31260,6 +31857,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OceanicMimicFrog",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31273,6 +31871,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OceanicMimicFrogPreview",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31286,6 +31885,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DarkShadow",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
         trigger: TriggerKind::None,
     },
@@ -31294,6 +31894,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HalfTulpa01",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31307,6 +31908,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HalfTulpa02",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31320,6 +31922,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HalfTulpa03",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31333,6 +31936,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HalfTulpa04",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31346,6 +31950,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "WaterDroplet",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31359,6 +31964,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "DarkfireFurnace",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31378,6 +31984,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ChainsOfWardingThunder",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31391,6 +31998,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ThunderingShacklesSummon",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31404,6 +32012,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ResonantCoralOrb",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31417,6 +32026,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ElectroCicin",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31430,6 +32040,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ShadowswordLoneGale",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31443,6 +32054,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ShadowswordGallopingFrost",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31456,6 +32068,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "RifthoundSkull",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -31475,6 +32088,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ProliferatedOrganism01",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31488,6 +32102,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ProliferatedOrganism02",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31501,6 +32116,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ProliferatedOrganism03",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31514,6 +32130,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ProliferatedOrganism04",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31527,6 +32144,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ToyGuardSummon",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31535,6 +32153,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OrigamiFlyingSquirrelSummon",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::AddCombatStatus { status_idx: 6 }],
@@ -31545,6 +32164,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "PopupPaperFrogSummon",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31553,6 +32173,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "OrigamiHamsterSummon",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31561,6 +32182,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TideTurningSacredLord",
         initial_usage: 3,
         max_usage: 3,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31574,6 +32196,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "TaromaruEnraged",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31587,6 +32210,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "CryoHilichurlShooter",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31600,6 +32224,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HydroSamachurl",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31613,6 +32238,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "HilichurlBerserker",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31626,6 +32252,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "ElectroHilichurlShooter",
         initial_usage: 2,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -31639,6 +32266,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         name: "FellDragon",
         initial_usage: 1,
         max_usage: 2,
+        append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::None,
     },
@@ -31694,6 +32322,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: (1 << 3) | (1 << 4),
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31710,6 +32340,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: (1 << 4) | (1 << 7),
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31763,6 +32395,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -31845,6 +32479,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31876,6 +32512,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31892,6 +32530,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31908,6 +32548,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31924,6 +32566,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31940,6 +32584,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -31956,6 +32602,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32075,6 +32723,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32091,6 +32741,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32107,6 +32759,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32123,6 +32777,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32203,6 +32859,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32226,6 +32884,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -32234,7 +32894,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 111122,
         name: "SubnauticalHunterMode",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -32283,7 +32943,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 111141,
         name: "NightsoulsBlessing",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -32308,7 +32968,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 111143,
         name: "Itzpapa",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32329,6 +32989,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32342,6 +33004,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -32361,6 +33025,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32374,6 +33040,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -32393,6 +33061,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32427,6 +33097,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -32446,6 +33118,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32459,6 +33133,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -32478,6 +33154,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32594,7 +33272,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 112052,
         name: "CeremonialGarment",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -32605,6 +33283,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32637,7 +33317,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 112072,
         name: "PrayerOfTheCrimsonCrown",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32648,12 +33328,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 112073,
         name: "PrayerOfTheCrimsonCrown01",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32664,6 +33346,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32690,7 +33374,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         official_id: 112083,
         name: "LingeringAeon",
         initial_usage: 1,
-        max_usage: 2,
+        max_usage: 1,
         one_duration: false,
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
@@ -32716,7 +33400,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 112092,
         name: "ExquisiteThrow",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32762,12 +33446,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 112114,
         name: "UniversalRevelry",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32788,6 +33474,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32826,6 +33514,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32892,6 +33582,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -32966,7 +33658,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 113031,
         name: "InspirationField",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32977,12 +33669,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 7,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 113032,
         name: "InspirationField01",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -32993,6 +33687,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33010,7 +33706,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 113052,
         name: "AurousBlaze",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -33050,6 +33746,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33066,6 +33764,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33126,12 +33826,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 113082,
         name: "Brilliance",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -33192,6 +33894,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33294,6 +33998,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33340,6 +34046,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33393,6 +34101,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -33449,6 +34159,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33465,6 +34177,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33496,6 +34210,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33512,12 +34228,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 114021,
         name: "TheWolfWithin",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -33544,8 +34262,8 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 114034,
         name: "ElectroElementalInfusion01",
-        initial_usage: 2,
-        max_usage: 2,
+        initial_usage: 3,
+        max_usage: 3,
         one_duration: false,
         is_combat: false,
         listen_mask: event_mask::NONE,
@@ -33591,6 +34309,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -33599,7 +34319,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 114053,
         name: "ThunderbeastsTarge",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -33635,6 +34355,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33651,6 +34373,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33664,6 +34388,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -33725,12 +34451,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 114131,
         name: "TwilightMeditation",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -33738,6 +34466,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -33781,6 +34511,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -33896,6 +34628,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -33937,6 +34671,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34013,6 +34749,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34029,6 +34767,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34045,6 +34785,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34061,6 +34803,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34124,6 +34868,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -34175,6 +34921,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34357,7 +35105,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 115171,
         name: "SturmUndDrang",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -34536,12 +35284,14 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 116061,
         name: "GeneralsWarBanner",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -34552,6 +35302,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34590,6 +35342,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -34621,6 +35375,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34717,6 +35473,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34771,7 +35529,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 117032,
         name: "ShrineOfMaya",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -34782,13 +35540,15 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
         official_id: 117033,
         name: "ShrineOfMaya01",
-        initial_usage: 1,
-        max_usage: 2,
+        initial_usage: 3,
+        max_usage: 3,
         one_duration: false,
         is_combat: true,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
@@ -34798,6 +35558,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34885,7 +35647,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 117081,
         name: "MehraksAssistance",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -34896,6 +35658,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -34921,7 +35685,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 117091,
         name: "GrappleLink",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -34982,6 +35746,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -35133,7 +35899,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 121042,
         name: "OnslaughtStance",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -35153,7 +35919,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 122021,
         name: "Refraction",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -35163,8 +35929,8 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 122022,
         name: "Refraction01",
-        initial_usage: 1,
-        max_usage: 2,
+        initial_usage: 3,
+        max_usage: 3,
         one_duration: false,
         is_combat: false,
         listen_mask: event_mask::NONE,
@@ -35411,6 +36177,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -35492,6 +36260,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -35732,6 +36502,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -35945,6 +36717,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -35970,7 +36744,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 126051,
         name: "LowGravityBackground",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -35990,7 +36764,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 126052,
         name: "ShockBlast",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -36029,6 +36803,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -36068,6 +36844,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36119,6 +36897,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36185,6 +36965,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36201,6 +36983,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36214,6 +36998,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -36230,6 +37016,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -36348,7 +37136,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 222062,
         name: "ElementalLifeformHydro",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -36374,6 +37162,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36424,7 +37214,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 300005,
         name: "EdictOfAbsolutionInEffect",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -36445,6 +37235,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36525,7 +37317,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 301023,
         name: "StadiumOfTheSacredFlameInEffect",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -36536,6 +37328,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36562,6 +37356,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36622,7 +37418,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 301102,
         name: "MillennialMovementFarewellSong",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -36633,6 +37429,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36669,6 +37467,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36685,6 +37485,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36716,6 +37518,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36744,6 +37548,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: false,
@@ -36763,6 +37569,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36779,6 +37587,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36810,6 +37620,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36836,6 +37648,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36859,6 +37673,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -36878,6 +37694,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36894,6 +37712,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -36910,6 +37730,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37031,6 +37853,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37104,6 +37928,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37120,6 +37946,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37136,6 +37964,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37162,6 +37992,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37399,6 +38231,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37566,6 +38400,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37594,7 +38430,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 303247,
         name: "PlanToSaveTheWorldInEffect",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: true,
@@ -37625,6 +38461,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37661,6 +38499,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37677,6 +38517,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37705,6 +38547,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37713,7 +38557,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     StatusDef {
         official_id: 303305,
         name: "MushroomPizzaInEffect",
-        initial_usage: 1,
+        initial_usage: 2,
         max_usage: 2,
         one_duration: false,
         is_combat: false,
@@ -37733,6 +38577,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37762,6 +38608,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37778,6 +38626,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37806,6 +38656,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37864,6 +38716,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37883,6 +38737,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
+            min_hp: 0,
+            require_shield: false,
         },
     },
     StatusDef {
@@ -37958,6 +38814,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
+            for_talent: false,
+            elem_filter: DiceType::Unspecified,
             cost_reduction: 1,
             per_round_limit: 0,
             consume_usage: true,
@@ -37977,6 +38835,8 @@ static GEN_STATUSES: &[StatusDef] = &[
             elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
+            min_hp: 0,
+            require_shield: false,
         },
     },
 ];
@@ -37994,4 +38854,13 @@ pub static FULL_REGISTRY: Registry = Registry {
     catalyze_field_idx: 4,
     reflection_summon_idx: 14,
     inspiration_field_idx: 97,
+    ayaka_infusion_idx: 29,
+    ayaka_senho_idx: 31,
+    oz_summon_idx: 26,
+    oz01_summon_idx: 27,
+    golden_chalice_idx: 74,
+    bountiful_core_idx: 17,
+    lingering_aeon_idx: 75,
+    electro_infusion_idx: 138,
+    lightning_stiletto_card_idx: 17,
 };

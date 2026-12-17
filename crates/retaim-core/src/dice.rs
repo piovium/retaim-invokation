@@ -449,6 +449,27 @@ impl DiceCost {
         self.elem_count + self.aligned + self.void
     }
 
+    /// Deduct `amount` of a specific elemental die type (`deductCost(DiceType.X, n)`):
+    /// prefers deducting matching `elem_count` first, falling back to `void` (unaligned).
+    #[inline]
+    pub const fn reduce_elem(mut self, elem: DiceType, amount: u8) -> Self {
+        let mut left = amount;
+        if self.elem_type as u8 == elem as u8 && self.elem_count > 0 {
+            let d = if self.elem_count < left {
+                self.elem_count
+            } else {
+                left
+            };
+            self.elem_count -= d;
+            left -= d;
+        }
+        if left > 0 && self.void > 0 {
+            let d = if self.void < left { self.void } else { left };
+            self.void -= d;
+        }
+        self
+    }
+
     /// Reduce dice cost by `amount` (aligned/elem first or void first depending on `any_dice`).
     #[inline]
     pub const fn reduce(mut self, amount: u8, reduce_void_only: bool) -> Self {

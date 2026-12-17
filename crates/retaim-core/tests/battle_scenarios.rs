@@ -821,3 +821,164 @@ fn scenario_overload_force_switch_and_frozen_disable_skill() {
         "Frozen player can still Switch Active"
     );
 }
+
+/// Regression from Rust vs TS differential fuzzing:
+/// 1) Physical/Pyro damage against a Frozen target triggers Shatter (+2 dmg & unfreezes).
+/// 2) Xingqiu casting Fatal Rainscreen (self-Hydro) while carrying Cryo aura self-freezes.
+#[test]
+fn scenario_diff_fuzz_shatter_and_self_freeze_xingqiu() {
+    // 1. Frozen Shatter: Ganyu TrailOfTheQilin freezes Hydro Diluc (10 -> 8), then Ganyu Normal Attack (2 Phys + 2 Shatter = 4 -> 4 HP)
+    let mut b = Battle::builder()
+        .my_team([1101, 1202, 1301]) // Ganyu
+        .opp_team([1301, 1202, 1401])
+        .opp_aura(0, Aura::Hydro)
+        .start();
+
+    b.me_skill(1); // 1 Cryo + 1 Frozen = 2 -> Diluc at 8 HP, Frozen
+    assert_eq!(b.opp_hp(0), 8);
+    b.opp_declare_end();
+    b.me_skill(0); // 2 Physical + 2 Shatter = 4 -> Diluc at 4 HP!
+    assert_eq!(
+        b.opp_hp(0),
+        4,
+        "Shatter must add +2 damage against Frozen target"
+    );
+
+    // 2. Self-freeze Xingqiu: Cryo aura + Fatal Rainscreen (self-Hydro) freezes Xingqiu
+    let mut x = Battle::builder()
+        .my_team([1202, 1301, 1303]) // Xingqiu
+        .opp_team([1401, 1403, 1203])
+        .start();
+    x.state.players[0].characters[0].aura = Aura::Cryo;
+    x.me_skill(1); // Fatal Rainscreen applies self-Hydro -> self-freeze!
+    x.opp_declare_end();
+    let mask = x.legal_mask();
+    assert!(
+        !mask[Action::UseSkill(0).to_index().unwrap()],
+        "self-frozen Xingqiu must have skills disabled"
+    );
+}
+
+/// Regression from Rust vs TS differential fuzzing:
+/// 1) Diluc Flowing Flame discounts 2nd & 3rd Searing Onslaught by 1 Pyro; 3rd cast deals 5 Pyro.
+/// 2) Thundering Fury reduces `1*Electro + 2*Void` -> `0*Electro + 2*Void` (payable with 0 Electro dice).
+#[test]
+fn scenario_diff_fuzz_diluc_flowing_flame_and_artifact_reduce_elem() {
+    // 1. Diluc Flowing Flame: play (3) -> 2nd Searing Onslaught (2) -> 3rd Searing Onslaught (2, deals 5!)
+    let mut b = Battle::builder()
+        .my_team([1301, 1202, 1303])
+        .opp_team([1603, 1401, 1203]) // Zhongli 12 HP
+        .my_hand(&[213011])           // Flowing Flame
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 7); // 3 + 2 + 2 = 7 exact!
+            d
+        })
+        .start();
+
+    b.me_play(0, 1); // Flowing Flame (3) -> 1st Searing Onslaught (3 Pyro -> Zhongli 9 HP)
+    assert_eq!(b.opp_hp(0), 9);
+    assert_eq!(b.my_dice_total(), 4);
+    b.opp_declare_end();
+    b.me_skill(1); // 2nd Searing Onslaught (2 Pyro -> Zhongli 6 HP)
+    assert_eq!(b.opp_hp(0), 6);
+    assert_eq!(b.my_dice_total(), 2);
+    b.me_skill(1); // 3rd Searing Onslaught (2 Pyro -> 5 Pyro dmg -> Zhongli 1 HP!)
+    assert_eq!(
+        b.opp_hp(0),
+        1,
+        "3rd Searing Onslaught must deal 5 Pyro damage"
+    );
+    assert_eq!(b.my_dice_total(), 0);
+
+    // 2. Thundering Fury (`312402`) on Keqing with ZERO Electro dice -> `0*Electro + 2*Void` is payable!
+    let mut d0 = DicePool::empty();
+    d0.add(DiceType::Pyro, 4); // 2 for Thundering Fury + 2 for discounted Normal Attack (0 Electro!)
+    let mut k = Battle::builder()
+        .my_team([1403, 1401, 1203]) // Keqing (1403)
+        .my_hand(&[312402])          // Thundering Fury
+        .my_dice(d0)
+        .always_omni(false)
+        .start();
+    k.me_play(0, 1); // Equip Thundering Fury (2 Aligned Pyro -> 2 Pyro left)
+    assert!(
+        k.legal_mask()[Action::UseSkill(0).to_index().unwrap()],
+        "Thundering Fury must deduct Electro first (1E+2V -> 0E+2V), making Normal Attack playable with 2 Pyro"
+    );
+}
+
+/// Regression from Rust vs TS differential fuzzing:
+/// 1) Nilou Golden Chalice's Bounty converts Bloom into stacking Bountiful Core (`112082`).
+/// 2) Sucrose Elemental Skill (`15012`) forces opponent to switch to PREVIOUS alive character.
+#[test]
+fn scenario_diff_fuzz_nilou_bountiful_core_and_sucrose_prev_switch() {
+    // 1. Nilou Hydro+Dendro team creates GoldenChaliceBounty -> Bloom spawns BountifulCore (`112082`)
+    let mut n = Battle::builder()
+        .my_team([1208, 1701, 1205]) // Nilou, Collei, Kokomi (pure Hydro+Dendro!)
+        .opp_team([1401, 1403, 1203])
+        .opp_aura(0, Aura::Dendro)
+        .start();
+    n.me_skill(1); // Nilou Dance of Haftkarsvar: 3 Hydro + Bloom -> BountifulCore + GoldenChaliceBounty
+    assert!(
+        n.state().players[0]
+            .combat_statuses
+            .iter()
+            .any(|s| CORE_REGISTRY.statuses[s.def_idx as usize].official_id == 112081),
+        "pure Hydro+Dendro Nilou skill must create Golden Chalice's Bounty"
+    );
+
+    // 2. Sucrose Elemental Skill forces opponent from slot 0 to PREVIOUS character (slot 2)
+    let mut s = Battle::builder()
+        .my_team([1501, 1401, 1302]) // Sucrose
+        .opp_team([1401, 1403, 1203])
+        .start();
+    assert_eq!(s.state().players[1].active_idx, 0);
+    s.me_skill(1); // Astable Anemohypostasis Creation - 6308 -> forces opp to prev (slot 2)!
+    assert_eq!(
+        s.state().players[1].active_idx,
+        2,
+        "Sucrose Elemental Skill must force opponent to PREVIOUS character (slot 2)"
+    );
+}
+
+/// Regression from Rust vs TS differential fuzzing:
+/// On active KO (non-final), `gainEnergy` happens BEFORE `DefeatedSwitch`, while
+/// `on useSkill` triggers (like `SacrificialSword` +1 die) fire AFTER `DefeatedSwitch`.
+#[test]
+fn scenario_diff_fuzz_post_ko_deferred_skill_triggers() {
+    let mut b = Battle::builder()
+        .my_team([1202, 1301, 1303]) // Xingqiu (sword)
+        .opp_team([1401, 1403, 1203])
+        .opp_hp(0, 2) // Killed by Xingqiu's 2-Hydro Fatal Rainscreen (+1 SacSword = 3 Hydro)
+        .my_hand(&[311502]) // Sacrificial Sword
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 6); // 3 for SacSword + 3 for Fatal Rainscreen -> 0 left before SacSword trigger
+            d
+        })
+        .start();
+
+    b.me_play(0, 1); // Equip Sacrificial Sword (3 dice left)
+    b.me_skill(1); // Fatal Rainscreen KOs opp slot 0 -> pauses at DefeatedSwitch!
+    assert!(matches!(
+        b.state().waiting,
+        WaitingFor::DefeatedSwitch { who: 1, .. }
+    ));
+    assert_eq!(
+        b.my_energy(0),
+        1,
+        "gainEnergy must happen BEFORE DefeatedSwitch on non-final KO"
+    );
+    assert_eq!(
+        b.my_dice_total(),
+        0,
+        "SacrificialSword `on useSkill` must NOT fire before DefeatedSwitch completes"
+    );
+
+    b.choose_active(1, 1); // Opponent picks standby -> now SacrificialSword fires (+1 Hydro die)!
+    assert_eq!(
+        b.my_dice_total(),
+        1,
+        "SacrificialSword must generate 1 die immediately AFTER DefeatedSwitch completes"
+    );
+}

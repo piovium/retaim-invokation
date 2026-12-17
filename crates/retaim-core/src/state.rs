@@ -8,7 +8,7 @@
 use crate::dice::DicePool;
 use crate::fixed_vec::FixedVec;
 use crate::rng::MinStdRng;
-use crate::types::{Aura, DefIdx, INVALID_DEF, LunarFlags, Phase, PlungingStatus};
+use crate::types::{Aura, DefIdx, INVALID_DEF, LunarFlags, Phase, PlungingStatus, SkillType};
 
 pub const MAX_CHARS: usize = 3;
 pub const MAX_HANDS: usize = 10;
@@ -104,7 +104,9 @@ pub struct CharacterState {
     pub talent_idx: DefIdx,
     pub weapon_round_used: u8,
     pub artifact_round_used: u8,
+    pub artifact_match_used: u8,
     pub talent_round_used: u8,
+    pub elem_skill_used_round: u8,
     pub statuses: FixedVec<StatusInst, MAX_CHAR_STATUSES>,
 }
 
@@ -163,6 +165,16 @@ impl PlayerState {
         }
         None
     }
+
+    pub fn prev_alive_idx(&self, from: u8) -> Option<u8> {
+        for offset in 1..=MAX_CHARS {
+            let idx = ((from as usize) + MAX_CHARS - offset) % MAX_CHARS;
+            if self.characters[idx].is_alive() {
+                return Some(idx as u8);
+            }
+        }
+        None
+    }
 }
 
 /// Explicit pull-based decision state machine (no `async/await` stack frames).
@@ -193,6 +205,17 @@ impl Default for GameConfig {
     }
 }
 
+/// Deferred post-skill continuation (`gain_energy` + `on useSkill` triggers)
+/// resumed right after `DefeatedSwitch` when a skill KOs the enemy active character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingPostSkill {
+    pub caster: u8,
+    pub skill_type: SkillType,
+    pub gain_energy: bool,
+    pub pre_combat_len: u8,
+    pub skill_idx: DefIdx,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameState {
     pub config: GameConfig,
@@ -205,6 +228,11 @@ pub struct GameState {
     /// Winner: 0, 1, or 255 for none / draw.
     pub winner: u8,
     pub waiting: WaitingFor,
+    pub pending_post_skill: Option<PendingPostSkill>,
+    /// Resume cursor when paused mid-End-Phase for `DefeatedSwitch`.
+    pub end_phase_order_idx: u8,
+    pub end_phase_summon_idx: u8,
+    pub end_phase_summon_limit: u8,
     pub players: [PlayerState; 2],
     pub history: [HistoryEntry; MAX_HISTORY],
     pub history_head: u8,
@@ -280,7 +308,9 @@ pub fn default_char(def_idx: DefIdx, max_hp: i8, max_energy: u8) -> CharacterSta
         talent_idx: INVALID_DEF,
         weapon_round_used: 0,
         artifact_round_used: 0,
+        artifact_match_used: 0,
         talent_round_used: 0,
+        elem_skill_used_round: 0,
         statuses: FixedVec::new(),
     }
 }

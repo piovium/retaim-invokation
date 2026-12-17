@@ -887,7 +887,7 @@ fn full_registry_invariants_and_zero_dangling_indices() {
     }
     for card in reg.cards {
         check_ops(card.play_ops, card.name);
-        if let Some(ref tr) = card.ongoing_trigger {
+        for tr in card.ongoing_triggers {
             check_trigger(tr, card.name);
         }
     }

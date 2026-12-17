@@ -741,7 +741,8 @@ fn extract_ops(
             "switchActive" => {
                 let is_opp = args.first().is_some_and(|a| a.contains("opp"));
                 if is_opp {
-                    ops.push("EffectOp::ForceSwitchOpp".into());
+                    let prev = args.first().is_some_and(|a| a.contains(".prev"));
+                    ops.push(format!("EffectOp::ForceSwitchOpp {{ prev: {prev} }}"));
                 } else {
                     ops.push("EffectOp::SwitchNextMyChar".into());
                 }
@@ -754,6 +755,23 @@ fn extract_ops(
             }
             _ => {}
         }
+    }
+    // Also detect method-chained ops such as `:query($.my.active)?.gainEnergy(1)` or `?.addVariable("shield", 1)`
+    if code.contains(".loseEnergy(") && code.contains(".gainEnergy(") {
+        ops.push("EffectOp::TransferStandbyEnergy".into());
+    } else if let Some(pos) = code.find("?.gainEnergy(")
+        && let Some(val) = parse_first_int(&code[pos + 13..])
+    {
+        let v = val.clamp(1, 4) as u8;
+        ops.push(format!("EffectOp::GainEnergy {{ value: {v} }}"));
+    }
+    if let Some(pos) = code.find("addVariable(\"shield\",")
+        && let Some(val) = parse_first_int(&code[pos + 21..])
+    {
+        let v = val.clamp(1, 5) as i8;
+        ops.push(format!(
+            "EffectOp::AddShieldToCombatStatus {{ value: {v} }}"
+        ));
     }
     ops
 }
@@ -1051,6 +1069,13 @@ fn main() {
                 if top_u > 0 {
                     usage = top_u;
                 }
+                let (append_usage, max_usage) = if let Some(pos) = b.body.find("append ")
+                    && let Some(mv) = parse_first_int(&b.body[pos + 7..])
+                {
+                    (true, (mv.clamp(1, 10) as u8).max(usage))
+                } else {
+                    (false, usage.max(2))
+                };
                 let lmask = if lmask_parts.is_empty() {
                     "event_mask::NONE".to_string()
                 } else {
@@ -1067,8 +1092,8 @@ fn main() {
                 summon_entries.insert(
                     b.official_id,
                     format!(
-                        "    SummonDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, listen_mask: {}, trigger: {} }},",
-                        b.official_id, clean_name, usage, usage.max(2), lmask, trig
+                        "    SummonDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, listen_mask: {}, trigger: {} }},",
+                        b.official_id, clean_name, usage, max_usage, append_usage, lmask, trig
                     ),
                 );
             }
@@ -1081,6 +1106,14 @@ fn main() {
                 let (top_u, _) = parse_usage(&b.body);
                 if top_u > 0 {
                     usage = top_u;
+                }
+                for raw_line in b.body.lines() {
+                    let line = raw_line.trim();
+                    if let Some(rest) = line.strip_prefix("duration ")
+                        && let Some(d) = parse_first_int(rest)
+                    {
+                        usage = d.clamp(1, 10) as u8;
+                    }
                 }
                 let mut shield_val = 0u8;
                 for raw_line in b.body.lines() {
@@ -1148,9 +1181,15 @@ fn main() {
                                 .clamp(1, 5) as i8;
                             let sf = parse_skill_filter(hbody);
                             let consume = *is_once || hu > 0;
+                            let min_hp = hbody
+                                .find("health >=")
+                                .and_then(|p| parse_first_int(&hbody[p + 9..]))
+                                .unwrap_or(0)
+                                .clamp(0, 20) as u8;
+                            let require_shield = hbody.contains(".tag(\"shield\")");
                             lm = "event_mask::ON_INCREASE_DAMAGE".into();
                             tr = format!(
-                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: {consume}, per_round_limit: {hpr} }}"
+                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: {consume}, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield} }}"
                             );
                             break;
                         } else if ev == "decreaseDamaged" {
@@ -1190,9 +1229,23 @@ fn main() {
                             || ev == "deductElementDice"
                         {
                             let consume = *is_once || hu > 0;
+                            let elem_filter = [
+                                ("DiceType.Cryo", "DiceType::Cryo"),
+                                ("DiceType.Hydro", "DiceType::Hydro"),
+                                ("DiceType.Pyro", "DiceType::Pyro"),
+                                ("DiceType.Electro", "DiceType::Electro"),
+                                ("DiceType.Anemo", "DiceType::Anemo"),
+                                ("DiceType.Geo", "DiceType::Geo"),
+                                ("DiceType.Dendro", "DiceType::Dendro"),
+                            ]
+                            .into_iter()
+                            .find(|(k, _)| hbody.contains(k))
+                            .map(|(_, v)| v)
+                            .unwrap_or("DiceType::Unspecified");
+                            let for_talent = hbody.contains("isSkillOrTalentOf");
                             lm = "event_mask::MODIFY_ACTION_COST".into();
                             tr = format!(
-                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, cost_reduction: 1, per_round_limit: {hpr}, consume_usage: {consume} }}"
+                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, elem_filter: {elem_filter}, cost_reduction: 1, per_round_limit: {hpr}, consume_usage: {consume} }}"
                             );
                             break;
                         } else if ev == "useSkill" {
@@ -1298,7 +1351,12 @@ fn main() {
                     }
                 }
 
-                let target_kind = if b.kind == "equipment" {
+                if b.official_id == 114031 {
+                    // Lightning Stiletto targets Keqing (active or standby)
+                    talent_char_id = 1403;
+                }
+
+                let target_kind = if b.kind == "equipment" || b.official_id == 114031 {
                     if weapon_tag != 0 || talent_char_id != 0 {
                         "CardTargetKind::MyMatchingChar"
                     } else {
@@ -1323,6 +1381,10 @@ fn main() {
                 // Extract top-level ops for eventCards (outside nested hooks)
                 if b.kind == "eventCard" {
                     play_ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms, &dense);
+                    if b.official_id == 114031 {
+                        // LightningStiletto switches directly to target Keqing in PlayCard
+                        play_ops.retain(|op| op != "EffectOp::SwitchNextMyChar");
+                    }
                 }
                 for (_, ev, hbody) in &hooks {
                     if ev == "staged" {
@@ -1342,38 +1404,38 @@ fn main() {
                     init_usage = top_u;
                 }
 
-                // Ongoing trigger for Support & Equipment
-                let (lmask, ongoing) = if b.official_id == 322008 {
+                // Ongoing triggers for Support & Equipment (multi-hook slice!)
+                let (lmask, ongoing_triggers) = if b.official_id == 322008 {
                     // Liben
                     init_usage = 1;
                     (
                         "event_mask::ON_END_PHASE | event_mask::ON_ROUND_START".to_string(),
-                        "Some(TriggerKind::LibenCollect)".to_string(),
+                        "&[TriggerKind::LibenCollect]".to_string(),
                     )
                 } else if b.official_id == 322002 {
                     // Katheryne
                     init_usage = 255;
                     (
                         "event_mask::MODIFY_ACTION_FAST".to_string(),
-                        "Some(TriggerKind::ModifySwitch { cost_reduction: 0, make_fast: true, per_round_limit: 1, consume_usage: false })".to_string(),
+                        "&[TriggerKind::ModifySwitch { cost_reduction: 0, make_fast: true, per_round_limit: 1, consume_usage: false }]".to_string(),
                     )
                 } else if b.official_id == 321004 {
                     // Dawn Winery
                     init_usage = 255;
                     (
                         "event_mask::MODIFY_ACTION_COST".to_string(),
-                        "Some(TriggerKind::ModifySwitch { cost_reduction: 1, make_fast: false, per_round_limit: 2, consume_usage: false })".to_string(),
+                        "&[TriggerKind::ModifySwitch { cost_reduction: 1, make_fast: false, per_round_limit: 2, consume_usage: false }]".to_string(),
                     )
                 } else if b.official_id == 322007 {
                     // Timmie
                     init_usage = 3;
                     (
                         "event_mask::ON_ROUND_START".to_string(),
-                        "Some(TriggerKind::RoundStartOps { ops: &[EffectOp::DrawCards { count: 1 }, EffectOp::GenerateDice { dice_type: DiceType::Omni, count: 1 }] })".to_string(),
+                        "&[TriggerKind::RoundStartOps { ops: &[EffectOp::DrawCards { count: 1 }, EffectOp::GenerateDice { dice_type: DiceType::Omni, count: 1 }] }]".to_string(),
                     )
                 } else {
-                    let mut lm = "event_mask::NONE".to_string();
-                    let mut og = "None".to_string();
+                    let mut masks: Vec<&'static str> = Vec::new();
+                    let mut trigs: Vec<String> = Vec::new();
                     for (_, ev, hbody) in &hooks {
                         let (hu, hpr) = parse_usage(hbody);
                         if hu > 0 && b.kind == "support" {
@@ -1383,23 +1445,21 @@ fn main() {
                             let e_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !e_ops.is_empty() {
-                                lm = "event_mask::ON_END_PHASE".into();
-                                og = format!(
-                                    "Some(TriggerKind::EndPhaseOps {{ ops: {} }})",
+                                masks.push("event_mask::ON_END_PHASE");
+                                trigs.push(format!(
+                                    "TriggerKind::EndPhaseOps {{ ops: {} }}",
                                     emit_ops_slice(&e_ops)
-                                );
-                                break;
+                                ));
                             }
                         } else if ev == "actionPhase" {
                             let r_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !r_ops.is_empty() {
-                                lm = "event_mask::ON_ROUND_START".into();
-                                og = format!(
-                                    "Some(TriggerKind::RoundStartOps {{ ops: {} }})",
+                                masks.push("event_mask::ON_ROUND_START");
+                                trigs.push(format!(
+                                    "TriggerKind::RoundStartOps {{ ops: {} }}",
                                     emit_ops_slice(&r_ops)
-                                );
-                                break;
+                                ));
                             }
                         } else if ev == "increaseSkillDamage" || ev == "increaseDamage" {
                             let hdefault = select_default_branches(hbody);
@@ -1409,43 +1469,72 @@ fn main() {
                                 .unwrap_or(1)
                                 .clamp(1, 3) as i8;
                             let sf = parse_skill_filter(hbody);
-                            lm = "event_mask::ON_INCREASE_DAMAGE".into();
-                            og = format!(
-                                "Some(TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: false, per_round_limit: {hpr} }})"
-                            );
-                            break;
+                            let min_hp = hbody
+                                .find("health >=")
+                                .and_then(|p| parse_first_int(&hbody[p + 9..]))
+                                .unwrap_or(0)
+                                .clamp(0, 20) as u8;
+                            let require_shield = hbody.contains(".tag(\"shield\")");
+                            masks.push("event_mask::ON_INCREASE_DAMAGE");
+                            trigs.push(format!(
+                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: false, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield} }}"
+                            ));
                         } else if ev == "deductVoidDiceSkill"
                             || ev == "deductOmniDiceSkill"
                             || ev == "deductElementDice"
                         {
                             let pr = if hpr > 0 { hpr } else { 1 };
-                            lm = "event_mask::MODIFY_ACTION_COST".into();
-                            og = format!(
-                                "Some(TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, cost_reduction: 1, per_round_limit: {pr}, consume_usage: false }})"
-                            );
-                            break;
+                            let elem_filter = [
+                                ("DiceType.Cryo", "DiceType::Cryo"),
+                                ("DiceType.Hydro", "DiceType::Hydro"),
+                                ("DiceType.Pyro", "DiceType::Pyro"),
+                                ("DiceType.Electro", "DiceType::Electro"),
+                                ("DiceType.Anemo", "DiceType::Anemo"),
+                                ("DiceType.Geo", "DiceType::Geo"),
+                                ("DiceType.Dendro", "DiceType::Dendro"),
+                            ]
+                            .into_iter()
+                            .find(|(k, _)| hbody.contains(k))
+                            .map(|(_, v)| v)
+                            .unwrap_or("DiceType::Unspecified");
+                            let for_talent = hbody.contains("isSkillOrTalentOf");
+                            masks.push("event_mask::MODIFY_ACTION_COST");
+                            trigs.push(format!(
+                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, elem_filter: {elem_filter}, cost_reduction: 1, per_round_limit: {pr}, consume_usage: false }}"
+                            ));
                         } else if ev == "useSkill" {
                             let u_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !u_ops.is_empty() {
                                 let sf = parse_skill_filter(hbody);
                                 let pr = if hpr > 0 { hpr } else { 1 };
-                                lm = "event_mask::ON_USE_SKILL".into();
-                                og = format!(
-                                    "Some(TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {pr}, ops: {} }})",
+                                masks.push("event_mask::ON_USE_SKILL");
+                                trigs.push(format!(
+                                    "TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {pr}, ops: {} }}",
                                     emit_ops_slice(&u_ops)
-                                );
-                                break;
+                                ));
                             }
                         }
                     }
+                    masks.sort_unstable();
+                    masks.dedup();
+                    let lm = if masks.is_empty() {
+                        "event_mask::NONE".to_string()
+                    } else {
+                        masks.join(" | ")
+                    };
+                    let og = if trigs.is_empty() {
+                        "&[]".to_string()
+                    } else {
+                        format!("&[{}]", trigs.join(", "))
+                    };
                     (lm, og)
                 };
 
                 card_entries.insert(
                     b.official_id,
                     format!(
-                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, target_kind: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, ongoing_trigger: {} }},",
+                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, target_kind: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, ongoing_triggers: {} }},",
                         b.official_id,
                         clean_name,
                         kind_rust,
@@ -1460,7 +1549,7 @@ fn main() {
                         emit_ops_slice(&play_ops),
                         init_usage,
                         lmask,
-                        ongoing
+                        ongoing_triggers
                     ),
                 );
             }
@@ -1472,7 +1561,19 @@ fn main() {
     // DamageType bits: Pyro=3 (1<<3=8), Electro=4 (1<<4=16), Dendro=7 (1<<7=128)
     summon_entries.insert(
         115,
-        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
+        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, append_usage: true, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
+    );
+    summon_entries.insert(
+        112082,
+        "    SummonDef { official_id: 112082, name: \"BountifulCore\", initial_usage: 1, max_usage: 3, append_usage: true, listen_mask: event_mask::ON_END_PHASE | event_mask::ON_DECLARE_END, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Dendro, value: 2 }] } },".into(),
+    );
+    summon_entries.insert(
+        115011,
+        "    SummonDef { official_id: 115011, name: \"LargeWindSpirit\", initial_usage: 3, max_usage: 3, append_usage: false, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Anemo, value: 2 }] } },".into(),
+    );
+    status_entries.insert(
+        112083,
+        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: false, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] } },".into(),
     );
     status_entries.insert(
         106,
@@ -1484,11 +1585,11 @@ fn main() {
     );
     status_entries.insert(
         116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0 } },".into(),
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false } },".into(),
     );
     status_entries.insert(
         117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0 } },".into(),
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false } },".into(),
     );
 
     let upstream_commit = std::process::Command::new("git")
@@ -1589,6 +1690,39 @@ fn main() {
     reg.push_str(&format!(
         "    inspiration_field_idx: {},\n",
         dense.statuses[&113031]
+    ));
+    reg.push_str(&format!(
+        "    ayaka_infusion_idx: {},\n",
+        dense.statuses[&111052]
+    ));
+    reg.push_str(&format!(
+        "    ayaka_senho_idx: {},\n",
+        dense.statuses[&111054]
+    ));
+    reg.push_str(&format!("    oz_summon_idx: {},\n", dense.summons[&114011]));
+    reg.push_str(&format!(
+        "    oz01_summon_idx: {},\n",
+        dense.summons[&114012]
+    ));
+    reg.push_str(&format!(
+        "    golden_chalice_idx: {},\n",
+        dense.statuses[&112081]
+    ));
+    reg.push_str(&format!(
+        "    bountiful_core_idx: {},\n",
+        dense.summons[&112082]
+    ));
+    reg.push_str(&format!(
+        "    lingering_aeon_idx: {},\n",
+        dense.statuses[&112083]
+    ));
+    reg.push_str(&format!(
+        "    electro_infusion_idx: {},\n",
+        dense.statuses[&114032]
+    ));
+    reg.push_str(&format!(
+        "    lightning_stiletto_card_idx: {},\n",
+        dense.cards[&114031]
     ));
     reg.push_str("};\n");
 

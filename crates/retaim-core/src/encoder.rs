@@ -279,30 +279,37 @@ fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
             | EffectOp::GainEnergy { value: count } => {
                 resource = resource.saturating_add(count);
             }
-            EffectOp::GainShield { value } => heal = heal.saturating_add(value),
+            EffectOp::TransferStandbyEnergy => resource = resource.saturating_add(2),
+            EffectOp::GainShield { value } | EffectOp::AddShieldToCombatStatus { value } => {
+                heal = heal.saturating_add(value)
+            }
             EffectOp::CreateSummon { .. }
             | EffectOp::AddCombatStatus { .. }
             | EffectOp::AddCharStatus { .. }
             | EffectOp::TriggerSkill { .. }
             | EffectOp::SwitchNextMyChar
-            | EffectOp::ForceSwitchOpp
+            | EffectOp::ForceSwitchOpp { .. }
             | EffectOp::ApplySelfAura { .. } => creates_entity = true,
             EffectOp::CreateHandCard { .. } => draw = draw.saturating_add(1),
             _ => {}
         }
     }
-    let has_ongoing = match cdef.ongoing_trigger {
-        Some(
+    let has_ongoing = if cdef.ongoing_triggers.iter().any(|tr| {
+        matches!(
+            tr,
             TriggerKind::IncreaseDamage { .. }
-            | TriggerKind::ReduceDamage { .. }
-            | TriggerKind::ModifySwitch { .. }
-            | TriggerKind::ModifyCardOrSkillCost { .. }
-            | TriggerKind::RoundStartOps { .. }
-            | TriggerKind::EndPhaseOps { .. }
-            | TriggerKind::AfterSkillOps { .. }
-            | TriggerKind::LibenCollect,
-        ) => 1.0,
-        _ => 0.0,
+                | TriggerKind::ReduceDamage { .. }
+                | TriggerKind::ModifySwitch { .. }
+                | TriggerKind::ModifyCardOrSkillCost { .. }
+                | TriggerKind::RoundStartOps { .. }
+                | TriggerKind::EndPhaseOps { .. }
+                | TriggerKind::AfterSkillOps { .. }
+                | TriggerKind::LibenCollect
+        )
+    }) {
+        1.0
+    } else {
+        0.0
     };
     out[0] = dmg as f32 * INV_5;
     out[1] = heal as f32 * 0.25;
