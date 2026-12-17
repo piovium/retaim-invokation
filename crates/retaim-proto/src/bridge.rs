@@ -104,7 +104,11 @@ pub fn encode_pb_state(
     actor_out[20] = p_opp.pile_card.len() as f32 / 30.0;
     actor_out[21] = if p_me.declared_end { 1.0 } else { 0.0 };
     actor_out[22] = if p_opp.declared_end { 1.0 } else { 0.0 };
-    actor_out[23] = if p_me.dice.len() % 2 == 0 { 1.0 } else { 0.0 };
+    actor_out[23] = if p_me.dice.len().is_multiple_of(2) {
+        1.0
+    } else {
+        0.0
+    };
     actor_out[24] = if p_me.legend_used { 1.0 } else { 0.0 };
     actor_out[25] = if p_opp.legend_used { 1.0 } else { 0.0 };
     actor_out[28] = p_me.character.iter().filter(|c| !c.defeated).count() as f32 / 3.0;
@@ -122,7 +126,11 @@ pub fn encode_pb_state(
                 actor_out[base] = 1.0;
                 actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
                 actor_out[base + 2] = if !ch.defeated { 1.0 } else { 0.0 };
-                actor_out[base + 3] = if p.active_character_id == Some(ch.id) { 1.0 } else { 0.0 };
+                actor_out[base + 3] = if p.active_character_id == Some(ch.id) {
+                    1.0
+                } else {
+                    0.0
+                };
                 actor_out[base + 4] = ch.health as f32 / 12.0;
                 actor_out[base + 5] = ch.max_health as f32 / 12.0;
                 actor_out[base + 6] = ch.energy as f32 / 3.0;
@@ -194,10 +202,10 @@ pub fn encode_pb_state(
             }
             Some(pb::request::Request::ChooseActive(ca)) => {
                 for &cid in &ca.candidate_ids {
-                    if let Some(slot) = p_me.character.iter().position(|c| c.id == cid) {
-                        if slot < 3 {
-                            mask_out[slot] = true;
-                        }
+                    if let Some(slot) = p_me.character.iter().position(|c| c.id == cid)
+                        && slot < 3
+                    {
+                        mask_out[slot] = true;
                     }
                 }
             }
@@ -247,18 +255,17 @@ pub fn rl_index_to_pb_response(
             }
         }
         (Some(pb::request::Request::ChooseActive(ca)), Some(pm)) => {
-            if chosen_rl_idx < 3 {
-                if let Some(ch) = pm.character.get(chosen_rl_idx) {
-                    if ca.candidate_ids.contains(&ch.id) {
-                        return pb::Response {
-                            response: Some(pb::response::Response::ChooseActive(
-                                pb::ChooseActiveResponse {
-                                    active_character_id: ch.id,
-                                },
-                            )),
-                        };
-                    }
-                }
+            if chosen_rl_idx < 3
+                && let Some(ch) = pm.character.get(chosen_rl_idx)
+                && ca.candidate_ids.contains(&ch.id)
+            {
+                return pb::Response {
+                    response: Some(pb::response::Response::ChooseActive(
+                        pb::ChooseActiveResponse {
+                            active_character_id: ch.id,
+                        },
+                    )),
+                };
             }
         }
         (Some(pb::request::Request::SwitchHands(_)), Some(pm)) => {
@@ -280,49 +287,49 @@ pub fn rl_index_to_pb_response(
                 };
             }
         }
-        (Some(pb::request::Request::RerollDice(_)), Some(pm)) => {
-            if (90..104).contains(&chosen_rl_idx) {
-                let preset = (chosen_rl_idx - 90) as u8;
-                // Determine team element bitmask from registry
-                let mut team_mask = 0u8;
-                let mut active_bit = 0u8;
-                for ch in &pm.character {
-                    if !ch.defeated {
-                        if let Some(cidx) = CORE_REGISTRY.find_character_idx(ch.definition_id as u32) {
-                            let elem = CORE_REGISTRY.characters[cidx as usize].element;
-                            let bit = 1u8 << elem.idx();
-                            team_mask |= bit;
-                            if pm.active_character_id == Some(ch.id) {
-                                active_bit = bit;
-                            }
-                        }
+        (Some(pb::request::Request::RerollDice(_)), Some(pm))
+            if (90..104).contains(&chosen_rl_idx) =>
+        {
+            let preset = (chosen_rl_idx - 90) as u8;
+            // Determine team element bitmask from registry
+            let mut team_mask = 0u8;
+            let mut active_bit = 0u8;
+            for ch in &pm.character {
+                if !ch.defeated
+                    && let Some(cidx) = CORE_REGISTRY.find_character_idx(ch.definition_id as u32)
+                {
+                    let elem = CORE_REGISTRY.characters[cidx as usize].element;
+                    let bit = 1u8 << elem.idx();
+                    team_mask |= bit;
+                    if pm.active_character_id == Some(ch.id) {
+                        active_bit = bit;
                     }
                 }
-                let keep_mask: u8 = match preset {
-                    0 => 0x7F,
-                    1 => active_bit,
-                    2 | 3 => team_mask,
-                    7..=13 => 1u8 << (preset - 7),
-                    _ => team_mask,
-                };
-                let to_reroll: Vec<i32> = pm
-                    .dice
-                    .iter()
-                    .copied()
-                    .filter(|&d| {
-                        if d == pb::DiceType::Omni as i32 || d <= 0 || d > 7 {
-                            false
-                        } else {
-                            (keep_mask & (1u8 << (d - 1))) == 0
-                        }
-                    })
-                    .collect();
-                return pb::Response {
-                    response: Some(pb::response::Response::RerollDice(pb::RerollDiceResponse {
-                        dice_to_reroll: to_reroll,
-                    })),
-                };
             }
+            let keep_mask: u8 = match preset {
+                0 => 0x7F,
+                1 => active_bit,
+                2 | 3 => team_mask,
+                7..=13 => 1u8 << (preset - 7),
+                _ => team_mask,
+            };
+            let to_reroll: Vec<i32> = pm
+                .dice
+                .iter()
+                .copied()
+                .filter(|&d| {
+                    if d == pb::DiceType::Omni as i32 || d <= 0 || d > 7 {
+                        false
+                    } else {
+                        (keep_mask & (1u8 << (d - 1))) == 0
+                    }
+                })
+                .collect();
+            return pb::Response {
+                response: Some(pb::response::Response::RerollDice(pb::RerollDiceResponse {
+                    dice_to_reroll: to_reroll,
+                })),
+            };
         }
         _ => {}
     }
@@ -381,7 +388,11 @@ pub fn pb_action_to_rl_index(
 
 /// Fast built-in heuristic responder for any live server `pb::Request`.
 /// Guarantees 100% legal responses (using server-provided `auto_selected_dice` and valid action lists).
-pub fn choose_heuristic_response(state: &pb::State, my_who: usize, req: &pb::Request) -> pb::Response {
+pub fn choose_heuristic_response(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+) -> pb::Response {
     let me = my_who & 1;
     let p_me = state.player.get(me);
 

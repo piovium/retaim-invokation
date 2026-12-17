@@ -11,7 +11,9 @@
 use crate::action::ACTION_SPACE_SIZE;
 use crate::card_def::Registry;
 use crate::engine::legal_action_mask;
-use crate::state::{GameState, MAX_CHARS, MAX_HANDS, MAX_SUMMONS, MAX_SUPPORTS, PlayerState, WaitingFor};
+use crate::state::{
+    GameState, MAX_CHARS, MAX_HANDS, MAX_SUMMONS, MAX_SUPPORTS, PlayerState, WaitingFor,
+};
 
 /// Global scalar features (phase, round, turn, dice pools, flags).
 pub const GLOBAL_FEAT_DIM: usize = 32;
@@ -52,11 +54,31 @@ pub fn encode_observation(
     // ---- 1. Global features [0..32] ----
     actor_out[0] = state.round as f32 / 15.0;
     actor_out[1] = (state.phase as u8) as f32 / 5.0;
-    actor_out[2] = if matches!(state.waiting, WaitingFor::InitHands { .. }) { 1.0 } else { 0.0 };
-    actor_out[3] = if matches!(state.waiting, WaitingFor::InitActive { .. }) { 1.0 } else { 0.0 };
-    actor_out[4] = if matches!(state.waiting, WaitingFor::Reroll { .. }) { 1.0 } else { 0.0 };
-    actor_out[5] = if matches!(state.waiting, WaitingFor::Action { .. }) { 1.0 } else { 0.0 };
-    actor_out[6] = if matches!(state.waiting, WaitingFor::DefeatedSwitch { .. }) { 1.0 } else { 0.0 };
+    actor_out[2] = if matches!(state.waiting, WaitingFor::InitHands { .. }) {
+        1.0
+    } else {
+        0.0
+    };
+    actor_out[3] = if matches!(state.waiting, WaitingFor::InitActive { .. }) {
+        1.0
+    } else {
+        0.0
+    };
+    actor_out[4] = if matches!(state.waiting, WaitingFor::Reroll { .. }) {
+        1.0
+    } else {
+        0.0
+    };
+    actor_out[5] = if matches!(state.waiting, WaitingFor::Action { .. }) {
+        1.0
+    } else {
+        0.0
+    };
+    actor_out[6] = if matches!(state.waiting, WaitingFor::DefeatedSwitch { .. }) {
+        1.0
+    } else {
+        0.0
+    };
 
     // My dice counts (8)
     for i in 0..8 {
@@ -73,8 +95,16 @@ pub fn encode_observation(
     actor_out[23] = if p_me.can_charged { 1.0 } else { 0.0 };
     actor_out[24] = if p_me.legend_used { 1.0 } else { 0.0 };
     actor_out[25] = if p_opp.legend_used { 1.0 } else { 0.0 };
-    actor_out[26] = if state.first_end_player == me as u8 { 1.0 } else { 0.0 };
-    actor_out[27] = if state.first_end_player == opp as u8 { 1.0 } else { 0.0 };
+    actor_out[26] = if state.first_end_player == me as u8 {
+        1.0
+    } else {
+        0.0
+    };
+    actor_out[27] = if state.first_end_player == opp as u8 {
+        1.0
+    } else {
+        0.0
+    };
     actor_out[28] = p_me.alive_count() as f32 / 3.0;
     actor_out[29] = p_opp.alive_count() as f32 / 3.0;
     actor_out[30] = p_me.combat_statuses.len() as f32 / 8.0;
@@ -118,8 +148,8 @@ pub fn encode_observation(
     debug_assert_eq!(tok, NUM_ENTITY_TOKENS);
 
     // ---- 3. Privileged Critic features (opponent hidden hand & dice distribution) ----
-    for i in 0..8 {
-        critic_priv_out[i] = p_opp.dice.count_idx(i) as f32 / 8.0;
+    for (i, slot) in critic_priv_out.iter_mut().enumerate().take(8) {
+        *slot = p_opp.dice.count_idx(i) as f32 / 8.0;
     }
     for h in 0..MAX_HANDS {
         if let Some(hc) = p_opp.hands.get(h) {
@@ -159,9 +189,21 @@ fn encode_characters(
         actor_out[base + 10] = if ch.satiated { 1.0 } else { 0.0 };
         actor_out[base + 11] = ch.statuses.len() as f32 / 8.0;
         actor_out[base + 12] = c as f32 / 2.0;
-        actor_out[base + 13] = if ch.weapon_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
-        actor_out[base + 14] = if ch.artifact_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
-        actor_out[base + 15] = if ch.talent_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
+        actor_out[base + 13] = if ch.weapon_idx != crate::types::INVALID_DEF {
+            1.0
+        } else {
+            0.0
+        };
+        actor_out[base + 14] = if ch.artifact_idx != crate::types::INVALID_DEF {
+            1.0
+        } else {
+            0.0
+        };
+        actor_out[base + 15] = if ch.talent_idx != crate::types::INVALID_DEF {
+            1.0
+        } else {
+            0.0
+        };
         *tok += 1;
     }
 }
@@ -198,7 +240,11 @@ fn encode_supports(
             token_ids_out[*tok] = 200 + (sp.def_idx as i32);
             actor_out[base] = 1.0;
             actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
-            actor_out[base + 2] = if sp.usage == 255 { 1.0 } else { sp.usage as f32 / 4.0 };
+            actor_out[base + 2] = if sp.usage == 255 {
+                1.0
+            } else {
+                sp.usage as f32 / 4.0
+            };
             actor_out[base + 3] = sp.counter as f32 / 3.0;
         }
         *tok += 1;

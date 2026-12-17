@@ -88,8 +88,12 @@ pub struct CharacterDef {
 #[derive(Clone, Copy, Debug)]
 pub enum TriggerKind {
     None,
-    EndPhaseOps { ops: &'static [EffectOp] },
-    RoundStartOps { ops: &'static [EffectOp] },
+    EndPhaseOps {
+        ops: &'static [EffectOp],
+    },
+    RoundStartOps {
+        ops: &'static [EffectOp],
+    },
     IncreaseDamage {
         delta: i8,
         skill_filter: Option<SkillType>,
@@ -97,15 +101,21 @@ pub enum TriggerKind {
         consume_usage: bool,
         per_round_limit: u8,
     },
-    DoubleDamage { consume_usage: bool },
+    DoubleDamage {
+        consume_usage: bool,
+    },
     ReduceDamage {
         delta: i8,
         min_trigger_dmg: i8,
         is_shield: bool,
         consume_usage: bool,
     },
-    InfuseNormal { dmg_type: DamageType },
-    AfterNormalAttack { ops: &'static [EffectOp] },
+    InfuseNormal {
+        dmg_type: DamageType,
+    },
+    AfterNormalAttack {
+        ops: &'static [EffectOp],
+    },
     AfterSkillOps {
         skill_filter: Option<SkillType>,
         per_round_limit: u8,

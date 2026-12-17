@@ -192,15 +192,16 @@ fn extract_id_name(body: &str) -> Option<(u32, String)> {
         if let Some(rest) = line.strip_prefix("id ") {
             let cleaned = rest.trim_end_matches(';').trim();
             let parts: Vec<&str> = cleaned.split_whitespace().collect();
-            if parts.len() >= 3 && parts[1] == "as" {
-                if let Ok(id_num) = parts[0].parse::<u32>() {
-                    let name = if parts[2] == "private" && parts.len() >= 4 {
-                        parts[3].to_string()
-                    } else {
-                        parts[2].to_string()
-                    };
-                    return Some((id_num, name));
-                }
+            if parts.len() >= 3
+                && parts[1] == "as"
+                && let Ok(id_num) = parts[0].parse::<u32>()
+            {
+                let name = if parts[2] == "private" && parts.len() >= 4 {
+                    parts[3].to_string()
+                } else {
+                    parts[2].to_string()
+                };
+                return Some((id_num, name));
             }
         }
     }
@@ -214,43 +215,43 @@ fn parse_cost(body: &str) -> ParsedCost {
         if let Some(rest) = line.strip_prefix("cost ") {
             let cleaned = rest.trim_end_matches(';').trim();
             let parts: Vec<&str> = cleaned.split(',').map(|s| s.trim()).collect();
-            if parts.len() == 2 {
-                if let Ok(n) = parts[1].parse::<u8>() {
-                    match parts[0] {
-                        "DiceType.Cryo" => {
-                            c.elem_type = "DiceType::Cryo".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Hydro" => {
-                            c.elem_type = "DiceType::Hydro".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Pyro" => {
-                            c.elem_type = "DiceType::Pyro".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Electro" => {
-                            c.elem_type = "DiceType::Electro".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Anemo" => {
-                            c.elem_type = "DiceType::Anemo".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Geo" => {
-                            c.elem_type = "DiceType::Geo".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Dendro" => {
-                            c.elem_type = "DiceType::Dendro".into();
-                            c.elem_count = c.elem_count.saturating_add(n);
-                        }
-                        "DiceType.Aligned" => c.aligned = c.aligned.saturating_add(n),
-                        "DiceType.Void" => c.void = c.void.saturating_add(n),
-                        "DiceType.Energy" => c.energy = c.energy.saturating_add(n),
-                        "DiceType.Legend" => c.legend = c.legend.saturating_add(n),
-                        _ => {}
+            if parts.len() == 2
+                && let Ok(n) = parts[1].parse::<u8>()
+            {
+                match parts[0] {
+                    "DiceType.Cryo" => {
+                        c.elem_type = "DiceType::Cryo".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
                     }
+                    "DiceType.Hydro" => {
+                        c.elem_type = "DiceType::Hydro".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Pyro" => {
+                        c.elem_type = "DiceType::Pyro".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Electro" => {
+                        c.elem_type = "DiceType::Electro".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Anemo" => {
+                        c.elem_type = "DiceType::Anemo".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Geo" => {
+                        c.elem_type = "DiceType::Geo".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Dendro" => {
+                        c.elem_type = "DiceType::Dendro".into();
+                        c.elem_count = c.elem_count.saturating_add(n);
+                    }
+                    "DiceType.Aligned" => c.aligned = c.aligned.saturating_add(n),
+                    "DiceType.Void" => c.void = c.void.saturating_add(n),
+                    "DiceType.Energy" => c.energy = c.energy.saturating_add(n),
+                    "DiceType.Legend" => c.legend = c.legend.saturating_add(n),
+                    _ => {}
                 }
             }
         }
@@ -277,7 +278,11 @@ fn extract_hooks(body: &str) -> Vec<(bool, String, String)> {
                 let after = i + prefix_len;
                 if let Some(brace_rel) = body[after..].find('{') {
                     let ev_name = body[after..after + brace_rel].trim().to_string();
-                    if !ev_name.is_empty() && ev_name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                    if !ev_name.is_empty()
+                        && ev_name
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    {
                         let open_idx = after + brace_rel;
                         let close_idx = find_matching_brace(body, open_idx);
                         let hook_body = body[open_idx + 1..close_idx].to_string();
@@ -440,22 +445,28 @@ fn extract_ops(
 
         match op_name {
             "damage" if args.len() >= 2 => {
-                if let (Some(dt), Some(val)) = (parse_damage_type(&args[0]), parse_first_int(&args[1])) {
+                if let (Some(dt), Some(val)) =
+                    (parse_damage_type(&args[0]), parse_first_int(&args[1]))
+                {
                     let v = val.clamp(0, 30) as i8;
                     let is_standby = args.get(2).is_some_and(|t| t.contains("standby"));
                     if is_standby {
-                        ops.push(format!("EffectOp::DamageOppStandby {{ dmg_type: {dt}, value: {v} }}"));
+                        ops.push(format!(
+                            "EffectOp::DamageOppStandby {{ dmg_type: {dt}, value: {v} }}"
+                        ));
                     } else {
-                        ops.push(format!("EffectOp::DamageActive {{ dmg_type: {dt}, value: {v} }}"));
+                        ops.push(format!(
+                            "EffectOp::DamageActive {{ dmg_type: {dt}, value: {v} }}"
+                        ));
                     }
                 }
             }
             "heal" if !args.is_empty() => {
                 if let Some(val) = parse_first_int(&args[0]) {
                     let v = val.clamp(1, 20) as i8;
-                    let is_all = args
-                        .get(1)
-                        .is_some_and(|t| t.contains(".all") || t.contains("standby") || t.contains("character"));
+                    let is_all = args.get(1).is_some_and(|t| {
+                        t.contains(".all") || t.contains("standby") || t.contains("character")
+                    });
                     if is_all {
                         ops.push(format!("EffectOp::HealAllMy {{ value: {v} }}"));
                     } else {
@@ -473,7 +484,9 @@ fn extract_ops(
                 let dt = parse_dice_type(&args[0]);
                 if let Some(val) = parse_first_int(&args[1]) {
                     let v = val.clamp(1, 8) as u8;
-                    ops.push(format!("EffectOp::GenerateDice {{ dice_type: {dt}, count: {v} }}"));
+                    ops.push(format!(
+                        "EffectOp::GenerateDice {{ dice_type: {dt}, count: {v} }}"
+                    ));
                 }
             }
             "gainEnergy" if !args.is_empty() => {
@@ -495,7 +508,9 @@ fn extract_ops(
             "characterStatus" if !args.is_empty() => {
                 if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
                     let on_opp = args.get(1).is_some_and(|t| t.contains("$.opp"));
-                    ops.push(format!("EffectOp::AddCharStatus {{ status_id: {sid}, on_opp: {on_opp} }}"));
+                    ops.push(format!(
+                        "EffectOp::AddCharStatus {{ status_id: {sid}, on_opp: {on_opp} }}"
+                    ));
                 }
             }
             "createHandCard" if !args.is_empty() => {
@@ -678,7 +693,9 @@ fn main() {
     cat.push_str("    pub energy: u8,\n");
     cat.push_str("}\n\n");
     cat.push_str("#[inline]\n");
-    cat.push_str("pub fn lookup_catalog(official_id: OfficialId) -> Option<&'static CatalogEntry> {\n");
+    cat.push_str(
+        "pub fn lookup_catalog(official_id: OfficialId) -> Option<&'static CatalogEntry> {\n",
+    );
     cat.push_str("    FULL_CATALOG.binary_search_by_key(&official_id, |e| e.official_id).ok().map(|i| &FULL_CATALOG[i])\n");
     cat.push_str("}\n\n");
     cat.push_str("#[inline]\n");
@@ -728,10 +745,10 @@ fn main() {
                 if let Some(v) = parse_first_int(r) {
                     hp = v.clamp(1, 50) as i8;
                 }
-            } else if let Some(r) = line.strip_prefix("energy ") {
-                if let Some(v) = parse_first_int(r) {
-                    energy = v.clamp(0, 10) as u8;
-                }
+            } else if let Some(r) = line.strip_prefix("energy ")
+                && let Some(v) = parse_first_int(r)
+            {
+                energy = v.clamp(0, 10) as u8;
             }
         }
         let clean_name = b.name.replace('"', "");
@@ -753,7 +770,9 @@ fn main() {
                     let line = raw_line.trim();
                     if let Some(rest) = line.strip_prefix("skills ") {
                         for tok in rest.trim_end_matches(';').split(',') {
-                            if let Some(sid) = resolve_sym(b.file_idx, tok, &local_syms, &global_syms) {
+                            if let Some(sid) =
+                                resolve_sym(b.file_idx, tok, &local_syms, &global_syms)
+                            {
                                 skill_ids.push(sid.to_string());
                             }
                         }
@@ -792,7 +811,9 @@ fn main() {
                         };
                     }
                 }
-                let gain_energy = sk_type != "SkillType::Burst" && sk_type != "SkillType::Passive" && cost.energy == 0;
+                let gain_energy = sk_type != "SkillType::Burst"
+                    && sk_type != "SkillType::Passive"
+                    && cost.energy == 0;
                 let ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms);
                 if !ops.is_empty() {
                     skills_with_ops += 1;
@@ -822,8 +843,12 @@ fn main() {
                     }
                     if ev == "endPhase" {
                         end_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
-                        lmask_parts.push("event_mask::ON_END_PHASE");
-                    } else if ev == "decreaseDamaged" {
+                        if !lmask_parts.contains(&"event_mask::ON_END_PHASE") {
+                            lmask_parts.push("event_mask::ON_END_PHASE");
+                        }
+                    } else if ev == "decreaseDamaged"
+                        && !lmask_parts.contains(&"event_mask::ON_REDUCE_DAMAGE")
+                    {
                         lmask_parts.push("event_mask::ON_REDUCE_DAMAGE");
                     }
                 }
@@ -837,7 +862,10 @@ fn main() {
                     lmask_parts.join(" | ")
                 };
                 let trig = if !end_ops.is_empty() {
-                    format!("TriggerKind::EndPhaseOps {{ ops: {} }}", emit_ops_slice(&end_ops))
+                    format!(
+                        "TriggerKind::EndPhaseOps {{ ops: {} }}",
+                        emit_ops_slice(&end_ops)
+                    )
                 } else {
                     "TriggerKind::None".to_string()
                 };
@@ -862,10 +890,10 @@ fn main() {
                 let mut shield_val = 0u8;
                 for raw_line in b.body.lines() {
                     let line = raw_line.trim();
-                    if let Some(rest) = line.strip_prefix("shield ") {
-                        if let Some(v) = parse_first_int(rest) {
-                            shield_val = v.clamp(1, 10) as u8;
-                        }
+                    if let Some(rest) = line.strip_prefix("shield ")
+                        && let Some(v) = parse_first_int(rest)
+                    {
+                        shield_val = v.clamp(1, 10) as u8;
                     }
                 }
 
@@ -895,7 +923,10 @@ fn main() {
                         "TriggerKind::ModifySwitch { cost_reduction: 0, make_fast: true, per_round_limit: 0, consume_usage: true }".to_string(),
                     )
                 } else if disable_skill {
-                    ("event_mask::NONE".to_string(), "TriggerKind::DisableSkill".to_string())
+                    (
+                        "event_mask::NONE".to_string(),
+                        "TriggerKind::DisableSkill".to_string(),
+                    )
                 } else if shield_val > 0 {
                     usage = shield_val;
                     (
@@ -987,7 +1018,10 @@ fn main() {
                             let e_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
                             if !e_ops.is_empty() {
                                 lm = "event_mask::ON_END_PHASE".into();
-                                tr = format!("TriggerKind::EndPhaseOps {{ ops: {} }}", emit_ops_slice(&e_ops));
+                                tr = format!(
+                                    "TriggerKind::EndPhaseOps {{ ops: {} }}",
+                                    emit_ops_slice(&e_ops)
+                                );
                                 break;
                             }
                         }
@@ -1038,21 +1072,29 @@ fn main() {
                             if let Some(rest) = line.strip_prefix("talent ") {
                                 let cleaned = rest.trim_end_matches(';').trim();
                                 // `talent Zhongli;` -> Combat Action; `talent Fischl, none;` -> Fast Action
-                                let parts: Vec<&str> = cleaned.split(',').map(|s| s.trim()).collect();
+                                let parts: Vec<&str> =
+                                    cleaned.split(',').map(|s| s.trim()).collect();
                                 if parts.len() == 1 || parts.get(1) == Some(&"active") {
                                     is_fast = false;
                                 }
-                                let sym = parts[0].trim_start_matches('[').split(',').next().unwrap_or("").trim();
-                                if let Some(cid) = resolve_sym(b.file_idx, sym, &local_syms, &global_syms) {
+                                let sym = parts[0]
+                                    .trim_start_matches('[')
+                                    .split(',')
+                                    .next()
+                                    .unwrap_or("")
+                                    .trim();
+                                if let Some(cid) =
+                                    resolve_sym(b.file_idx, sym, &local_syms, &global_syms)
+                                {
                                     talent_char_id = cid;
                                 }
                             }
                         }
                     }
-                } else if b.kind == "eventCard" {
-                    if b.body.contains("combatAction;") || b.official_id == 114031 {
-                        is_fast = false;
-                    }
+                } else if b.kind == "eventCard"
+                    && (b.body.contains("combatAction;") || b.official_id == 114031)
+                {
+                    is_fast = false;
                 }
 
                 let target_kind = if b.kind == "equipment" {
@@ -1130,14 +1172,20 @@ fn main() {
                             let e_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
                             if !e_ops.is_empty() {
                                 lm = "event_mask::ON_END_PHASE".into();
-                                og = format!("Some(TriggerKind::EndPhaseOps {{ ops: {} }})", emit_ops_slice(&e_ops));
+                                og = format!(
+                                    "Some(TriggerKind::EndPhaseOps {{ ops: {} }})",
+                                    emit_ops_slice(&e_ops)
+                                );
                                 break;
                             }
                         } else if ev == "actionPhase" {
                             let r_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
                             if !r_ops.is_empty() {
                                 lm = "event_mask::ON_ROUND_START".into();
-                                og = format!("Some(TriggerKind::RoundStartOps {{ ops: {} }})", emit_ops_slice(&r_ops));
+                                og = format!(
+                                    "Some(TriggerKind::RoundStartOps {{ ops: {} }})",
+                                    emit_ops_slice(&r_ops)
+                                );
                                 break;
                             }
                         } else if ev == "increaseSkillDamage" || ev == "increaseDamage" {
@@ -1210,14 +1258,20 @@ fn main() {
     reg.push_str("// Copyright (C) 2026 Piovium Labs\n");
     reg.push_str("// SPDX-License-Identifier: AGPL-3.0-or-later\n");
     reg.push_str("//\n");
-    reg.push_str("// AUTO-GENERATED by `retaim-data-gen` from `piovium/genius-invokation` `.gts` sources.\n");
+    reg.push_str(
+        "// AUTO-GENERATED by `retaim-data-gen` from `piovium/genius-invokation` `.gts` sources.\n",
+    );
     reg.push_str("// All tables are sorted by `official_id` for O(log N) binary search.\n\n");
     reg.push_str("use crate::card_def::{\n");
-    reg.push_str("    CardDef, CardTargetKind, CharacterDef, EffectOp, Registry, SkillDef, StatusDef,\n");
+    reg.push_str(
+        "    CardDef, CardTargetKind, CharacterDef, EffectOp, Registry, SkillDef, StatusDef,\n",
+    );
     reg.push_str("    SummonDef, TriggerKind, event_mask,\n");
     reg.push_str("};\n");
     reg.push_str("use crate::dice::DiceCost;\n");
-    reg.push_str("use crate::types::{CardKind, DamageType, DiceType, EquipmentSlot, SkillType};\n\n");
+    reg.push_str(
+        "use crate::types::{CardKind, DamageType, DiceType, EquipmentSlot, SkillType};\n\n",
+    );
 
     reg.push_str("static GEN_CHARACTERS: &[CharacterDef] = &[\n");
     for line in char_entries.values() {

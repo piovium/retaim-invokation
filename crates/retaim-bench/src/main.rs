@@ -39,18 +39,12 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
     for g in 0..st_games {
         let d0 = &META_DECKS[g % META_DECKS.len()];
         let d1 = &META_DECKS[(g + 1) % META_DECKS.len()];
-        let mut state = new_game(
-            &CORE_REGISTRY,
-            d0,
-            d1,
-            (g as u32) + 1,
-            GameConfig::default(),
-        );
+        let mut state = new_game(CORE_REGISTRY, d0, d1, (g as u32) + 1, GameConfig::default());
         let mut rng = MinStdRng::new((g as u32) * 997 + 13);
         while !state.is_terminal() {
             if with_encoding {
                 encode_observation(
-                    &CORE_REGISTRY,
+                    CORE_REGISTRY,
                     &state,
                     &mut actor_obs,
                     &mut token_ids,
@@ -58,9 +52,9 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut mask,
                 );
             }
-            legal_actions(&CORE_REGISTRY, &state, &mut buf);
+            legal_actions(CORE_REGISTRY, &state, &mut buf);
             let act = buf.as_slice()[rng.next_bound(buf.len())];
-            step(&CORE_REGISTRY, &mut state, act);
+            step(CORE_REGISTRY, &mut state, act);
             total_steps += 1;
         }
     }
@@ -78,7 +72,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         let d0 = &META_DECKS[g % META_DECKS.len()];
         let d1 = &META_DECKS[(g + 1) % META_DECKS.len()];
         let mut state = new_game(
-            &CORE_REGISTRY,
+            CORE_REGISTRY,
             d0,
             d1,
             (g as u32) + 100_000,
@@ -94,7 +88,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         while !state.is_terminal() {
             if with_encoding {
                 encode_observation(
-                    &CORE_REGISTRY,
+                    CORE_REGISTRY,
                     &state,
                     &mut a_obs,
                     &mut t_ids,
@@ -102,9 +96,9 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut m_out,
                 );
             }
-            legal_actions(&CORE_REGISTRY, &state, &mut local_buf);
+            legal_actions(CORE_REGISTRY, &state, &mut local_buf);
             let act = local_buf.as_slice()[rng.next_bound(local_buf.len())];
-            step(&CORE_REGISTRY, &mut state, act);
+            step(CORE_REGISTRY, &mut state, act);
             steps += 1;
         }
         mt_steps.fetch_add(steps, Ordering::Relaxed);
@@ -124,7 +118,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
     let wins = AtomicU64::new(0);
     (0..eval_games).into_par_iter().for_each(|g| {
         let mut state = new_game(
-            &CORE_REGISTRY,
+            CORE_REGISTRY,
             &DECK_PYRO_VAPE,
             &DECK_ELECTRO_CHARGED,
             (g as u32) * 31 + 5,
@@ -136,12 +130,12 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         while !state.is_terminal() {
             let actor = state.current_actor().unwrap_or(0);
             let act = if actor == search_side {
-                search_best_action(&CORE_REGISTRY, &state, 2).0
+                search_best_action(CORE_REGISTRY, &state, 2).0
             } else {
-                legal_actions(&CORE_REGISTRY, &state, &mut local_buf);
+                legal_actions(CORE_REGISTRY, &state, &mut local_buf);
                 local_buf.as_slice()[rng.next_bound(local_buf.len())]
             };
-            step(&CORE_REGISTRY, &mut state, act);
+            step(CORE_REGISTRY, &mut state, act);
         }
         if state.winner == search_side {
             wins.fetch_add(1, Ordering::Relaxed);
@@ -174,7 +168,7 @@ fn run_server_bot(server_url: &str, room_id: Option<i64>) {
         }
     };
     let winner = client
-        .run_match(|state, my_who, req| choose_heuristic_response(state, my_who, req))
+        .run_match(choose_heuristic_response)
         .expect("match error");
     println!("Match finished! Winner: {winner:?}");
 }

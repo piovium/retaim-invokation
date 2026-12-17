@@ -55,19 +55,11 @@ struct ActionResponseBody {
 enum SseEvent {
     Waiting,
     Ping,
-    Initialized {
-        who: usize,
-    },
-    Notification {
-        data: String,
-    },
-    Rpc {
-        data: Option<SseRpcData>,
-    },
+    Initialized { who: usize },
+    Notification { data: String },
+    Rpc { data: Option<SseRpcData> },
     OppRpc,
-    Error {
-        message: String,
-    },
+    Error { message: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,12 +184,12 @@ impl ServerBotClient {
                     my_who = who;
                 }
                 SseEvent::Notification { data } => {
-                    if let Ok(notif) = decode_notification_b64(&data) {
-                        if let Some(st) = notif.state {
-                            latest_state = st;
-                            if latest_state.phase == pb::PhaseType::GameEnd as i32 {
-                                return Ok(latest_state.winner);
-                            }
+                    if let Ok(notif) = decode_notification_b64(&data)
+                        && let Some(st) = notif.state
+                    {
+                        latest_state = st;
+                        if latest_state.phase == pb::PhaseType::GameEnd as i32 {
+                            return Ok(latest_state.winner);
                         }
                     }
                 }
@@ -209,7 +201,10 @@ impl ServerBotClient {
                 SseEvent::Error { message } => {
                     return Err(format!("Server error: {message}"));
                 }
-                SseEvent::Waiting | SseEvent::Ping | SseEvent::OppRpc | SseEvent::Rpc { data: None } => {}
+                SseEvent::Waiting
+                | SseEvent::Ping
+                | SseEvent::OppRpc
+                | SseEvent::Rpc { data: None } => {}
             }
         }
         Ok(latest_state.winner)

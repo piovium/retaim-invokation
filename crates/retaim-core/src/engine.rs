@@ -96,9 +96,9 @@ fn init_player(
 ) -> PlayerState {
     let mut p = PlayerState::default();
     let mut listen_mask = 0u64;
-    for i in 0..MAX_CHARS {
+    for (i, &char_id) in chars.iter().enumerate() {
         let def_idx = reg
-            .find_character_idx(chars[i])
+            .find_character_idx(char_id)
             .expect("character ID must exist in registry");
         let cdef = &reg.characters[def_idx as usize];
         p.characters[i] = default_char(def_idx, cdef.max_hp, cdef.max_energy);
@@ -253,14 +253,13 @@ fn compute_switch_modifiers(reg: &Registry, p: &PlayerState) -> (DiceCost, bool)
             per_round_limit,
             ..
         } = reg.statuses[st.def_idx as usize].trigger
+            && (per_round_limit == 0 || st.round_used < per_round_limit)
         {
-            if per_round_limit == 0 || st.round_used < per_round_limit {
-                if cost_reduction > 0 {
-                    cost = cost.reduce(cost_reduction, false);
-                }
-                if make_fast {
-                    fast = true;
-                }
+            if cost_reduction > 0 {
+                cost = cost.reduce(cost_reduction, false);
+            }
+            if make_fast {
+                fast = true;
             }
         }
     }
@@ -272,14 +271,13 @@ fn compute_switch_modifiers(reg: &Registry, p: &PlayerState) -> (DiceCost, bool)
             per_round_limit,
             ..
         }) = reg.cards[sp.def_idx as usize].ongoing_trigger
+            && (per_round_limit == 0 || sp.round_used < per_round_limit)
         {
-            if per_round_limit == 0 || sp.round_used < per_round_limit {
-                if cost_reduction > 0 {
-                    cost = cost.reduce(cost_reduction, false);
-                }
-                if make_fast {
-                    fast = true;
-                }
+            if cost_reduction > 0 {
+                cost = cost.reduce(cost_reduction, false);
+            }
+            if make_fast {
+                fast = true;
             }
         }
     }
@@ -310,25 +308,24 @@ fn consume_switch_modifiers(reg: &Registry, p: &mut PlayerState) -> (DiceCost, b
             per_round_limit,
             consume_usage,
         } = reg.statuses[st.def_idx as usize].trigger
+            && (per_round_limit == 0 || st.round_used < per_round_limit)
         {
-            if per_round_limit == 0 || st.round_used < per_round_limit {
-                let mut triggered = false;
-                if cost_reduction > 0 && cost.total_dice() > 0 {
-                    cost = cost.reduce(cost_reduction, false);
-                    triggered = true;
-                }
-                if make_fast && !fast {
-                    fast = true;
-                    triggered = true;
-                }
-                if triggered {
-                    let st_mut = p.combat_statuses.get_mut(i).unwrap();
-                    st_mut.round_used += 1;
-                    if consume_usage {
-                        st_mut.usage = st_mut.usage.saturating_sub(1);
-                        if st_mut.usage == 0 {
-                            remove = true;
-                        }
+            let mut triggered = false;
+            if cost_reduction > 0 && cost.total_dice() > 0 {
+                cost = cost.reduce(cost_reduction, false);
+                triggered = true;
+            }
+            if make_fast && !fast {
+                fast = true;
+                triggered = true;
+            }
+            if triggered {
+                let st_mut = p.combat_statuses.get_mut(i).unwrap();
+                st_mut.round_used += 1;
+                if consume_usage {
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        remove = true;
                     }
                 }
             }
@@ -347,20 +344,19 @@ fn consume_switch_modifiers(reg: &Registry, p: &mut PlayerState) -> (DiceCost, b
             per_round_limit,
             ..
         }) = reg.cards[sp.def_idx as usize].ongoing_trigger
+            && (per_round_limit == 0 || sp.round_used < per_round_limit)
         {
-            if per_round_limit == 0 || sp.round_used < per_round_limit {
-                let mut triggered = false;
-                if cost_reduction > 0 && cost.total_dice() > 0 {
-                    cost = cost.reduce(cost_reduction, false);
-                    triggered = true;
-                }
-                if make_fast && !fast {
-                    fast = true;
-                    triggered = true;
-                }
-                if triggered {
-                    sp.round_used += 1;
-                }
+            let mut triggered = false;
+            if cost_reduction > 0 && cost.total_dice() > 0 {
+                cost = cost.reduce(cost_reduction, false);
+                triggered = true;
+            }
+            if make_fast && !fast {
+                fast = true;
+                triggered = true;
+            }
+            if triggered {
+                sp.round_used += 1;
             }
         }
     }
@@ -383,18 +379,16 @@ fn compute_skill_cost(
     let active = p.active();
 
     // Artifact skill cost reduction (e.g. Witch's Scorching Hat / Thundering Fury, once per round)
-    if active.artifact_idx != INVALID_DEF {
-        if let Some(TriggerKind::ModifyCardOrSkillCost {
+    if active.artifact_idx != INVALID_DEF
+        && let Some(TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             cost_reduction,
             per_round_limit,
             ..
         }) = reg.cards[active.artifact_idx as usize].ongoing_trigger
-        {
-            if per_round_limit == 0 || active.artifact_round_used < per_round_limit {
-                cost = cost.reduce(cost_reduction, false);
-            }
-        }
+        && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
+    {
+        cost = cost.reduce(cost_reduction, false);
     }
 
     // Character status cost reduction (Northern Smoked Chicken etc.)
@@ -418,17 +412,15 @@ fn consume_skill_cost_modifiers(reg: &Registry, p: &mut PlayerState, skill_type:
         return;
     }
     let active = p.active_mut();
-    if active.artifact_idx != INVALID_DEF {
-        if let Some(TriggerKind::ModifyCardOrSkillCost {
+    if active.artifact_idx != INVALID_DEF
+        && let Some(TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             per_round_limit,
             ..
         }) = reg.cards[active.artifact_idx as usize].ongoing_trigger
-        {
-            if per_round_limit == 0 || active.artifact_round_used < per_round_limit {
-                active.artifact_round_used += 1;
-            }
-        }
+        && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
+    {
+        active.artifact_round_used += 1;
     }
 
     if skill_type == SkillType::Normal {
@@ -476,9 +468,24 @@ pub fn reroll_preset_to_keep_mask(reg: &Registry, p: &PlayerState, preset: u8) -
             }
             m
         }
-        4 => active_bit | (1 << reg.characters[p.characters[0].def_idx as usize].element.idx()),
-        5 => active_bit | (1 << reg.characters[p.characters[1].def_idx as usize].element.idx()),
-        6 => active_bit | (1 << reg.characters[p.characters[2].def_idx as usize].element.idx()),
+        4 => {
+            active_bit
+                | (1 << reg.characters[p.characters[0].def_idx as usize]
+                    .element
+                    .idx())
+        }
+        5 => {
+            active_bit
+                | (1 << reg.characters[p.characters[1].def_idx as usize]
+                    .element
+                    .idx())
+        }
+        6 => {
+            active_bit
+                | (1 << reg.characters[p.characters[2].def_idx as usize]
+                    .element
+                    .idx())
+        }
         7..=13 => 1u8 << (preset - 7),
         _ => team_mask,
     }
@@ -717,10 +724,10 @@ pub fn step(reg: &Registry, state: &mut GameState, action: Action) -> StepOutcom
             }
         }
         WaitingFor::InitActive { who } => {
-            if let Action::ChooseActive(c) = action {
-                if (c as usize) < MAX_CHARS {
-                    state.players[who as usize].active_idx = c;
-                }
+            if let Action::ChooseActive(c) = action
+                && (c as usize) < MAX_CHARS
+            {
+                state.players[who as usize].active_idx = c;
             }
             let host = state.config.host_who & 1;
             if who == host {
@@ -763,12 +770,11 @@ pub fn step(reg: &Registry, state: &mut GameState, action: Action) -> StepOutcom
             who,
             next_turn_after,
         } => {
-            if let Action::ChooseActive(c) = action {
-                if (c as usize) < MAX_CHARS
-                    && state.players[who as usize].characters[c as usize].is_alive()
-                {
-                    state.players[who as usize].active_idx = c;
-                }
+            if let Action::ChooseActive(c) = action
+                && (c as usize) < MAX_CHARS
+                && state.players[who as usize].characters[c as usize].is_alive()
+            {
+                state.players[who as usize].active_idx = c;
             }
             let other = who ^ 1;
             if !state.players[other as usize].active().is_alive()
@@ -882,34 +888,31 @@ fn trigger_round_start_supports(reg: &Registry, state: &mut GameState, who: u8) 
         match trigger {
             Some(TriggerKind::RoundStartOps { ops }) => {
                 let cdef = &reg.cards[sp.def_idx as usize];
+                let sp_mut = state.players[who as usize].supports.get_mut(i).unwrap();
                 if cdef.official_id == CARD_TIMMIE {
-                    let sp_mut = state.players[who as usize].supports.get_mut(i).unwrap();
                     sp_mut.counter += 1;
                     if sp_mut.counter >= 3 {
-                        execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                         remove = true;
+                        execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                     }
                 } else {
-                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                    let sp_mut = state.players[who as usize].supports.get_mut(i).unwrap();
                     if sp_mut.usage != 255 {
                         sp_mut.usage = sp_mut.usage.saturating_sub(1);
                         if sp_mut.usage == 0 {
                             remove = true;
                         }
                     }
+                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                 }
             }
-            Some(TriggerKind::LibenCollect) => {
-                if sp.counter >= 3 {
-                    draw_cards(&mut state.players[who as usize], 2);
-                    state.players[who as usize].dice.add(DiceType::Omni, 2);
-                    remove = true;
-                }
+            Some(TriggerKind::LibenCollect) if sp.counter >= 3 => {
+                draw_cards(&mut state.players[who as usize], 2);
+                state.players[who as usize].dice.add(DiceType::Omni, 2);
+                remove = true;
             }
             _ => {}
         }
-        if remove {
+        if remove && i < state.players[who as usize].supports.len() {
             state.players[who as usize].supports.remove(i);
             recompute_listen_mask(reg, &mut state.players[who as usize]);
         } else {
@@ -933,7 +936,7 @@ fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) {
     };
     state.current_turn = actor;
     let p = &mut state.players[actor as usize];
-    p.can_charged = (p.dice.total() % 2) == 0;
+    p.can_charged = p.dice.total().is_multiple_of(2);
     state.waiting = WaitingFor::Action { who: actor };
 }
 
@@ -1026,7 +1029,14 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             });
                             recompute_listen_mask(reg, p);
                             if !cdef.play_ops.is_empty() {
-                                execute_ops(reg, state, who, target_slot, cdef.play_ops, SkillType::Passive);
+                                execute_ops(
+                                    reg,
+                                    state,
+                                    who,
+                                    target_slot,
+                                    cdef.play_ops,
+                                    SkillType::Passive,
+                                );
                             }
                         }
                         CardKind::Equipment => {
@@ -1052,11 +1062,25 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             }
                             recompute_listen_mask(reg, p);
                             if !cdef.play_ops.is_empty() {
-                                execute_ops(reg, state, who, target_slot, cdef.play_ops, SkillType::Passive);
+                                execute_ops(
+                                    reg,
+                                    state,
+                                    who,
+                                    target_slot,
+                                    cdef.play_ops,
+                                    SkillType::Passive,
+                                );
                             }
                         }
                         CardKind::Event => {
-                            execute_ops(reg, state, who, target_slot, cdef.play_ops, SkillType::Passive);
+                            execute_ops(
+                                reg,
+                                state,
+                                who,
+                                target_slot,
+                                cdef.play_ops,
+                                SkillType::Passive,
+                            );
                         }
                     }
                 } else {
@@ -1067,46 +1091,48 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
         Action::UseSkill(slot) => {
             let active_def_idx = state.players[who as usize].active().def_idx;
             let active_def = &reg.characters[active_def_idx as usize];
-            if let Some(&skill_id) = active_def.skills.get(slot as usize) {
-                if let Some(sidx) = reg.find_skill_idx(skill_id) {
-                    let sdef = &reg.skills[sidx as usize];
-                    let eff_cost = compute_skill_cost(
-                        reg,
-                        &state.players[who as usize],
-                        sdef.skill_type,
-                        sdef.cost,
-                    );
-                    let active_elem = active_def.element;
-                    let tmask = team_elem_mask(reg, &state.players[who as usize]);
-                    let pay_opt = state.players[who as usize]
-                        .dice
-                        .canonical_payment(eff_cost, active_elem, tmask);
-                    if let Some(used) = pay_opt {
-                        let p = &mut state.players[who as usize];
-                        p.dice.subtract_pool(used);
-                        if eff_cost.energy > 0 {
-                            let act = p.active_mut();
-                            act.energy = act.energy.saturating_sub(eff_cost.energy);
-                        }
-                        consume_skill_cost_modifiers(reg, p, sdef.skill_type);
-                        p.skills_used_this_round = p.skills_used_this_round.saturating_add(1);
-                        if p.plunging == PlungingStatus::Eligible {
-                            p.plunging = PlungingStatus::Consumed;
-                        } else {
-                            p.plunging = PlungingStatus::None;
-                        }
-
-                        execute_ops(reg, state, who, 0, sdef.ops, sdef.skill_type);
-
-                        if sdef.gain_energy {
-                            let act = state.players[who as usize].active_mut();
-                            if act.is_alive() && act.energy < act.max_energy {
-                                act.energy += 1;
-                            }
-                        }
-
-                        trigger_after_skill(reg, state, who, sdef.skill_type);
+            if let Some(&skill_id) = active_def.skills.get(slot as usize)
+                && let Some(sidx) = reg.find_skill_idx(skill_id)
+            {
+                let sdef = &reg.skills[sidx as usize];
+                let eff_cost = compute_skill_cost(
+                    reg,
+                    &state.players[who as usize],
+                    sdef.skill_type,
+                    sdef.cost,
+                );
+                let active_elem = active_def.element;
+                let tmask = team_elem_mask(reg, &state.players[who as usize]);
+                let pay_opt = state.players[who as usize].dice.canonical_payment(
+                    eff_cost,
+                    active_elem,
+                    tmask,
+                );
+                if let Some(used) = pay_opt {
+                    let p = &mut state.players[who as usize];
+                    p.dice.subtract_pool(used);
+                    if eff_cost.energy > 0 {
+                        let act = p.active_mut();
+                        act.energy = act.energy.saturating_sub(eff_cost.energy);
                     }
+                    consume_skill_cost_modifiers(reg, p, sdef.skill_type);
+                    p.skills_used_this_round = p.skills_used_this_round.saturating_add(1);
+                    if p.plunging == PlungingStatus::Eligible {
+                        p.plunging = PlungingStatus::Consumed;
+                    } else {
+                        p.plunging = PlungingStatus::None;
+                    }
+
+                    execute_ops(reg, state, who, 0, sdef.ops, sdef.skill_type);
+
+                    if sdef.gain_energy {
+                        let act = state.players[who as usize].active_mut();
+                        if act.is_alive() && act.energy < act.max_energy {
+                            act.energy += 1;
+                        }
+                    }
+
+                    trigger_after_skill(reg, state, who, sdef.skill_type);
                 }
             }
         }
@@ -1152,20 +1178,19 @@ fn trigger_after_skill(reg: &Registry, state: &mut GameState, who: u8, skill_typ
     // 1. Equipped weapon / artifact / talent `AfterSkillOps` (e.g. Sacrificial Sword generates 1 die on Elemental Skill)
     let active_idx = state.players[who as usize].active_idx as usize;
     let w_idx = state.players[who as usize].characters[active_idx].weapon_idx;
-    if w_idx != INVALID_DEF {
-        if let Some(TriggerKind::AfterSkillOps {
+    if w_idx != INVALID_DEF
+        && let Some(TriggerKind::AfterSkillOps {
             skill_filter,
             per_round_limit,
             ops,
         }) = reg.cards[w_idx as usize].ongoing_trigger
+    {
+        let used = state.players[who as usize].characters[active_idx].weapon_round_used;
+        if skill_filter.is_none_or(|sf| sf == skill_type)
+            && (per_round_limit == 0 || used < per_round_limit)
         {
-            let used = state.players[who as usize].characters[active_idx].weapon_round_used;
-            if skill_filter.is_none_or(|sf| sf == skill_type)
-                && (per_round_limit == 0 || used < per_round_limit)
-            {
-                state.players[who as usize].characters[active_idx].weapon_round_used += 1;
-                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-            }
+            state.players[who as usize].characters[active_idx].weapon_round_used += 1;
+            execute_ops(reg, state, who, 0, ops, SkillType::Passive);
         }
     }
 
@@ -1176,12 +1201,17 @@ fn trigger_after_skill(reg: &Registry, state: &mut GameState, who: u8, skill_typ
         let mut remove = false;
         match reg.statuses[st.def_idx as usize].trigger {
             TriggerKind::AfterNormalAttack { ops } if skill_type == SkillType::Normal => {
-                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                let st_mut = state.players[who as usize].combat_statuses.get_mut(i).unwrap();
-                st_mut.usage = st_mut.usage.saturating_sub(1);
-                if st_mut.usage == 0 {
-                    remove = true;
+                if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i) {
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        remove = true;
+                    }
                 }
+                if remove {
+                    state.players[who as usize].combat_statuses.remove(i);
+                    recompute_listen_mask(reg, &mut state.players[who as usize]);
+                }
+                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
             }
             TriggerKind::AfterSkillOps {
                 skill_filter,
@@ -1190,20 +1220,22 @@ fn trigger_after_skill(reg: &Registry, state: &mut GameState, who: u8, skill_typ
             } if skill_filter.is_none_or(|sf| sf == skill_type)
                 && (per_round_limit == 0 || st.round_used < per_round_limit) =>
             {
-                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                let st_mut = state.players[who as usize].combat_statuses.get_mut(i).unwrap();
-                st_mut.round_used += 1;
-                st_mut.usage = st_mut.usage.saturating_sub(1);
-                if st_mut.usage == 0 {
-                    remove = true;
+                if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i) {
+                    st_mut.round_used += 1;
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        remove = true;
+                    }
                 }
+                if remove {
+                    state.players[who as usize].combat_statuses.remove(i);
+                    recompute_listen_mask(reg, &mut state.players[who as usize]);
+                }
+                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
             }
             _ => {}
         }
-        if remove {
-            state.players[who as usize].combat_statuses.remove(i);
-            recompute_listen_mask(reg, &mut state.players[who as usize]);
-        } else {
+        if !remove {
             i += 1;
         }
     }
@@ -1223,7 +1255,10 @@ fn execute_ops(
             return;
         }
         match op {
-            EffectOp::DamageActive { mut dmg_type, value } => {
+            EffectOp::DamageActive {
+                mut dmg_type,
+                value,
+            } => {
                 if skill_type == SkillType::Normal && dmg_type == DamageType::Physical {
                     let act = state.players[who as usize].active();
                     for st in act.statuses.iter() {
@@ -1236,7 +1271,9 @@ fn execute_ops(
                     }
                 }
                 let target_idx = state.players[opp as usize].active_idx as usize;
-                apply_damage(reg, state, who, opp, target_idx, dmg_type, value, skill_type);
+                apply_damage(
+                    reg, state, who, opp, target_idx, dmg_type, value, skill_type,
+                );
             }
             EffectOp::DamageOppStandby { dmg_type, value } => {
                 let opp_active = state.players[opp as usize].active_idx as usize;
@@ -1405,6 +1442,7 @@ fn execute_ops(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_damage(
     reg: &Registry,
     state: &mut GameState,
@@ -1541,7 +1579,11 @@ fn apply_damage(
                 );
             }
             Reaction::Burning => {
-                add_summon(reg, &mut state.players[attacker as usize], SUMMON_BURNING_FLAME);
+                add_summon(
+                    reg,
+                    &mut state.players[attacker as usize],
+                    SUMMON_BURNING_FLAME,
+                );
             }
             Reaction::Bloom | Reaction::LunarBloom => {
                 add_combat_status(
@@ -1574,46 +1616,44 @@ fn apply_increase_damage_hooks(
     // 1. Equipped Weapon / Talent damage bonus (e.g. Wolf's Gravestone / Skyward Harp / Dominance of Earth)
     if skill_type != SkillType::Passive {
         let w_idx = p.characters[active_idx].weapon_idx;
-        if w_idx != INVALID_DEF {
-            if let Some(TriggerKind::IncreaseDamage {
+        if w_idx != INVALID_DEF
+            && let Some(TriggerKind::IncreaseDamage {
                 delta,
                 skill_filter,
                 elem_filter,
                 per_round_limit,
                 ..
             }) = reg.cards[w_idx as usize].ongoing_trigger
+        {
+            let used = p.characters[active_idx].weapon_round_used;
+            if skill_filter.is_none_or(|sf| sf == skill_type)
+                && elem_filter.is_none_or(|ef| ef == dmg_type)
+                && (per_round_limit == 0 || used < per_round_limit)
             {
-                let used = p.characters[active_idx].weapon_round_used;
-                if skill_filter.is_none_or(|sf| sf == skill_type)
-                    && elem_filter.is_none_or(|ef| ef == dmg_type)
-                    && (per_round_limit == 0 || used < per_round_limit)
-                {
-                    dmg += delta;
-                    if per_round_limit > 0 {
-                        p.characters[active_idx].weapon_round_used += 1;
-                    }
+                dmg += delta;
+                if per_round_limit > 0 {
+                    p.characters[active_idx].weapon_round_used += 1;
                 }
             }
         }
         let t_idx = p.characters[active_idx].talent_idx;
-        if t_idx != INVALID_DEF {
-            if let Some(TriggerKind::IncreaseDamage {
+        if t_idx != INVALID_DEF
+            && let Some(TriggerKind::IncreaseDamage {
                 delta,
                 skill_filter,
                 elem_filter,
                 per_round_limit,
                 ..
             }) = reg.cards[t_idx as usize].ongoing_trigger
+        {
+            let used = p.characters[active_idx].talent_round_used;
+            if skill_filter.is_none_or(|sf| sf == skill_type)
+                && elem_filter.is_none_or(|ef| ef == dmg_type)
+                && (per_round_limit == 0 || used < per_round_limit)
             {
-                let used = p.characters[active_idx].talent_round_used;
-                if skill_filter.is_none_or(|sf| sf == skill_type)
-                    && elem_filter.is_none_or(|ef| ef == dmg_type)
-                    && (per_round_limit == 0 || used < per_round_limit)
-                {
-                    dmg += delta;
-                    if per_round_limit > 0 {
-                        p.characters[active_idx].talent_round_used += 1;
-                    }
+                dmg += delta;
+                if per_round_limit > 0 {
+                    p.characters[active_idx].talent_round_used += 1;
                 }
             }
         }
@@ -1631,17 +1671,15 @@ fn apply_increase_damage_hooks(
             consume_usage,
             ..
         } = reg.statuses[st.def_idx as usize].trigger
+            && skill_filter.is_none_or(|sf| sf == skill_type)
+            && elem_filter.is_none_or(|ef| ef == dmg_type)
         {
-            if skill_filter.is_none_or(|sf| sf == skill_type)
-                && elem_filter.is_none_or(|ef| ef == dmg_type)
-            {
-                dmg += delta;
-                if consume_usage {
-                    let st_mut = p.characters[active_idx].statuses.get_mut(i).unwrap();
-                    st_mut.usage = st_mut.usage.saturating_sub(1);
-                    if st_mut.usage == 0 {
-                        remove = true;
-                    }
+            dmg += delta;
+            if consume_usage {
+                let st_mut = p.characters[active_idx].statuses.get_mut(i).unwrap();
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    remove = true;
                 }
             }
         }
@@ -1679,15 +1717,13 @@ fn apply_increase_damage_hooks(
                     }
                 }
             }
-            TriggerKind::DoubleDamage { consume_usage } => {
-                if skill_type != SkillType::Passive {
-                    double_triggered = true;
-                    if consume_usage {
-                        let st_mut = p.combat_statuses.get_mut(j).unwrap();
-                        st_mut.usage = st_mut.usage.saturating_sub(1);
-                        if st_mut.usage == 0 {
-                            remove = true;
-                        }
+            TriggerKind::DoubleDamage { consume_usage } if skill_type != SkillType::Passive => {
+                double_triggered = true;
+                if consume_usage {
+                    let st_mut = p.combat_statuses.get_mut(j).unwrap();
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        remove = true;
                     }
                 }
             }
@@ -1723,15 +1759,14 @@ fn apply_reduce_damage_hooks(
             consume_usage,
             ..
         } = reg.statuses[st.def_idx as usize].trigger
+            && dmg >= min_trigger_dmg
         {
-            if dmg >= min_trigger_dmg {
-                dmg = (dmg - delta).max(0);
-                if consume_usage {
-                    let st_mut = p.characters[target_idx].statuses.get_mut(i).unwrap();
-                    st_mut.usage = st_mut.usage.saturating_sub(1);
-                    if st_mut.usage == 0 {
-                        remove = true;
-                    }
+            dmg = (dmg - delta).max(0);
+            if consume_usage {
+                let st_mut = p.characters[target_idx].statuses.get_mut(i).unwrap();
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    remove = true;
                 }
             }
         }
@@ -1767,24 +1802,23 @@ fn apply_reduce_damage_hooks(
             is_shield,
             consume_usage,
         } = reg.statuses[st.def_idx as usize].trigger
+            && dmg >= min_trigger_dmg
         {
-            if dmg >= min_trigger_dmg {
-                if is_shield {
-                    let absorb = (st.usage as i8).min(dmg);
-                    dmg -= absorb;
+            if is_shield {
+                let absorb = (st.usage as i8).min(dmg);
+                dmg -= absorb;
+                let st_mut = p.combat_statuses.get_mut(j).unwrap();
+                st_mut.usage -= absorb as u8;
+                if st_mut.usage == 0 {
+                    remove = true;
+                }
+            } else {
+                dmg = (dmg - delta).max(0);
+                if consume_usage {
                     let st_mut = p.combat_statuses.get_mut(j).unwrap();
-                    st_mut.usage -= absorb as u8;
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
                     if st_mut.usage == 0 {
                         remove = true;
-                    }
-                } else {
-                    dmg = (dmg - delta).max(0);
-                    if consume_usage {
-                        let st_mut = p.combat_statuses.get_mut(j).unwrap();
-                        st_mut.usage = st_mut.usage.saturating_sub(1);
-                        if st_mut.usage == 0 {
-                            remove = true;
-                        }
                     }
                 }
             }
@@ -1828,7 +1862,13 @@ fn add_combat_status(reg: &Registry, p: &mut PlayerState, status_id: OfficialId)
     let sdef = &reg.statuses[def_idx as usize];
     for st in p.combat_statuses.iter_mut() {
         if st.def_idx == def_idx {
-            if matches!(sdef.trigger, TriggerKind::ReduceDamage { is_shield: true, .. }) {
+            if matches!(
+                sdef.trigger,
+                TriggerKind::ReduceDamage {
+                    is_shield: true,
+                    ..
+                }
+            ) {
                 st.usage = (st.usage + sdef.initial_usage).min(sdef.max_usage);
             } else {
                 st.usage = st.usage.max(sdef.initial_usage).min(sdef.max_usage);
@@ -1890,16 +1930,18 @@ fn run_end_phase(reg: &Registry, state: &mut GameState) {
                 let sm = state.players[who as usize].summons.as_slice()[i];
                 let mut remove = false;
                 if let TriggerKind::EndPhaseOps { ops } = reg.summons[sm.def_idx as usize].trigger {
-                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                    let sm_mut = state.players[who as usize].summons.get_mut(i).unwrap();
-                    sm_mut.usage = sm_mut.usage.saturating_sub(1);
-                    if sm_mut.usage == 0 {
-                        remove = true;
+                    if let Some(sm_mut) = state.players[who as usize].summons.get_mut(i) {
+                        sm_mut.usage = sm_mut.usage.saturating_sub(1);
+                        if sm_mut.usage == 0 {
+                            remove = true;
+                        }
                     }
+                    if remove {
+                        state.players[who as usize].summons.remove(i);
+                    }
+                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                 }
-                if remove {
-                    state.players[who as usize].summons.remove(i);
-                } else {
+                if !remove {
                     i += 1;
                 }
             }
@@ -1910,14 +1952,18 @@ fn run_end_phase(reg: &Registry, state: &mut GameState) {
                 let mut remove = false;
                 match reg.cards[sp.def_idx as usize].ongoing_trigger {
                     Some(TriggerKind::EndPhaseOps { ops }) => {
-                        execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                        let sp_mut = state.players[who as usize].supports.get_mut(j).unwrap();
-                        if sp_mut.usage != 255 {
+                        if let Some(sp_mut) = state.players[who as usize].supports.get_mut(j)
+                            && sp_mut.usage != 255
+                        {
                             sp_mut.usage = sp_mut.usage.saturating_sub(1);
                             if sp_mut.usage == 0 {
                                 remove = true;
                             }
                         }
+                        if remove {
+                            state.players[who as usize].supports.remove(j);
+                        }
+                        execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                     }
                     Some(TriggerKind::LibenCollect) => {
                         let p = &mut state.players[who as usize];
@@ -1931,15 +1977,15 @@ fn run_end_phase(reg: &Registry, state: &mut GameState) {
                                 collected += 1;
                             }
                         }
-                        if collected > 0 {
-                            p.supports.get_mut(j).unwrap().counter += collected;
+                        if collected > 0
+                            && let Some(sp_mut) = p.supports.get_mut(j)
+                        {
+                            sp_mut.counter += collected;
                         }
                     }
                     _ => {}
                 }
-                if remove {
-                    state.players[who as usize].supports.remove(j);
-                } else {
+                if !remove {
                     j += 1;
                 }
             }
@@ -2045,16 +2091,10 @@ mod tests {
     #[test]
     fn all_eight_meta_decks_play_cleanly() {
         let mut buf = ActionBuf::new();
-        for i in 0..META_DECKS.len() {
-            for j in 0..META_DECKS.len() {
+        for (i, d0) in META_DECKS.iter().enumerate() {
+            for (j, d1) in META_DECKS.iter().enumerate() {
                 let seed = ((i * 17 + j * 31 + 1) as u32) * 13;
-                let mut state = new_game(
-                    CORE_REGISTRY,
-                    &META_DECKS[i],
-                    &META_DECKS[j],
-                    seed,
-                    GameConfig::default(),
-                );
+                let mut state = new_game(CORE_REGISTRY, d0, d1, seed, GameConfig::default());
                 let mut rng = MinStdRng::new(seed * 7 + 3);
                 let mut steps = 0;
                 while !state.is_terminal() && steps < 2500 {
@@ -2105,7 +2145,10 @@ mod tests {
                 step(CORE_REGISTRY, &mut state, choice);
                 steps += 1;
             }
-            assert!(state.is_terminal(), "random 156-char match {t} failed to terminate");
+            assert!(
+                state.is_terminal(),
+                "random 156-char match {t} failed to terminate"
+            );
         }
     }
 }

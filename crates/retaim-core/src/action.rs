@@ -8,9 +8,9 @@
 //! - `57`:      DeclareEnd
 //! - `58..90`:  SwitchHands(5-bit mask 0..32)
 //! - `90..104`: RerollPolicy(0..14) — compact structured dice keep/reroll presets for RL:
-//!              0=keep all, 1=keep active elem only, 2=keep team elems, 3=keep pairs(>=2) & team,
-//!              4=keep active + slot0, 5=keep active + slot1, 6=keep active + slot2,
-//!              7..14=keep single element idx (0..7)
+//!   0=keep all, 1=keep active elem only, 2=keep team elems, 3=keep pairs(>=2) & team,
+//!   4=keep active + slot0, 5=keep active + slot1, 6=keep active + slot2,
+//!   7..14=keep single element idx (0..7)
 
 use crate::fixed_vec::FixedVec;
 use crate::types::DiceType;

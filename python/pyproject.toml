@@ -16,6 +16,7 @@ retaim-py = { path = "../crates/retaim-py", editable = true }
 
 [project.scripts]
 retaim-train = "retaim_ai.train_ppo:main"
+retaim-eval = "retaim_ai.eval_arena:main"
 retaim-bot = "retaim_ai.server_bot:main"
 
 [build-system]

@@ -58,7 +58,7 @@ fn spawn_match(seed: u32, matchup_idx: usize) -> GameState {
     let n = META_DECKS.len();
     let d0 = &META_DECKS[matchup_idx % n];
     let d1 = &META_DECKS[(matchup_idx / n) % n];
-    new_game(&CORE_REGISTRY, d0, d1, seed, GameConfig::default())
+    new_game(CORE_REGISTRY, d0, d1, seed, GameConfig::default())
 }
 
 #[inline]
@@ -75,6 +75,32 @@ fn calc_hp_diff(state: &GameState) -> [i16; 2] {
         .sum();
     [hp0 - hp1, hp1 - hp0]
 }
+
+type ResetOutput<'py> = (
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray2<i32>>,
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray2<bool>>,
+    Bound<'py, PyArray1<u8>>,
+);
+
+type StepOutput<'py> = (
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray2<i32>>,
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray2<bool>>,
+    Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<u8>>,
+);
+
+type ServerObsOutput<'py> = (
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<i32>>,
+    Bound<'py, PyArray1<bool>>,
+);
 
 #[pyclass]
 pub struct BatchEnv {
@@ -102,16 +128,7 @@ impl BatchEnv {
     }
 
     /// Reset all environments and return initial observation tensors.
-    fn reset_all<'py>(
-        &mut self,
-        py: Python<'py>,
-    ) -> PyResult<(
-        Bound<'py, PyArray2<f32>>,
-        Bound<'py, PyArray2<i32>>,
-        Bound<'py, PyArray2<f32>>,
-        Bound<'py, PyArray2<bool>>,
-        Bound<'py, PyArray1<u8>>,
-    )> {
+    fn reset_all<'py>(&mut self, py: Python<'py>) -> PyResult<ResetOutput<'py>> {
         let n = self.envs.len();
         let mut actor_obs = vec![0.0f32; n * ACTOR_OBS_DIM];
         let mut token_ids = vec![0i32; n * NUM_ENTITY_TOKENS];
@@ -131,7 +148,7 @@ impl BatchEnv {
                     slot.reset();
                     *actor_out = slot.state.current_actor().unwrap_or(0);
                     encode_observation(
-                        &CORE_REGISTRY,
+                        CORE_REGISTRY,
                         &slot.state,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
@@ -156,17 +173,7 @@ impl BatchEnv {
         &mut self,
         py: Python<'py>,
         actions: PyReadonlyArray1<'py, i64>,
-    ) -> PyResult<(
-        Bound<'py, PyArray2<f32>>,
-        Bound<'py, PyArray2<i32>>,
-        Bound<'py, PyArray2<f32>>,
-        Bound<'py, PyArray2<bool>>,
-        Bound<'py, PyArray1<u8>>,
-        Bound<'py, PyArray1<u8>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<bool>>,
-        Bound<'py, PyArray1<u8>>,
-    )> {
+    ) -> PyResult<StepOutput<'py>> {
         let act_slice = actions.as_slice()?;
         let n = self.envs.len();
         if act_slice.len() != n {
@@ -203,7 +210,16 @@ impl BatchEnv {
                 .zip(winners.par_iter_mut())
                 .for_each(
                     |(
-                        (((((((((slot, &act_idx), a_out), t_out), c_out), m_out), n_act), p_act), rew), done),
+                        (
+                            (
+                                (
+                                    ((((((slot, &act_idx), a_out), t_out), c_out), m_out), n_act),
+                                    p_act,
+                                ),
+                                rew,
+                            ),
+                            done,
+                        ),
                         win_out,
                     )| {
                         let actor = slot.state.current_actor().unwrap_or(0);
@@ -215,14 +231,18 @@ impl BatchEnv {
                         let action = Action::from_index(act_idx as usize, is_choose)
                             .unwrap_or_else(|| {
                                 let mut buf = ActionBuf::new();
-                                legal_actions(&CORE_REGISTRY, &slot.state, &mut buf);
-                                buf.as_slice().first().copied().unwrap_or(Action::DeclareEnd)
+                                legal_actions(CORE_REGISTRY, &slot.state, &mut buf);
+                                buf.as_slice()
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(Action::DeclareEnd)
                             });
 
-                        let outcome = step(&CORE_REGISTRY, &mut slot.state, action);
+                        let outcome = step(CORE_REGISTRY, &mut slot.state, action);
                         let new_hp_diff = calc_hp_diff(&slot.state);
-                        let delta_hp =
-                            (new_hp_diff[actor as usize] - slot.prev_hp_diff[actor as usize]) as f32;
+                        let delta_hp = (new_hp_diff[actor as usize]
+                            - slot.prev_hp_diff[actor as usize])
+                            as f32;
                         slot.prev_hp_diff = new_hp_diff;
 
                         if outcome.terminal {
@@ -244,7 +264,7 @@ impl BatchEnv {
 
                         *n_act = slot.state.current_actor().unwrap_or(0);
                         encode_observation(
-                            &CORE_REGISTRY,
+                            CORE_REGISTRY,
                             &slot.state,
                             a_out.try_into().unwrap(),
                             t_out.try_into().unwrap(),
@@ -270,16 +290,12 @@ impl BatchEnv {
 
     /// Run Rust alpha-beta tactical search across all environments in parallel (for evaluation / distillation).
     #[pyo3(signature = (depth=2))]
-    fn search_actions_batch<'py>(
-        &self,
-        py: Python<'py>,
-        depth: u8,
-    ) -> Bound<'py, PyArray1<i64>> {
+    fn search_actions_batch<'py>(&self, py: Python<'py>, depth: u8) -> Bound<'py, PyArray1<i64>> {
         let results: Vec<i64> = py.allow_threads(|| {
             self.envs
                 .par_iter()
                 .map(|slot| {
-                    let (act, _) = search_best_action(&CORE_REGISTRY, &slot.state, depth);
+                    let (act, _) = search_best_action(CORE_REGISTRY, &slot.state, depth);
                     act.to_index().unwrap_or(57) as i64
                 })
                 .collect()
@@ -295,20 +311,23 @@ fn encode_server_state<'py>(
     notif_b64: &str,
     req_b64: &str,
     my_who: usize,
-) -> PyResult<(
-    Bound<'py, PyArray1<f32>>,
-    Bound<'py, PyArray1<i32>>,
-    Bound<'py, PyArray1<bool>>,
-)> {
-    let notif = decode_notification_b64(notif_b64)
-        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+) -> PyResult<ServerObsOutput<'py>> {
+    let notif =
+        decode_notification_b64(notif_b64).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let req = decode_request_b64(req_b64).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let state = notif.state.unwrap_or_default();
 
     let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
     let mut mask = [false; ACTION_SPACE_SIZE];
-    encode_pb_state(&state, my_who, Some(&req), &mut actor_obs, &mut token_ids, &mut mask);
+    encode_pb_state(
+        &state,
+        my_who,
+        Some(&req),
+        &mut actor_obs,
+        &mut token_ids,
+        &mut mask,
+    );
 
     Ok((
         PyArray1::from_slice(py, &actor_obs),
@@ -326,8 +345,8 @@ fn build_server_response(
     my_who: usize,
     chosen_rl_idx: usize,
 ) -> PyResult<String> {
-    let notif = decode_notification_b64(notif_b64)
-        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let notif =
+        decode_notification_b64(notif_b64).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let req = decode_request_b64(req_b64).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let state = notif.state.unwrap_or_default();
     let resp = rl_index_to_pb_response(&state, my_who, &req, chosen_rl_idx);
