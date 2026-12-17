@@ -6,6 +6,7 @@ members = [
   "crates/retaim-proto",
   "crates/retaim-py",
   "crates/retaim-bench",
+  "crates/retaim-ai",
 ]
 
 [workspace.package]
