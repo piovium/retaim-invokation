@@ -277,6 +277,7 @@ impl BattleBuilder {
                 state.players[0].hands.push(HandCard {
                     def_idx: idx,
                     cost_delta: 0,
+                    conductive: 0,
                 });
             }
         }
@@ -287,6 +288,7 @@ impl BattleBuilder {
                 state.players[1].hands.push(HandCard {
                     def_idx: idx,
                     cost_delta: 0,
+                    conductive: 0,
                 });
             }
         }

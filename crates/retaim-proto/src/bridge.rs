@@ -748,6 +748,7 @@ pub fn reconstruct_shadow_game_state(
             ps.hands.push(HandCard {
                 def_idx: cid,
                 cost_delta: 0,
+                conductive: 0,
             });
         }
         for _ in 0..pb_p.pile_card.len().min(retaim_core::state::MAX_PILE) {

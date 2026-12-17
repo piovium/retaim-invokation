@@ -206,6 +206,32 @@ pub enum Reaction {
 
 impl Reaction {
     #[inline(always)]
+    pub const fn bit(self) -> u32 {
+        match self {
+            Reaction::Melt => 1 << 0,
+            Reaction::Vaporize => 1 << 1,
+            Reaction::Overloaded => 1 << 2,
+            Reaction::Superconduct => 1 << 3,
+            Reaction::ElectroCharged => 1 << 4,
+            Reaction::Frozen => 1 << 5,
+            Reaction::SwirlCryo => 1 << 6,
+            Reaction::SwirlHydro => 1 << 7,
+            Reaction::SwirlPyro => 1 << 8,
+            Reaction::SwirlElectro => 1 << 9,
+            Reaction::CrystallizeCryo => 1 << 10,
+            Reaction::CrystallizeHydro => 1 << 11,
+            Reaction::CrystallizePyro => 1 << 12,
+            Reaction::CrystallizeElectro => 1 << 13,
+            Reaction::Burning => 1 << 14,
+            Reaction::Bloom => 1 << 15,
+            Reaction::Quicken => 1 << 16,
+            Reaction::LunarElectroCharged => 1 << 17,
+            Reaction::LunarBloom => 1 << 18,
+            Reaction::LunarCrystallizeHydro => 1 << 19,
+        }
+    }
+
+    #[inline(always)]
     pub const fn swirl_damage_type(self) -> Option<DamageType> {
         match self {
             Self::SwirlCryo => Some(DamageType::Cryo),

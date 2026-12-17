@@ -59,11 +59,11 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @gi-tcg/core --filter @gi-tcg/data build
 
-      - name: Run strict Meta differential parity gates
+      - name: Run strict Full-Catalog & Meta differential parity gates
         working-directory: retaim-invokation
         run: |
           GAMES="${{ github.event.inputs.games || '30' }}"
-          cargo run --release -p retaim-diff -- micro-skills --gi-repo ../genius-invokation --scope meta --fail-on-diff
-          cargo run --release -p retaim-diff -- micro-cards --gi-repo ../genius-invokation --scope meta --fail-on-diff
+          cargo run --release -p retaim-diff -- micro-skills --gi-repo ../genius-invokation --scope all --fail-on-diff
+          cargo run --release -p retaim-diff -- micro-cards --gi-repo ../genius-invokation --scope all --fail-on-diff
           cargo run --release -p retaim-diff -- fuzz --gi-repo ../genius-invokation --mode meta --games "$GAMES" --fail-on-diff
           cargo run --release -p retaim-diff -- fuzz --gi-repo ../genius-invokation --mode meta --games 20 --real-dice --fail-on-diff

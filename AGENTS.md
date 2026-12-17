@@ -17,7 +17,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Crate | Responsibility | Key Entry Points |
 | --- | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (< 1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), native 68-char share-code codec, versioned `decks/meta.toml` (16 latest v7.3.0 decks) + Synergy-Aware General Deck Generator (124 verified zero-diff chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (~1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), native 68-char share-code codec, versioned `decks/meta.toml` (16 latest v7.3.0 decks) + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
 | `crates/retaim-data-gen` | Parses official `.gts` files + `share_id.json` (`../genius-invokation/packages/data/src`) and regenerates `generated_registry.rs` + `generated_share_ids.rs` | `src/main.rs` |
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (masked pooling Transformer + Oracle Critic + Belief Head), DeepNash R-NaD + Clipped-Value PPO + win-rate-weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
@@ -87,7 +87,7 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 | `--save` | `checkpoints/burn_latest` | Checkpoint output path stem (also writes `<stem>.meta.json` with `upstream_commit`, `gi_version`, deck pool & model dims) |
 | `--resume` | *(none)* | Resume training weights from an existing checkpoint path stem |
 | `--decks` | `v7.3` | Deck pool: `v7.3` (embedded `decks/meta.toml`, 16 current GI v7.3.0 decks), `classic` (8 classic Meta decks), or custom `.toml` path |
-| `--mix-random` | `0.30` | Fraction `[0.0, 1.0]` of episodes using Synergy-Aware General Decks generated from all 124 zero-diff verified characters |
+| `--mix-random` | `0.30` | Fraction `[0.0, 1.0]` of episodes using Synergy-Aware General Decks generated from all 149/149 zero-diff verified playable characters |
 
 Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (cosine annealed to `0.1 * lr`), `gamma = 0.995`, `gae_lambda = 0.95`, `clip_coef = 0.2`, `ent_coef = 0.015`, `vf_coef = 0.5`, `belief_coef = 0.25`, `hp_shaping = 0.015`, `pfsp_pool_size = 8`, `pfsp_snapshot_every = 15`.
 
@@ -200,8 +200,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Critical invariants enforced by the test suite (31 tests across `retaim-core`, `retaim-proto`, `retaim-ai`):
-1. **`GameState` stays `Copy` and compact** (< 1 KB; currently 968 bytes including `HistoryEntry` ring).
+Critical invariants enforced by the test suite (56 tests across `retaim-core`, `retaim-proto`, `retaim-ai`):
+1. **`GameState` stays `Copy` and compact** (≤ 1 KB; currently 1,008 bytes including `HistoryEntry` ring).
 2. **Zero dangling `DefIdx` & sorted tables**: all 5 tables in `FULL_REGISTRY` are strictly sorted by `official_id`; every character has ≥ 3 valid skills; all `EffectOp` indices are pre-resolved and bounds-checked.
 3. **Exact `legal_action_mask` ↔ `legal_actions` parity** across all game phases (verified over 200 full games / >30k states).
 4. **Zero hidden-info leak**: opponent's `ElementalTuning` discarded card ID is always masked to `0` in `encoder.rs` and `bridge.rs`; `determinize_for_observer` never leaks opponent hand order or own topdeck order.

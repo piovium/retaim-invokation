@@ -3,7 +3,7 @@
 //
 // External versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator.
 // Enables general-purpose AI training across both latest v7.3.0 tournament/community Meta decks
-// and procedurally constructed synergistic decks spanning all 124 zero-diff verified characters.
+// and procedurally constructed synergistic decks spanning all 149 zero-diff verified characters.
 
 use std::fs;
 use std::path::Path;
@@ -18,16 +18,18 @@ use crate::types::{CardKind, DiceType, EquipmentSlot, OfficialId};
 pub const EMBEDDED_META_TOML: &str = include_str!("../../../decks/meta.toml");
 
 /// Playable character IDs verified 100% zero-diff against `@gi-tcg/core` + `@gi-tcg/data` v7.3.0
-/// via `retaim-diff micro-skills --scope all` (124 / 149 shareable characters -> 310,124 trios).
+/// via `retaim-diff micro-skills --scope all --fail-on-diff` (149 / 149 shareable characters -> 540,274 trios).
 pub const VERIFIED_CHAR_IDS: &[OfficialId] = &[
-    1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1116, 1117,
-    1201, 1202, 1203, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1213, 1214, 1215, 1216, 1301, 1302,
-    1303, 1304, 1305, 1306, 1307, 1308, 1310, 1311, 1313, 1314, 1317, 1401, 1402, 1403, 1404, 1405,
-    1406, 1407, 1408, 1409, 1410, 1411, 1412, 1414, 1416, 1417, 1418, 1501, 1502, 1503, 1504, 1506,
-    1507, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1515, 1601, 1602, 1603, 1604, 1605, 1606, 1607,
-    1608, 1610, 1612, 1614, 1701, 1702, 1703, 1704, 1705, 1706, 1707, 1708, 1710, 1711, 1712, 2101,
-    2102, 2103, 2104, 2105, 2202, 2203, 2205, 2208, 2302, 2304, 2305, 2306, 2401, 2402, 2403, 2404,
-    2405, 2501, 2502, 2503, 2504, 2602, 2603, 2604, 2605, 2701, 2702, 2705,
+    1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1115, 1116,
+    1117, 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1213, 1214, 1215, 1216,
+    1217, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1312, 1313, 1314, 1315,
+    1316, 1317, 1401, 1402, 1403, 1404, 1405, 1406, 1407, 1408, 1409, 1410, 1411, 1412, 1413, 1414,
+    1415, 1416, 1417, 1418, 1501, 1502, 1503, 1504, 1505, 1506, 1507, 1508, 1509, 1510, 1511, 1512,
+    1513, 1514, 1515, 1516, 1517, 1601, 1602, 1603, 1604, 1605, 1606, 1607, 1608, 1609, 1610, 1611,
+    1612, 1614, 1701, 1702, 1703, 1704, 1705, 1706, 1707, 1708, 1709, 1710, 1711, 1712, 2101, 2102,
+    2103, 2104, 2105, 2201, 2202, 2203, 2204, 2205, 2206, 2207, 2208, 2301, 2302, 2303, 2304, 2305,
+    2306, 2401, 2402, 2403, 2404, 2405, 2406, 2501, 2502, 2503, 2504, 2601, 2602, 2603, 2604, 2605,
+    2701, 2702, 2703, 2704, 2705,
 ];
 
 /// Owned deck specification loaded from `decks/meta.toml` or generated procedurally.

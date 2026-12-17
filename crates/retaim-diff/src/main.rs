@@ -23,12 +23,21 @@ use serde::{Deserialize, Serialize};
 struct TsSnapshot {
     ok: bool,
     error: Option<String>,
+    #[serde(default)]
     round: u16,
+    #[serde(default)]
+    rng: u32,
+    #[serde(default)]
     waiting: String,
+    #[serde(default)]
     actor: Option<u8>,
+    #[serde(default)]
     winner: Option<u8>,
+    #[serde(default)]
     had_subprompt: bool,
+    #[serde(default)]
     players: Vec<TsPlayer>,
+    #[serde(default)]
     legal: Vec<TsLegalAction>,
 }
 
@@ -39,6 +48,10 @@ struct TsPlayer {
     legend_used: bool,
     dice: Vec<u8>,
     hands: Vec<OfficialId>,
+    #[serde(default)]
+    hand_cost_deltas: Vec<i8>,
+    #[serde(default)]
+    hand_conductive: Vec<u8>,
     supports: Vec<TsEntity>,
     summons: Vec<TsEntity>,
     #[allow(dead_code)]
@@ -396,6 +409,9 @@ fn init_rust_synced(
         }
     }
     sync_stochastic_from_ts(&mut rs, ts_snap);
+    if ts_snap.rng != 0 {
+        rs.rng = MinStdRng::new(ts_snap.rng);
+    }
     // Sync initial character overrides (energy, hp, aura)
     for p_idx in 0..2 {
         for slot in 0..3 {
@@ -412,15 +428,21 @@ fn init_rust_synced(
 
 /// Sync exact drawn hand card IDs & rolled dice from TS into Rust at stochastic boundaries.
 fn sync_stochastic_from_ts(rs: &mut GameState, ts: &TsSnapshot) {
+    if ts.rng != 0 {
+        rs.rng = MinStdRng::new(ts.rng);
+    }
     for p_idx in 0..2 {
         let tp = &ts.players[p_idx];
         let rp = &mut rs.players[p_idx];
         rp.hands.clear();
-        for &cid in &tp.hands {
+        for (i, &cid) in tp.hands.iter().enumerate() {
             if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
+                let cost_delta = tp.hand_cost_deltas.get(i).copied().unwrap_or(0);
+                let conductive = tp.hand_conductive.get(i).copied().unwrap_or(0);
                 rp.hands.push(HandCard {
                     def_idx: idx,
-                    cost_delta: 0,
+                    cost_delta,
+                    conductive,
                 });
             }
         }
@@ -676,11 +698,11 @@ fn run_micro_skills(oracle: &mut TsOracle, scope: &str) -> usize {
         char_ids.len(),
         100.0 * perfect_chars as f64 / char_ids.len().max(1) as f64
     );
-    for f in failures.iter().take(40) {
+    for f in failures.iter().take(200) {
         println!("  DIFF: {f}");
     }
-    if failures.len() > 40 {
-        println!("  ... and {} more diffs", failures.len() - 40);
+    if failures.len() > 200 {
+        println!("  ... and {} more diffs", failures.len() - 200);
     }
     failures.len()
 }
@@ -689,7 +711,12 @@ fn run_micro_cards(oracle: &mut TsOracle, scope: &str) -> usize {
     let card_ids: Vec<OfficialId> = if scope == "meta" {
         meta_card_ids()
     } else {
-        CORE_REGISTRY.cards.iter().map(|c| c.official_id).collect()
+        CORE_REGISTRY
+            .cards
+            .iter()
+            .map(|c| c.official_id)
+            .filter(|&id| retaim_core::generated_share_ids::official_to_share_id(id).is_some())
+            .collect()
     };
 
     let filler = vec![332004u32; 30];
@@ -702,7 +729,6 @@ fn run_micro_cards(oracle: &mut TsOracle, scope: &str) -> usize {
             continue;
         };
         let cdef = &CORE_REGISTRY.cards[cidx as usize];
-        total_cards += 1;
 
         // Choose a 3-distinct-character team that matches weapon/talent requirements when applicable
         let p0_chars = if cdef.talent_char_id != 0
@@ -719,12 +745,12 @@ fn run_micro_cards(oracle: &mut TsOracle, scope: &str) -> usize {
             ]
         } else {
             match cdef.weapon_tag {
-                1 => [1202, 1301, 1401], // sword (Xingqiu)
-                2 => [1301, 1202, 1401], // claymore (Diluc)
-                3 => [1603, 1301, 1202], // pole (Zhongli)
-                4 => [1203, 1301, 1202], // catalyst (Mona)
-                5 => [1401, 1301, 1202], // bow (Fischl)
-                _ => [1301, 1202, 1303], // Diluc, Xingqiu, Bennett
+                1 => [1202, 1301, 1401],  // sword (Xingqiu)
+                2 => [1301, 1202, 1401],  // claymore (Diluc)
+                4 => [1603, 1301, 1202],  // pole (Zhongli)
+                8 => [1401, 1301, 1202],  // bow (Fischl)
+                16 => [1203, 1301, 1202], // catalyst (Mona)
+                _ => [1301, 1202, 1303],  // Diluc, Xingqiu, Bennett
             }
         };
         let p1_chars = [1401, 1403, 1203];
@@ -759,6 +785,7 @@ fn run_micro_cards(oracle: &mut TsOracle, scope: &str) -> usize {
         let Some(hand_idx) = ts_start.players[0].hands.iter().position(|&h| h == card_id) else {
             continue;
         };
+        total_cards += 1;
         let hand_idx = hand_idx as u8;
 
         let ts_set = ts_legal_set(&ts_start);
@@ -819,11 +846,11 @@ fn run_micro_cards(oracle: &mut TsOracle, scope: &str) -> usize {
         "=== MICRO-CARDS ({scope}) ===\nExact cards: {exact_cards}/{total_cards} ({:.1}%)",
         100.0 * exact_cards as f64 / total_cards.max(1) as f64
     );
-    for f in failures.iter().take(40) {
+    for f in failures.iter().take(200) {
         println!("  DIFF: {f}");
     }
-    if failures.len() > 40 {
-        println!("  ... and {} more diffs", failures.len() - 40);
+    if failures.len() > 200 {
+        println!("  ... and {} more diffs", failures.len() - 200);
     }
     failures.len()
 }
@@ -1032,12 +1059,24 @@ fn run_lockstep_fuzz(
                     let tp = &next_ts.players[p_idx];
                     let rp = &mut rs.players[p_idx];
                     if rp.hands.len() == tp.hands.len() {
+                        let old_hands = rp.hands;
                         rp.hands.clear();
-                        for &cid in &tp.hands {
+                        for (i, &cid) in tp.hands.iter().enumerate() {
                             if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
+                                let (cost_delta, conductive) = if i < old_hands.len()
+                                    && old_hands.as_slice()[i].def_idx == idx
+                                {
+                                    (
+                                        old_hands.as_slice()[i].cost_delta,
+                                        old_hands.as_slice()[i].conductive,
+                                    )
+                                } else {
+                                    (0, 0)
+                                };
                                 rp.hands.push(HandCard {
                                     def_idx: idx,
-                                    cost_delta: 0,
+                                    cost_delta,
+                                    conductive,
                                 });
                             }
                         }

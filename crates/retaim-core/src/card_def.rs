@@ -33,34 +33,233 @@ pub enum CardTargetKind {
     MyInjuredChar = 2,
     OppAliveChar = 3,
     MyMatchingChar = 4,
+    MyStandbyChar = 5,
+    MyDefeatedChar = 6,
+    MyMonsterChar = 7,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum CardPlayFilter {
+    #[default]
+    None = 0,
+    NeedAlive2 = 1,
+    NeedActiveEnergyNotFull = 2,
+    NeedCalxsArts = 3,
+    NeedWeaponOrArtifact = 4,
+    NeedZeroDice = 5,
+    NeedTwoTalentsR1 = 6,
+    NeedThreeElements = 7,
+    NeedPyroElectroOnly = 8,
+    NeedDendroReaction = 9,
+    NeedAllyDefeated = 10,
+    NeedEquippedWeapon = 11,
+    NeedEquippedArtifact = 12,
+    NeedEquippedTechnique = 13,
+    NeedMySummon = 14,
+    NeedOppSummon = 15,
+    NeedTwoTotalSummons = 16,
+    NeedMySupport = 17,
+    NeedOppEntities4 = 18,
+    NeedOppHandsGt5 = 19,
+    NeedAnyEnergyNotFull = 20,
+    NeedAnyInjured = 21,
+    NeedSameAttrPair = 22,
+    NeedTargetNoNightsoul = 23,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DrawFilter {
+    Any = 0,
+    Food = 1,
+    Weapon = 2,
+    Artifact = 3,
+    Talent = 4,
+    Technique = 5,
+    Place = 6,
 }
 
 /// Pre-resolved O(1) effect primitive executed with zero binary search and zero heap allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectOp {
-    DamageActive { dmg_type: DamageType, value: i8 },
-    DamageOppStandby { dmg_type: DamageType, value: i8 },
-    HealTarget { value: i8 },
-    HealAllMy { value: i8 },
-    DrawCards { count: u8 },
-    GenerateDice { dice_type: DiceType, count: u8 },
-    GainEnergy { value: u8 },
-    GainStandbyEnergy { value: u8 },
-    SelfDamage { value: i8, min_hp: i8 },
-    CreateSummon { summon_idx: DefIdx },
-    AddCombatStatus { status_idx: DefIdx },
-    AddCharStatus { status_idx: DefIdx, on_opp: bool },
-    ConvertToOmni { count: u8 },
+    DamageActive {
+        dmg_type: DamageType,
+        value: i8,
+    },
+    DamageOppStandby {
+        dmg_type: DamageType,
+        value: i8,
+    },
+    DamageActiveIfOppEnergyLe {
+        dmg_type: DamageType,
+        max_energy: u8,
+        then_val: i8,
+        else_val: i8,
+    },
+    DamageActiveByTeamElement {
+        value: i8,
+    },
+    DamageActiveIfPlunging {
+        dmg_type: DamageType,
+        plunging_val: i8,
+        normal_val: i8,
+    },
+    HealTarget {
+        value: i8,
+    },
+    HealAllMy {
+        value: i8,
+    },
+    HealStandby {
+        value: i8,
+    },
+    HealSelfIfHpLe {
+        value: i8,
+        max_hp: i8,
+    },
+    DrawCards {
+        count: u8,
+    },
+    DrawOppCards {
+        count: u8,
+    },
+    DrawFiltered {
+        count: u8,
+        filter: DrawFilter,
+    },
+    DrawByDef {
+        count: u8,
+        card_idx: DefIdx,
+    },
+    DrawUpTo {
+        target: u8,
+        both_players: bool,
+    },
+    GenerateDice {
+        dice_type: DiceType,
+        count: u8,
+    },
+    GenerateDiceByTeamElements,
+    GenerateTeamElementDice,
+    GenerateSelfElementDice {
+        count: u8,
+    },
+    AttachCostReductionRandomHand,
+    AttachConductiveOppHand {
+        count: u8,
+    },
+    FrostgroveSkill,
+    SeatsSacredToggle,
+    DamageActiveFromCounter {
+        dmg_type: DamageType,
+    },
+    TransformTargetChar {
+        from_id: OfficialId,
+        to_id: OfficialId,
+    },
+    GainSpecialEnergy {
+        value: u8,
+        max_val: u8,
+    },
+    GainEnergy {
+        value: u8,
+    },
+    GainStandbyEnergy {
+        value: u8,
+    },
+    GainOneStandbyEnergy {
+        value: u8,
+    },
+    GainEnergyIfZero {
+        value: u8,
+    },
+    SelfDamage {
+        value: i8,
+        min_hp: i8,
+    },
+    CreateSummon {
+        summon_idx: DefIdx,
+        on_opp: bool,
+    },
+    CreateSupport {
+        card_idx: DefIdx,
+        on_opp: bool,
+    },
+    AddCombatStatus {
+        status_idx: DefIdx,
+    },
+    AddCharStatus {
+        status_idx: DefIdx,
+        on_opp: bool,
+    },
+    ConvertToOmni {
+        count: u8,
+    },
     SwitchNextMyChar,
-    ForceSwitchOpp { prev: bool },
-    ApplySelfAura { dmg_type: DamageType },
-    CreateHandCard { card_idx: DefIdx },
-    TriggerSkill { skill_idx: DefIdx },
-    GainShield { value: i8 },
-    AddShieldToCombatStatus { value: i8 },
+    ForceSwitchOpp {
+        prev: bool,
+    },
+    ApplyAura {
+        dmg_type: DamageType,
+        on_opp: bool,
+    },
+    CreateHandCard {
+        card_idx: DefIdx,
+    },
+    CreatePileCards {
+        card_idx: DefIdx,
+        count: u8,
+        on_opp: bool,
+    },
+    CreateRandomHandCards {
+        count: u8,
+        fallback_card_idx: DefIdx,
+    },
+    TriggerSkill {
+        skill_idx: DefIdx,
+    },
+    GainShield {
+        value: i8,
+    },
+    AddShieldToCombatStatus {
+        value: i8,
+    },
     TransferStandbyEnergy,
-    IncreaseMaxHp { value: i8 },
+    IncreaseMaxHp {
+        value: i8,
+    },
     DiscardLowestHand,
+    DiscardHighestHand {
+        count: u8,
+    },
+    UndrawHighestHand {
+        count: u8,
+    },
+    UndrawOppHighestHand {
+        count: u8,
+    },
+    StealOppHighestHand,
+    UndrawAndRedrawMin {
+        count: u8,
+    },
+    Adventure,
+    WaterAndJustice,
+    InEveryHouseAStove,
+    AbyssalSummons,
+    EremiteTeatime,
+    NarzissenkreuzAdventure,
+    RouletteSpecial,
+    FurinaTalentSkill,
+    PlungingStrike,
+    TartagliaBurst,
+    SethosNormalPassive,
+    XilonenBurst,
+    SkirkBurst,
+    RhodeiaSummon {
+        count: u8,
+    },
+    ChioriSummon,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +269,14 @@ pub struct SkillDef {
     pub skill_type: SkillType,
     pub cost: DiceCost,
     pub gain_energy: bool,
+    /// If non-zero, only castable by the character with this exact `official_id`.
+    pub only_char_id: OfficialId,
+    /// If not `INVALID_DEF`, skill cannot be cast while active character has this status.
+    pub forbid_status_idx: DefIdx,
+    /// True if skill uses `special_energy` (e.g. Skirk `serpentsSubtlety`, Mavuika `fightingSpirit`).
+    pub uses_special_energy: bool,
+    /// True if skill has a once-per-round `canE` limit (e.g. Skirk `HavocWarp`).
+    pub once_per_round: bool,
     pub ops: &'static [EffectOp],
 }
 
@@ -83,6 +290,8 @@ pub struct CharacterDef {
     pub tags: u32,
     /// Pre-resolved indices into `Registry::skills` (O(1) lookup on hot path).
     pub skill_idxs: &'static [DefIdx],
+    /// Passive `on selfActivated` ops executed when the game starts (after initial actives settle).
+    pub init_ops: &'static [EffectOp],
     pub listen_mask: u64,
 }
 
@@ -94,6 +303,22 @@ pub enum TriggerKind {
     },
     RoundStartOps {
         ops: &'static [EffectOp],
+    },
+    BeforeActionOps {
+        per_round_limit: u8,
+        ops: &'static [EffectOp],
+    },
+    DeclareEndOps {
+        switch_to_owner: bool,
+        ops: &'static [EffectOp],
+    },
+    OnDamagedOps {
+        per_round_limit: u8,
+        ops: &'static [EffectOp],
+    },
+    OnReactionDisposeCreateCard {
+        reaction_mask: u32,
+        card_idx: DefIdx,
     },
     IncreaseDamage {
         delta: i8,
@@ -115,6 +340,7 @@ pub enum TriggerKind {
     },
     InfuseNormal {
         dmg_type: DamageType,
+        normal_only: bool,
     },
     AfterNormalAttack {
         ops: &'static [EffectOp],
@@ -122,6 +348,7 @@ pub enum TriggerKind {
     AfterSkillOps {
         skill_filter: Option<SkillType>,
         per_round_limit: u8,
+        trigger_on_creating_skill: bool,
         ops: &'static [EffectOp],
     },
     DisableSkill,
@@ -162,8 +389,10 @@ pub struct StatusDef {
     pub max_usage: u8,
     pub one_duration: bool,
     pub is_combat: bool,
+    pub is_nightsoul: bool,
     pub listen_mask: u64,
-    pub trigger: TriggerKind,
+    pub enter_ops: &'static [EffectOp],
+    pub triggers: &'static [TriggerKind],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,7 +404,11 @@ pub struct CardDef {
     pub is_fast: bool,
     pub is_food: bool,
     pub is_legend: bool,
+    pub is_place: bool,
+    /// Non-zero for `elementalBlessing A, B` support cards: exact 2-element team bitmask for auto-deploy at Round 1 action phase.
+    pub blessing_elem_mask: u8,
     pub target_kind: CardTargetKind,
+    pub play_filter: CardPlayFilter,
     pub equipment_slot: EquipmentSlot,
     pub weapon_tag: u32,
     pub talent_char_id: OfficialId,

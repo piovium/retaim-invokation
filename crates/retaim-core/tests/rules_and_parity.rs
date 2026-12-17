@@ -57,6 +57,7 @@ fn set_hand_single(state: &mut GameState, who: usize, official_id: u32) {
     state.players[who].hands.push(HandCard {
         def_idx: idx,
         cost_delta: 0,
+        conductive: 0,
     });
 }
 
@@ -433,26 +434,17 @@ fn food_satiated_limit_and_healing_and_lotus_flower_crisp() {
     give_omni(&mut state, 0, 12);
     give_omni(&mut state, 1, 12);
 
-    // Mondstadt Hash Brown (333006) cannot target full-HP characters
+    // GI v6.1.0+ (`foodOmitInjuredOnly = true`): Mondstadt Hash Brown (333006) can target any alive non-satiated ally
     set_hand_single(&mut state, 0, 333006);
     let mut mask = [false; ACTION_SPACE_SIZE];
     legal_action_mask(CORE_REGISTRY, &state, &mut mask);
     assert!(
-        !mask[7] && !mask[8] && !mask[9] && !mask[10],
-        "Healing food must not be playable when all characters are at full HP"
+        mask[8] && mask[9] && mask[10],
+        "Healing food targets all alive non-satiated characters under v6.1.0+ rules"
     );
 
-    // Injure Diluc (slot 0) to 7 HP -> target_slot = 1 (action index 8) is legal
+    // Injure Diluc (slot 0) to 7 HP and verify heal + satiated limit
     state.players[0].characters[0].hp = 7;
-    legal_action_mask(CORE_REGISTRY, &state, &mut mask);
-    assert!(
-        mask[8],
-        "Injured char 0 must be a legal target for MondstadtHashBrown"
-    );
-    assert!(
-        !mask[9] && !mask[10],
-        "Full-HP standby chars must not be legal targets"
-    );
 
     step(
         CORE_REGISTRY,
@@ -668,6 +660,7 @@ fn hand_cap_and_support_cap_enforced() {
         state.players[0].hands.push(HandCard {
             def_idx: strat_idx,
             cost_delta: 0,
+            conductive: 0,
         });
     }
     step(
@@ -689,6 +682,7 @@ fn hand_cap_and_support_cap_enforced() {
         state.players[0].hands.push(HandCard {
             def_idx: paimon_idx,
             cost_delta: 0,
+            conductive: 0,
         });
         step(
             CORE_REGISTRY,
@@ -846,7 +840,7 @@ fn full_registry_invariants_and_zero_dangling_indices() {
     let check_ops = |ops: &[EffectOp], owner: &str| {
         for op in ops {
             match *op {
-                EffectOp::CreateSummon { summon_idx } => {
+                EffectOp::CreateSummon { summon_idx, .. } => {
                     assert!(
                         (summon_idx as usize) < reg.summons.len(),
                         "dangling summon_idx on {owner}"
@@ -859,7 +853,14 @@ fn full_registry_invariants_and_zero_dangling_indices() {
                         "dangling status_idx on {owner}"
                     );
                 }
-                EffectOp::CreateHandCard { card_idx } => {
+                EffectOp::CreateHandCard { card_idx }
+                | EffectOp::CreateSupport { card_idx, .. }
+                | EffectOp::CreatePileCards { card_idx, .. }
+                | EffectOp::DrawByDef { card_idx, .. }
+                | EffectOp::CreateRandomHandCards {
+                    fallback_card_idx: card_idx,
+                    ..
+                } => {
                     assert!(
                         (card_idx as usize) < reg.cards.len(),
                         "dangling card_idx on {owner}"
@@ -878,7 +879,17 @@ fn full_registry_invariants_and_zero_dangling_indices() {
     let check_trigger = |tr: &TriggerKind, owner: &str| match tr {
         TriggerKind::EndPhaseOps { ops }
         | TriggerKind::RoundStartOps { ops }
+        | TriggerKind::BeforeActionOps { ops, .. }
+        | TriggerKind::DeclareEndOps { ops, .. }
+        | TriggerKind::OnDamagedOps { ops, .. }
+        | TriggerKind::AfterNormalAttack { ops }
         | TriggerKind::AfterSkillOps { ops, .. } => check_ops(ops, owner),
+        TriggerKind::OnReactionDisposeCreateCard { card_idx, .. } => {
+            assert!(
+                (*card_idx as usize) < reg.cards.len(),
+                "dangling card_idx on {owner}"
+            );
+        }
         _ => {}
     };
 
@@ -895,7 +906,9 @@ fn full_registry_invariants_and_zero_dangling_indices() {
         check_trigger(&sm.trigger, sm.name);
     }
     for st in reg.statuses {
-        check_trigger(&st.trigger, st.name);
+        for tr in st.triggers {
+            check_trigger(tr, st.name);
+        }
     }
 
     // 5. All 8 Meta Decks resolve 100% cleanly
@@ -986,7 +999,7 @@ fn golden_official_character_and_card_definitions_parity() {
 
     let hash_brown = &reg.cards[reg.find_card_idx(333006).unwrap() as usize];
     assert!(hash_brown.is_food);
-    assert_eq!(hash_brown.target_kind, CardTargetKind::MyInjuredChar);
+    assert_eq!(hash_brown.target_kind, CardTargetKind::MyAliveChar);
     assert_eq!(
         hash_brown.cost,
         DiceCost {
@@ -997,7 +1010,7 @@ fn golden_official_character_and_card_definitions_parity() {
 
     let sweet_madame = &reg.cards[reg.find_card_idx(333005).unwrap() as usize];
     assert!(sweet_madame.is_food);
-    assert_eq!(sweet_madame.target_kind, CardTargetKind::MyInjuredChar);
+    assert_eq!(sweet_madame.target_kind, CardTargetKind::MyAliveChar);
     assert_eq!(sweet_madame.cost.total_dice(), 0);
 
     let lotus = &reg.cards[reg.find_card_idx(333003).unwrap() as usize];

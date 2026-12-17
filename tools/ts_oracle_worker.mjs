@@ -285,6 +285,21 @@ class OracleSession {
         legend_used: Boolean(p.legendUsed),
         dice: p.dice.slice(),
         hands: p.hands.map((h) => h.definition.id),
+        hand_cost_deltas: p.hands.map((h) => {
+          let delta = 0;
+          for (const e of h.attachments ?? []) {
+            if (e.definition?.id === 202) delta -= e.variables?.layer ?? 1;
+            else if (e.definition?.id === 201) delta += e.variables?.layer ?? 1;
+          }
+          return delta;
+        }),
+        hand_conductive: p.hands.map((h) => {
+          let layers = 0;
+          for (const e of h.attachments ?? []) {
+            if (e.definition?.id === 204) layers += e.variables?.layer ?? 1;
+          }
+          return layers;
+        }),
         supports: p.supports.map((s) => ({
           id: s.definition.id,
           usage: s.variables?.usage ?? 0,
@@ -421,6 +436,7 @@ class OracleSession {
       ok: !this.error,
       error: this.error ?? null,
       round: st.roundNumber,
+      rng: st.iterators.random,
       phase: st.phase,
       waiting,
       actor,

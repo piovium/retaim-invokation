@@ -289,7 +289,7 @@ fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
             | EffectOp::TriggerSkill { .. }
             | EffectOp::SwitchNextMyChar
             | EffectOp::ForceSwitchOpp { .. }
-            | EffectOp::ApplySelfAura { .. } => creates_entity = true,
+            | EffectOp::ApplyAura { .. } => creates_entity = true,
             EffectOp::CreateHandCard { .. } => draw = draw.saturating_add(1),
             _ => {}
         }

@@ -87,6 +87,8 @@ pub struct HandCard {
     pub def_idx: DefIdx,
     /// Temporary cost modifier from attachments (signed: -1 means 1 less dice).
     pub cost_delta: i8,
+    /// Conductive attachment layers (deals piercing dmg to highest-HP char at end phase).
+    pub conductive: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -107,6 +109,7 @@ pub struct CharacterState {
     pub artifact_match_used: u8,
     pub talent_round_used: u8,
     pub elem_skill_used_round: u8,
+    pub special_energy: u8,
     pub statuses: FixedVec<StatusInst, MAX_CHAR_STATUSES>,
 }
 
@@ -134,6 +137,8 @@ pub struct PlayerState {
     pub plunging: PlungingStatus,
     pub skills_used_this_round: u8,
     pub mona_passive_used: bool,
+    pub has_defeated_this_round: bool,
+    pub has_two_talents_in_deck: bool,
     pub lunar_flags: LunarFlags,
     /// Cached bitmask of all events subscribed by this player's active board entities.
     pub listen_mask: u64,
@@ -210,6 +215,7 @@ impl Default for GameConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingPostSkill {
     pub caster: u8,
+    pub caster_char_idx: u8,
     pub skill_type: SkillType,
     pub gain_energy: bool,
     pub pre_combat_len: u8,
@@ -311,6 +317,7 @@ pub fn default_char(def_idx: DefIdx, max_hp: i8, max_energy: u8) -> CharacterSta
         artifact_match_used: 0,
         talent_round_used: 0,
         elem_skill_used_round: 0,
+        special_energy: 0,
         statuses: FixedVec::new(),
     }
 }
