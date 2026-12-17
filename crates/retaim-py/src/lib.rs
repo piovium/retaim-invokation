@@ -21,10 +21,9 @@ use retaim_core::search::search_best_action;
 use retaim_core::state::{GameConfig, GameState, WaitingFor};
 
 use retaim_proto::bridge::{
-    choose_heuristic_response, decode_notification_b64, decode_request_b64, encode_pb_state,
-    encode_response_b64, pb_action_to_rl_index,
+    decode_notification_b64, decode_request_b64, encode_pb_state, encode_response_b64,
+    rl_index_to_pb_response,
 };
-use retaim_proto::pb;
 
 struct EnvSlot {
     state: GameState,
@@ -331,30 +330,8 @@ fn build_server_response(
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
     let req = decode_request_b64(req_b64).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let state = notif.state.unwrap_or_default();
-
-    if let (Some(pb::request::Request::Action(act_req)), Some(p_me), Some(p_opp)) = (
-        req.request.as_ref(),
-        state.player.get(my_who & 1),
-        state.player.get((my_who & 1) ^ 1),
-    ) {
-        for (i, a) in act_req.action.iter().enumerate() {
-            if a.validity == pb::ActionValidity::Valid as i32
-                && pb_action_to_rl_index(p_me, p_opp, a) == Some(chosen_rl_idx)
-            {
-                let resp = pb::Response {
-                    response: Some(pb::response::Response::Action(pb::ActionResponse {
-                        chosen_action_index: i as i32,
-                        used_dice: a.auto_selected_dice.clone(),
-                    })),
-                };
-                return Ok(encode_response_b64(&resp));
-            }
-        }
-    }
-
-    // Fallback to guaranteed-valid heuristic response for non-action phases or unmatched index
-    let fallback = choose_heuristic_response(&state, my_who, &req);
-    Ok(encode_response_b64(&fallback))
+    let resp = rl_index_to_pb_response(&state, my_who, &req, chosen_rl_idx);
+    Ok(encode_response_b64(&resp))
 }
 
 #[pymodule]

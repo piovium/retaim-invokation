@@ -179,19 +179,155 @@ pub fn encode_pb_state(
         }
     }
 
-    // Populate legal action mask from the live `pb::Request`
+    // Populate legal action mask from all phases of live `pb::Request`
     if let Some(r) = req {
-        if let Some(pb::request::Request::Action(act_req)) = &r.request {
-            for a in &act_req.action {
-                if a.validity != pb::ActionValidity::Valid as i32 {
-                    continue;
+        match &r.request {
+            Some(pb::request::Request::Action(act_req)) => {
+                for a in &act_req.action {
+                    if a.validity != pb::ActionValidity::Valid as i32 {
+                        continue;
+                    }
+                    if let Some(idx) = pb_action_to_rl_index(p_me, p_opp, a) {
+                        mask_out[idx] = true;
+                    }
                 }
-                if let Some(idx) = pb_action_to_rl_index(p_me, p_opp, a) {
-                    mask_out[idx] = true;
+            }
+            Some(pb::request::Request::ChooseActive(ca)) => {
+                for &cid in &ca.candidate_ids {
+                    if let Some(slot) = p_me.character.iter().position(|c| c.id == cid) {
+                        if slot < 3 {
+                            mask_out[slot] = true;
+                        }
+                    }
+                }
+            }
+            Some(pb::request::Request::SwitchHands(_)) => {
+                for m in 0..32usize {
+                    mask_out[58 + m] = true;
+                }
+            }
+            Some(pb::request::Request::RerollDice(_)) => {
+                for p in 0..14usize {
+                    mask_out[90 + p] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Convert a neural RL action index (`0..ACTION_SPACE_SIZE`) into a guaranteed-legal `pb::Response`
+/// for any phase (`ChooseActive`, `SwitchHands`, `RerollDice`, `Action`, `SelectCard`, `SelectOption`).
+pub fn rl_index_to_pb_response(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+    chosen_rl_idx: usize,
+) -> pb::Response {
+    let me = my_who & 1;
+    let opp = me ^ 1;
+    let p_me = state.player.get(me);
+    let p_opp = state.player.get(opp);
+
+    match (req.request.as_ref(), p_me) {
+        (Some(pb::request::Request::Action(act_req)), Some(pm)) => {
+            if let Some(po) = p_opp {
+                for (i, a) in act_req.action.iter().enumerate() {
+                    if a.validity == pb::ActionValidity::Valid as i32
+                        && pb_action_to_rl_index(pm, po, a) == Some(chosen_rl_idx)
+                    {
+                        return pb::Response {
+                            response: Some(pb::response::Response::Action(pb::ActionResponse {
+                                chosen_action_index: i as i32,
+                                used_dice: a.auto_selected_dice.clone(),
+                            })),
+                        };
+                    }
                 }
             }
         }
+        (Some(pb::request::Request::ChooseActive(ca)), Some(pm)) => {
+            if chosen_rl_idx < 3 {
+                if let Some(ch) = pm.character.get(chosen_rl_idx) {
+                    if ca.candidate_ids.contains(&ch.id) {
+                        return pb::Response {
+                            response: Some(pb::response::Response::ChooseActive(
+                                pb::ChooseActiveResponse {
+                                    active_character_id: ch.id,
+                                },
+                            )),
+                        };
+                    }
+                }
+            }
+        }
+        (Some(pb::request::Request::SwitchHands(_)), Some(pm)) => {
+            if (58..90).contains(&chosen_rl_idx) {
+                let mask = chosen_rl_idx - 58;
+                let removed: Vec<i32> = pm
+                    .hand_card
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i < 5 && ((mask & (1 << i)) != 0))
+                    .map(|(_, c)| c.id)
+                    .collect();
+                return pb::Response {
+                    response: Some(pb::response::Response::SwitchHands(
+                        pb::SwitchHandsResponse {
+                            removed_hand_ids: removed,
+                        },
+                    )),
+                };
+            }
+        }
+        (Some(pb::request::Request::RerollDice(_)), Some(pm)) => {
+            if (90..104).contains(&chosen_rl_idx) {
+                let preset = (chosen_rl_idx - 90) as u8;
+                // Determine team element bitmask from registry
+                let mut team_mask = 0u8;
+                let mut active_bit = 0u8;
+                for ch in &pm.character {
+                    if !ch.defeated {
+                        if let Some(cidx) = CORE_REGISTRY.find_character_idx(ch.definition_id as u32) {
+                            let elem = CORE_REGISTRY.characters[cidx as usize].element;
+                            let bit = 1u8 << elem.idx();
+                            team_mask |= bit;
+                            if pm.active_character_id == Some(ch.id) {
+                                active_bit = bit;
+                            }
+                        }
+                    }
+                }
+                let keep_mask: u8 = match preset {
+                    0 => 0x7F,
+                    1 => active_bit,
+                    2 | 3 => team_mask,
+                    7..=13 => 1u8 << (preset - 7),
+                    _ => team_mask,
+                };
+                let to_reroll: Vec<i32> = pm
+                    .dice
+                    .iter()
+                    .copied()
+                    .filter(|&d| {
+                        if d == pb::DiceType::Omni as i32 || d <= 0 || d > 7 {
+                            false
+                        } else {
+                            (keep_mask & (1u8 << (d - 1))) == 0
+                        }
+                    })
+                    .collect();
+                return pb::Response {
+                    response: Some(pb::response::Response::RerollDice(pb::RerollDiceResponse {
+                        dice_to_reroll: to_reroll,
+                    })),
+                };
+            }
+        }
+        _ => {}
     }
+
+    choose_heuristic_response(state, my_who, req)
 }
 
 /// Map a live `pb::Action` from server to our unified RL index `0..ACTION_SPACE_SIZE`.

@@ -1,4 +1,7 @@
-//! Core primitive enums and compact identifiers aligned with genius-invokation proto definitions.
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Core primitive enums, tag bitmasks, and compact identifiers aligned with genius-invokation protos.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
@@ -52,7 +55,6 @@ impl DiceType {
         }
     }
 
-    /// Compact index 0..8 for Cryo..Omni.
     #[inline(always)]
     pub const fn idx(self) -> usize {
         (self as u8).saturating_sub(1) as usize
@@ -76,6 +78,31 @@ impl DiceType {
             _ => DamageType::Physical,
         }
     }
+}
+
+/// Character weapon & faction tag bitmask.
+pub mod char_tag {
+    pub const NONE: u32 = 0;
+    pub const SWORD: u32 = 1 << 0;
+    pub const CLAYMORE: u32 = 1 << 1;
+    pub const POLE: u32 = 1 << 2;
+    pub const BOW: u32 = 1 << 3;
+    pub const CATALYST: u32 = 1 << 4;
+    pub const OTHER_WEAPON: u32 = 1 << 5;
+    pub const WEAPON_MASK: u32 = 0x3F;
+
+    pub const MONDSTADT: u32 = 1 << 8;
+    pub const LIYUE: u32 = 1 << 9;
+    pub const INAZUMA: u32 = 1 << 10;
+    pub const SUMERU: u32 = 1 << 11;
+    pub const FONTAINE: u32 = 1 << 12;
+    pub const NATLAN: u32 = 1 << 13;
+    pub const FATUI: u32 = 1 << 14;
+    pub const MONSTER: u32 = 1 << 15;
+    pub const HILICHURL: u32 = 1 << 16;
+    pub const EREMITE: u32 = 1 << 17;
+    pub const ARKHE_PNEUMA: u32 = 1 << 18;
+    pub const ARKHE_OUSIA: u32 = 1 << 19;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -121,7 +148,6 @@ pub enum Aura {
     Pyro = 3,
     Electro = 4,
     Dendro = 7,
-    /// Coexisting Cryo + Dendro aura (`(Dendro << 4) | Cryo = 0x71`).
     CryoDendro = 0x71,
 }
 
@@ -241,7 +267,6 @@ pub enum PlungingStatus {
     Consumed = 2,
 }
 
-/// Bitmask for lunar reaction overrides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct LunarFlags(pub u8);
 
@@ -251,9 +276,6 @@ impl LunarFlags {
     pub const CRYSTALLIZE_HYDRO: u8 = 1 << 2;
 }
 
-/// Official genius-invokation numeric definition ID (e.g. 1401 = Fischl, 332001 = The Bestest Travel Companion).
 pub type OfficialId = u32;
-
-/// Compact internal index into static registry tables.
 pub type DefIdx = u16;
 pub const INVALID_DEF: DefIdx = u16::MAX;

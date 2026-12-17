@@ -47,8 +47,13 @@ def load_model(ckpt_path: str | None, device: torch.device) -> RetaimNet | None:
     return net
 
 
-def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | None) -> None:
+def normalize_api_base(server_url: str) -> str:
     base = server_url.rstrip("/")
+    return base if base.endswith("/api") else f"{base}/api"
+
+
+def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | None) -> int | None:
+    base = normalize_api_base(server_url)
     device = select_device("auto")
     net = load_model(ckpt_path, device)
     session = requests.Session()
@@ -58,12 +63,12 @@ def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | No
         r.raise_for_status()
         data = r.json()
         room_id = data["room"]["id"]
-        print(f"[RetaimBot] Created room {room_id} on {base} — join from Web UI to play!")
+        print(f"[RetaimBot] Created room {room_id} on {base} — join from Web UI to play!", flush=True)
     else:
         r = session.post(f"{base}/rooms/{room_id}/players", json={"name": name, "deck": DEFAULT_DECK})
         r.raise_for_status()
         data = r.json()
-        print(f"[RetaimBot] Joined room {room_id} on {base}")
+        print(f"[RetaimBot] Joined room {room_id} on {base}", flush=True)
 
     token = data["accessToken"]
     player_id = data["playerId"]
@@ -71,6 +76,7 @@ def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | No
 
     my_who = 0
     latest_notif_b64 = ""
+    rpc_count = 0
 
     with session.get(
         f"{base}/rooms/{room_id}/players/{player_id}/notification",
@@ -85,14 +91,15 @@ def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | No
             ev_type = payload.get("type")
             if ev_type == "initialized":
                 my_who = int(payload["who"])
-                print(f"[RetaimBot] Match initialized! Playing as seat {my_who}")
+                print(f"[RetaimBot] Match initialized! Playing as seat {my_who}", flush=True)
             elif ev_type == "notification":
                 latest_notif_b64 = payload["data"]
             elif ev_type == "rpc" and payload.get("data"):
                 rpc_id = payload["data"]["id"]
                 req_b64 = payload["data"]["request"]
+                rpc_count += 1
 
-                chosen_rl_idx = 999  # fallback to heuristic if no model loaded
+                chosen_rl_idx = 999
                 if net is not None and latest_notif_b64:
                     actor_obs, token_ids, mask = retaim_py.encode_server_state(
                         latest_notif_b64, req_b64, my_who
@@ -116,8 +123,10 @@ def run_bot(server_url: str, room_id: int | None, name: str, ckpt_path: str | No
                 )
                 post.raise_for_status()
             elif ev_type == "error":
-                print(f"[RetaimBot] Server error: {payload.get('message')}")
+                print(f"[RetaimBot] Server error: {payload.get('message')}", flush=True)
                 break
+    print(f"[RetaimBot] Stream closed after {rpc_count} RPC decisions.", flush=True)
+    return room_id
 
 
 def main() -> None:

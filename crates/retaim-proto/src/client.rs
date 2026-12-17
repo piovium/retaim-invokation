@@ -84,15 +84,25 @@ pub struct ServerBotClient {
     player_id: String,
 }
 
+fn normalize_api_base(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/api") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/api")
+    }
+}
+
 impl ServerBotClient {
-    /// Create a new room as a guest player on `packages/server`.
+    /// Create a new room as a guest player on `packages/server` (`POST /api/rooms`).
     pub fn create_room(
         base_url: &str,
         name: &str,
         deck: &DeckPayload,
     ) -> Result<(Self, i64), String> {
         let http = Client::new();
-        let url = format!("{}/rooms", base_url.trim_end_matches('/'));
+        let api_base = normalize_api_base(base_url);
+        let url = format!("{api_base}/rooms");
         let resp: GuestCreateResp = http
             .post(&url)
             .json(&GuestJoinBody { name, deck })
@@ -106,7 +116,7 @@ impl ServerBotClient {
         Ok((
             Self {
                 http,
-                base_url: base_url.trim_end_matches('/').to_string(),
+                base_url: api_base,
                 access_token: resp.access_token,
                 room_id,
                 player_id: resp.player_id,
@@ -115,7 +125,7 @@ impl ServerBotClient {
         ))
     }
 
-    /// Join an existing room as a guest player on `packages/server`.
+    /// Join an existing room as a guest player on `packages/server` (`POST /api/rooms/:id/players`).
     pub fn join_room(
         base_url: &str,
         room_id: i64,
@@ -123,11 +133,8 @@ impl ServerBotClient {
         deck: &DeckPayload,
     ) -> Result<Self, String> {
         let http = Client::new();
-        let url = format!(
-            "{}/rooms/{}/players",
-            base_url.trim_end_matches('/'),
-            room_id
-        );
+        let api_base = normalize_api_base(base_url);
+        let url = format!("{api_base}/rooms/{room_id}/players");
         let resp: GuestJoinResp = http
             .post(&url)
             .json(&GuestJoinBody { name, deck })
@@ -139,7 +146,7 @@ impl ServerBotClient {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: api_base,
             access_token: resp.access_token,
             room_id,
             player_id: resp.player_id,

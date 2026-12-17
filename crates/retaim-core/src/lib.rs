@@ -8,10 +8,12 @@ pub mod dice;
 pub mod encoder;
 pub mod engine;
 pub mod fixed_vec;
+pub mod generated_catalog;
+pub mod generated_registry;
 pub mod reaction;
 pub mod rng;
 pub mod search;
 pub mod state;
 pub mod types;
 
-pub mod generated_catalog;
+pub use generated_registry::FULL_REGISTRY;

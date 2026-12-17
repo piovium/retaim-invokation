@@ -159,6 +159,9 @@ fn encode_characters(
         actor_out[base + 10] = if ch.satiated { 1.0 } else { 0.0 };
         actor_out[base + 11] = ch.statuses.len() as f32 / 8.0;
         actor_out[base + 12] = c as f32 / 2.0;
+        actor_out[base + 13] = if ch.weapon_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
+        actor_out[base + 14] = if ch.artifact_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
+        actor_out[base + 15] = if ch.talent_idx != crate::types::INVALID_DEF { 1.0 } else { 0.0 };
         *tok += 1;
     }
 }
