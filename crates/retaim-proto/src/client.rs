@@ -1,0 +1,230 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Live HTTP + SSE + Base64 Protobuf client compatible with `piovium/genius-invokation/packages/server`.
+// Connects as a Guest player (zero changes required on the existing server!).
+
+use std::io::{BufRead, BufReader};
+
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+
+use crate::bridge::{decode_notification_b64, decode_request_b64, encode_response_b64};
+use crate::pb;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeckPayload {
+    pub characters: Vec<u32>,
+    pub cards: Vec<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct GuestJoinBody<'a> {
+    name: &'a str,
+    deck: &'a DeckPayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestJoinResp {
+    pub access_token: String,
+    pub player_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestCreateResp {
+    pub access_token: String,
+    pub player_id: String,
+    pub room: RoomInfo,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RoomInfo {
+    pub id: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct ActionResponseBody {
+    id: i64,
+    response: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum SseEvent {
+    Waiting,
+    Ping,
+    Initialized {
+        who: usize,
+    },
+    Notification {
+        data: String,
+    },
+    Rpc {
+        data: Option<SseRpcData>,
+    },
+    OppRpc,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct SseRpcData {
+    id: i64,
+    request: String,
+}
+
+pub struct ServerBotClient {
+    http: Client,
+    base_url: String,
+    access_token: String,
+    room_id: i64,
+    player_id: String,
+}
+
+impl ServerBotClient {
+    /// Create a new room as a guest player on `packages/server`.
+    pub fn create_room(
+        base_url: &str,
+        name: &str,
+        deck: &DeckPayload,
+    ) -> Result<(Self, i64), String> {
+        let http = Client::new();
+        let url = format!("{}/rooms", base_url.trim_end_matches('/'));
+        let resp: GuestCreateResp = http
+            .post(&url)
+            .json(&GuestJoinBody { name, deck })
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .map_err(|e| e.to_string())?;
+        let room_id = resp.room.id;
+        Ok((
+            Self {
+                http,
+                base_url: base_url.trim_end_matches('/').to_string(),
+                access_token: resp.access_token,
+                room_id,
+                player_id: resp.player_id,
+            },
+            room_id,
+        ))
+    }
+
+    /// Join an existing room as a guest player on `packages/server`.
+    pub fn join_room(
+        base_url: &str,
+        room_id: i64,
+        name: &str,
+        deck: &DeckPayload,
+    ) -> Result<Self, String> {
+        let http = Client::new();
+        let url = format!(
+            "{}/rooms/{}/players",
+            base_url.trim_end_matches('/'),
+            room_id
+        );
+        let resp: GuestJoinResp = http
+            .post(&url)
+            .json(&GuestJoinBody { name, deck })
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            access_token: resp.access_token,
+            room_id,
+            player_id: resp.player_id,
+        })
+    }
+
+    /// Subscribe to the room's SSE stream and respond to every RPC using `decide`.
+    pub fn run_match<F>(&self, mut decide: F) -> Result<Option<i32>, String>
+    where
+        F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
+    {
+        let sse_url = format!(
+            "{}/rooms/{}/players/{}/notification",
+            self.base_url, self.room_id, self.player_id
+        );
+        let response = self
+            .http
+            .get(&sse_url)
+            .bearer_auth(&self.access_token)
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+
+        let reader = BufReader::new(response);
+        let mut my_who = 0usize;
+        let mut latest_state = pb::State::default();
+
+        for line_res in reader.lines() {
+            let line = line_res.map_err(|e| e.to_string())?;
+            let Some(json_str) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let json_str = json_str.trim();
+            if json_str.is_empty() {
+                continue;
+            }
+            let Ok(ev) = serde_json::from_str::<SseEvent>(json_str) else {
+                continue;
+            };
+            match ev {
+                SseEvent::Initialized { who } => {
+                    my_who = who;
+                }
+                SseEvent::Notification { data } => {
+                    if let Ok(notif) = decode_notification_b64(&data) {
+                        if let Some(st) = notif.state {
+                            latest_state = st;
+                            if latest_state.phase == pb::PhaseType::GameEnd as i32 {
+                                return Ok(latest_state.winner);
+                            }
+                        }
+                    }
+                }
+                SseEvent::Rpc { data: Some(rpc) } => {
+                    let req = decode_request_b64(&rpc.request)?;
+                    let pb_resp = decide(&latest_state, my_who, &req);
+                    self.post_action_response(rpc.id, &pb_resp)?;
+                }
+                SseEvent::Error { message } => {
+                    return Err(format!("Server error: {message}"));
+                }
+                SseEvent::Waiting | SseEvent::Ping | SseEvent::OppRpc | SseEvent::Rpc { data: None } => {}
+            }
+        }
+        Ok(latest_state.winner)
+    }
+
+    fn post_action_response(&self, rpc_id: i64, resp: &pb::Response) -> Result<(), String> {
+        let url = format!(
+            "{}/rooms/{}/players/{}/actionResponse",
+            self.base_url, self.room_id, self.player_id
+        );
+        let body = ActionResponseBody {
+            id: rpc_id,
+            response: encode_response_b64(resp),
+        };
+        self.http
+            .post(&url)
+            .bearer_auth(&self.access_token)
+            .json(&body)
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
