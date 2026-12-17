@@ -5459,6 +5459,15 @@ name = "retaim-data-gen"
 version = "0.1.0"
 
 [[package]]
+name = "retaim-diff"
+version = "0.1.0"
+dependencies = [
+ "retaim-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "retaim-proto"
 version = "0.1.0"
 dependencies = [
