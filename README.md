@@ -1,66 +1,142 @@
 # Retaim Invokation
 
-High-performance **100% Rust** engine and reinforcement learning stack for **Genius Invokation TCG**, compatible with [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server`.
+High-performance **100% Rust** game engine and reinforcement learning stack for **Genius Invokation TCG** (七圣召唤), wire-compatible with [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server`.
 
-License: **AGPL-3.0-or-later** ([LICENSE](./LICENSE)).
+- **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
+- **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for a concise agent-first handbook covering all CLI flags, backend features, recipes, and invariants.
 
-## Architecture
+---
+
+## Architecture (SOTA v2)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  crates/retaim-data-gen  (.gts parser -> static pre-resolved DefIdx tables)  │
+└─────────────────────────────────────┬────────────────────────────────────────┘
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  crates/retaim-core   (968B Copy GameState · SWAR u64 Dice · 9.45M steps/s)  │
+│  · 1,999 official defs (156 chars / 607 skills / 629 cards / 107 / 500)      │
+│  · 17+3 O(1) reactions · 8-step Action History ring · Info-Set Determinizer  │
+│  · 40-token Entity + History + Cardsformer LUT Encoder · Alpha-Beta Search   │
+└──────────────────────────┬─────────────────────────────┬─────────────────────┘
+                           ▼                             ▼
+┌────────────────────────────────────┐   ┌─────────────────────────────────────┐
+│  crates/retaim-ai  (Burn 0.22)     │   │  crates/retaim-proto (prost + SSE)  │
+│  · Masked-Pool History Transformer │◄─►│  · /api/rooms Guest HTTP + SSE      │
+│  · Oracle Critic + Belief Head     │   │  · LiveHistoryTracker               │
+│  · DeepNash R-NaD + PPO + PFSP     │   │  · Shadow GameState Reconstructor   │
+│  · Batched Belief-PUCT (ISMCTS)    │   │  · Guaranteed-Legal 6-RPC Bridge    │
+└────────────────────────────────────┘   └──────────────────┬──────────────────┘
+                                                            ▼
+                                           piovium/genius-invokation server
+```
 
 | Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 1,999-definition GTS registry (156 chars / 607 skills / 629 cards / 107 summons / 500 statuses), 8-archetype Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 1,999-definition GTS registry, 8-archetype Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
 | `crates/retaim-data-gen` | GamingTS (`.gts`) → Rust static `FULL_REGISTRY` transpiler |
-| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and live shadow `GameState` reconstructor for test-time search |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer (masked entity/history pooling), Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
+| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
 | `crates/retaim-bench` | Core engine & search throughput benchmark |
 
-## Benchmarks (2-Thread x86_64)
+---
+
+## Verified Benchmarks & Test Coverage
+
+Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8000`):
 
 - `GameState` size: **968 bytes** (`Copy`, incl. 8-step action history ring)
 - Core rollout (1 thread): **28,550 games/s** · **4.81M steps/s**
 - Core rollout (2 threads, Rayon): **56,045 games/s** · **9.45M steps/s**
 - Core + 40-token Entity/History/Semantic encoding (2 threads): **21,715 games/s** · **3.65M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
+- Test suite (`cargo test --workspace`): **31/31 passing** (core rules & all 17+3 reactions, 200-game action-mask parity, 1,999-entry registry invariants, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
 
-## Usage
+---
 
-### Apple Silicon (M4 Mac — Metal + CubeCL Fusion)
+## Prerequisites & Backend Selection
+
+- **Rust**: 1.90+ (`edition = 2024`). No Python, no system `protoc` required (`protoc-bin-vendored` is bundled).
+- **Burn 0.22 Backend Feature** (pass `--no-default-features --features <backend>` for GPU):
+  - `flex` *(default)* — Pure-Rust SIMD CPU
+  - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion
+  - `cuda` — NVIDIA GPU (GCP L4 / A100 / H100) CUDA + CubeCL Fusion
+  - `wgpu` — Cross-platform WebGPU / Vulkan + CubeCL Fusion
+
+---
+
+## Quick Start & Training Playbooks
+
+### 1. Benchmark Engine Locally
 ```bash
 cargo run --release -p retaim-bench -- 16000
+```
 
-cargo run --release -p retaim-ai --no-default-features --features metal -- \
-  train --num-envs 128 --rollout-steps 64 --updates 200 --d-model 128 --layers 3 \
-  --rnad-eta 0.02 --rnad-sync 25 --save checkpoints/m4_burn
+### 2. Apple Silicon (M4 Mac — Native MSL Metal + Zero-Sync Pipeline)
 
-cargo run --release -p retaim-ai --no-default-features --features metal -- \
-  eval --checkpoint checkpoints/m4_burn --games 64 --search-worlds 8 --search-sims 16
+Built-in M4 optimizations (`--features metal`): native Apple MSL (`tasks_max(128)`), GPU Gumbel-Max sampling with single packed `[N, 3]` readback per step (70× less traffic), whole-rollout GPU-resident PPO epochs via `select()`, GPU-resident R-NaD reference policy, and zero mid-update scalar sync stalls.
 
-cargo run --release -p retaim-ai --no-default-features --features metal -- \
-  bot --server http://localhost:3000 --checkpoint checkpoints/m4_burn \
+```bash
+# One-command M4 training (128 envs x 64 steps, d=128 L=3, R-NaD + weighted PFSP)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- train --preset m4
+
+# Resume training seamlessly from a saved checkpoint (or use --preset m4-pro for M4 Pro/Max)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- train --preset m4 \
+  --updates 5000 --resume checkpoints/m4_sota_v2 --lr 1.5e-4 --save checkpoints/m4_strong
+
+# Evaluate raw policy + Belief-PUCT (8 determinized worlds x 16 sims = 128 sims)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- eval --preset m4 \
+  --checkpoint checkpoints/m4_strong --games 32 --search-worlds 8 --search-sims 16
+
+# Play live on genius-invokation/packages/server with Belief-PUCT
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- bot --preset m4 \
+  --server http://127.0.0.1:3000 --checkpoint checkpoints/m4_strong \
   --search-worlds 8 --search-sims 16
 ```
 
-### GCP Spot L4 (CUDA + CubeCL Fusion)
+### 3. GCP Spot L4 (`g2-standard-8` / `g2-standard-16` — CUDA + CubeCL Fusion)
 ```bash
-cargo run --release -p retaim-ai --no-default-features --features cuda -- \
-  train --num-envs 1024 --rollout-steps 128 --updates 10000 \
-  --minibatch 4096 --d-model 256 --heads 8 --layers 5 \
-  --save checkpoints/gcp_l4_burn
+# 2500 * 1024 * 128 = 327M steps (~1.5–3 hours on Spot L4, < $2)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features cuda -- train --preset l4
 ```
 
-### CPU (`flex`) & Heuristic Server Bot
+### 4. CPU Smoke Test & Heuristic Server Bot
 ```bash
-cargo run --release -p retaim-ai -- \
-  train --num-envs 32 --rollout-steps 64 --updates 50 --d-model 64 --layers 2
+# Fast CPU smoke test (< 20s)
+cargo run --release -p retaim-ai -- train --preset cpu --updates 10
 
-cargo run --release -p retaim-ai -- bot --server http://localhost:3000 --heuristic
+# Zero-ML heuristic bot (omit --room to create a room; pass --room <ID> to join)
+cargo run --release -p retaim-ai -- bot \
+  --server http://127.0.0.1:3000 --heuristic --name RetaimHeuristic
 ```
 
-## Development
+---
+
+## `retaim-ai` CLI Reference
+
+> **Note**: Use the same `--preset` (or matching `--d-model`, `--heads`, `--layers`) across `train`, `eval`, and `bot`. Pass the same path stem to `--save`, `--resume`, and `--checkpoint` (Burn manages `.mpk` files automatically).
+
+| Command | Key Flags (with defaults) |
+| --- | --- |
+| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>` |
+| `eval` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--checkpoint checkpoints/burn_latest`, `--d-model 128`, `--heads 4`, `--layers 3`, `--games 32`, `--search-worlds 8`, `--search-sims 0` (`> 0` enables Belief-PUCT) |
+| `bot` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--server http://127.0.0.1:3000`, `--room <id>` *(optional)*, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint <path>`, `--d-model 128`, `--heads 4`, `--layers 3`, `--search-worlds 8`, `--search-sims 0` |
+
+---
+
+## Development & Data Regeneration
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Regenerate FULL_REGISTRY after updating ../genius-invokation/packages/data/src
 cargo run -p retaim-data-gen -- ../genius-invokation/packages/data/src
 ```

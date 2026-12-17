@@ -1,0 +1,193 @@
+# AGENTS.md — Retaim Invokation Agent Handbook
+
+This file is the authoritative operational guide for AI agents (and engineers) training, evaluating, debugging, or extending **Retaim Invokation**.
+
+## 1. Repository Overview
+
+- **Stack**: 100% Pure Rust (`edition = 2024`, Rust 1.90+), zero Python runtime.
+- **RL & Deep Learning**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `cuda` NVIDIA / `wgpu`).
+- **License**: **AGPL-3.0-or-later**. Every `.rs` file MUST start with:
+  ```rust
+  // Copyright (C) 2026 Piovium Labs
+  // SPDX-License-Identifier: AGPL-3.0-or-later
+  ```
+- **Server Compatibility**: Connects directly as a Guest client to [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server` (`/api/rooms`, SSE, Base64 Protobuf) with **zero server modifications**. Never modify the sibling `genius-invokation` repo when working here.
+
+### Workspace Layout
+
+| Crate | Responsibility | Key Entry Points |
+| --- | --- | --- |
+| `crates/retaim-core` | 968-byte `Copy` `GameState` (incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (156 chars / 607 skills / 629 cards / 107 summons / 500 statuses), 8-deck Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs` |
+| `crates/retaim-data-gen` | Parses official `.gts` files (`../genius-invokation/packages/data/src`) and regenerates `crates/retaim-core/src/generated_registry.rs` | `src/main.rs` |
+| `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
+| `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (masked pooling Transformer + Oracle Critic + Belief Head), DeepNash R-NaD + Clipped-Value PPO + win-rate-weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
+| `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
+
+---
+
+## 2. Selecting the Compute Backend (CRITICAL)
+
+`crates/retaim-ai/Cargo.toml` enables `flex` (CPU) by default. **Always pass `--no-default-features --features <backend>`** when targeting GPU:
+
+| Target Hardware | Cargo Flags | Notes |
+| --- | --- | --- |
+| Linux/macOS CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex pure-Rust SIMD CPU |
+| **Apple Silicon (M4 Mac)** | `--no-default-features --features metal` | Native Metal + CubeCL kernel fusion |
+| **GCP NVIDIA L4 / A100 / H100** | `--no-default-features --features cuda` | CUDA + CubeCL kernel fusion (requires CUDA toolkit installed) |
+| Vulkan / WebGPU | `--no-default-features --features wgpu` | Cross-platform GPU + CubeCL fusion |
+
+- Always build and run training/benchmarks with **`--release`** (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`). Debug builds are ~20–50x slower.
+- Device auto-selection picks the enabled GPU before CPU; override explicitly with `BURN_DEVICE` if multiple GPUs exist.
+
+---
+
+## 3. Exact `retaim-ai` CLI Reference
+
+Binary invocation pattern:
+```bash
+cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
+```
+
+### Shared Architecture & Preset Flags (MUST match across `train`, `eval`, and `bot`!)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--preset` | *(none)* | Hardware preset applied before individual flag overrides: `m4`, `m4-pro`, `l4`, `cpu` |
+| `--d-model` | `128` | Transformer hidden dimension (`d_model`) |
+| `--heads` | `4` | Attention heads (`d_model` must be divisible by `heads`) |
+| `--layers` | `3` | Pre-LN Transformer encoder layers |
+
+| Preset | `envs × T` | `minibatch` | Model (`d / h / L`) | Default Save Stem |
+| --- | --- | --- | --- | --- |
+| `m4` | `128 × 64` | `1024` | `128 / 4 / 3` | `checkpoints/m4_sota_v2` |
+| `m4-pro` | `256 × 64` | `2048` | `192 / 6 / 4` | `checkpoints/m4_pro_sota_v2` |
+| `l4` | `1024 × 128` | `4096` | `256 / 8 / 5` | `checkpoints/gcp_l4_sota_v2` |
+| `cpu` | `32 × 32` | `256` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
+
+> **IMPORTANT**: Checkpoints store weights only. Passing the same `--preset` (or matching `--d-model`, `--heads`, `--layers`) to `train`, `eval`, and `bot` guarantees shape compatibility. Pass the same path stem to `--save`, `--resume`, and `--checkpoint` (Burn handles `.mpk` automatically).
+
+### Subcommand 1: `train` (Self-Play R-NaD + PPO + Weighted PFSP)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--preset` | *(none)* | Hardware preset (`m4`, `m4-pro`, `l4`, `cpu`); any flag below overrides preset defaults |
+| `--num-envs` | `64` | Parallel Rayon environments (`1/4` play against the win-rate-weighted PFSP pool) |
+| `--rollout-steps` | `64` | Steps per env per update (`steps/update = num_envs * rollout_steps`) |
+| `--updates` | `100` | Total training updates (`total_steps = num_envs * rollout_steps * updates`) |
+| `--minibatch` | `512` | PPO/R-NaD minibatch size (sliced on-GPU via `select()`) |
+| `--epochs` | `3` | Optimization epochs per rollout |
+| `--lr` | `3e-4` | Peak AdamW learning rate (cosine-annealed to `0.1 * lr`) |
+| `--seed` | `42` | Deterministic environment & RNG seed |
+| `--rnad-eta` | `0.02` | DeepNash R-NaD masked KL penalty against GPU-resident $\pi_{\text{reg}}$ (`0.0` disables) |
+| `--rnad-sync` | `25` | Sync $\pi_{\text{reg}} \leftarrow \pi_\theta$ every N updates |
+| `--log-every` | `5` | Print `sps`, `roll=..ms`, `opt=..ms`, games, pool, LR, and loss every N updates (`0` disables) |
+| `--eval-every` | `20` | Evaluate vs Random (32g) and `Search(d=2)` (16g) every N updates (`0` disables) |
+| `--save-every` | `20` | Save checkpoint every N updates (`0` saves only at the end) |
+| `--save` | `checkpoints/burn_latest` | Checkpoint output path stem |
+| `--resume` | *(none)* | Resume training weights from an existing checkpoint path stem |
+
+Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (cosine annealed to `0.1 * lr`), `gamma = 0.995`, `gae_lambda = 0.95`, `clip_coef = 0.2`, `ent_coef = 0.015`, `vf_coef = 0.5`, `belief_coef = 0.25`, `hp_shaping = 0.015`, `pfsp_pool_size = 8`, `pfsp_snapshot_every = 15`.
+
+### Subcommand 2: `eval` (Arena & Belief-PUCT Benchmark)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--checkpoint` | `checkpoints/burn_latest` | Checkpoint path stem to evaluate |
+| `--games` | `32` | Number of games vs Random (and up to `min(games, 24)` vs `Search(d=2)`) |
+| `--search-sims` | `0` | Simulations per determinized world for Belief-PUCT (`0` = policy argmax only) |
+| `--search-worlds` | `8` | Lockstep determinized worlds `K` for Belief-PUCT (`total_sims = K * sims`) |
+
+### Subcommand 3: `bot` (Live Server Match on `packages/server`)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--server` | `http://127.0.0.1:3000` | Base URL of `genius-invokation/packages/server` (with or without `/api`) |
+| `--room` | *(create new)* | Room ID to join; omit to create a new room and print its ID |
+| `--name` | `RetaimBurnAI` | Guest display name |
+| `--heuristic` | `false` | Use built-in zero-ML heuristic responder instead of `RetaimNet` |
+| `--checkpoint` | *(random init)* | Trained checkpoint path stem |
+| `--search-sims` | `0` | Enable live test-time Belief-PUCT lookahead on reconstructed shadow state (`> 0`) |
+| `--search-worlds` | `8` | Determinized worlds for live Belief-PUCT |
+
+---
+
+## 4. Turnkey Playbooks (Copy-Paste Recipes)
+
+### A. Quick CPU Smoke Test (< 20s)
+```bash
+cargo run --release -p retaim-ai -- train \
+  --num-envs 16 --rollout-steps 32 --updates 10 \
+  --minibatch 128 --epochs 2 --d-model 64 --heads 4 --layers 2 \
+  --eval-every 10 --save checkpoints/smoke
+```
+
+### B. Apple M4 Mac — Native MSL Metal + Zero-Sync Pipeline (Primary Local Target)
+
+M4-specific optimizations built into `retaim-ai` when built with `--no-default-features --features metal`:
+- **Native Apple MSL + Command Aggregation**: initializes Metal explicitly with `WgpuBackend::Metal` and `tasks_max(128)` (no WGSL fallback).
+- **Single-Sync GPU Gumbel-Max Rollouts**: categorical sampling & PFSP opponent blending run on the Metal GPU, reducing GPU→CPU syncs from 4 → 1 per step and transfer size by ~70× (`[N, 3]` floats = 1.5 KB at `N=128`).
+- **Whole-Rollout GPU-Resident PPO Epochs**: uploads rollout tensors once per update and gathers minibatches on-GPU via `select()`; R-NaD `pi_reg` stays 100% GPU-resident; `loss.into_scalar()` runs only once per logged update.
+- **ARMv9 NEON CPU Rollouts**: prefix with `RUSTFLAGS="-C target-cpu=native"` for +15–25% faster Rayon environment stepping & encoding on M4 cores.
+
+```bash
+# 1. Verify native ARMv9 M4 engine speed first
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-bench -- 16000
+
+# 2. Fast M4 iteration (~10–20 min, 16.4M steps; watch roll=..ms vs opt=..ms)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- train --preset m4
+
+# 3. Resume & scale overnight on M4 (~4–8h, +82M steps)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- train --preset m4 \
+  --updates 10000 --resume checkpoints/m4_sota_v2 --lr 1.5e-4 --save checkpoints/m4_strong
+
+# 4. Evaluate both raw policy and Belief-PUCT (8 worlds x 16 sims = 128 sims)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- eval --preset m4 \
+  --checkpoint checkpoints/m4_strong --games 32 --search-worlds 8 --search-sims 16
+```
+
+### C. GCP Spot L4 (`g2-standard-8` / `g2-standard-16`) — Production Scale (CUDA + Fusion)
+```bash
+# 2500 * 1024 * 128 = 327M steps (~1.5–3h on Spot L4, < $2)
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features cuda -- train --preset l4
+```
+
+### D. Live Match Against `genius-invokation/packages/server`
+1. Start the official server (`../genius-invokation/packages/server`, default port `3000`).
+2. Launch a neural + Belief-PUCT bot creating a room (prints `Created room <ID>`):
+   ```bash
+   cargo run --release -p retaim-ai --no-default-features --features metal -- bot \
+     --server http://127.0.0.1:3000 --name RetaimSotaV2 \
+     --checkpoint checkpoints/m4_strong --d-model 128 --heads 4 --layers 3 \
+     --search-worlds 8 --search-sims 16
+   ```
+3. Join from the web UI using `<ID>`, or join with a second bot (`--room <ID>` or `--heuristic`).
+
+### E. Updating Official Card Data from `.gts`
+Whenever `../genius-invokation/packages/data/src` updates to a new game patch:
+```bash
+cargo run -p retaim-data-gen -- ../genius-invokation/packages/data/src
+cargo test -p retaim-core
+```
+
+---
+
+## 5. Verification, Lints, and Core Invariants
+
+Run before every commit:
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Critical invariants enforced by the test suite (31 tests across `retaim-core`, `retaim-proto`, `retaim-ai`):
+1. **`GameState` stays `Copy` and compact** (< 1 KB; currently 968 bytes including `HistoryEntry` ring).
+2. **Zero dangling `DefIdx` & sorted tables**: all 5 tables in `FULL_REGISTRY` are strictly sorted by `official_id`; every character has ≥ 3 valid skills; all `EffectOp` indices are pre-resolved and bounds-checked.
+3. **Exact `legal_action_mask` ↔ `legal_actions` parity** across all game phases (verified over 200 full games / >30k states).
+4. **Zero hidden-info leak**: opponent's `ElementalTuning` discarded card ID is always masked to `0` in `encoder.rs` and `bridge.rs`; `determinize_for_observer` never leaks opponent hand order or own topdeck order.
+5. **100% legal server RPC responses**: `rl_index_to_pb_response` never rerolls Omni or unowned dice, never returns `validity != VALID`, and safely falls back on any out-of-range RL index.
+6. **Workspace lints**: `unused_imports = "deny"`, `clippy::correctness = "deny"`, `clippy::all + perf` treated as errors in CI, and AGPL-3.0-or-later SPDX header on every `.rs` file.
