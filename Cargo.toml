@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/retaim-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+retaim-core = { path = "crates/retaim-core" }
+retaim-proto = { path = "crates/retaim-proto" }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+prost = "0.13"
+prost-build = "0.13"
+protoc-bin-vendored = "3.1"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+pyo3 = { version = "0.24", features = ["extension-module"] }
+numpy = "0.24"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,228 @@
+//! Zero-allocation `#[derive(Clone, Copy)]` GameState with explicit decision state machine.
+//!
+//! Cloning the entire match state for MCTS/Expectimax is a single flat `memcpy` (~2.5 KB).
+
+use crate::dice::DicePool;
+use crate::fixed_vec::FixedVec;
+use crate::rng::MinStdRng;
+use crate::types::{Aura, DefIdx, INVALID_DEF, LunarFlags, Phase, PlungingStatus};
+
+pub const MAX_CHARS: usize = 3;
+pub const MAX_HANDS: usize = 10;
+pub const MAX_PILE: usize = 40;
+pub const MAX_SUMMONS: usize = 4;
+pub const MAX_SUPPORTS: usize = 4;
+pub const MAX_CHAR_STATUSES: usize = 8;
+pub const MAX_COMBAT_STATUSES: usize = 8;
+pub const MAX_ROUNDS: u8 = 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct StatusInst {
+    pub def_idx: DefIdx,
+    pub usage: u8,
+    pub round_used: u8,
+    pub duration: u8,
+    pub counter: i8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SummonInst {
+    pub def_idx: DefIdx,
+    pub usage: u8,
+    pub round_used: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SupportInst {
+    pub def_idx: DefIdx,
+    pub usage: u8,
+    pub round_used: u8,
+    pub counter: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct HandCard {
+    pub def_idx: DefIdx,
+    /// Temporary cost modifier from attachments (signed: -1 means 1 less dice).
+    pub cost_delta: i8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CharacterState {
+    pub def_idx: DefIdx,
+    pub hp: i8,
+    pub max_hp: i8,
+    pub energy: u8,
+    pub max_energy: u8,
+    pub aura: Aura,
+    pub alive: bool,
+    pub satiated: bool,
+    pub weapon_idx: DefIdx,
+    pub artifact_idx: DefIdx,
+    pub talent_idx: DefIdx,
+    pub weapon_round_used: u8,
+    pub artifact_round_used: u8,
+    pub talent_round_used: u8,
+    pub statuses: FixedVec<StatusInst, MAX_CHAR_STATUSES>,
+}
+
+impl CharacterState {
+    #[inline(always)]
+    pub const fn is_alive(&self) -> bool {
+        self.alive && self.hp > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PlayerState {
+    pub characters: [CharacterState; MAX_CHARS],
+    pub active_idx: u8,
+    pub dice: DicePool,
+    pub hands: FixedVec<HandCard, MAX_HANDS>,
+    /// Lazy pile: stores compact card DefIdx directly (no entity overhead until drawn).
+    pub pile: FixedVec<DefIdx, MAX_PILE>,
+    pub summons: FixedVec<SummonInst, MAX_SUMMONS>,
+    pub supports: FixedVec<SupportInst, MAX_SUPPORTS>,
+    pub combat_statuses: FixedVec<StatusInst, MAX_COMBAT_STATUSES>,
+    pub declared_end: bool,
+    pub legend_used: bool,
+    pub can_charged: bool,
+    pub plunging: PlungingStatus,
+    pub skills_used_this_round: u8,
+    pub mona_passive_used: bool,
+    pub lunar_flags: LunarFlags,
+    /// Cached bitmask of all events subscribed by this player's active board entities.
+    pub listen_mask: u64,
+}
+
+impl PlayerState {
+    #[inline(always)]
+    pub fn active(&self) -> &CharacterState {
+        &self.characters[self.active_idx as usize]
+    }
+
+    #[inline(always)]
+    pub fn active_mut(&mut self) -> &mut CharacterState {
+        &mut self.characters[self.active_idx as usize]
+    }
+
+    #[inline]
+    pub fn alive_count(&self) -> u8 {
+        self.characters.iter().filter(|c| c.is_alive()).count() as u8
+    }
+
+    #[inline]
+    pub fn next_alive_idx(&self, from: u8) -> Option<u8> {
+        for offset in 1..=MAX_CHARS {
+            let idx = ((from as usize) + offset) % MAX_CHARS;
+            if self.characters[idx].is_alive() {
+                return Some(idx as u8);
+            }
+        }
+        None
+    }
+}
+
+/// Explicit pull-based decision state machine (no `async/await` stack frames).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitingFor {
+    InitHands { who: u8 },
+    InitActive { who: u8 },
+    Reroll { who: u8, remaining: u8 },
+    Action { who: u8 },
+    DefeatedSwitch { who: u8, next_turn_after: u8 },
+    GameOver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameConfig {
+    pub always_omni: bool,
+    pub max_rounds: u8,
+    pub host_who: u8,
+}
+
+impl Default for GameConfig {
+    fn default() -> Self {
+        Self {
+            always_omni: false,
+            max_rounds: MAX_ROUNDS,
+            host_who: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameState {
+    pub config: GameConfig,
+    pub rng: MinStdRng,
+    pub phase: Phase,
+    pub round: u8,
+    pub current_turn: u8,
+    /// Who declared end first in this round (gains first turn next round). 255 = nobody yet.
+    pub first_end_player: u8,
+    /// Winner: 0, 1, or 255 for none / draw.
+    pub winner: u8,
+    pub waiting: WaitingFor,
+    pub players: [PlayerState; 2],
+    pub step_count: u16,
+}
+
+impl GameState {
+    #[inline(always)]
+    pub const fn is_terminal(&self) -> bool {
+        matches!(self.waiting, WaitingFor::GameOver)
+    }
+
+    #[inline(always)]
+    pub const fn current_actor(&self) -> Option<u8> {
+        match self.waiting {
+            WaitingFor::InitHands { who }
+            | WaitingFor::InitActive { who }
+            | WaitingFor::Reroll { who, .. }
+            | WaitingFor::Action { who }
+            | WaitingFor::DefeatedSwitch { who, .. } => Some(who),
+            WaitingFor::GameOver => None,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn winner_opt(&self) -> Option<u8> {
+        if self.winner <= 1 {
+            Some(self.winner)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn default_char(def_idx: DefIdx, max_hp: i8, max_energy: u8) -> CharacterState {
+    CharacterState {
+        def_idx,
+        hp: max_hp,
+        max_hp,
+        energy: 0,
+        max_energy,
+        aura: Aura::None,
+        alive: true,
+        satiated: false,
+        weapon_idx: INVALID_DEF,
+        artifact_idx: INVALID_DEF,
+        talent_idx: INVALID_DEF,
+        weapon_round_used: 0,
+        artifact_round_used: 0,
+        talent_round_used: 0,
+        statuses: FixedVec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_state_is_compact_and_copy() {
+        let sz = core::mem::size_of::<GameState>();
+        // Keep GameState compact enough for L1 cache & ~100ns memcpy
+        assert!(sz <= 4096, "GameState unexpectedly large: {sz} bytes");
+    }
+}
