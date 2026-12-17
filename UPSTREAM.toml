@@ -1,0 +1,15 @@
+# Upstream `piovium/genius-invokation` revision synced into `retaim-invokation`.
+#
+# To inspect upstream changes since this revision before syncing:
+#   git -C ../genius-invokation pull --ff-only
+#   git -C ../genius-invokation log --oneline <commit>..HEAD -- proto packages/data/src packages/core/src
+#   git -C ../genius-invokation diff <commit>..HEAD -- proto packages/core/src
+
+repo = "https://github.com/piovium/genius-invokation"
+branch = "main"
+game_version = "v7.2.0"
+commit = "f11159071802bd6e8b5533d453c61d493c2b549e"
+short_commit = "f1115907"
+commit_date = "2026-12-14T00:11:31+08:00"
+commit_subject = "hotfix: missing misaligned cchk.toml"
+synced_paths = ["proto", "packages/data/src", "packages/core/src"]
