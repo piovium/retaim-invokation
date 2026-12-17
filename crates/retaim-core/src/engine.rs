@@ -2175,13 +2175,9 @@ fn execute_ops(
                 let p = &mut state.players[who as usize];
                 let active_idx = p.active_idx as usize;
                 let mut gained = 0u8;
-                for i in 0..MAX_CHARS {
-                    if i != active_idx
-                        && gained < 2
-                        && p.characters[i].is_alive()
-                        && p.characters[i].energy > 0
-                    {
-                        p.characters[i].energy -= 1;
+                for (i, ch) in p.characters.iter_mut().enumerate() {
+                    if i != active_idx && gained < 2 && ch.is_alive() && ch.energy > 0 {
+                        ch.energy -= 1;
                         gained += 1;
                     }
                 }
