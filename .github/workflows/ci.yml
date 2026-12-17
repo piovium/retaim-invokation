@@ -20,6 +20,6 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy lints
-        run: cargo clippy --workspace --exclude retaim-py --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
-        run: cargo test --workspace --exclude retaim-py
+        run: cargo test --workspace

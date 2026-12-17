@@ -12,7 +12,6 @@ use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::dice::DicePool;
 use retaim_core::encoder::{ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM};
-use retaim_core::generated_catalog::lookup_catalog_idx;
 use retaim_core::types::{Aura, DiceType};
 
 use crate::pb;
@@ -36,7 +35,7 @@ pub fn encode_response_b64(resp: &pb::Response) -> String {
     B64.encode(&buf)
 }
 
-/// Map an official ID into a compact token ID compatible with our Transformer embedding table.
+/// Map an official ID into a compact token ID aligned with `FULL_REGISTRY` (`CORE_REGISTRY`).
 fn official_to_token_id(official_id: u32, is_character: bool, is_summon: bool) -> i32 {
     if is_character {
         if let Some(idx) = CORE_REGISTRY.find_character_idx(official_id) {
@@ -49,10 +48,7 @@ fn official_to_token_id(official_id: u32, is_character: bool, is_summon: bool) -
     } else if let Some(idx) = CORE_REGISTRY.find_card_idx(official_id) {
         return 200 + idx as i32;
     }
-    // Fallback to full 2004-entry generated GTS catalog so server matches work on any official card!
-    lookup_catalog_idx(official_id)
-        .map(|i| 2000 + i as i32)
-        .unwrap_or(0)
+    0
 }
 
 /// Encode live `pb::State` (from server SSE) into `retaim-core`'s Transformer observation format.

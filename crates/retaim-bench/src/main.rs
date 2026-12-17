@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Throughput benchmark + Search-vs-Random Elo sanity check + Live Server Heuristic Bot CLI.
+// Zero-dependency core throughput benchmark & Alpha-Beta search sanity check.
 
 use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,18 +12,17 @@ use retaim_core::action::{ACTION_SPACE_SIZE, ActionBuf};
 use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE, META_DECKS};
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
 use retaim_core::engine::{legal_actions, new_game, step};
-use retaim_core::generated_catalog::FULL_CATALOG;
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::state::{GameConfig, GameState};
-use retaim_proto::bridge::choose_heuristic_response;
-use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 fn run_benchmark(num_games: usize, with_encoding: bool) {
     println!(
-        "=== retaim-core Benchmark (size_of::<GameState> = {} bytes, catalog = {} defs) ===",
+        "=== retaim-core Benchmark (size_of::<GameState> = {} bytes, {} chars / {} skills / {} cards) ===",
         std::mem::size_of::<GameState>(),
-        FULL_CATALOG.len()
+        CORE_REGISTRY.characters.len(),
+        CORE_REGISTRY.skills.len(),
+        CORE_REGISTRY.cards.len(),
     );
 
     // 1. Single-threaded raw rollout
@@ -149,42 +148,8 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
     );
 }
 
-fn run_server_bot(server_url: &str, room_id: Option<i64>) {
-    let deck = DeckPayload {
-        characters: DECK_PYRO_VAPE.characters.to_vec(),
-        cards: DECK_PYRO_VAPE.cards.to_vec(),
-    };
-    let client = match room_id {
-        Some(rid) => {
-            println!("Joining room {rid} on {server_url}...");
-            ServerBotClient::join_room(server_url, rid, "RetaimBot", &deck)
-                .expect("failed to join room")
-        }
-        None => {
-            let (c, rid) = ServerBotClient::create_room(server_url, "RetaimBot", &deck)
-                .expect("failed to create room");
-            println!("Created room {rid} on {server_url}, waiting for opponent...");
-            c
-        }
-    };
-    let winner = client
-        .run_match(choose_heuristic_response)
-        .expect("match error");
-    println!("Match finished! Winner: {winner:?}");
-}
-
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.get(1).map(|s| s.as_str()) == Some("bot") {
-        let url = args
-            .get(2)
-            .map(|s| s.as_str())
-            .unwrap_or("http://localhost:3000");
-        let room_id = args.get(3).and_then(|s| s.parse::<i64>().ok());
-        run_server_bot(url, room_id);
-        return;
-    }
-
     let num_games = args
         .get(1)
         .and_then(|s| s.parse::<usize>().ok())

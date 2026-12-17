@@ -268,10 +268,12 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut global_steps = 0usize;
 
     println!(
-        "[Retaim Burn-RL] pure-Rust PPO | device={infer_device:?} | num_envs={n} | rollout_steps={t_steps} | d_model={} | layers={} | catalog={}",
+        "[Retaim Burn-RL] pure-Rust PPO | device={infer_device:?} | num_envs={n} | rollout_steps={t_steps} | d_model={} | layers={} | registry={}c/{}s/{}cards",
         cfg.d_model,
         cfg.n_layers,
-        retaim_core::generated_catalog::FULL_CATALOG.len()
+        retaim_core::FULL_REGISTRY.characters.len(),
+        retaim_core::FULL_REGISTRY.skills.len(),
+        retaim_core::FULL_REGISTRY.cards.len(),
     );
 
     for update in 1..=cfg.total_updates {

@@ -20,7 +20,7 @@ use burn::tensor::TensorData;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::cards::DECK_PYRO_VAPE;
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-use retaim_proto::bridge::{encode_pb_state, rl_index_to_pb_response};
+use retaim_proto::bridge::{choose_heuristic_response, encode_pb_state, rl_index_to_pb_response};
 use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
@@ -181,18 +181,42 @@ fn main() {
         }
         "bot" => {
             let server =
-                arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3456".to_string());
+                arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
             let room_id = arg_val(&args, "--room").and_then(|s| s.parse::<i64>().ok());
             let name = arg_val(&args, "--name").unwrap_or_else(|| "RetaimBurnAI".to_string());
-            let net_cfg = RetaimNetConfig::new()
-                .with_d_model(d_model)
-                .with_n_heads(n_heads)
-                .with_n_layers(n_layers);
-            let net = match arg_val(&args, "--checkpoint") {
-                Some(ckpt) => load_checkpoint(&net_cfg, &ckpt, &device),
-                None => net_cfg.init(&device),
-            };
-            run_neural_server_bot(&net, &device, &server, room_id, &name);
+            if args.iter().any(|a| a == "--heuristic") {
+                let deck = DeckPayload {
+                    characters: DECK_PYRO_VAPE.characters.to_vec(),
+                    cards: DECK_PYRO_VAPE.cards.to_vec(),
+                };
+                let client = match room_id {
+                    Some(rid) => {
+                        println!("[RetaimAI] Joining room {rid} on {server} (heuristic)...");
+                        ServerBotClient::join_room(&server, rid, &name, &deck)
+                            .expect("failed to join room")
+                    }
+                    None => {
+                        let (c, rid) = ServerBotClient::create_room(&server, &name, &deck)
+                            .expect("failed to create room");
+                        println!("[RetaimAI] Created room {rid} on {server} (heuristic)...");
+                        c
+                    }
+                };
+                let winner = client
+                    .run_match(choose_heuristic_response)
+                    .expect("match error");
+                println!("[RetaimAI] Match finished! Winner: {winner:?}");
+            } else {
+                let net_cfg = RetaimNetConfig::new()
+                    .with_d_model(d_model)
+                    .with_n_heads(n_heads)
+                    .with_n_layers(n_layers);
+                let net = match arg_val(&args, "--checkpoint") {
+                    Some(ckpt) => load_checkpoint(&net_cfg, &ckpt, &device),
+                    None => net_cfg.init(&device),
+                };
+                run_neural_server_bot(&net, &device, &server, room_id, &name);
+            }
         }
         _ => {
             eprintln!("Usage: retaim-ai <train|eval|bot> [options]");

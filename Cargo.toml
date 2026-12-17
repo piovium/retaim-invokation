@@ -4,15 +4,23 @@ members = [
   "crates/retaim-core",
   "crates/retaim-data-gen",
   "crates/retaim-proto",
-  "crates/retaim-py",
-  "crates/retaim-bench",
   "crates/retaim-ai",
+  "crates/retaim-bench",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+unused_imports = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+correctness = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
 retaim-core = { path = "crates/retaim-core" }
@@ -25,8 +33,7 @@ prost-build = "0.13"
 protoc-bin-vendored = "3.1"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-pyo3 = { version = "0.24", features = ["extension-module"] }
-numpy = "0.24"
+burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "optim"] }
 
 [profile.release]
 opt-level = 3

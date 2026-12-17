@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 default = ["flex"]
 flex = ["burn/flex"]
@@ -15,4 +18,4 @@ wgpu = ["burn/wgpu", "burn/fusion"]
 retaim-core = { workspace = true }
 retaim-proto = { workspace = true }
 rayon = { workspace = true }
-burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "optim"] }
+burn = { workspace = true }

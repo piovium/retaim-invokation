@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#[allow(unsafe_code)]
 fn main() {
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc binary");
     unsafe {

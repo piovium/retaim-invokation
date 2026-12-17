@@ -1,9 +1,6 @@
 /target
 **/*.rs.bk
 *.profraw
-python/.venv
-python/**/__pycache__
-python/*.egg-info
 checkpoints/
 runs/
 .DS_Store

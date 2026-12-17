@@ -8,7 +8,6 @@ pub mod dice;
 pub mod encoder;
 pub mod engine;
 pub mod fixed_vec;
-pub mod generated_catalog;
 pub mod generated_registry;
 pub mod reaction;
 pub mod rng;
