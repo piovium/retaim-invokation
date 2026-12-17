@@ -195,7 +195,40 @@ fn extract_id_name(body: &str) -> Option<(u32, String)> {
                 };
                 return Some((id_num, name));
             }
+            if parts.len() == 1
+                && let Ok(id_num) = parts[0].parse::<u32>()
+            {
+                return Some((id_num, format!("Def{id_num}")));
+            }
         }
+    }
+    None
+}
+
+/// Extract a potentially multi-line semicolon-terminated directive value (e.g. `skills A,\n  B,\n  C;`).
+fn extract_directive<'a>(body: &'a str, keyword: &str) -> Option<&'a str> {
+    let bytes = body.as_bytes();
+    let kw_bytes = keyword.as_bytes();
+    let mut i = 0;
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        if depth == 0 && body[i..].starts_with(keyword) {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after_pos = i + kw_bytes.len();
+            let next_ok = after_pos < bytes.len() && bytes[after_pos].is_ascii_whitespace();
+            if prev_ok && next_ok {
+                let start = after_pos;
+                if let Some(semi_rel) = body[start..].find(';') {
+                    return Some(body[start..start + semi_rel].trim());
+                }
+            }
+        }
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -381,13 +414,146 @@ fn split_args(arg_str: &str) -> Vec<String> {
     args
 }
 
-/// Extract declarative `EffectOp` list from a GTS action snippet (handles single- and multi-line calls).
+struct DenseIndices {
+    skills: HashMap<u32, u16>,
+    cards: HashMap<u32, u16>,
+    summons: HashMap<u32, u16>,
+    statuses: HashMap<u32, u16>,
+}
+
+/// Strip non-default conditional branches before static `EffectOp` extraction:
+/// - `if (...) { A } else { B }` -> keeps only the default `else` branch `B` (preventing double-damage / double-summon).
+/// - `if (cond) { A }` (no `else`) where `cond` is talent/count/hp-gated -> drops `A` so base skills don't fire conditional upgrades.
+fn select_default_branches(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if prev_ok && code[i..].starts_with("if") {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                let cond_start = j + 1;
+                let mut pdepth = 1i32;
+                let mut k = cond_start;
+                while k < bytes.len() && pdepth > 0 {
+                    match bytes[k] {
+                        b'(' => pdepth += 1,
+                        b')' => pdepth -= 1,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                if pdepth == 0 {
+                    let cond = &code[cond_start..k - 1];
+                    let mut m = k;
+                    while m < bytes.len() && bytes[m].is_ascii_whitespace() {
+                        m += 1;
+                    }
+                    if m < bytes.len() && bytes[m] == b'{' {
+                        let then_close = find_matching_brace(code, m);
+                        let then_body = &code[m + 1..then_close];
+
+                        let mut cur_end = then_close + 1;
+                        let mut final_else: Option<&str> = None;
+                        let mut has_else = false;
+
+                        loop {
+                            let mut epos = cur_end;
+                            while epos < bytes.len() && bytes[epos].is_ascii_whitespace() {
+                                epos += 1;
+                            }
+                            if !code[epos..].starts_with("else") {
+                                break;
+                            }
+                            let after_else = epos + 4;
+                            if after_else < bytes.len()
+                                && (bytes[after_else].is_ascii_alphanumeric()
+                                    || bytes[after_else] == b'_')
+                            {
+                                break;
+                            }
+                            has_else = true;
+                            let mut n = after_else;
+                            while n < bytes.len() && bytes[n].is_ascii_whitespace() {
+                                n += 1;
+                            }
+                            if code[n..].starts_with("if") {
+                                let mut p = n + 2;
+                                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                                    p += 1;
+                                }
+                                if p < bytes.len() && bytes[p] == b'(' {
+                                    let mut pd = 1i32;
+                                    p += 1;
+                                    while p < bytes.len() && pd > 0 {
+                                        match bytes[p] {
+                                            b'(' => pd += 1,
+                                            b')' => pd -= 1,
+                                            _ => {}
+                                        }
+                                        p += 1;
+                                    }
+                                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                                        p += 1;
+                                    }
+                                    if p < bytes.len() && bytes[p] == b'{' {
+                                        let close = find_matching_brace(code, p);
+                                        cur_end = close + 1;
+                                        continue;
+                                    }
+                                }
+                                break;
+                            } else if n < bytes.len() && bytes[n] == b'{' {
+                                let close = find_matching_brace(code, n);
+                                final_else = Some(&code[n + 1..close]);
+                                cur_end = close + 1;
+                                break;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        if has_else {
+                            if let Some(ebody) = final_else {
+                                out.push_str(&select_default_branches(ebody));
+                            }
+                            i = cur_end;
+                            continue;
+                        } else {
+                            let is_gated = cond.contains("hasEquipment")
+                                || cond.contains("countOfSkill")
+                                || cond.contains("health <=");
+                            if !is_gated {
+                                out.push_str(&select_default_branches(then_body));
+                            }
+                            i = then_close + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Extract declarative `EffectOp` list with pre-resolved dense `DefIdx` (O(1) runtime lookup).
 fn extract_ops(
     file_idx: usize,
-    code: &str,
+    raw_code: &str,
     local_syms: &HashMap<(usize, String), u32>,
     global_syms: &HashMap<String, u32>,
+    dense: &DenseIndices,
 ) -> Vec<String> {
+    let cleaned = select_default_branches(raw_code);
+    let code = cleaned.as_str();
     let mut ops = Vec::new();
     let bytes = code.as_bytes();
     let mut search_from = 0usize;
@@ -488,31 +654,41 @@ fn extract_ops(
                 }
             }
             "summon" if !args.is_empty() => {
-                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
-                    ops.push(format!("EffectOp::CreateSummon {{ summon_id: {sid} }}"));
+                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms)
+                    && let Some(&idx) = dense.summons.get(&sid)
+                {
+                    ops.push(format!("EffectOp::CreateSummon {{ summon_idx: {idx} }}"));
                 }
             }
             "combatStatus" if !args.is_empty() => {
-                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
-                    ops.push(format!("EffectOp::AddCombatStatus {{ status_id: {sid} }}"));
+                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms)
+                    && let Some(&idx) = dense.statuses.get(&sid)
+                {
+                    ops.push(format!("EffectOp::AddCombatStatus {{ status_idx: {idx} }}"));
                 }
             }
             "characterStatus" if !args.is_empty() => {
-                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
+                if let Some(sid) = resolve_sym(file_idx, &args[0], local_syms, global_syms)
+                    && let Some(&idx) = dense.statuses.get(&sid)
+                {
                     let on_opp = args.get(1).is_some_and(|t| t.contains("$.opp"));
                     ops.push(format!(
-                        "EffectOp::AddCharStatus {{ status_id: {sid}, on_opp: {on_opp} }}"
+                        "EffectOp::AddCharStatus {{ status_idx: {idx}, on_opp: {on_opp} }}"
                     ));
                 }
             }
             "createHandCard" if !args.is_empty() => {
-                if let Some(cid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
-                    ops.push(format!("EffectOp::CreateHandCard {{ card_id: {cid} }}"));
+                if let Some(cid) = resolve_sym(file_idx, &args[0], local_syms, global_syms)
+                    && let Some(&idx) = dense.cards.get(&cid)
+                {
+                    ops.push(format!("EffectOp::CreateHandCard {{ card_idx: {idx} }}"));
                 }
             }
             "useSkill" if !args.is_empty() => {
-                if let Some(skid) = resolve_sym(file_idx, &args[0], local_syms, global_syms) {
-                    ops.push(format!("EffectOp::TriggerSkill {{ skill_id: {skid} }}"));
+                if let Some(skid) = resolve_sym(file_idx, &args[0], local_syms, global_syms)
+                    && let Some(&idx) = dense.skills.get(&skid)
+                {
+                    ops.push(format!("EffectOp::TriggerSkill {{ skill_idx: {idx} }}"));
                 }
             }
             "apply" if !args.is_empty() => {
@@ -576,34 +752,31 @@ fn parse_skill_filter(code: &str) -> &'static str {
 fn parse_char_tags(body: &str) -> (&'static str, u32) {
     let mut elem = "DiceType::Pyro";
     let mut tags = 0u32;
-    for raw_line in body.lines() {
-        let line = raw_line.trim();
-        if let Some(rest) = line.strip_prefix("tags ") {
-            for tok in rest.trim_end_matches(';').split(',') {
-                match tok.trim() {
-                    "cryo" => elem = "DiceType::Cryo",
-                    "hydro" => elem = "DiceType::Hydro",
-                    "pyro" => elem = "DiceType::Pyro",
-                    "electro" => elem = "DiceType::Electro",
-                    "anemo" => elem = "DiceType::Anemo",
-                    "geo" => elem = "DiceType::Geo",
-                    "dendro" => elem = "DiceType::Dendro",
-                    "sword" => tags |= 1 << 0,
-                    "claymore" => tags |= 1 << 1,
-                    "pole" => tags |= 1 << 2,
-                    "bow" => tags |= 1 << 3,
-                    "catalyst" => tags |= 1 << 4,
-                    "otherWeapon" => tags |= 1 << 5,
-                    "mondstadt" => tags |= 1 << 8,
-                    "liyue" => tags |= 1 << 9,
-                    "inazuma" => tags |= 1 << 10,
-                    "sumeru" => tags |= 1 << 11,
-                    "fontaine" => tags |= 1 << 12,
-                    "natlan" => tags |= 1 << 13,
-                    "fatui" => tags |= 1 << 14,
-                    "monster" => tags |= 1 << 15,
-                    _ => {}
-                }
+    if let Some(rest) = extract_directive(body, "tags") {
+        for tok in rest.split(',') {
+            match tok.trim() {
+                "cryo" => elem = "DiceType::Cryo",
+                "hydro" => elem = "DiceType::Hydro",
+                "pyro" => elem = "DiceType::Pyro",
+                "electro" => elem = "DiceType::Electro",
+                "anemo" => elem = "DiceType::Anemo",
+                "geo" => elem = "DiceType::Geo",
+                "dendro" => elem = "DiceType::Dendro",
+                "sword" => tags |= 1 << 0,
+                "claymore" => tags |= 1 << 1,
+                "pole" => tags |= 1 << 2,
+                "bow" => tags |= 1 << 3,
+                "catalyst" => tags |= 1 << 4,
+                "otherWeapon" => tags |= 1 << 5,
+                "mondstadt" => tags |= 1 << 8,
+                "liyue" => tags |= 1 << 9,
+                "inazuma" => tags |= 1 << 10,
+                "sumeru" => tags |= 1 << 11,
+                "fontaine" => tags |= 1 << 12,
+                "natlan" => tags |= 1 << 13,
+                "fatui" => tags |= 1 << 14,
+                "monster" => tags |= 1 << 15,
+                _ => {}
             }
         }
     }
@@ -665,34 +838,57 @@ fn main() {
         by_id.insert(b.official_id, b);
     }
 
+    // Pass 1.5: precompute sorted dense DefIdx tables so all cross-references are O(1)
+    let mut skill_id_set = std::collections::BTreeSet::<u32>::new();
+    let mut card_id_set = std::collections::BTreeSet::<u32>::new();
+    let mut summon_id_set = std::collections::BTreeSet::<u32>::from([115]);
+    let mut status_id_set = std::collections::BTreeSet::<u32>::from([106, 111, 116, 117]);
+    for b in by_id.values() {
+        match b.kind.as_str() {
+            "skill" => {
+                skill_id_set.insert(b.official_id);
+            }
+            "eventCard" | "support" | "equipment" => {
+                card_id_set.insert(b.official_id);
+            }
+            "summon" => {
+                summon_id_set.insert(b.official_id);
+            }
+            "status" | "combatStatus" => {
+                status_id_set.insert(b.official_id);
+            }
+            _ => {}
+        }
+    }
+    let dense = DenseIndices {
+        skills: skill_id_set
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as u16))
+            .collect(),
+        cards: card_id_set
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as u16))
+            .collect(),
+        summons: summon_id_set
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as u16))
+            .collect(),
+        statuses: status_id_set
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as u16))
+            .collect(),
+    };
+
     // Partition into typed sorted tables for generated_registry.rs
     let mut char_entries: BTreeMap<u32, String> = BTreeMap::new();
     let mut skill_entries: BTreeMap<u32, String> = BTreeMap::new();
     let mut card_entries: BTreeMap<u32, String> = BTreeMap::new();
     let mut summon_entries: BTreeMap<u32, String> = BTreeMap::new();
     let mut status_entries: BTreeMap<u32, String> = BTreeMap::new();
-
-    // Seed built-in elemental reaction statuses & summons (IDs 106, 111, 115, 116, 117)
-    summon_entries.insert(
-        115,
-        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
-    );
-    status_entries.insert(
-        106,
-        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, one_duration: true, is_combat: false, listen_mask: event_mask::NONE, trigger: TriggerKind::DisableSkill },".into(),
-    );
-    status_entries.insert(
-        111,
-        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_REDUCE_DAMAGE, trigger: TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true } },".into(),
-    );
-    status_entries.insert(
-        116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_filter: Some(DamageType::Pyro), consume_usage: true, per_round_limit: 0 } },".into(),
-    );
-    status_entries.insert(
-        117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_filter: Some(DamageType::Electro), consume_usage: true, per_round_limit: 0 } },".into(),
-    );
 
     let mut skills_with_ops = 0usize;
 
@@ -717,16 +913,16 @@ fn main() {
         match b.kind.as_str() {
             "character" => {
                 let (elem, tags) = parse_char_tags(&b.body);
-                let mut skill_ids = Vec::new();
-                for raw_line in b.body.lines() {
-                    let line = raw_line.trim();
-                    if let Some(rest) = line.strip_prefix("skills ") {
-                        for tok in rest.trim_end_matches(';').split(',') {
-                            if let Some(sid) =
-                                resolve_sym(b.file_idx, tok, &local_syms, &global_syms)
-                            {
-                                skill_ids.push(sid.to_string());
-                            }
+                let mut skill_idxs = Vec::new();
+                if let Some(rest) = extract_directive(&b.body, "skills") {
+                    for tok in rest.split(',') {
+                        let sym = tok.trim();
+                        if !sym.is_empty()
+                            && let Some(sid) =
+                                resolve_sym(b.file_idx, sym, &local_syms, &global_syms)
+                            && let Some(&sidx) = dense.skills.get(&sid)
+                        {
+                            skill_idxs.push(sidx.to_string());
                         }
                     }
                 }
@@ -738,14 +934,14 @@ fn main() {
                 char_entries.insert(
                     b.official_id,
                     format!(
-                        "    CharacterDef {{ official_id: {}, name: \"{}\", element: {}, max_hp: {}, max_energy: {}, tags: {}, skills: &[{}], listen_mask: {} }},",
+                        "    CharacterDef {{ official_id: {}, name: \"{}\", element: {}, max_hp: {}, max_energy: {}, tags: {}, skill_idxs: &[{}], listen_mask: {} }},",
                         b.official_id,
                         clean_name,
                         elem,
                         hp,
                         energy,
                         tags,
-                        skill_ids.join(", "),
+                        skill_idxs.join(", "),
                         lmask
                     ),
                 );
@@ -755,7 +951,12 @@ fn main() {
                 for raw_line in b.body.lines() {
                     let line = raw_line.trim();
                     if let Some(rest) = line.strip_prefix("skillType ") {
-                        sk_type = match rest.trim_end_matches(';').trim() {
+                        let word = rest
+                            .trim()
+                            .split(|c: char| !c.is_ascii_alphabetic())
+                            .next()
+                            .unwrap_or("");
+                        sk_type = match word {
                             "normal" => "SkillType::Normal",
                             "elemental" => "SkillType::Elemental",
                             "burst" => "SkillType::Burst",
@@ -766,7 +967,7 @@ fn main() {
                 let gain_energy = sk_type != "SkillType::Burst"
                     && sk_type != "SkillType::Passive"
                     && cost.energy == 0;
-                let ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms);
+                let ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms, &dense);
                 if !ops.is_empty() {
                     skills_with_ops += 1;
                 }
@@ -794,7 +995,7 @@ fn main() {
                         usage = u;
                     }
                     if ev == "endPhase" {
-                        end_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                        end_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                         if !lmask_parts.contains(&"event_mask::ON_END_PHASE") {
                             lmask_parts.push("event_mask::ON_END_PHASE");
                         }
@@ -897,16 +1098,17 @@ fn main() {
                             usage = hu;
                         }
                         if ev == "increaseSkillDamage" || ev == "increaseDamage" {
-                            let delta = hbody
+                            let hdefault = select_default_branches(hbody);
+                            let delta = hdefault
                                 .find("increaseDamage(")
-                                .and_then(|p| parse_first_int(&hbody[p + 15..]))
+                                .and_then(|p| parse_first_int(&hdefault[p + 15..]))
                                 .unwrap_or(1)
                                 .clamp(1, 5) as i8;
                             let sf = parse_skill_filter(hbody);
                             let consume = *is_once || hu > 0;
                             lm = "event_mask::ON_INCREASE_DAMAGE".into();
                             tr = format!(
-                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_filter: None, consume_usage: {consume}, per_round_limit: {hpr} }}"
+                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: {consume}, per_round_limit: {hpr} }}"
                             );
                             break;
                         } else if ev == "decreaseDamaged" {
@@ -949,7 +1151,8 @@ fn main() {
                             );
                             break;
                         } else if ev == "useSkill" {
-                            let u_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                            let u_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !u_ops.is_empty() {
                                 lm = "event_mask::ON_USE_SKILL".into();
                                 if hbody.contains("\"normal\"") {
@@ -967,7 +1170,8 @@ fn main() {
                                 break;
                             }
                         } else if ev == "endPhase" {
-                            let e_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                            let e_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !e_ops.is_empty() {
                                 lm = "event_mask::ON_END_PHASE".into();
                                 tr = format!(
@@ -1002,7 +1206,9 @@ fn main() {
                     "support" => "CardKind::Support",
                     _ => "CardKind::Equipment",
                 };
-                let is_food = b.body.contains("food;");
+                let is_food = b.body.contains("food;")
+                    || b.body.contains("food {")
+                    || b.body.contains("food{");
                 let is_legend = cost.legend > 0 || b.body.contains("tags legend");
                 let weapon_tag = parse_weapon_tag(&b.body);
 
@@ -1056,7 +1262,11 @@ fn main() {
                         "CardTargetKind::MyAliveChar"
                     }
                 } else if is_food {
-                    "CardTargetKind::MyAliveChar"
+                    if b.body.contains("injuredOnly") {
+                        "CardTargetKind::MyInjuredChar"
+                    } else {
+                        "CardTargetKind::MyAliveChar"
+                    }
                 } else if b.body.contains("target $.opp") {
                     "CardTargetKind::OppAliveChar"
                 } else if b.body.contains("target $.my") {
@@ -1069,11 +1279,17 @@ fn main() {
                 let mut play_ops = Vec::new();
                 // Extract top-level ops for eventCards (outside nested hooks)
                 if b.kind == "eventCard" {
-                    play_ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms);
+                    play_ops = extract_ops(b.file_idx, &b.body, &local_syms, &global_syms, &dense);
                 }
                 for (_, ev, hbody) in &hooks {
                     if ev == "staged" {
-                        play_ops.extend(extract_ops(b.file_idx, hbody, &local_syms, &global_syms));
+                        play_ops.extend(extract_ops(
+                            b.file_idx,
+                            hbody,
+                            &local_syms,
+                            &global_syms,
+                            &dense,
+                        ));
                     }
                 }
 
@@ -1121,7 +1337,8 @@ fn main() {
                             init_usage = hu;
                         }
                         if ev == "endPhase" {
-                            let e_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                            let e_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !e_ops.is_empty() {
                                 lm = "event_mask::ON_END_PHASE".into();
                                 og = format!(
@@ -1131,7 +1348,8 @@ fn main() {
                                 break;
                             }
                         } else if ev == "actionPhase" {
-                            let r_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                            let r_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !r_ops.is_empty() {
                                 lm = "event_mask::ON_ROUND_START".into();
                                 og = format!(
@@ -1141,15 +1359,16 @@ fn main() {
                                 break;
                             }
                         } else if ev == "increaseSkillDamage" || ev == "increaseDamage" {
-                            let delta = hbody
+                            let hdefault = select_default_branches(hbody);
+                            let delta = hdefault
                                 .find("increaseDamage(")
-                                .and_then(|p| parse_first_int(&hbody[p + 15..]))
+                                .and_then(|p| parse_first_int(&hdefault[p + 15..]))
                                 .unwrap_or(1)
                                 .clamp(1, 3) as i8;
                             let sf = parse_skill_filter(hbody);
                             lm = "event_mask::ON_INCREASE_DAMAGE".into();
                             og = format!(
-                                "Some(TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_filter: None, consume_usage: false, per_round_limit: {hpr} }})"
+                                "Some(TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: false, per_round_limit: {hpr} }})"
                             );
                             break;
                         } else if ev == "deductVoidDiceSkill" || ev == "deductOmniDiceSkill" {
@@ -1160,7 +1379,8 @@ fn main() {
                             );
                             break;
                         } else if ev == "useSkill" {
-                            let u_ops = extract_ops(b.file_idx, hbody, &local_syms, &global_syms);
+                            let u_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !u_ops.is_empty() {
                                 let sf = parse_skill_filter(hbody);
                                 let pr = if hpr > 0 { hpr } else { 1 };
@@ -1201,6 +1421,29 @@ fn main() {
             _ => {}
         }
     }
+
+    // Authoritative built-in elemental reaction statuses & summons (inserted AFTER loop so commons.gts cannot drop element bitmasks)
+    // DamageType bits: Pyro=3 (1<<3=8), Electro=4 (1<<4=16), Dendro=7 (1<<7=128)
+    summon_entries.insert(
+        115,
+        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
+    );
+    status_entries.insert(
+        106,
+        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, one_duration: true, is_combat: false, listen_mask: event_mask::NONE, trigger: TriggerKind::DisableSkill },".into(),
+    );
+    status_entries.insert(
+        111,
+        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_REDUCE_DAMAGE, trigger: TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true } },".into(),
+    );
+    status_entries.insert(
+        116,
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0 } },".into(),
+    );
+    status_entries.insert(
+        117,
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, one_duration: false, is_combat: true, listen_mask: event_mask::ON_INCREASE_DAMAGE, trigger: TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0 } },".into(),
+    );
 
     // Emit generated_registry.rs
     let mut reg = String::with_capacity(512 * 1024);
@@ -1263,6 +1506,31 @@ fn main() {
     reg.push_str("    cards: GEN_CARDS,\n");
     reg.push_str("    summons: GEN_SUMMONS,\n");
     reg.push_str("    statuses: GEN_STATUSES,\n");
+    reg.push_str(&format!(
+        "    frozen_status_idx: {},\n",
+        dense.statuses[&106]
+    ));
+    reg.push_str(&format!(
+        "    crystallize_shield_idx: {},\n",
+        dense.statuses[&111]
+    ));
+    reg.push_str(&format!(
+        "    burning_flame_summon_idx: {},\n",
+        dense.summons[&115]
+    ));
+    reg.push_str(&format!("    dendro_core_idx: {},\n", dense.statuses[&116]));
+    reg.push_str(&format!(
+        "    catalyze_field_idx: {},\n",
+        dense.statuses[&117]
+    ));
+    reg.push_str(&format!(
+        "    reflection_summon_idx: {},\n",
+        dense.summons[&112031]
+    ));
+    reg.push_str(&format!(
+        "    inspiration_field_idx: {},\n",
+        dense.statuses[&113031]
+    ));
     reg.push_str("};\n");
 
     fs::write(&registry_out, reg).expect("failed to write generated_registry.rs");

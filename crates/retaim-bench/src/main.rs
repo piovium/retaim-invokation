@@ -8,13 +8,35 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
-use retaim_core::action::{ACTION_SPACE_SIZE, ActionBuf};
+use retaim_core::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
 use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE, META_DECKS};
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
 use retaim_core::engine::{legal_actions, new_game, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
-use retaim_core::state::{GameConfig, GameState};
+use retaim_core::state::{GameConfig, GameState, WaitingFor};
+
+#[inline]
+fn pick_random_from_mask(
+    state: &GameState,
+    mask: &[bool; ACTION_SPACE_SIZE],
+    rng: &mut MinStdRng,
+) -> Action {
+    let mut valid = [0u8; ACTION_SPACE_SIZE];
+    let mut count = 0usize;
+    for (idx, &ok) in mask.iter().enumerate() {
+        if ok {
+            valid[count] = idx as u8;
+            count += 1;
+        }
+    }
+    let chosen = valid[rng.next_bound(count)] as usize;
+    let is_choose_active = matches!(
+        state.waiting,
+        WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
+    );
+    Action::from_index(chosen, is_choose_active).unwrap()
+}
 
 fn run_benchmark(num_games: usize, with_encoding: bool) {
     println!(
@@ -41,7 +63,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         let mut state = new_game(CORE_REGISTRY, d0, d1, (g as u32) + 1, GameConfig::default());
         let mut rng = MinStdRng::new((g as u32) * 997 + 13);
         while !state.is_terminal() {
-            if with_encoding {
+            let act = if with_encoding {
                 encode_observation(
                     CORE_REGISTRY,
                     &state,
@@ -50,9 +72,11 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut critic_priv,
                     &mut mask,
                 );
-            }
-            legal_actions(CORE_REGISTRY, &state, &mut buf);
-            let act = buf.as_slice()[rng.next_bound(buf.len())];
+                pick_random_from_mask(&state, &mask, &mut rng)
+            } else {
+                legal_actions(CORE_REGISTRY, &state, &mut buf);
+                buf.as_slice()[rng.next_bound(buf.len())]
+            };
             step(CORE_REGISTRY, &mut state, act);
             total_steps += 1;
         }
@@ -85,7 +109,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         let mut m_out = [false; ACTION_SPACE_SIZE];
         let mut steps = 0u64;
         while !state.is_terminal() {
-            if with_encoding {
+            let act = if with_encoding {
                 encode_observation(
                     CORE_REGISTRY,
                     &state,
@@ -94,9 +118,11 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut c_priv,
                     &mut m_out,
                 );
-            }
-            legal_actions(CORE_REGISTRY, &state, &mut local_buf);
-            let act = local_buf.as_slice()[rng.next_bound(local_buf.len())];
+                pick_random_from_mask(&state, &m_out, &mut rng)
+            } else {
+                legal_actions(CORE_REGISTRY, &state, &mut local_buf);
+                local_buf.as_slice()[rng.next_bound(local_buf.len())]
+            };
             step(CORE_REGISTRY, &mut state, act);
             steps += 1;
         }

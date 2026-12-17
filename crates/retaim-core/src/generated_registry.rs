@@ -19,7 +19,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 520,
-        skills: &[11011, 11012, 11013, 11014],
+        skill_idxs: &[0, 1, 2, 3],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -29,7 +29,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 264,
-        skills: &[11021, 11022, 11023],
+        skill_idxs: &[4, 5, 6],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -39,7 +39,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 257,
-        skills: &[11031, 11032, 11033],
+        skill_idxs: &[7, 8, 9],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -49,7 +49,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 514,
-        skills: &[11041, 11042, 11043],
+        skill_idxs: &[10, 11, 12],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -59,7 +59,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 1025,
-        skills: &[11051],
+        skill_idxs: &[13, 14, 15, 16, 17],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -69,7 +69,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 258,
-        skills: &[11061, 11062, 11063],
+        skill_idxs: &[18, 19, 20],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -79,7 +79,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 516,
-        skills: &[11071, 11072, 11073],
+        skill_idxs: &[21, 22, 23],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -89,7 +89,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 513,
-        skills: &[11081, 11082, 11083],
+        skill_idxs: &[24, 25, 26],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -99,7 +99,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2049,
-        skills: &[11091, 11092, 11093],
+        skill_idxs: &[27, 28, 29],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -109,7 +109,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 4112,
-        skills: &[11101],
+        skill_idxs: &[30, 31, 32],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -119,7 +119,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 3,
         tags: 4112,
-        skills: &[11111],
+        skill_idxs: &[33, 34, 35, 38],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -129,7 +129,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 20482,
-        skills: &[11121, 11122, 11123],
+        skill_idxs: &[39, 40, 41],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -139,7 +139,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 260,
-        skills: &[11131, 11132, 11133],
+        skill_idxs: &[42, 43, 44],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -149,7 +149,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8208,
-        skills: &[11141],
+        skill_idxs: &[45, 46, 47, 48],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -159,7 +159,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4100,
-        skills: &[11151],
+        skill_idxs: &[49, 50, 51, 52],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -169,7 +169,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 0,
         tags: 1,
-        skills: &[11161, 11162, 11163, 11164],
+        skill_idxs: &[53, 54, 55, 56],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -179,7 +179,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 260,
-        skills: &[11171],
+        skill_idxs: &[60, 61, 62, 63],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -189,7 +189,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 272,
-        skills: &[12011, 12012, 12013],
+        skill_idxs: &[64, 65, 66],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -199,7 +199,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 513,
-        skills: &[12021, 12022, 12023],
+        skill_idxs: &[67, 68, 69],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -209,7 +209,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 272,
-        skills: &[12031],
+        skill_idxs: &[70, 71, 72, 73],
         listen_mask: event_mask::MODIFY_ACTION_FAST,
     },
     CharacterDef {
@@ -219,7 +219,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 16392,
-        skills: &[12041],
+        skill_idxs: &[74, 75, 76, 77],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -229,7 +229,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 1040,
-        skills: &[12051, 12052, 12053],
+        skill_idxs: &[80, 81, 82],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -239,7 +239,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 1025,
-        skills: &[12061, 12062, 12063],
+        skill_idxs: &[83, 84, 85],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -249,7 +249,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 2052,
-        skills: &[12071],
+        skill_idxs: &[86, 87, 88, 89],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -259,7 +259,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2049,
-        skills: &[12081],
+        skill_idxs: &[90, 91, 92],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -269,7 +269,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 3,
         tags: 520,
-        skills: &[12091, 12092, 12093, 12094],
+        skill_idxs: &[93, 94, 95, 96],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -279,7 +279,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 4112,
-        skills: &[12101],
+        skill_idxs: &[97, 98, 99, 100, 101],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -289,7 +289,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 4097,
-        skills: &[12111],
+        skill_idxs: &[102, 103, 104, 105, 106],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -299,7 +299,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 4097,
-        skills: &[12121],
+        skill_idxs: &[107, 108, 104, 105, 106],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -309,7 +309,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 4104,
-        skills: &[12131],
+        skill_idxs: &[109, 110, 111, 112, 113, 114, 115],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -319,7 +319,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8208,
-        skills: &[12141, 12142, 12143],
+        skill_idxs: &[116, 117, 118],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -329,7 +329,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 257,
-        skills: &[12151, 12152, 12153],
+        skill_idxs: &[119, 120, 121],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -339,7 +339,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2,
-        skills: &[12161],
+        skill_idxs: &[122, 123, 124, 125],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -349,7 +349,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 16,
-        skills: &[12171],
+        skill_idxs: &[126, 127, 128, 129, 131],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -359,7 +359,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 258,
-        skills: &[13011, 13012, 13013],
+        skill_idxs: &[133, 134, 135],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -369,7 +369,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 516,
-        skills: &[13021, 13022, 13023],
+        skill_idxs: &[136, 137, 138],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -379,7 +379,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 257,
-        skills: &[13031, 13032, 13033],
+        skill_idxs: &[139, 140, 141],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -389,7 +389,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 264,
-        skills: &[13041, 13042, 13043],
+        skill_idxs: &[142, 143, 144],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -399,7 +399,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 1032,
-        skills: &[13051, 13052, 13053],
+        skill_idxs: &[145, 146, 147],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -409,7 +409,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 272,
-        skills: &[13061, 13062, 13063],
+        skill_idxs: &[148, 149, 150],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -419,7 +419,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 516,
-        skills: &[13071, 13072, 13073],
+        skill_idxs: &[151, 152, 153],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -429,7 +429,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 528,
-        skills: &[13081, 13082, 13083],
+        skill_idxs: &[154, 155, 156],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -439,7 +439,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2050,
-        skills: &[13091],
+        skill_idxs: &[157, 158, 159, 160, 161],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -449,7 +449,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 20488,
-        skills: &[13101],
+        skill_idxs: &[162, 163, 164, 165],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -459,7 +459,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 1028,
-        skills: &[13111, 13112, 13113],
+        skill_idxs: &[166, 167, 168],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -469,7 +469,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 514,
-        skills: &[13121, 13122, 13123],
+        skill_idxs: &[169, 170, 171],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -479,7 +479,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4100,
-        skills: &[13131],
+        skill_idxs: &[172, 173, 174, 175, 176],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -489,7 +489,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 16388,
-        skills: &[13141],
+        skill_idxs: &[177, 178, 179, 180, 182],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -499,7 +499,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 0,
         tags: 8194,
-        skills: &[13151],
+        skill_idxs: &[183, 184, 185, 186, 187],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -509,7 +509,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 514,
-        skills: &[13161, 13162, 13163, 13164],
+        skill_idxs: &[188, 189, 190, 191],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -519,7 +519,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 257,
-        skills: &[13171, 13172, 13173, 13175],
+        skill_idxs: &[193, 194, 195, 197],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -529,7 +529,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 264,
-        skills: &[14011, 14012, 14013],
+        skill_idxs: &[198, 199, 200],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -539,7 +539,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 258,
-        skills: &[14021, 14022, 14023],
+        skill_idxs: &[201, 202, 203],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -549,7 +549,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 513,
-        skills: &[14031, 14032, 14033],
+        skill_idxs: &[204, 205, 206],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -559,7 +559,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2052,
-        skills: &[14041],
+        skill_idxs: &[207, 208, 209, 210],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -569,7 +569,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 3,
         tags: 514,
-        skills: &[14051, 14052, 14053, 14054],
+        skill_idxs: &[211, 212, 213, 214],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -579,7 +579,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1032,
-        skills: &[14061, 14062, 14063],
+        skill_idxs: &[215, 216, 217],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -589,7 +589,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1028,
-        skills: &[14071],
+        skill_idxs: &[218, 219, 220, 221],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -599,7 +599,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1040,
-        skills: &[14081],
+        skill_idxs: &[222, 223, 224],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -609,7 +609,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 272,
-        skills: &[14091, 14092, 14093],
+        skill_idxs: &[225, 226, 227],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -619,7 +619,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2050,
-        skills: &[14101],
+        skill_idxs: &[228, 229, 230],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -629,7 +629,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1025,
-        skills: &[14111, 14112, 14113],
+        skill_idxs: &[231, 232, 233],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -639,7 +639,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4097,
-        skills: &[14121, 14122, 14123],
+        skill_idxs: &[234, 235, 236],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -649,7 +649,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 4,
         tags: 2056,
-        skills: &[14131],
+        skill_idxs: &[237, 238, 239, 240],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -659,7 +659,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 8196,
-        skills: &[14141],
+        skill_idxs: &[241, 242, 243, 244],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -669,7 +669,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 8208,
-        skills: &[14151],
+        skill_idxs: &[247, 248, 249, 250, 251, 252],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -679,7 +679,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8200,
-        skills: &[14161],
+        skill_idxs: &[253, 254, 255, 256],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -689,7 +689,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4,
-        skills: &[14171],
+        skill_idxs: &[258, 259, 260, 261],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -699,7 +699,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 4,
         tags: 4,
-        skills: &[14181],
+        skill_idxs: &[263, 264, 265, 266, 267],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -709,7 +709,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 272,
-        skills: &[15011],
+        skill_idxs: &[270, 271, 272],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -719,7 +719,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 257,
-        skills: &[15021, 15022, 15023],
+        skill_idxs: &[273, 274, 275],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -729,7 +729,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 264,
-        skills: &[15031, 15032, 15033],
+        skill_idxs: &[276, 277, 278],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -739,7 +739,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 516,
-        skills: &[15041, 15042, 15043],
+        skill_idxs: &[279, 280, 281],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -749,7 +749,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1025,
-        skills: &[15051, 15052, 15053, 15054],
+        skill_idxs: &[282, 283, 284, 285],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -759,7 +759,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 16,
-        skills: &[15061, 15062, 15063],
+        skill_idxs: &[286, 287, 288],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -769,7 +769,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1026,
-        skills: &[15071],
+        skill_idxs: &[289, 290, 291, 292],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -779,7 +779,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 20481,
-        skills: &[15081, 15082, 15083],
+        skill_idxs: &[293, 294, 295],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -789,7 +789,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2056,
-        skills: &[15091, 15092, 15093],
+        skill_idxs: &[296, 297, 298],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -799,7 +799,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 528,
-        skills: &[15101, 15102, 15103],
+        skill_idxs: &[299, 300, 301],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -809,7 +809,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8200,
-        skills: &[15111],
+        skill_idxs: &[302, 303, 304, 305],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -819,7 +819,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 528,
-        skills: &[15121, 15122, 15123],
+        skill_idxs: &[306, 307, 308],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -829,7 +829,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1040,
-        skills: &[15131],
+        skill_idxs: &[309, 310, 311, 312, 313],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -839,7 +839,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1040,
-        skills: &[15141],
+        skill_idxs: &[314, 315, 316],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -849,7 +849,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8208,
-        skills: &[15151],
+        skill_idxs: &[317, 318, 319],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -859,7 +859,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8,
-        skills: &[15161],
+        skill_idxs: &[320, 321, 322, 323],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -869,7 +869,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 258,
-        skills: &[15171],
+        skill_idxs: &[325, 326, 327, 328, 329],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -879,7 +879,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 528,
-        skills: &[16011, 16012, 16013],
+        skill_idxs: &[330, 331, 332],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -889,7 +889,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 258,
-        skills: &[16021, 16022, 16023],
+        skill_idxs: &[333, 334, 335],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -899,7 +899,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 3,
         tags: 516,
-        skills: &[16031, 16032, 16033, 16034],
+        skill_idxs: &[336, 337, 338, 339],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -909,7 +909,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 257,
-        skills: &[16041],
+        skill_idxs: &[340, 341, 342],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -919,7 +919,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 1026,
-        skills: &[16051],
+        skill_idxs: &[343, 344, 345],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -929,7 +929,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1032,
-        skills: &[16061, 16062, 16063],
+        skill_idxs: &[346, 347, 348],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -939,7 +939,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 516,
-        skills: &[16071],
+        skill_idxs: &[349, 350, 351, 352, 353],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -949,7 +949,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4098,
-        skills: &[16081],
+        skill_idxs: &[354, 355, 356, 357],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -959,7 +959,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1025,
-        skills: &[16091, 16092, 16093],
+        skill_idxs: &[358, 359, 360],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -969,7 +969,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 8196,
-        skills: &[16101, 16102, 16103],
+        skill_idxs: &[361, 362, 363],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -979,7 +979,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 8193,
-        skills: &[16111, 16112, 16113, 16114],
+        skill_idxs: &[364, 365, 366, 367],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -989,7 +989,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4,
-        skills: &[16121],
+        skill_idxs: &[368, 369, 370, 371],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -999,7 +999,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 2056,
-        skills: &[17011, 17012, 17013],
+        skill_idxs: &[372, 373, 374],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1009,7 +1009,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2056,
-        skills: &[17021, 17022, 17023],
+        skill_idxs: &[375, 376, 377],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1019,7 +1019,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2064,
-        skills: &[17031, 17032, 17033, 17034],
+        skill_idxs: &[378, 379, 380, 381],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1029,7 +1029,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 516,
-        skills: &[17041, 17042, 17043],
+        skill_idxs: &[382, 383, 384],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1039,7 +1039,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 528,
-        skills: &[17051, 17052, 17053],
+        skill_idxs: &[385, 386, 387],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1049,7 +1049,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2049,
-        skills: &[17061],
+        skill_idxs: &[388, 389, 390],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1059,7 +1059,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 1025,
-        skills: &[17071, 17072, 17073],
+        skill_idxs: &[391, 392, 393],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1069,7 +1069,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 2050,
-        skills: &[17081, 17082, 17083],
+        skill_idxs: &[394, 395, 396],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1079,7 +1079,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 8194,
-        skills: &[17091, 17092, 17093],
+        skill_idxs: &[397, 398, 399],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1089,7 +1089,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 4100,
-        skills: &[17101],
+        skill_idxs: &[401, 402, 403, 404],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1099,7 +1099,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 16,
-        skills: &[17111],
+        skill_idxs: &[406, 407, 408, 409],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1109,7 +1109,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 2064,
-        skills: &[17121],
+        skill_idxs: &[411, 412, 413, 414, 416],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1119,7 +1119,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 16384,
-        skills: &[21011, 21012, 21013],
+        skill_idxs: &[417, 418, 419],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1129,7 +1129,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 16384,
-        skills: &[21021],
+        skill_idxs: &[420, 421, 422, 423, 424],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1139,7 +1139,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 8,
         max_energy: 2,
         tags: 32768,
-        skills: &[21031, 21032, 21033, 21034],
+        skill_idxs: &[425, 426, 427, 428],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1149,7 +1149,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 16384,
-        skills: &[21041, 21042, 21043, 21044],
+        skill_idxs: &[429, 430, 431, 432],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1159,7 +1159,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[21051],
+        skill_idxs: &[433, 434, 435, 436],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1169,7 +1169,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 3,
         tags: 32768,
-        skills: &[22011, 22012, 22013, 22014],
+        skill_idxs: &[437, 438, 439, 440],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1179,7 +1179,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 16384,
-        skills: &[22021, 22022, 22023],
+        skill_idxs: &[441, 442, 443],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1189,7 +1189,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 6,
         max_energy: 2,
         tags: 32768,
-        skills: &[22031],
+        skill_idxs: &[444, 445, 446, 447, 448, 450],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1199,7 +1199,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 6,
         max_energy: 2,
         tags: 32768,
-        skills: &[22041, 22042, 22043, 22044],
+        skill_idxs: &[451, 452, 453, 454],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1209,7 +1209,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 32768,
-        skills: &[22051],
+        skill_idxs: &[456, 457, 458, 459],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1219,7 +1219,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 32768,
-        skills: &[22061, 22062, 22063, 22064],
+        skill_idxs: &[460, 461, 462, 463],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1229,7 +1229,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 32768,
-        skills: &[22071, 22072, 22073, 22074],
+        skill_idxs: &[468, 469, 470, 471],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1239,7 +1239,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 8,
         max_energy: 2,
         tags: 32768,
-        skills: &[22081],
+        skill_idxs: &[472, 473, 474, 475, 476],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1249,7 +1249,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 16384,
-        skills: &[23011, 23012, 23013, 23014],
+        skill_idxs: &[478, 479, 480, 481],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1259,7 +1259,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 6,
         max_energy: 2,
         tags: 32768,
-        skills: &[23021],
+        skill_idxs: &[482, 483, 484, 485, 486],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1269,7 +1269,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 0,
-        skills: &[23031],
+        skill_idxs: &[487, 488, 489, 490],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1279,7 +1279,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 5,
         max_energy: 2,
         tags: 32768,
-        skills: &[23041],
+        skill_idxs: &[491, 492, 493, 494, 495],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1289,7 +1289,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 32768,
-        skills: &[23051],
+        skill_idxs: &[497, 498, 499, 500],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1299,7 +1299,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 32768,
-        skills: &[23061, 23062, 23063, 23064],
+        skill_idxs: &[502, 503, 504, 505],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1309,7 +1309,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 8,
         max_energy: 2,
         tags: 32768,
-        skills: &[24011],
+        skill_idxs: &[506, 507, 508, 509, 510, 511],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1319,7 +1319,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[24021],
+        skill_idxs: &[512, 513, 514, 515],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1329,7 +1329,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 8,
         max_energy: 2,
         tags: 32768,
-        skills: &[24031],
+        skill_idxs: &[516, 517, 518, 519, 520],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1339,7 +1339,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 16384,
-        skills: &[24041, 24042, 24043, 24044],
+        skill_idxs: &[521, 522, 523, 524],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1349,7 +1349,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[24051],
+        skill_idxs: &[525, 526, 527, 528],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1359,7 +1359,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 6,
         max_energy: 2,
         tags: 32768,
-        skills: &[24061],
+        skill_idxs: &[529, 530, 531, 532],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1369,7 +1369,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 3,
         tags: 32768,
-        skills: &[25011, 25012, 25013, 25014],
+        skill_idxs: &[534, 535, 536, 537],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1379,7 +1379,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[25021],
+        skill_idxs: &[538, 539, 540, 541, 542, 543],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1389,7 +1389,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[25031],
+        skill_idxs: &[544, 545, 546, 547, 548],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1399,7 +1399,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 32768,
-        skills: &[25041],
+        skill_idxs: &[549, 550, 551, 552, 553, 554],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1409,7 +1409,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26011, 26012, 26013, 26014],
+        skill_idxs: &[555, 556, 557, 558],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1419,7 +1419,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26021, 26022, 26024, 26025],
+        skill_idxs: &[559, 560, 561, 562],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1429,7 +1429,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26031, 26032, 26033],
+        skill_idxs: &[563, 564, 565],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1439,7 +1439,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 32768,
-        skills: &[26041],
+        skill_idxs: &[566, 567, 568, 569, 570, 572, 572],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1449,7 +1449,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 11,
         max_energy: 2,
         tags: 32768,
-        skills: &[26051],
+        skill_idxs: &[573, 574, 575],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1459,7 +1459,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 12,
         max_energy: 2,
         tags: 32768,
-        skills: &[27011, 27012, 27013, 27014],
+        skill_idxs: &[576, 577, 578, 579],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1469,7 +1469,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[27021],
+        skill_idxs: &[580, 581, 582, 583],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1479,7 +1479,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 0,
-        skills: &[27031],
+        skill_idxs: &[584, 585, 586, 587],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1489,7 +1489,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 8,
         max_energy: 2,
         tags: 32768,
-        skills: &[27041],
+        skill_idxs: &[588, 589, 590, 591, 592],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1499,7 +1499,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[27051],
+        skill_idxs: &[593, 594, 595, 596, 597],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1509,7 +1509,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 16384,
-        skills: &[63011, 63012, 63013],
+        skill_idxs: &[599, 600, 601],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1519,7 +1519,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26021],
+        skill_idxs: &[559, 560, 603, 561, 562],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1529,7 +1529,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26021],
+        skill_idxs: &[559, 560, 604, 561, 562],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1539,7 +1539,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26021],
+        skill_idxs: &[559, 560, 605, 561, 562],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1549,7 +1549,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 32768,
-        skills: &[26021],
+        skill_idxs: &[559, 560, 606, 561, 562],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1559,7 +1559,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 0,
         tags: 1,
-        skills: &[11161, 11162, 11165, 11164],
+        skill_idxs: &[53, 54, 57, 56],
         listen_mask: event_mask::NONE,
     },
     CharacterDef {
@@ -1569,7 +1569,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         max_hp: 10,
         max_energy: 2,
         tags: 257,
-        skills: &[13171, 13172, 13174, 13175],
+        skill_idxs: &[193, 194, 196, 197],
         listen_mask: event_mask::NONE,
     },
 ];
@@ -1611,7 +1611,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 111012 },
+            EffectOp::AddCombatStatus { status_idx: 22 },
         ],
     },
     SkillDef {
@@ -1628,10 +1628,6 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::DamageOppStandby {
-                dmg_type: DamageType::Piercing,
-                value: 3,
-            },
             EffectOp::DamageOppStandby {
                 dmg_type: DamageType::Piercing,
                 value: 2,
@@ -1664,7 +1660,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 111011 },
+            EffectOp::CreateSummon { summon_idx: 3 },
         ],
     },
     SkillDef {
@@ -1703,8 +1699,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 111022 },
-            EffectOp::AddCombatStatus { status_id: 111021 },
+            EffectOp::AddCombatStatus { status_idx: 23 },
         ],
     },
     SkillDef {
@@ -1726,7 +1721,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::HealTarget { value: 2 },
-            EffectOp::CreateSummon { summon_id: 111023 },
+            EffectOp::CreateSummon { summon_idx: 4 },
         ],
     },
     SkillDef {
@@ -1783,7 +1778,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 111031 },
+            EffectOp::AddCombatStatus { status_idx: 25 },
         ],
     },
     SkillDef {
@@ -1822,8 +1817,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 111042 },
-            EffectOp::AddCombatStatus { status_id: 111041 },
+            EffectOp::AddCombatStatus { status_idx: 26 },
         ],
     },
     SkillDef {
@@ -1898,7 +1892,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 4,
             },
-            EffectOp::CreateSummon { summon_id: 111051 },
+            EffectOp::CreateSummon { summon_idx: 5 },
         ],
     },
     SkillDef {
@@ -1914,16 +1908,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::AddCharStatus {
-                status_id: 111053,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 111052,
-                on_opp: false,
-            },
-        ],
+        ops: &[EffectOp::AddCharStatus {
+            status_idx: 28,
+            on_opp: false,
+        }],
     },
     SkillDef {
         official_id: 11055,
@@ -1939,7 +1927,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 111054,
+            status_idx: 30,
             on_opp: false,
         }],
     },
@@ -1983,7 +1971,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 111061,
+                status_idx: 31,
                 on_opp: false,
             },
             EffectOp::GainEnergy { value: 1 },
@@ -2007,7 +1995,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 111062 },
+            EffectOp::CreateSummon { summon_idx: 6 },
         ],
     },
     SkillDef {
@@ -2046,8 +2034,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 111072 },
-            EffectOp::AddCombatStatus { status_id: 111071 },
+            EffectOp::AddCombatStatus { status_idx: 32 },
         ],
     },
     SkillDef {
@@ -2068,7 +2055,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 111073 },
+            EffectOp::CreateSummon { summon_idx: 7 },
         ],
     },
     SkillDef {
@@ -2102,7 +2089,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 111081 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 8 }],
     },
     SkillDef {
         official_id: 11083,
@@ -2122,7 +2109,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 111082 },
+            EffectOp::AddCombatStatus { status_idx: 34 },
         ],
     },
     SkillDef {
@@ -2157,8 +2144,8 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 111091 },
-            EffectOp::AddCombatStatus { status_id: 111092 },
+            EffectOp::AddCombatStatus { status_idx: 35 },
+            EffectOp::AddCombatStatus { status_idx: 36 },
         ],
     },
     SkillDef {
@@ -2179,7 +2166,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 111093 },
+            EffectOp::CreateSummon { summon_idx: 9 },
         ],
     },
     SkillDef {
@@ -2219,7 +2206,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 111101,
+                status_idx: 37,
                 on_opp: true,
             },
         ],
@@ -2243,7 +2230,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::HealAllMy { value: 1 },
-            EffectOp::CreateSummon { summon_id: 111102 },
+            EffectOp::CreateSummon { summon_idx: 10 },
         ],
     },
     SkillDef {
@@ -2283,7 +2270,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 111111,
+                status_idx: 38,
                 on_opp: false,
             },
         ],
@@ -2306,7 +2293,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 111112 },
+            EffectOp::AddCombatStatus { status_idx: 39 },
         ],
     },
     SkillDef {
@@ -2391,7 +2378,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 111121,
+                status_idx: 40,
                 on_opp: false,
             },
         ],
@@ -2415,7 +2402,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 111122,
+                status_idx: 41,
                 on_opp: false,
             },
         ],
@@ -2456,7 +2443,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 111131 },
+            EffectOp::AddCombatStatus { status_idx: 43 },
         ],
     },
     SkillDef {
@@ -2477,8 +2464,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 111131 },
-            EffectOp::CreateSummon { summon_id: 111132 },
+            EffectOp::AddCombatStatus { status_idx: 43 },
+            EffectOp::CreateSummon { summon_idx: 11 },
         ],
     },
     SkillDef {
@@ -2517,8 +2504,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 111142 },
-            EffectOp::AddCombatStatus { status_id: 111143 },
+            EffectOp::AddCombatStatus { status_idx: 46 },
+            EffectOp::AddCombatStatus { status_idx: 47 },
         ],
     },
     SkillDef {
@@ -2596,7 +2583,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 111151 },
+            EffectOp::CreateSummon { summon_idx: 12 },
         ],
     },
     SkillDef {
@@ -2666,7 +2653,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateHandCard { card_id: 111161 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 6 }],
     },
     SkillDef {
         official_id: 11163,
@@ -2681,16 +2668,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageOppStandby {
-                dmg_type: DamageType::Piercing,
-                value: 3,
-            },
-            EffectOp::DamageOppStandby {
-                dmg_type: DamageType::Piercing,
-                value: 2,
-            },
-        ],
+        ops: &[EffectOp::DamageOppStandby {
+            dmg_type: DamageType::Piercing,
+            value: 2,
+        }],
     },
     SkillDef {
         official_id: 11164,
@@ -2705,7 +2686,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 111163 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 7 }],
     },
     SkillDef {
         official_id: 11165,
@@ -2788,7 +2769,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 111171 },
+            EffectOp::AddCombatStatus { status_idx: 53 },
         ],
     },
     SkillDef {
@@ -2806,8 +2787,8 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::HealAllMy { value: 1 },
-            EffectOp::AddCombatStatus { status_id: 111172 },
-            EffectOp::AddCombatStatus { status_id: 111176 },
+            EffectOp::AddCombatStatus { status_idx: 54 },
+            EffectOp::AddCombatStatus { status_idx: 58 },
         ],
     },
     SkillDef {
@@ -2823,7 +2804,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 111173 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 55 }],
     },
     SkillDef {
         official_id: 12011,
@@ -2861,7 +2842,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 112011 },
+            EffectOp::CreateSummon { summon_idx: 13 },
         ],
     },
     SkillDef {
@@ -2918,8 +2899,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Hydro,
             },
-            EffectOp::AddCombatStatus { status_id: 112023 },
-            EffectOp::AddCombatStatus { status_id: 112021 },
+            EffectOp::AddCombatStatus { status_idx: 59 },
         ],
     },
     SkillDef {
@@ -2943,7 +2923,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Hydro,
             },
-            EffectOp::AddCombatStatus { status_id: 112022 },
+            EffectOp::AddCombatStatus { status_idx: 60 },
         ],
     },
     SkillDef {
@@ -2982,7 +2962,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 112031 },
+            EffectOp::CreateSummon { summon_idx: 14 },
         ],
     },
     SkillDef {
@@ -3003,7 +2983,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 4,
             },
-            EffectOp::AddCombatStatus { status_id: 112032 },
+            EffectOp::AddCombatStatus { status_idx: 62 },
         ],
     },
     SkillDef {
@@ -3040,7 +3020,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 112043,
+                status_idx: 65,
                 on_opp: true,
             },
         ],
@@ -3060,7 +3040,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 112042,
+                status_idx: 64,
                 on_opp: false,
             },
             EffectOp::DamageActive {
@@ -3068,7 +3048,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 112043,
+                status_idx: 65,
                 on_opp: true,
             },
         ],
@@ -3086,20 +3066,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
-                value: 5,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 112043,
-                on_opp: true,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
-                value: 7,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Hydro,
+            value: 7,
+        }],
     },
     SkillDef {
         official_id: 12044,
@@ -3116,11 +3086,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 112041,
+                status_idx: 63,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 112041,
+                status_idx: 63,
                 on_opp: false,
             },
         ],
@@ -3190,7 +3160,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Hydro,
             },
-            EffectOp::CreateSummon { summon_id: 112051 },
+            EffectOp::CreateSummon { summon_idx: 15 },
         ],
     },
     SkillDef {
@@ -3213,10 +3183,9 @@ static GEN_SKILLS: &[SkillDef] = &[
             },
             EffectOp::HealAllMy { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 112052,
+                status_idx: 67,
                 on_opp: false,
             },
-            EffectOp::CreateSummon { summon_id: 112051 },
         ],
     },
     SkillDef {
@@ -3256,7 +3225,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 112061,
+                status_idx: 68,
                 on_opp: false,
             },
         ],
@@ -3279,7 +3248,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 112062 },
+            EffectOp::CreateSummon { summon_idx: 16 },
         ],
     },
     SkillDef {
@@ -3315,11 +3284,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 112071,
+                status_idx: 69,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 112074,
+                status_idx: 72,
                 on_opp: false,
             },
         ],
@@ -3342,8 +3311,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 112073 },
-            EffectOp::AddCombatStatus { status_id: 112072 },
+            EffectOp::AddCombatStatus { status_idx: 70 },
         ],
     },
     SkillDef {
@@ -3396,7 +3364,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 112081 },
+            EffectOp::AddCombatStatus { status_idx: 73 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
                 value: 3,
@@ -3422,7 +3390,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 112083,
+                status_idx: 74,
                 on_opp: true,
             },
         ],
@@ -3481,7 +3449,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 112092 },
+            EffectOp::AddCombatStatus { status_idx: 76 },
         ],
     },
     SkillDef {
@@ -3498,7 +3466,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 112091,
+            status_idx: 75,
             on_opp: false,
         }],
     },
@@ -3538,7 +3506,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 112101 },
+            EffectOp::AddCombatStatus { status_idx: 77 },
         ],
     },
     SkillDef {
@@ -3563,7 +3531,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 112101 },
+            EffectOp::AddCombatStatus { status_idx: 77 },
         ],
     },
     SkillDef {
@@ -3579,20 +3547,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
-                value: 1,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
-                value: 2,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Hydro,
+            value: 2,
+        }],
     },
     SkillDef {
         official_id: 12105,
@@ -3610,7 +3568,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         ops: &[
             EffectOp::HealTarget { value: 2 },
             EffectOp::AddCharStatus {
-                status_id: 112102,
+                status_idx: 78,
                 on_opp: false,
             },
         ],
@@ -3646,7 +3604,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 112111 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 18 }],
     },
     SkillDef {
         official_id: 12113,
@@ -3666,7 +3624,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 112114 },
+            EffectOp::AddCombatStatus { status_idx: 80 },
         ],
     },
     SkillDef {
@@ -3682,7 +3640,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 112113 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 8 }],
     },
     SkillDef {
         official_id: 12115,
@@ -3697,7 +3655,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 112113 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 8 }],
     },
     SkillDef {
         official_id: 12121,
@@ -3736,7 +3694,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 112112 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 19 }],
     },
     SkillDef {
         official_id: 12131,
@@ -3770,7 +3728,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 122,
+            status_idx: 5,
             on_opp: false,
         }],
     },
@@ -3793,7 +3751,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 112134,
+                status_idx: 83,
                 on_opp: false,
             },
         ],
@@ -3812,7 +3770,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 112136,
+            status_idx: 85,
             on_opp: false,
         }],
     },
@@ -3915,7 +3873,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 112144 },
+            EffectOp::CreateSummon { summon_idx: 20 },
         ],
     },
     SkillDef {
@@ -3954,7 +3912,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 112152 },
+            EffectOp::AddCombatStatus { status_idx: 89 },
         ],
     },
     SkillDef {
@@ -3975,8 +3933,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 203 },
-            EffectOp::AddCombatStatus { status_id: 112151 },
+            EffectOp::AddCombatStatus { status_idx: 14 },
+            EffectOp::AddCombatStatus { status_idx: 88 },
         ],
     },
     SkillDef {
@@ -4013,13 +3971,9 @@ static GEN_SKILLS: &[SkillDef] = &[
         ops: &[
             EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 170 },
+            EffectOp::AddCombatStatus { status_idx: 7 },
         ],
     },
     SkillDef {
@@ -4040,7 +3994,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 112161 },
+            EffectOp::CreateSummon { summon_idx: 21 },
         ],
     },
     SkillDef {
@@ -4094,7 +4048,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 112172 },
+            EffectOp::AddCombatStatus { status_idx: 91 },
         ],
     },
     SkillDef {
@@ -4111,7 +4065,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 112171 },
+            EffectOp::AddCombatStatus { status_idx: 90 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
                 value: 3,
@@ -4131,20 +4085,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 1,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Dendro,
-                value: 1,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 1,
-            },
-        ],
+        ops: &[],
     },
     SkillDef {
         official_id: 12175,
@@ -4225,16 +4166,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
-                value: 5,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
-                value: 3,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Pyro,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 13013,
@@ -4255,7 +4190,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 8,
             },
             EffectOp::AddCharStatus {
-                status_id: 113011,
+                status_idx: 93,
                 on_opp: false,
             },
         ],
@@ -4291,13 +4226,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
-                value: 1,
-            },
-            EffectOp::CreateSummon { summon_id: 113021 },
-        ],
+        ops: &[EffectOp::CreateSummon { summon_idx: 22 }],
     },
     SkillDef {
         official_id: 13023,
@@ -4317,7 +4246,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 113022 },
+            EffectOp::AddCombatStatus { status_idx: 94 },
         ],
     },
     SkillDef {
@@ -4374,8 +4303,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 113032 },
-            EffectOp::AddCombatStatus { status_id: 113031 },
+            EffectOp::AddCombatStatus { status_idx: 95 },
         ],
     },
     SkillDef {
@@ -4409,7 +4337,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 113041 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 23 }],
     },
     SkillDef {
         official_id: 13043,
@@ -4466,16 +4394,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::AddCharStatus {
-                status_id: 113053,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 113051,
-                on_opp: false,
-            },
-        ],
+        ops: &[EffectOp::AddCharStatus {
+            status_idx: 97,
+            on_opp: false,
+        }],
     },
     SkillDef {
         official_id: 13053,
@@ -4495,7 +4417,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 113052 },
+            EffectOp::AddCombatStatus { status_idx: 98 },
         ],
     },
     SkillDef {
@@ -4535,11 +4457,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 113062,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 113061,
+                status_idx: 100,
                 on_opp: false,
             },
         ],
@@ -4562,7 +4480,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 113063 },
+            EffectOp::AddCombatStatus { status_idx: 102 },
         ],
     },
     SkillDef {
@@ -4597,7 +4515,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 113071,
+            status_idx: 103,
             on_opp: false,
         }],
     },
@@ -4615,11 +4533,6 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
-                value: 5,
-            },
-            EffectOp::HealTarget { value: 3 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
                 value: 4,
@@ -4664,7 +4577,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 113081,
+                status_idx: 105,
                 on_opp: false,
             },
         ],
@@ -4688,11 +4601,11 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 113081,
+                status_idx: 105,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 113082,
+                status_idx: 106,
                 on_opp: false,
             },
         ],
@@ -4733,7 +4646,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 113093 },
+            EffectOp::CreateSummon { summon_idx: 24 },
         ],
     },
     SkillDef {
@@ -4755,7 +4668,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 113092,
+                status_idx: 108,
                 on_opp: false,
             },
         ],
@@ -4832,7 +4745,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 113101 },
+            EffectOp::CreateSummon { summon_idx: 25 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
                 value: 1,
@@ -4875,7 +4788,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 113101 },
+            EffectOp::CreateSummon { summon_idx: 25 },
         ],
     },
     SkillDef {
@@ -4914,7 +4827,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 113111 },
+            EffectOp::AddCombatStatus { status_idx: 111 },
         ],
     },
     SkillDef {
@@ -4935,9 +4848,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 113111 },
-            EffectOp::AddCombatStatus { status_id: 113113 },
-            EffectOp::AddCombatStatus { status_id: 113112 },
+            EffectOp::AddCombatStatus { status_idx: 111 },
+            EffectOp::AddCombatStatus { status_idx: 112 },
         ],
     },
     SkillDef {
@@ -4976,7 +4888,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 113121 },
+            EffectOp::AddCombatStatus { status_idx: 114 },
         ],
     },
     SkillDef {
@@ -5001,7 +4913,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Physical,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 113123 },
+            EffectOp::AddCombatStatus { status_idx: 115 },
         ],
     },
     SkillDef {
@@ -5054,7 +4966,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 113132 },
+            EffectOp::AddCombatStatus { status_idx: 116 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
                 value: 2,
@@ -5074,7 +4986,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 113131 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 13 }],
     },
     SkillDef {
         official_id: 13135,
@@ -5123,7 +5035,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 113141 },
+            EffectOp::AddCombatStatus { status_idx: 119 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
                 value: 2,
@@ -5240,7 +5152,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 113152,
+            status_idx: 121,
             on_opp: false,
         }],
     },
@@ -5257,7 +5169,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 113153 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 122 }],
     },
     SkillDef {
         official_id: 13155,
@@ -5272,7 +5184,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::AddCombatStatus { status_id: 113158 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 124 }],
     },
     SkillDef {
         official_id: 13161,
@@ -5311,7 +5223,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 113161,
+                status_idx: 125,
                 on_opp: false,
             },
             EffectOp::SwitchNextMyChar,
@@ -5336,7 +5248,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 113162,
+                status_idx: 126,
                 on_opp: false,
             },
         ],
@@ -5410,9 +5322,9 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 169 },
+            EffectOp::AddCombatStatus { status_idx: 6 },
             EffectOp::AddCharStatus {
-                status_id: 113175,
+                status_idx: 132,
                 on_opp: false,
             },
         ],
@@ -5435,7 +5347,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 113171 },
+            EffectOp::AddCombatStatus { status_idx: 128 },
         ],
     },
     SkillDef {
@@ -5456,7 +5368,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 113172 },
+            EffectOp::AddCombatStatus { status_idx: 129 },
         ],
     },
     SkillDef {
@@ -5510,8 +5422,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 114012 },
-            EffectOp::CreateSummon { summon_id: 114011 },
+            EffectOp::CreateSummon { summon_idx: 26 },
         ],
     },
     SkillDef {
@@ -5593,7 +5504,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 114021,
+                status_idx: 135,
                 on_opp: false,
             },
         ],
@@ -5634,15 +5545,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 3,
             },
-            EffectOp::AddCharStatus {
-                status_id: 114034,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 114032,
-                on_opp: false,
-            },
-            EffectOp::CreateHandCard { card_id: 114031 },
+            EffectOp::CreateHandCard { card_idx: 17 },
         ],
     },
     SkillDef {
@@ -5737,7 +5640,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 114041,
+            status_idx: 138,
             on_opp: false,
         }],
     },
@@ -5774,11 +5677,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 114051,
+                status_idx: 139,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 114055,
+                status_idx: 142,
                 on_opp: false,
             },
         ],
@@ -5801,7 +5704,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 114053 },
+            EffectOp::AddCombatStatus { status_idx: 141 },
         ],
     },
     SkillDef {
@@ -5817,16 +5720,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 3,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 114052,
-                on_opp: false,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Electro,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 14061,
@@ -5864,7 +5761,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 114061 },
+            EffectOp::CreateSummon { summon_idx: 28 },
         ],
     },
     SkillDef {
@@ -5885,7 +5782,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 114062 },
+            EffectOp::CreateSummon { summon_idx: 29 },
         ],
     },
     SkillDef {
@@ -5919,7 +5816,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 114071 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 30 }],
     },
     SkillDef {
         official_id: 14073,
@@ -5956,7 +5853,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 114072,
+            status_idx: 144,
             on_opp: false,
         }],
     },
@@ -5991,7 +5888,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 114081 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 31 }],
     },
     SkillDef {
         official_id: 14083,
@@ -6011,11 +5908,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 4,
             },
-            EffectOp::AddCombatStatus { status_id: 114083 },
-            EffectOp::AddCharStatus {
-                status_id: 114082,
-                on_opp: false,
-            },
+            EffectOp::AddCombatStatus { status_idx: 146 },
         ],
     },
     SkillDef {
@@ -6037,7 +5930,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 114091,
+                status_idx: 147,
                 on_opp: true,
             },
         ],
@@ -6061,7 +5954,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 114091,
+                status_idx: 147,
                 on_opp: true,
             },
         ],
@@ -6084,9 +5977,9 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 114092 },
+            EffectOp::CreateSummon { summon_idx: 32 },
             EffectOp::AddCharStatus {
-                status_id: 114091,
+                status_idx: 147,
                 on_opp: true,
             },
         ],
@@ -6127,7 +6020,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 114101 },
+            EffectOp::CreateSummon { summon_idx: 33 },
         ],
     },
     SkillDef {
@@ -6148,8 +6041,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 114103 },
-            EffectOp::CreateSummon { summon_id: 114102 },
+            EffectOp::CreateSummon { summon_idx: 34 },
         ],
     },
     SkillDef {
@@ -6184,7 +6076,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 114111 },
+            EffectOp::AddCombatStatus { status_idx: 148 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
                 value: 2,
@@ -6244,7 +6136,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 114121,
+            status_idx: 149,
             on_opp: false,
         }],
     },
@@ -6267,7 +6159,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 122,
+                status_idx: 5,
                 on_opp: false,
             },
         ],
@@ -6309,7 +6201,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             },
             EffectOp::SwitchNextMyChar,
             EffectOp::AddCharStatus {
-                status_id: 114132,
+                status_idx: 152,
                 on_opp: false,
             },
         ],
@@ -6333,7 +6225,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 114131,
+                status_idx: 151,
                 on_opp: false,
             },
         ],
@@ -6392,7 +6284,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 170 },
+            EffectOp::AddCombatStatus { status_idx: 7 },
         ],
     },
     SkillDef {
@@ -6413,8 +6305,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 114142 },
-            EffectOp::AddCombatStatus { status_id: 114142 },
+            EffectOp::AddCombatStatus { status_idx: 154 },
         ],
     },
     SkillDef {
@@ -6430,7 +6321,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::HealTarget { value: 1 }],
+        ops: &[],
     },
     SkillDef {
         official_id: 14145,
@@ -6475,16 +6366,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 2,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 1,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Electro,
+            value: 1,
+        }],
     },
     SkillDef {
         official_id: 14152,
@@ -6505,7 +6390,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 114154,
+                status_idx: 158,
                 on_opp: false,
             },
         ],
@@ -6529,7 +6414,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 114152,
+                status_idx: 156,
                 on_opp: false,
             },
         ],
@@ -6547,13 +6432,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::AddCharStatus {
-                status_id: 114152,
-                on_opp: false,
-            },
-            EffectOp::GainEnergy { value: 1 },
-        ],
+        ops: &[EffectOp::AddCharStatus {
+            status_idx: 156,
+            on_opp: false,
+        }],
     },
     SkillDef {
         official_id: 14155,
@@ -6624,7 +6506,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 114162 },
+            EffectOp::AddCombatStatus { status_idx: 159 },
         ],
     },
     SkillDef {
@@ -6645,7 +6527,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 114161 },
+            EffectOp::CreateSummon { summon_idx: 36 },
         ],
     },
     SkillDef {
@@ -6713,8 +6595,8 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 203 },
-            EffectOp::CreateSummon { summon_id: 114171 },
+            EffectOp::AddCombatStatus { status_idx: 14 },
+            EffectOp::CreateSummon { summon_idx: 37 },
         ],
     },
     SkillDef {
@@ -6735,7 +6617,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 4,
             },
-            EffectOp::CreateSummon { summon_id: 114171 },
+            EffectOp::CreateSummon { summon_idx: 37 },
         ],
     },
     SkillDef {
@@ -6799,16 +6681,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 1,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 114181,
-                on_opp: false,
-            },
-        ],
+        ops: &[],
     },
     SkillDef {
         official_id: 14183,
@@ -6853,7 +6726,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 114182,
+                status_idx: 162,
                 on_opp: false,
             },
         ],
@@ -6871,16 +6744,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 4,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 2,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Electro,
+            value: 2,
+        }],
     },
     SkillDef {
         official_id: 14186,
@@ -6969,8 +6836,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 115012 },
-            EffectOp::CreateSummon { summon_id: 115011 },
+            EffectOp::CreateSummon { summon_idx: 38 },
         ],
     },
     SkillDef {
@@ -7027,7 +6893,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::HealAllMy { value: 2 },
-            EffectOp::CreateSummon { summon_id: 115021 },
+            EffectOp::CreateSummon { summon_idx: 40 },
         ],
     },
     SkillDef {
@@ -7066,8 +6932,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 115032 },
-            EffectOp::AddCombatStatus { status_id: 115031 },
+            EffectOp::AddCombatStatus { status_idx: 163 },
         ],
     },
     SkillDef {
@@ -7088,7 +6953,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 115034 },
+            EffectOp::CreateSummon { summon_idx: 41 },
         ],
     },
     SkillDef {
@@ -7146,11 +7011,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 115041,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 115042,
+                status_idx: 166,
                 on_opp: false,
             },
         ],
@@ -7209,7 +7070,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 115052 },
+            EffectOp::CreateSummon { summon_idx: 42 },
         ],
     },
     SkillDef {
@@ -7240,16 +7101,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 1,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 1,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Anemo,
+            value: 1,
+        }],
     },
     SkillDef {
         official_id: 15062,
@@ -7270,7 +7125,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 115061,
+                status_idx: 177,
                 on_opp: false,
             },
         ],
@@ -7288,16 +7143,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 8,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 7,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Anemo,
+            value: 7,
+        }],
     },
     SkillDef {
         official_id: 15071,
@@ -7332,7 +7181,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 115071,
+                status_idx: 179,
                 on_opp: false,
             },
             EffectOp::DamageActive {
@@ -7359,7 +7208,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 115072 },
+            EffectOp::CreateSummon { summon_idx: 43 },
         ],
     },
     SkillDef {
@@ -7411,22 +7260,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::HealTarget { value: 2 },
-            EffectOp::AddCharStatus {
-                status_id: 115081,
-                on_opp: false,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 5,
-            },
-            EffectOp::ForceSwitchOpp,
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 3,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Anemo,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 15083,
@@ -7446,7 +7283,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 115082 },
+            EffectOp::CreateSummon { summon_idx: 44 },
         ],
     },
     SkillDef {
@@ -7486,7 +7323,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 115091,
+                status_idx: 182,
                 on_opp: false,
             },
         ],
@@ -7509,12 +7346,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 115096 },
-            EffectOp::GenerateDice {
-                dice_type: DiceType::Anemo,
-                count: 1,
-            },
-            EffectOp::CreateSummon { summon_id: 115093 },
+            EffectOp::CreateSummon { summon_idx: 45 },
         ],
     },
     SkillDef {
@@ -7553,9 +7385,9 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 115101 },
+            EffectOp::AddCombatStatus { status_idx: 185 },
             EffectOp::AddCharStatus {
-                status_id: 115104,
+                status_idx: 187,
                 on_opp: false,
             },
         ],
@@ -7579,7 +7411,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::HealAllMy { value: 1 },
-            EffectOp::CreateHandCard { card_id: 115102 },
+            EffectOp::CreateHandCard { card_idx: 18 },
         ],
     },
     SkillDef {
@@ -7619,7 +7451,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::DrawCards { count: 1 },
-            EffectOp::AddCombatStatus { status_id: 115118 },
+            EffectOp::AddCombatStatus { status_idx: 189 },
         ],
     },
     SkillDef {
@@ -7694,13 +7526,13 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 115121 },
-            EffectOp::AddCombatStatus { status_id: 169 },
+            EffectOp::AddCombatStatus { status_idx: 190 },
+            EffectOp::AddCombatStatus { status_idx: 6 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 115121 },
+            EffectOp::AddCombatStatus { status_idx: 190 },
         ],
     },
     SkillDef {
@@ -7721,7 +7553,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 115121 },
+            EffectOp::AddCombatStatus { status_idx: 190 },
         ],
     },
     SkillDef {
@@ -7756,7 +7588,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 115131,
+            status_idx: 191,
             on_opp: false,
         }],
     },
@@ -7779,19 +7611,19 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 115133,
+                status_idx: 193,
                 on_opp: true,
             },
             EffectOp::AddCharStatus {
-                status_id: 115134,
+                status_idx: 194,
                 on_opp: true,
             },
             EffectOp::AddCharStatus {
-                status_id: 115135,
+                status_idx: 195,
                 on_opp: true,
             },
             EffectOp::AddCharStatus {
-                status_id: 115136,
+                status_idx: 196,
                 on_opp: true,
             },
         ],
@@ -7810,7 +7642,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 115132,
+            status_idx: 192,
             on_opp: false,
         }],
     },
@@ -7869,7 +7701,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 115141,
+                status_idx: 197,
                 on_opp: false,
             },
         ],
@@ -7892,7 +7724,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 115143 },
+            EffectOp::CreateSummon { summon_idx: 47 },
         ],
     },
     SkillDef {
@@ -7988,9 +7820,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 170 },
+            EffectOp::AddCombatStatus { status_idx: 7 },
             EffectOp::SwitchNextMyChar,
-            EffectOp::CreateHandCard { card_id: 115161 },
         ],
     },
     SkillDef {
@@ -8011,7 +7842,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 115166 },
+            EffectOp::AddCombatStatus { status_idx: 203 },
         ],
     },
     SkillDef {
@@ -8027,7 +7858,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 115161 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 27 }],
     },
     SkillDef {
         official_id: 15165,
@@ -8081,23 +7912,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 115171,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 175,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 174,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 176,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 173,
+                status_idx: 204,
                 on_opp: false,
             },
         ],
@@ -8117,26 +7932,10 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Hydro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Cryo,
-                value: 3,
-            },
-            EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 115179 },
+            EffectOp::AddCombatStatus { status_idx: 209 },
         ],
     },
     SkillDef {
@@ -8211,7 +8010,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 116011 },
+            EffectOp::AddCombatStatus { status_idx: 210 },
         ],
     },
     SkillDef {
@@ -8227,16 +8026,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 8,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 6,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Geo,
+            value: 6,
+        }],
     },
     SkillDef {
         official_id: 16021,
@@ -8274,7 +8067,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 116021 },
+            EffectOp::AddCombatStatus { status_idx: 211 },
         ],
     },
     SkillDef {
@@ -8296,7 +8089,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 116022,
+                status_idx: 212,
                 on_opp: false,
             },
         ],
@@ -8337,7 +8130,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 116031 },
+            EffectOp::CreateSummon { summon_idx: 48 },
         ],
     },
     SkillDef {
@@ -8358,8 +8151,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 116031 },
-            EffectOp::AddCombatStatus { status_id: 116032 },
+            EffectOp::CreateSummon { summon_idx: 48 },
+            EffectOp::AddCombatStatus { status_idx: 213 },
         ],
     },
     SkillDef {
@@ -8381,7 +8174,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 116033,
+                status_idx: 214,
                 on_opp: true,
             },
         ],
@@ -8417,7 +8210,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 116041 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 49 }],
     },
     SkillDef {
         official_id: 16043,
@@ -8432,16 +8225,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 6,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 4,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Geo,
+            value: 4,
+        }],
     },
     SkillDef {
         official_id: 16051,
@@ -8479,9 +8266,9 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 116051 },
+            EffectOp::CreateSummon { summon_idx: 50 },
             EffectOp::AddCharStatus {
-                status_id: 116054,
+                status_idx: 217,
                 on_opp: false,
             },
         ],
@@ -8505,7 +8292,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 116053,
+                status_idx: 216,
                 on_opp: false,
             },
         ],
@@ -8546,7 +8333,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 116061 },
+            EffectOp::AddCombatStatus { status_idx: 218 },
         ],
     },
     SkillDef {
@@ -8567,8 +8354,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 116061 },
-            EffectOp::CreateSummon { summon_id: 116062 },
+            EffectOp::AddCombatStatus { status_idx: 218 },
+            EffectOp::CreateSummon { summon_idx: 51 },
         ],
     },
     SkillDef {
@@ -8603,13 +8390,13 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 116073 },
+            EffectOp::AddCombatStatus { status_idx: 221 },
             EffectOp::AddCharStatus {
-                status_id: 116072,
+                status_idx: 220,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 116071,
+                status_idx: 219,
                 on_opp: false,
             },
         ],
@@ -8632,7 +8419,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 116073 },
+            EffectOp::AddCombatStatus { status_idx: 221 },
         ],
     },
     SkillDef {
@@ -8648,16 +8435,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Geo,
-                value: 2,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Geo,
+            value: 2,
+        }],
     },
     SkillDef {
         official_id: 16075,
@@ -8707,7 +8488,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 116084,
+                status_idx: 222,
                 on_opp: false,
             },
             EffectOp::DamageActive {
@@ -8738,8 +8519,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 116082 },
-            EffectOp::CreateHandCard { card_id: 116081 },
+            EffectOp::CreateSummon { summon_idx: 52 },
+            EffectOp::CreateHandCard { card_idx: 35 },
         ],
     },
     SkillDef {
@@ -8788,7 +8569,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 116094 }],
+        ops: &[],
     },
     SkillDef {
         official_id: 16093,
@@ -8859,7 +8640,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 116101 },
+            EffectOp::AddCombatStatus { status_idx: 224 },
         ],
     },
     SkillDef {
@@ -8881,7 +8662,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 116111,
+                status_idx: 226,
                 on_opp: false,
             },
         ],
@@ -8970,7 +8751,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::CreateHandCard { card_id: 116121 },
+            EffectOp::CreateHandCard { card_idx: 38 },
         ],
     },
     SkillDef {
@@ -8991,7 +8772,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 116122 },
+            EffectOp::AddCombatStatus { status_idx: 232 },
         ],
     },
     SkillDef {
@@ -9040,14 +8821,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Dendro,
-                value: 3,
-            },
-            EffectOp::AddCombatStatus { status_id: 117012 },
-            EffectOp::AddCombatStatus { status_id: 117013 },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Dendro,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 17013,
@@ -9067,7 +8844,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 117011 },
+            EffectOp::CreateSummon { summon_idx: 61 },
         ],
     },
     SkillDef {
@@ -9107,7 +8884,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 117021,
+                status_idx: 235,
                 on_opp: false,
             },
         ],
@@ -9169,11 +8946,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 117031,
-                on_opp: true,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 117031,
+                status_idx: 236,
                 on_opp: true,
             },
             EffectOp::DamageActive {
@@ -9197,7 +8970,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 117031,
+                status_idx: 236,
                 on_opp: true,
             },
             EffectOp::DamageActive {
@@ -9224,8 +8997,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 4,
             },
-            EffectOp::AddCombatStatus { status_id: 117033 },
-            EffectOp::AddCombatStatus { status_id: 117032 },
+            EffectOp::AddCombatStatus { status_idx: 237 },
         ],
     },
     SkillDef {
@@ -9259,10 +9031,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::CreateSummon { summon_id: 117042 },
-            EffectOp::CreateSummon { summon_id: 117041 },
-        ],
+        ops: &[EffectOp::CreateSummon { summon_idx: 63 }],
     },
     SkillDef {
         official_id: 17043,
@@ -9282,7 +9051,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 117043 },
+            EffectOp::AddCombatStatus { status_idx: 239 },
         ],
     },
     SkillDef {
@@ -9321,7 +9090,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 117051 },
+            EffectOp::CreateSummon { summon_idx: 65 },
         ],
     },
     SkillDef {
@@ -9338,8 +9107,8 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 117052 },
-            EffectOp::AddCombatStatus { status_id: 117053 },
+            EffectOp::AddCombatStatus { status_idx: 240 },
+            EffectOp::AddCombatStatus { status_idx: 241 },
         ],
     },
     SkillDef {
@@ -9379,7 +9148,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 117061,
+                status_idx: 242,
                 on_opp: false,
             },
         ],
@@ -9397,7 +9166,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::DrawCards { count: 1 }],
+        ops: &[],
     },
     SkillDef {
         official_id: 17071,
@@ -9431,8 +9200,8 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: true,
         ops: &[
-            EffectOp::AddCombatStatus { status_id: 117071 },
-            EffectOp::AddCombatStatus { status_id: 117072 },
+            EffectOp::AddCombatStatus { status_idx: 243 },
+            EffectOp::AddCombatStatus { status_idx: 244 },
         ],
     },
     SkillDef {
@@ -9453,7 +9222,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 4,
             },
-            EffectOp::AddCombatStatus { status_id: 117073 },
+            EffectOp::AddCombatStatus { status_idx: 245 },
         ],
     },
     SkillDef {
@@ -9492,7 +9261,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 117082 },
+            EffectOp::AddCombatStatus { status_idx: 247 },
         ],
     },
     SkillDef {
@@ -9514,10 +9283,10 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 117081,
+                status_idx: 246,
                 on_opp: false,
             },
-            EffectOp::AddCombatStatus { status_id: 117082 },
+            EffectOp::AddCombatStatus { status_idx: 247 },
         ],
     },
     SkillDef {
@@ -9553,11 +9322,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 117091,
+                status_idx: 249,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 117092,
+                status_idx: 250,
                 on_opp: false,
             },
             EffectOp::DamageActive {
@@ -9585,7 +9354,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 117093 },
+            EffectOp::CreateSummon { summon_idx: 66 },
         ],
     },
     SkillDef {
@@ -9634,10 +9403,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::CreateSummon { summon_id: 117102 },
-            EffectOp::CreateSummon { summon_id: 117101 },
-        ],
+        ops: &[EffectOp::CreateSummon { summon_idx: 67 }],
     },
     SkillDef {
         official_id: 17103,
@@ -9657,7 +9423,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 117103 },
+            EffectOp::CreateSummon { summon_idx: 69 },
         ],
     },
     SkillDef {
@@ -9674,7 +9440,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 117104,
+            status_idx: 252,
             on_opp: false,
         }],
     },
@@ -9729,8 +9495,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 117111 },
-            EffectOp::AddCombatStatus { status_id: 117111 },
+            EffectOp::AddCombatStatus { status_idx: 253 },
         ],
     },
     SkillDef {
@@ -9746,7 +9511,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 117112 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 254 }],
     },
     SkillDef {
         official_id: 17114,
@@ -9815,10 +9580,10 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 210,
+                status_idx: 16,
                 on_opp: false,
             },
-            EffectOp::AddCombatStatus { status_id: 117122 },
+            EffectOp::AddCombatStatus { status_idx: 255 },
         ],
     },
     SkillDef {
@@ -9852,7 +9617,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::CreateHandCard { card_id: 117121 }],
+        ops: &[EffectOp::CreateHandCard { card_idx: 39 }],
     },
     SkillDef {
         official_id: 17125,
@@ -9923,7 +9688,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 121011 },
+            EffectOp::CreateSummon { summon_idx: 70 },
         ],
     },
     SkillDef {
@@ -9947,7 +9712,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Cryo,
             },
-            EffectOp::AddCombatStatus { status_id: 121012 },
+            EffectOp::AddCombatStatus { status_idx: 256 },
         ],
     },
     SkillDef {
@@ -9987,7 +9752,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 121022,
+                status_idx: 259,
                 on_opp: true,
             },
         ],
@@ -10027,7 +9792,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 121021,
+            status_idx: 258,
             on_opp: false,
         }],
     },
@@ -10083,7 +9848,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 121031,
+                status_idx: 263,
                 on_opp: false,
             },
         ],
@@ -10110,7 +9875,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 121033 },
+            EffectOp::CreateSummon { summon_idx: 71 },
         ],
     },
     SkillDef {
@@ -10127,7 +9892,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 121034,
+            status_idx: 264,
             on_opp: false,
         }],
     },
@@ -10186,7 +9951,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 5,
             },
             EffectOp::AddCharStatus {
-                status_id: 121042,
+                status_idx: 267,
                 on_opp: false,
             },
         ],
@@ -10205,7 +9970,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 122,
+            status_idx: 5,
             on_opp: true,
         }],
     },
@@ -10263,7 +10028,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Cryo,
                 value: 4,
             },
-            EffectOp::CreateHandCard { card_id: 121051 },
+            EffectOp::CreateHandCard { card_idx: 40 },
         ],
     },
     SkillDef {
@@ -10381,11 +10146,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 122022,
-                on_opp: true,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 122021,
+                status_idx: 269,
                 on_opp: true,
             },
         ],
@@ -10445,7 +10206,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 122032,
+                status_idx: 272,
                 on_opp: false,
             },
         ],
@@ -10468,7 +10229,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 122033 },
+            EffectOp::AddCombatStatus { status_idx: 273 },
         ],
     },
     SkillDef {
@@ -10485,7 +10246,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 122031,
+            status_idx: 271,
             on_opp: false,
         }],
     },
@@ -10595,7 +10356,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 1,
             },
-            EffectOp::CreateSummon { summon_id: 122043 },
+            EffectOp::CreateSummon { summon_idx: 78 },
         ],
     },
     SkillDef {
@@ -10611,7 +10372,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 122041 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 278 }],
     },
     SkillDef {
         official_id: 22045,
@@ -10682,7 +10443,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 4,
             },
-            EffectOp::CreateHandCard { card_id: 122051 },
+            EffectOp::CreateHandCard { card_idx: 47 },
         ],
     },
     SkillDef {
@@ -10769,10 +10530,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Piercing,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 122061 },
-            EffectOp::CreateSummon { summon_id: 122062 },
-            EffectOp::CreateSummon { summon_id: 122063 },
-            EffectOp::CreateSummon { summon_id: 122064 },
+            EffectOp::CreateSummon { summon_idx: 82 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
                 value: 2,
@@ -10880,7 +10638,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 3,
             },
-            EffectOp::CreateHandCard { card_id: 124051 },
+            EffectOp::CreateHandCard { card_idx: 49 },
         ],
     },
     SkillDef {
@@ -10956,7 +10714,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 122083,
+                status_idx: 285,
                 on_opp: false,
             },
         ],
@@ -10979,7 +10737,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Hydro,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 122082 },
+            EffectOp::CreateSummon { summon_idx: 83 },
         ],
     },
     SkillDef {
@@ -10997,11 +10755,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 122081,
+                status_idx: 284,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 122081,
+                status_idx: 284,
                 on_opp: false,
             },
         ],
@@ -11076,11 +10834,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 123012,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 123011,
+                status_idx: 286,
                 on_opp: false,
             },
         ],
@@ -11117,7 +10871,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 123011,
+            status_idx: 286,
             on_opp: false,
         }],
     },
@@ -11175,7 +10929,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::CreateSummon { summon_id: 123021 },
+            EffectOp::CreateSummon { summon_idx: 84 },
         ],
     },
     SkillDef {
@@ -11192,7 +10946,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 123022,
+            status_idx: 288,
             on_opp: false,
         }],
     },
@@ -11247,7 +11001,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Pyro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 123032 },
+            EffectOp::AddCombatStatus { status_idx: 293 },
         ],
     },
     SkillDef {
@@ -11283,7 +11037,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::GainEnergy { value: 1 },
-            EffectOp::CreateHandCard { card_id: 123031 },
+            EffectOp::CreateHandCard { card_idx: 48 },
         ],
     },
     SkillDef {
@@ -11320,14 +11074,10 @@ static GEN_SKILLS: &[SkillDef] = &[
         ops: &[
             EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
-                value: 2,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 123041,
+                status_idx: 296,
                 on_opp: false,
             },
         ],
@@ -11346,7 +11096,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 123043,
+            status_idx: 297,
             on_opp: false,
         }],
     },
@@ -11365,11 +11115,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 123041,
+                status_idx: 296,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 123041,
+                status_idx: 296,
                 on_opp: false,
             },
         ],
@@ -11472,7 +11222,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 123051,
+                status_idx: 299,
                 on_opp: false,
             },
         ],
@@ -11491,7 +11241,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 123052,
+            status_idx: 300,
             on_opp: false,
         }],
     },
@@ -11547,7 +11297,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 123062,
+                status_idx: 302,
                 on_opp: false,
             },
         ],
@@ -11575,7 +11325,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 123061,
+                status_idx: 301,
                 on_opp: false,
             },
         ],
@@ -11594,7 +11344,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 123061,
+            status_idx: 301,
             on_opp: false,
         }],
     },
@@ -11635,7 +11385,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 124011,
+                status_idx: 303,
                 on_opp: false,
             },
         ],
@@ -11658,7 +11408,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 124013 },
+            EffectOp::CreateSummon { summon_idx: 85 },
         ],
     },
     SkillDef {
@@ -11675,7 +11425,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 124014,
+            status_idx: 305,
             on_opp: false,
         }],
     },
@@ -11746,16 +11496,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 3,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 3,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Electro,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 24023,
@@ -11775,7 +11519,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 2,
             },
-            EffectOp::CreateSummon { summon_id: 124023 },
+            EffectOp::CreateSummon { summon_idx: 86 },
         ],
     },
     SkillDef {
@@ -11791,7 +11535,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 124021 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 308 }],
     },
     SkillDef {
         official_id: 24031,
@@ -11848,10 +11592,10 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 124032,
+                status_idx: 311,
                 on_opp: false,
             },
-            EffectOp::CreateSummon { summon_id: 124031 },
+            EffectOp::CreateSummon { summon_idx: 87 },
         ],
     },
     SkillDef {
@@ -11868,7 +11612,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 124032,
+            status_idx: 311,
             on_opp: false,
         }],
     },
@@ -11918,7 +11662,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[EffectOp::CreateSummon { summon_id: 124041 }],
+        ops: &[EffectOp::CreateSummon { summon_idx: 88 }],
     },
     SkillDef {
         official_id: 24043,
@@ -11941,9 +11685,9 @@ static GEN_SKILLS: &[SkillDef] = &[
             EffectOp::ApplySelfAura {
                 dmg_type: DamageType::Electro,
             },
-            EffectOp::AddCombatStatus { status_id: 124042 },
+            EffectOp::AddCombatStatus { status_idx: 313 },
             EffectOp::AddCharStatus {
-                status_id: 124043,
+                status_idx: 314,
                 on_opp: false,
             },
         ],
@@ -12020,7 +11764,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 124052 },
+            EffectOp::AddCombatStatus { status_idx: 316 },
         ],
     },
     SkillDef {
@@ -12087,16 +11831,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 5,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Electro,
-                value: 3,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Electro,
+            value: 3,
+        }],
     },
     SkillDef {
         official_id: 24064,
@@ -12112,7 +11850,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 124061,
+            status_idx: 318,
             on_opp: false,
         }],
     },
@@ -12162,10 +11900,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::CreateSummon { summon_id: 125011 },
-            EffectOp::SwitchNextMyChar,
-        ],
+        ops: &[EffectOp::CreateSummon { summon_idx: 89 }],
     },
     SkillDef {
         official_id: 25013,
@@ -12180,10 +11915,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::CreateSummon { summon_id: 125012 },
-            EffectOp::SwitchNextMyChar,
-        ],
+        ops: &[EffectOp::CreateSummon { summon_idx: 90 }],
     },
     SkillDef {
         official_id: 25014,
@@ -12240,7 +11972,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 125021,
+                status_idx: 324,
                 on_opp: true,
             },
         ],
@@ -12264,7 +11996,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 125022,
+                status_idx: 325,
                 on_opp: false,
             },
         ],
@@ -12288,7 +12020,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 5,
             },
             EffectOp::AddCharStatus {
-                status_id: 125021,
+                status_idx: 324,
                 on_opp: true,
             },
         ],
@@ -12311,12 +12043,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Anemo,
                 value: 1,
             },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 1,
-            },
             EffectOp::AddCharStatus {
-                status_id: 125023,
+                status_idx: 326,
                 on_opp: false,
             },
         ],
@@ -12334,16 +12062,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 2,
-            },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 2,
-            },
-        ],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Anemo,
+            value: 2,
+        }],
     },
     SkillDef {
         official_id: 25031,
@@ -12399,7 +12121,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 125031,
+                status_idx: 329,
                 on_opp: false,
             },
             EffectOp::DamageActive {
@@ -12491,7 +12213,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 125041,
+            status_idx: 331,
             on_opp: false,
         }],
     },
@@ -12532,7 +12254,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 125042,
+                status_idx: 332,
                 on_opp: false,
             },
         ],
@@ -12624,11 +12346,11 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 126011,
+                status_idx: 333,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 126012,
+                status_idx: 334,
                 on_opp: false,
             },
         ],
@@ -12669,12 +12391,8 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::GenerateDice {
-                dice_type: DiceType::Unspecified,
-                count: 1,
-            },
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
         ],
@@ -12711,7 +12429,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 126021,
+            status_idx: 335,
             on_opp: false,
         }],
     },
@@ -12752,10 +12470,10 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::AddCharStatus {
-                status_id: 126031,
+                status_idx: 338,
                 on_opp: true,
             },
-            EffectOp::CreateSummon { summon_id: 126032 },
+            EffectOp::CreateSummon { summon_idx: 91 },
         ],
     },
     SkillDef {
@@ -12781,7 +12499,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 1,
             },
             EffectOp::AddCharStatus {
-                status_id: 126031,
+                status_idx: 338,
                 on_opp: true,
             },
         ],
@@ -12840,7 +12558,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
             },
             EffectOp::AddCharStatus {
-                status_id: 126042,
+                status_idx: 340,
                 on_opp: false,
             },
         ],
@@ -12859,7 +12577,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 126041,
+            status_idx: 339,
             on_opp: false,
         }],
     },
@@ -12950,7 +12668,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 2,
             },
-            EffectOp::AddCombatStatus { status_id: 169 },
+            EffectOp::AddCombatStatus { status_idx: 6 },
         ],
     },
     SkillDef {
@@ -12971,10 +12689,10 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Geo,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 126051 },
-            EffectOp::AddCombatStatus { status_id: 126052 },
+            EffectOp::AddCombatStatus { status_idx: 342 },
+            EffectOp::AddCombatStatus { status_idx: 343 },
             EffectOp::AddCharStatus {
-                status_id: 126054,
+                status_idx: 345,
                 on_opp: false,
             },
         ],
@@ -13047,7 +12765,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[EffectOp::AddCharStatus {
-            status_id: 127011,
+            status_idx: 346,
             on_opp: false,
         }],
     },
@@ -13088,7 +12806,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::DrawCards { count: 1 },
-            EffectOp::AddCombatStatus { status_id: 127026 },
+            EffectOp::AddCombatStatus { status_idx: 347 },
         ],
     },
     SkillDef {
@@ -13110,7 +12828,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::DrawCards { count: 1 },
-            EffectOp::AddCombatStatus { status_id: 127026 },
+            EffectOp::AddCombatStatus { status_idx: 347 },
         ],
     },
     SkillDef {
@@ -13126,7 +12844,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCombatStatus { status_id: 127029 }],
+        ops: &[EffectOp::AddCombatStatus { status_idx: 350 }],
     },
     SkillDef {
         official_id: 27031,
@@ -13164,7 +12882,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Dendro,
                 value: 3,
             },
-            EffectOp::AddCombatStatus { status_id: 127033 },
+            EffectOp::AddCombatStatus { status_idx: 351 },
         ],
     },
     SkillDef {
@@ -13200,7 +12918,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: false,
         ops: &[
             EffectOp::GainEnergy { value: 1 },
-            EffectOp::CreateHandCard { card_id: 127032 },
+            EffectOp::CreateHandCard { card_idx: 51 },
         ],
     },
     SkillDef {
@@ -13273,7 +12991,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
+        ops: &[],
     },
     SkillDef {
         official_id: 27045,
@@ -13348,7 +13066,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 4,
             },
             EffectOp::AddCharStatus {
-                status_id: 127051,
+                status_idx: 354,
                 on_opp: false,
             },
         ],
@@ -13434,7 +13152,7 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCharStatus {
-                status_id: 163011,
+                status_idx: 355,
                 on_opp: true,
             },
             EffectOp::DamageActive {
@@ -13495,7 +13213,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
         ],
@@ -13519,7 +13237,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
         ],
@@ -13543,7 +13261,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
         ],
@@ -13567,7 +13285,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 3,
             },
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
         ],
@@ -13594,7 +13312,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 212 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -13619,7 +13337,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 111156,
+            status_idx: 48,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -13673,7 +13391,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 111157,
+            status_idx: 49,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -13700,7 +13418,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 111158,
+            status_idx: 50,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -13751,7 +13469,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 111162,
+            status_idx: 51,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -13878,7 +13596,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::HealAllMy { value: 1 },
-            EffectOp::AddCombatStatus { status_id: 112101 },
+            EffectOp::AddCombatStatus { status_idx: 77 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -14028,7 +13746,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::SwitchNextMyChar,
-            EffectOp::TriggerSkill { skill_id: 14032 },
+            EffectOp::TriggerSkill { skill_idx: 205 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -14237,10 +13955,6 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Anemo,
-                value: 1,
-            },
             EffectOp::HealTarget { value: 2 },
             EffectOp::DrawCards { count: 1 },
         ],
@@ -14481,7 +14195,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 115175,
+            status_idx: 205,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -14508,7 +14222,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 115176,
+            status_idx: 206,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -14639,7 +14353,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17126 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 416 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14664,11 +14378,11 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 203 },
-            EffectOp::AddCombatStatus { status_id: 203 },
-            EffectOp::CreateSummon { summon_id: 121052 },
+            EffectOp::AddCombatStatus { status_idx: 14 },
+            EffectOp::AddCombatStatus { status_idx: 14 },
+            EffectOp::CreateSummon { summon_idx: 72 },
             EffectOp::AddCharStatus {
-                status_id: 172,
+                status_idx: 9,
                 on_opp: false,
             },
         ],
@@ -14695,7 +14409,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221052 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 366 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14719,7 +14433,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221053 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 367 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14743,7 +14457,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221054 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 368 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14767,7 +14481,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221055 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 369 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14791,7 +14505,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221056 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 370 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14815,7 +14529,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 221057 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 371 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -14892,7 +14606,7 @@ static GEN_CARDS: &[CardDef] = &[
                 dice_type: DiceType::Unspecified,
                 count: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 124053 },
+            EffectOp::AddCombatStatus { status_idx: 317 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -14917,12 +14631,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[
-            EffectOp::CreateSummon { summon_id: 127022 },
-            EffectOp::CreateSummon { summon_id: 127023 },
-            EffectOp::CreateSummon { summon_id: 127024 },
-            EffectOp::CreateSummon { summon_id: 127025 },
-        ],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 95 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15330,7 +15039,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1101,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11013 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15354,7 +15063,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1102,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 5 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15378,7 +15087,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1103,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 8 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -15406,7 +15115,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1104,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 11 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15454,7 +15163,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1106,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11063 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15478,7 +15187,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1107,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11072 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 22 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15502,7 +15211,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1108,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11083 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 26 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15526,7 +15235,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1109,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11092 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 28 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15550,7 +15259,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1110,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11102 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 31 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -15578,13 +15287,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1111,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11111 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 33 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -15608,7 +15317,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1112,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11122 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 40 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -15636,13 +15345,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1113,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11132 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 43 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
-            ops: &[EffectOp::CreateHandCard { card_id: 332002 }],
+            ops: &[EffectOp::CreateHandCard { card_idx: 533 }],
         }),
     },
     CardDef {
@@ -15688,7 +15397,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1115,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11152 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 50 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15736,7 +15445,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1117,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 11172 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 61 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15760,7 +15469,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1201,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 65 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15784,7 +15493,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1202,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 68 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15808,13 +15517,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1203,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12033 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 72 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -15839,8 +15548,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 1203,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 212033 },
-            EffectOp::TriggerSkill { skill_id: 12031 },
+            EffectOp::AddCombatStatus { status_idx: 358 },
+            EffectOp::TriggerSkill { skill_idx: 70 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
@@ -15871,7 +15580,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1204,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 75 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
         ongoing_trigger: Some(TriggerKind::EndPhaseOps {
@@ -15900,7 +15609,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1205,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12053 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 82 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15924,14 +15633,14 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1206,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12062 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 84 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 212062,
+                status_idx: 359,
                 on_opp: false,
             }],
         }),
@@ -15955,7 +15664,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1207,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12073 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 88 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -15979,7 +15688,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1208,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12082 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 91 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16003,7 +15712,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1209,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12092 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 94 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16027,14 +15736,14 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1210,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12101 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 97 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 112103,
+                status_idx: 79,
                 on_opp: false,
             }],
         }),
@@ -16058,17 +15767,14 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1211,
-        play_ops: &[
-            EffectOp::TriggerSkill { skill_id: 12112 },
-            EffectOp::TriggerSkill { skill_id: 12122 },
-        ],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 108 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 112116,
+                status_idx: 82,
                 on_opp: false,
             }],
         }),
@@ -16092,13 +15798,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1213,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12132 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 110 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
-            ops: &[EffectOp::AddCombatStatus { status_id: 112135 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 84 }],
         }),
     },
     CardDef {
@@ -16144,7 +15850,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1215,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12153 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 121 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16168,13 +15874,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1216,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12163 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 124 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
         }),
@@ -16198,7 +15904,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1217,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 12172 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 127 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16222,7 +15928,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1301,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 134 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16246,7 +15952,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1302,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 137 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16270,7 +15976,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1303,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13033 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 141 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16294,7 +16000,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1304,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 143 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16318,7 +16024,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1305,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13052 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 146 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16342,7 +16048,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1306,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13062 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 149 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16366,16 +16072,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1306,
-        play_ops: &[
-            EffectOp::AddCharStatus {
-                status_id: 113062,
-                on_opp: false,
-            },
-            EffectOp::AddCharStatus {
-                status_id: 113061,
-                on_opp: false,
-            },
-        ],
+        play_ops: &[EffectOp::AddCharStatus {
+            status_idx: 100,
+            on_opp: false,
+        }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -16406,13 +16106,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1307,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13072 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 152 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -16436,13 +16136,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1308,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13081 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 154 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -16466,7 +16166,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1309,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13092 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 158 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
         ongoing_trigger: Some(TriggerKind::EndPhaseOps {
@@ -16492,13 +16192,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1310,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13102 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 163 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
         }),
@@ -16522,7 +16222,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1311,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13113 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 168 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16546,13 +16246,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1312,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13121 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 169 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
         }),
@@ -16601,7 +16301,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 1314,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 122,
+            status_idx: 5,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -16651,13 +16351,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1316,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 13163 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 190 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -16681,16 +16381,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1317,
-        play_ops: &[
-            EffectOp::TriggerSkill { skill_id: 13173 },
-            EffectOp::TriggerSkill { skill_id: 13174 },
-        ],
+        play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
-            ops: &[EffectOp::AddCombatStatus { status_id: 113173 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 130 }],
         }),
     },
     CardDef {
@@ -16712,18 +16409,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1317,
-        play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 113176 },
-            EffectOp::AddCombatStatus { status_id: 113177 },
-        ],
+        play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
-            ops: &[
-                EffectOp::AddCombatStatus { status_id: 113176 },
-                EffectOp::AddCombatStatus { status_id: 113177 },
-            ],
-        }),
+        listen_mask: event_mask::NONE,
+        ongoing_trigger: None,
     },
     CardDef {
         official_id: 214011,
@@ -16744,7 +16433,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1401,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 199 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16768,16 +16457,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1401,
-        play_ops: &[
-            EffectOp::CreateSummon { summon_id: 114012 },
-            EffectOp::CreateSummon { summon_id: 114011 },
-        ],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 26 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
         }),
@@ -16801,7 +16487,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1402,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 202 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -16830,7 +16516,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 1402,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 114021,
+            status_idx: 135,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -16838,7 +16524,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -16862,7 +16548,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1403,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 205 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16886,13 +16572,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1404,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 208 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
         }),
@@ -16916,7 +16602,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1405,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14052 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 212 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16940,7 +16626,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1406,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14062 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 216 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16964,7 +16650,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1407,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14073 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 220 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -16988,7 +16674,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1408,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14083 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 224 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17036,7 +16722,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1410,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14103 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 230 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17060,13 +16746,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1411,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14113 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 233 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -17090,14 +16776,14 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1412,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14122 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 235 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 114122,
+                status_idx: 150,
                 on_opp: false,
             }],
         }),
@@ -17145,7 +16831,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1414,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 14143 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 243 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17175,7 +16861,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Burst),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -17271,7 +16957,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1501,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15013 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 272 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17295,16 +16981,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1501,
-        play_ops: &[
-            EffectOp::CreateSummon { summon_id: 115012 },
-            EffectOp::CreateSummon { summon_id: 115011 },
-        ],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 38 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -17328,7 +17011,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1502,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15023 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 275 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17352,7 +17035,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1503,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 277 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17376,7 +17059,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1503,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 115034 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 41 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17400,7 +17083,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1504,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15043 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 281 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17424,7 +17107,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1505,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15052 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 283 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17448,7 +17131,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1506,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15062 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 287 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17472,7 +17155,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1507,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15072 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 290 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17496,7 +17179,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1508,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15082 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 294 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17520,7 +17203,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1509,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15093 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 298 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17544,13 +17227,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1510,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15102 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 300 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -17574,7 +17257,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 115113 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17598,13 +17281,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1512,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15122 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 307 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
-            ops: &[EffectOp::AddCombatStatus { status_id: 115121 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 190 }],
         }),
     },
     CardDef {
@@ -17626,7 +17309,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1513,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15132 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 310 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17650,13 +17333,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1514,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15142 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 315 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
         }),
@@ -17704,7 +17387,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1516,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15162 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 321 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17728,7 +17411,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1517,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 15172 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 326 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17752,7 +17435,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1517,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 115172 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 32 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17776,7 +17459,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1601,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 331 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17800,7 +17483,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1602,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 334 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -17828,13 +17511,13 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1603,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16033 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 338 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
         }),
@@ -17858,7 +17541,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1604,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 341 }],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
         ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
@@ -17888,7 +17571,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1604,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 116041 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 49 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17912,7 +17595,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1605,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16051 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 343 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17936,7 +17619,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1606,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16062 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 347 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17960,7 +17643,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1607,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16073 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 351 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -17984,7 +17667,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1608,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16082 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 355 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
@@ -18012,7 +17695,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1609,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16092 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 359 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18060,7 +17743,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1611,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 16112 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 365 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18084,7 +17767,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1612,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 116122 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 232 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18108,7 +17791,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1701,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 373 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18132,7 +17815,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1702,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 376 }],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
         ongoing_trigger: Some(TriggerKind::ModifyCardOrSkillCost {
@@ -18162,7 +17845,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1703,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17034 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 381 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18186,7 +17869,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1704,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 383 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18210,7 +17893,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1705,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17053 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 387 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18234,7 +17917,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1706,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17063 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 390 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18258,7 +17941,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1707,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17072 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 392 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18282,7 +17965,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1708,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17082 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 395 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18354,7 +18037,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 1711,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 17112 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 407 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18402,7 +18085,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2101,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 21012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 418 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18454,7 +18137,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 2103,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 121034,
+            status_idx: 264,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -18480,7 +18163,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2104,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 21042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 430 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18504,7 +18187,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2105,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 121051 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 40 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18528,7 +18211,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2201,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 22014 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 440 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18552,7 +18235,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2202,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 22022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 442 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18577,8 +18260,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 2203,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 122034 },
-            EffectOp::AddCombatStatus { status_id: 122033 },
+            EffectOp::AddCombatStatus { status_idx: 274 },
+            EffectOp::AddCombatStatus { status_idx: 273 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -18603,7 +18286,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2204,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 22042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 452 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18627,7 +18310,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2205,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 22052 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 457 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18652,7 +18335,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 2206,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 222062,
+            status_idx: 372,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -18678,7 +18361,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2207,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 124051 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 49 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18726,7 +18409,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2301,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 23012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 479 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18751,7 +18434,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 2302,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 123024,
+            status_idx: 290,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -18777,7 +18460,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2303,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 23032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 488 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18851,7 +18534,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2306,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 23063 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 504 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18878,7 +18561,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::HealTarget { value: 3 },
             EffectOp::AddCharStatus {
-                status_id: 124014,
+                status_idx: 305,
                 on_opp: false,
             },
         ],
@@ -18905,7 +18588,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2402,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 24022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 513 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18930,7 +18613,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 2403,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 124032,
+            status_idx: 311,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -18956,7 +18639,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2404,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 24042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 522 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -18980,7 +18663,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2405,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 124051 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 49 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19004,7 +18687,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2406,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 124065 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 322 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19028,7 +18711,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2501,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 25012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 535 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19052,7 +18735,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2502,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 25022 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 539 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19076,7 +18759,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2503,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 124051 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 49 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19100,17 +18783,17 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2504,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 25042 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 550 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
         ongoing_trigger: Some(TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::AddCharStatus {
-                    status_id: 210,
+                    status_idx: 16,
                     on_opp: true,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 210,
+                    status_idx: 16,
                     on_opp: false,
                 },
             ],
@@ -19135,7 +18818,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2601,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 26013 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 557 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19161,7 +18844,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::AddCharStatus {
-                status_id: 126022,
+                status_idx: 336,
                 on_opp: false,
             },
             EffectOp::GenerateDice {
@@ -19192,7 +18875,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2603,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 26032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 564 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19252,7 +18935,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
         }),
@@ -19276,7 +18959,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2701,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 27012 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 577 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19306,7 +18989,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -19330,7 +19013,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 2703,
-        play_ops: &[EffectOp::TriggerSkill { skill_id: 27032 }],
+        play_ops: &[EffectOp::TriggerSkill { skill_idx: 585 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19407,7 +19090,7 @@ static GEN_CARDS: &[CardDef] = &[
         listen_mask: event_mask::ON_ROUND_START,
         ongoing_trigger: Some(TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
-                status_id: 300007,
+                status_idx: 379,
                 on_opp: false,
             }],
         }),
@@ -19485,7 +19168,7 @@ static GEN_CARDS: &[CardDef] = &[
                 value: 1,
             },
             EffectOp::DrawCards { count: 1 },
-            EffectOp::AddCombatStatus { status_id: 301021 },
+            EffectOp::AddCombatStatus { status_idx: 385 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -19510,7 +19193,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 301028 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 96 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19534,7 +19217,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 301029 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 97 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19558,7 +19241,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 301030 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 98 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19582,7 +19265,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 301031 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 99 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19639,7 +19322,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::HealTarget { value: 12 },
             EffectOp::AddCharStatus {
-                status_id: 301040,
+                status_idx: 392,
                 on_opp: false,
             },
         ],
@@ -19765,7 +19448,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 302204 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 424 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19885,7 +19568,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 302219 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 428 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -19983,8 +19666,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::DrawCards { count: 2 },
-            EffectOp::AddCombatStatus { status_id: 302216 },
-            EffectOp::AddCombatStatus { status_id: 302216 },
+            EffectOp::AddCombatStatus { status_idx: 426 },
+            EffectOp::AddCombatStatus { status_idx: 426 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -20011,8 +19694,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::DrawCards { count: 2 },
-            EffectOp::AddCombatStatus { status_id: 302217 },
-            EffectOp::AddCombatStatus { status_id: 302217 },
+            EffectOp::AddCombatStatus { status_idx: 427 },
+            EffectOp::AddCombatStatus { status_idx: 427 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -20535,7 +20218,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 3,
         }),
@@ -20725,7 +20408,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
         }),
@@ -20858,7 +20541,7 @@ static GEN_CARDS: &[CardDef] = &[
             },
             EffectOp::HealTarget { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303231,
+                status_idx: 460,
                 on_opp: false,
             },
         ],
@@ -20891,7 +20574,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -20921,7 +20604,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -20951,7 +20634,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -20981,7 +20664,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21011,7 +20694,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21041,7 +20724,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21071,7 +20754,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21101,7 +20784,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21150,14 +20833,14 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 16,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 122,
+            status_idx: 5,
             on_opp: false,
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
         ongoing_trigger: Some(TriggerKind::EndPhaseOps {
             ops: &[EffectOp::AddCharStatus {
-                status_id: 122,
+                status_idx: 5,
                 on_opp: false,
             }],
         }),
@@ -21187,7 +20870,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
         }),
@@ -21241,7 +20924,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21271,7 +20954,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21301,7 +20984,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21331,7 +21014,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21361,7 +21044,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21386,7 +21069,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 8,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301103,
+            status_idx: 396,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -21394,7 +21077,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21424,7 +21107,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21454,7 +21137,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21484,7 +21167,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21514,7 +21197,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21544,7 +21227,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21572,9 +21255,9 @@ static GEN_CARDS: &[CardDef] = &[
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 3,
+            delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21604,7 +21287,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21634,7 +21317,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21664,7 +21347,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21689,7 +21372,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 2,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301109,
+            status_idx: 402,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -21697,7 +21380,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21725,9 +21408,9 @@ static GEN_CARDS: &[CardDef] = &[
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
-            delta: 3,
+            delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21757,7 +21440,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21787,7 +21470,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21817,7 +21500,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21842,7 +21525,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 4,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301101,
+            status_idx: 394,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -21850,7 +21533,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21880,7 +21563,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21910,7 +21593,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21940,7 +21623,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -21965,7 +21648,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 4,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301104,
+            status_idx: 397,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -21973,7 +21656,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22003,7 +21686,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22033,7 +21716,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22063,7 +21746,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22093,7 +21776,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22123,7 +21806,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22153,7 +21836,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22183,7 +21866,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22213,7 +21896,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22243,7 +21926,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22268,7 +21951,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 1,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301107,
+            status_idx: 400,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -22276,7 +21959,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22336,7 +22019,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22588,7 +22271,7 @@ static GEN_CARDS: &[CardDef] = &[
         listen_mask: event_mask::ON_ROUND_START,
         ongoing_trigger: Some(TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
-                status_id: 301201,
+                status_idx: 406,
                 on_opp: false,
             }],
         }),
@@ -22617,7 +22300,7 @@ static GEN_CARDS: &[CardDef] = &[
         listen_mask: event_mask::ON_ROUND_START,
         ongoing_trigger: Some(TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
-                status_id: 301201,
+                status_idx: 406,
                 on_opp: false,
             }],
         }),
@@ -22719,7 +22402,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22749,7 +22432,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22779,7 +22462,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -22827,16 +22510,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Artifact,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[
-            EffectOp::GenerateDice {
-                dice_type: DiceType::Unspecified,
-                count: 2,
-            },
-            EffectOp::GenerateDice {
-                dice_type: DiceType::Unspecified,
-                count: 1,
-            },
-        ],
+        play_ops: &[EffectOp::GenerateDice {
+            dice_type: DiceType::Unspecified,
+            count: 1,
+        }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -23066,7 +22743,7 @@ static GEN_CARDS: &[CardDef] = &[
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
         ongoing_trigger: Some(TriggerKind::RoundStartOps {
-            ops: &[EffectOp::AddCombatStatus { status_id: 301209 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 413 }],
         }),
     },
     CardDef {
@@ -23301,7 +22978,7 @@ static GEN_CARDS: &[CardDef] = &[
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 122,
+                status_idx: 5,
                 on_opp: true,
             }],
         }),
@@ -23332,7 +23009,7 @@ static GEN_CARDS: &[CardDef] = &[
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 301208,
+                status_idx: 412,
                 on_opp: false,
             }],
         }),
@@ -23362,7 +23039,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 2,
         }),
@@ -23394,10 +23071,10 @@ static GEN_CARDS: &[CardDef] = &[
             per_round_limit: 1,
             ops: &[
                 EffectOp::AddCharStatus {
-                    status_id: 122,
+                    status_idx: 5,
                     on_opp: false,
                 },
-                EffectOp::AddCombatStatus { status_id: 301207 },
+                EffectOp::AddCombatStatus { status_idx: 411 },
             ],
         }),
     },
@@ -23450,7 +23127,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
-            ops: &[EffectOp::AddCombatStatus { status_id: 301210 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 414 }],
         }),
     },
     CardDef {
@@ -23478,7 +23155,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -23508,7 +23185,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 1,
         }),
@@ -23538,7 +23215,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -24071,7 +23748,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301302,
+            status_idx: 416,
             on_opp: true,
         }],
         initial_usage: 2,
@@ -24098,7 +23775,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 301304,
+            status_idx: 418,
             on_opp: false,
         }],
         initial_usage: 2,
@@ -24148,7 +23825,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Technique,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 301306 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 420 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -24468,23 +24145,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::ON_ROUND_START,
-        ongoing_trigger: Some(TriggerKind::RoundStartOps {
-            ops: &[
-                EffectOp::GenerateDice {
-                    dice_type: DiceType::Unspecified,
-                    count: 1,
-                },
-                EffectOp::GenerateDice {
-                    dice_type: DiceType::Unspecified,
-                    count: 1,
-                },
-                EffectOp::GenerateDice {
-                    dice_type: DiceType::Unspecified,
-                    count: 1,
-                },
-            ],
-        }),
+        listen_mask: event_mask::NONE,
+        ongoing_trigger: None,
     },
     CardDef {
         official_id: 321012,
@@ -24950,17 +24612,10 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateHandCard { card_id: 301033 }],
+        play_ops: &[EffectOp::CreateHandCard { card_idx: 228 }],
         initial_usage: 2,
-        listen_mask: event_mask::ON_USE_SKILL,
-        ongoing_trigger: Some(TriggerKind::AfterSkillOps {
-            skill_filter: Some(SkillType::Elemental),
-            per_round_limit: 1,
-            ops: &[
-                EffectOp::AddCombatStatus { status_id: 301032 },
-                EffectOp::AddCombatStatus { status_id: 301037 },
-            ],
-        }),
+        listen_mask: event_mask::NONE,
+        ongoing_trigger: None,
     },
     CardDef {
         official_id: 321031,
@@ -25833,7 +25488,7 @@ static GEN_CARDS: &[CardDef] = &[
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 302205,
+                status_idx: 425,
                 on_opp: false,
             }],
         }),
@@ -26028,8 +25683,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::CreateHandCard { card_id: 301033 },
-            EffectOp::CreateHandCard { card_id: 301033 },
+            EffectOp::CreateHandCard { card_idx: 228 },
+            EffectOp::CreateHandCard { card_idx: 228 },
         ],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
@@ -26383,7 +26038,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 300001 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 374 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -26458,7 +26113,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 300002 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 375 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -26482,10 +26137,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[
-            EffectOp::DrawCards { count: 2 },
-            EffectOp::DrawCards { count: 1 },
-        ],
+        play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -26509,7 +26161,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 300003 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 376 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -26534,7 +26186,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 300004,
+            status_idx: 377,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -26587,7 +26239,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::HealTarget { value: 2 },
             EffectOp::AddCharStatus {
-                status_id: 300005,
+                status_idx: 378,
                 on_opp: false,
             },
         ],
@@ -26686,7 +26338,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 300010 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 380 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -26711,8 +26363,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 300011 },
-            EffectOp::AddCombatStatus { status_id: 300012 },
+            EffectOp::AddCombatStatus { status_idx: 381 },
+            EffectOp::AddCombatStatus { status_idx: 382 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -26737,7 +26389,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 330016 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 499 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27029,7 +26681,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303112,
+            status_idx: 431,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -27137,7 +26789,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303132,
+            status_idx: 432,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -27245,9 +26897,9 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 303133 },
-            EffectOp::AddCombatStatus { status_id: 303134 },
-            EffectOp::AddCombatStatus { status_id: 303136 },
+            EffectOp::AddCombatStatus { status_idx: 433 },
+            EffectOp::AddCombatStatus { status_idx: 434 },
+            EffectOp::AddCombatStatus { status_idx: 435 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -27299,7 +26951,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303162 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 436 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27351,9 +27003,9 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 303173 },
-            EffectOp::AddCombatStatus { status_id: 303174 },
-            EffectOp::AddCombatStatus { status_id: 303175 },
+            EffectOp::AddCombatStatus { status_idx: 437 },
+            EffectOp::AddCombatStatus { status_idx: 438 },
+            EffectOp::AddCombatStatus { status_idx: 439 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -27402,7 +27054,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303181 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 440 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27426,7 +27078,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303182 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 441 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27523,7 +27175,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303240,
+            status_idx: 466,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -27549,7 +27201,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303183 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 442 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27600,7 +27252,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303202 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 444 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27678,7 +27330,7 @@ static GEN_CARDS: &[CardDef] = &[
                 count: 1,
             },
             EffectOp::GainEnergy { value: 1 },
-            EffectOp::AddCombatStatus { status_id: 303205 },
+            EffectOp::AddCombatStatus { status_idx: 445 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -27703,7 +27355,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303206 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 446 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27727,7 +27379,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303207 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 447 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -27992,7 +27644,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303220,
+            status_idx: 452,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -28072,7 +27724,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 302021 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 423 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28096,7 +27748,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303222 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 453 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28120,7 +27772,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303223 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 454 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28144,10 +27796,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 303224 },
-            EffectOp::AddCombatStatus { status_id: 303232 },
-        ],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 461 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28171,7 +27820,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303225 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 456 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28195,7 +27844,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303226 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 457 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28220,7 +27869,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303227,
+            status_idx: 458,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -28276,7 +27925,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303229 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 459 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28444,7 +28093,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303236 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 462 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28473,7 +28122,7 @@ static GEN_CARDS: &[CardDef] = &[
                 dmg_type: DamageType::Physical,
                 value: 1,
             },
-            EffectOp::AddCombatStatus { status_id: 303237 },
+            EffectOp::AddCombatStatus { status_idx: 463 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -28570,7 +28219,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303238 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 464 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28645,7 +28294,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303239 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 465 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28697,7 +28346,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303241,
+            status_idx: 467,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -28723,7 +28372,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303244 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 470 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28749,7 +28398,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::DrawCards { count: 1 },
-            EffectOp::AddCombatStatus { status_id: 303243 },
+            EffectOp::AddCombatStatus { status_idx: 469 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -28774,7 +28423,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::CreateSummon { summon_id: 303245 }],
+        play_ops: &[EffectOp::CreateSummon { summon_idx: 106 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -28799,8 +28448,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::CreateSummon { summon_id: 301028 },
-            EffectOp::CreateSummon { summon_id: 301028 },
+            EffectOp::CreateSummon { summon_idx: 96 },
+            EffectOp::CreateSummon { summon_idx: 96 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -28967,7 +28616,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303247 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 471 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -29090,7 +28739,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::IncreaseMaxHp { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303249,
+                status_idx: 473,
                 on_opp: false,
             },
         ],
@@ -29117,7 +28766,7 @@ static GEN_CARDS: &[CardDef] = &[
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
-        play_ops: &[EffectOp::AddCombatStatus { status_id: 303248 }],
+        play_ops: &[EffectOp::AddCombatStatus { status_idx: 472 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -29166,8 +28815,8 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
-            EffectOp::AddCombatStatus { status_id: 303250 },
-            EffectOp::AddCombatStatus { status_id: 303250 },
+            EffectOp::AddCombatStatus { status_idx: 474 },
+            EffectOp::AddCombatStatus { status_idx: 474 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -29193,7 +28842,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303301,
+            status_idx: 476,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29220,7 +28869,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303302,
+            status_idx: 477,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29247,7 +28896,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303303,
+            status_idx: 478,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29274,9 +28923,33 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303304,
+            status_idx: 479,
             on_opp: false,
         }],
+        initial_usage: 0,
+        listen_mask: event_mask::NONE,
+        ongoing_trigger: None,
+    },
+    CardDef {
+        official_id: 333005,
+        name: "Def333005",
+        kind: CardKind::Event,
+        cost: DiceCost {
+            elem_type: DiceType::Unspecified,
+            elem_count: 0,
+            aligned: 0,
+            void: 0,
+            energy: 0,
+            legend: 0,
+        },
+        is_fast: true,
+        is_food: true,
+        is_legend: false,
+        target_kind: CardTargetKind::MyInjuredChar,
+        equipment_slot: EquipmentSlot::Talent,
+        weapon_tag: 0,
+        talent_char_id: 0,
+        play_ops: &[EffectOp::HealTarget { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
         ongoing_trigger: None,
@@ -29294,9 +28967,9 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyInjuredChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
@@ -29318,16 +28991,16 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyInjuredChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
             EffectOp::HealTarget { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303305,
+                status_idx: 480,
                 on_opp: false,
             },
         ],
@@ -29355,7 +29028,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303306,
+            status_idx: 481,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29384,10 +29057,10 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::HealTarget { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303300,
+                status_idx: 475,
                 on_opp: false,
             },
-            EffectOp::AddCombatStatus { status_id: 303307 },
+            EffectOp::AddCombatStatus { status_idx: 482 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -29413,7 +29086,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303308,
+            status_idx: 483,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29440,7 +29113,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303309,
+            status_idx: 484,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29467,7 +29140,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303310,
+            status_idx: 485,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29494,7 +29167,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303311,
+            status_idx: 486,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29514,16 +29187,16 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyInjuredChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
             EffectOp::HealTarget { value: 2 },
             EffectOp::AddCharStatus {
-                status_id: 303312,
+                status_idx: 487,
                 on_opp: false,
             },
         ],
@@ -29544,16 +29217,16 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyInjuredChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[
             EffectOp::HealTarget { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303313,
+                status_idx: 488,
                 on_opp: false,
             },
         ],
@@ -29581,7 +29254,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303314,
+            status_idx: 489,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29632,7 +29305,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303315,
+            status_idx: 490,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29652,9 +29325,9 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyInjuredChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
@@ -29676,9 +29349,9 @@ static GEN_CARDS: &[CardDef] = &[
             legend: 0,
         },
         is_fast: true,
-        is_food: false,
+        is_food: true,
         is_legend: false,
-        target_kind: CardTargetKind::None,
+        target_kind: CardTargetKind::MyAliveChar,
         equipment_slot: EquipmentSlot::Talent,
         weapon_tag: 0,
         talent_char_id: 0,
@@ -29731,7 +29404,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303317,
+            status_idx: 491,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29758,7 +29431,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303318,
+            status_idx: 492,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29785,7 +29458,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303319,
+            status_idx: 493,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29812,7 +29485,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303320,
+            status_idx: 494,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29864,7 +29537,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::DrawCards { count: 2 },
-            EffectOp::AddCombatStatus { status_id: 303321 },
+            EffectOp::AddCombatStatus { status_idx: 495 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -29892,7 +29565,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[
             EffectOp::HealTarget { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 303322,
+                status_idx: 496,
                 on_opp: false,
             },
         ],
@@ -29920,7 +29593,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303323,
+            status_idx: 497,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -29950,11 +29623,11 @@ static GEN_CARDS: &[CardDef] = &[
             EffectOp::HealTarget { value: 2 },
             EffectOp::IncreaseMaxHp { value: 1 },
             EffectOp::AddCharStatus {
-                status_id: 172,
+                status_idx: 9,
                 on_opp: false,
             },
             EffectOp::AddCharStatus {
-                status_id: 209,
+                status_idx: 15,
                 on_opp: false,
             },
         ],
@@ -29982,7 +29655,7 @@ static GEN_CARDS: &[CardDef] = &[
         weapon_tag: 0,
         talent_char_id: 0,
         play_ops: &[EffectOp::AddCharStatus {
-            status_id: 303324,
+            status_idx: 498,
             on_opp: false,
         }],
         initial_usage: 0,
@@ -30044,7 +29717,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_trigger: Some(TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         }),
@@ -30209,7 +29882,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     dmg_type: DamageType::Cryo,
                     value: 1,
                 },
-                EffectOp::AddCombatStatus { status_id: 111131 },
+                EffectOp::AddCombatStatus { status_idx: 43 },
             ],
         },
     },
@@ -30261,10 +29934,6 @@ static GEN_SUMMONS: &[SummonDef] = &[
             ops: &[
                 EffectOp::DamageActive {
                     dmg_type: DamageType::Hydro,
-                    value: 2,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Hydro,
                     value: 1,
                 },
                 EffectOp::HealTarget { value: 1 },
@@ -30291,16 +29960,10 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Dendro,
-                    value: 3,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Dendro,
-                    value: 2,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Dendro,
+                value: 2,
+            }],
         },
     },
     SummonDef {
@@ -30452,7 +30115,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     value: 1,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 114063,
+                    status_idx: 143,
                     on_opp: false,
                 },
             ],
@@ -30471,7 +30134,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     value: 2,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 114063,
+                    status_idx: 143,
                     on_opp: false,
                 },
             ],
@@ -30715,7 +30378,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     value: 1,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 116054,
+                    status_idx: 217,
                     on_opp: false,
                 },
             ],
@@ -30733,7 +30396,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     dmg_type: DamageType::Geo,
                     value: 1,
                 },
-                EffectOp::AddCombatStatus { status_id: 111 },
+                EffectOp::AddCombatStatus { status_idx: 2 },
             ],
         },
     },
@@ -30854,14 +30517,6 @@ static GEN_SUMMONS: &[SummonDef] = &[
             ops: &[
                 EffectOp::DamageActive {
                     dmg_type: DamageType::Geo,
-                    value: 2,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Piercing,
-                    value: 2,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Geo,
                     value: 1,
                 },
                 EffectOp::DamageActive {
@@ -30923,11 +30578,6 @@ static GEN_SUMMONS: &[SummonDef] = &[
             ops: &[
                 EffectOp::DamageActive {
                     dmg_type: DamageType::Dendro,
-                    value: 2,
-                },
-                EffectOp::HealTarget { value: 2 },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Dendro,
                     value: 1,
                 },
                 EffectOp::HealTarget { value: 1 },
@@ -30976,16 +30626,10 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Dendro,
-                    value: 2,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Dendro,
-                    value: 1,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Dendro,
+                value: 1,
+            }],
         },
     },
     SummonDef {
@@ -31180,16 +30824,10 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::AddCharStatus {
-                    status_id: 122081,
-                    on_opp: false,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Hydro,
-                    value: 2,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Hydro,
+                value: 2,
+            }],
         },
     },
     SummonDef {
@@ -31231,16 +30869,10 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Electro,
-                    value: 3,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Electro,
-                    value: 3,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Electro,
+                value: 3,
+            }],
         },
     },
     SummonDef {
@@ -31308,7 +30940,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
                     value: 1,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 126031,
+                    status_idx: 338,
                     on_opp: true,
                 },
             ],
@@ -31381,7 +31013,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::AddCombatStatus { status_id: 169 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 6 }],
         },
     },
     SummonDef {
@@ -31503,7 +31135,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         official_id: 106,
         name: "Frozen",
         initial_usage: 1,
-        max_usage: 2,
+        max_usage: 1,
         one_duration: true,
         is_combat: false,
         listen_mask: event_mask::NONE,
@@ -31511,7 +31143,7 @@ static GEN_STATUSES: &[StatusDef] = &[
     },
     StatusDef {
         official_id: 111,
-        name: "Crystallize",
+        name: "CrystallizeShield",
         initial_usage: 1,
         max_usage: 2,
         one_duration: false,
@@ -31528,14 +31160,14 @@ static GEN_STATUSES: &[StatusDef] = &[
         official_id: 116,
         name: "DendroCore",
         initial_usage: 1,
-        max_usage: 2,
+        max_usage: 1,
         one_duration: false,
         is_combat: true,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: (1 << 3) | (1 << 4),
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31551,7 +31183,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: (1 << 4) | (1 << 7),
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31686,7 +31318,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31717,7 +31349,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31733,7 +31365,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31749,7 +31381,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31765,7 +31397,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31781,7 +31413,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31900,7 +31532,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31916,7 +31548,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 3,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -31932,7 +31564,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -31948,7 +31580,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32011,16 +31643,10 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Cryo,
-                    value: 2,
-                },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Cryo,
-                    value: 1,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Cryo,
+                value: 1,
+            }],
         },
     },
     StatusDef {
@@ -32034,7 +31660,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32101,7 +31727,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 0,
-            ops: &[EffectOp::AddCombatStatus { status_id: 111133 }],
+            ops: &[EffectOp::AddCombatStatus { status_idx: 44 }],
         },
     },
     StatusDef {
@@ -32160,7 +31786,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32192,7 +31818,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32224,7 +31850,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32240,11 +31866,11 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::AfterNormalAttack {
             ops: &[
                 EffectOp::AddCharStatus {
-                    status_id: 111174,
+                    status_idx: 56,
                     on_opp: false,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 111175,
+                    status_idx: 57,
                     on_opp: false,
                 },
             ],
@@ -32277,7 +31903,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32309,7 +31935,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32436,7 +32062,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32479,7 +32105,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32495,7 +32121,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32593,7 +32219,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32619,7 +32245,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32657,7 +32283,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Elemental),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32723,7 +32349,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32798,7 +32424,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32814,7 +32440,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -32871,7 +32497,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32887,7 +32513,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32947,7 +32573,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -32962,7 +32588,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::AddCharStatus {
-                status_id: 113081,
+                status_idx: 105,
                 on_opp: false,
             }],
         },
@@ -33013,7 +32639,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -33047,7 +32673,7 @@ static GEN_STATUSES: &[StatusDef] = &[
                     dmg_type: DamageType::Pyro,
                     value: 1,
                 },
-                EffectOp::AddCombatStatus { status_id: 113111 },
+                EffectOp::AddCombatStatus { status_idx: 111 },
             ],
         },
     },
@@ -33065,7 +32691,7 @@ static GEN_STATUSES: &[StatusDef] = &[
                     dmg_type: DamageType::Pyro,
                     value: 1,
                 },
-                EffectOp::AddCombatStatus { status_id: 113111 },
+                EffectOp::AddCombatStatus { status_idx: 111 },
             ],
         },
     },
@@ -33115,7 +32741,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33161,7 +32787,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -33270,7 +32896,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33286,7 +32912,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -33317,7 +32943,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33333,7 +32959,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 3,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33456,7 +33082,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Elemental),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33470,9 +33096,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         trigger: TriggerKind::IncreaseDamage {
-            delta: 2,
+            delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -33546,7 +33172,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33602,7 +33228,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33758,7 +33384,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33834,7 +33460,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33850,7 +33476,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33866,7 +33492,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33882,7 +33508,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -33996,7 +33622,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34175,13 +33801,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Anemo,
-                    value: 1,
-                },
-                EffectOp::HealTarget { value: 2 },
-            ],
+            ops: &[EffectOp::HealTarget { value: 2 }],
         },
     },
     StatusDef {
@@ -34361,9 +33981,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         trigger: TriggerKind::IncreaseDamage {
-            delta: 2,
+            delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -34379,7 +33999,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34448,7 +34068,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34544,7 +34164,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -34609,7 +34229,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34625,7 +34245,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34723,7 +34343,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -34809,7 +34429,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -34905,11 +34525,11 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::AddCharStatus {
-                    status_id: 163011,
+                    status_idx: 355,
                     on_opp: false,
                 },
                 EffectOp::AddCharStatus {
-                    status_id: 121022,
+                    status_idx: 259,
                     on_opp: false,
                 },
             ],
@@ -35238,7 +34858,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -35319,7 +34939,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -35426,7 +35046,7 @@ static GEN_STATUSES: &[StatusDef] = &[
             skill_filter: None,
             per_round_limit: 1,
             ops: &[EffectOp::AddCharStatus {
-                status_id: 124022,
+                status_idx: 309,
                 on_opp: false,
             }],
         },
@@ -35559,7 +35179,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -35770,9 +35390,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
         trigger: TriggerKind::IncreaseDamage {
-            delta: 3,
+            delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -35810,7 +35430,7 @@ static GEN_STATUSES: &[StatusDef] = &[
             per_round_limit: 0,
             ops: &[
                 EffectOp::AddCharStatus {
-                    status_id: 126053,
+                    status_idx: 344,
                     on_opp: false,
                 },
                 EffectOp::SwitchNextMyChar,
@@ -35895,7 +35515,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 3,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -35946,7 +35566,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36012,7 +35632,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36028,7 +35648,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36201,7 +35821,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36272,7 +35892,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36363,7 +35983,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36389,7 +36009,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36460,7 +36080,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36496,7 +36116,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36512,7 +36132,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36543,7 +36163,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36590,7 +36210,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36606,7 +36226,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36637,7 +36257,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36663,7 +36283,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36705,7 +36325,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -36721,7 +36341,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36737,7 +36357,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36858,7 +36478,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36894,13 +36514,10 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 0,
-            ops: &[
-                EffectOp::HealTarget { value: 2 },
-                EffectOp::DamageActive {
-                    dmg_type: DamageType::Piercing,
-                    value: 2,
-                },
-            ],
+            ops: &[EffectOp::DamageActive {
+                dmg_type: DamageType::Piercing,
+                value: 2,
+            }],
         },
     },
     StatusDef {
@@ -36934,7 +36551,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36950,7 +36567,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36966,7 +36583,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 3,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -36992,7 +36609,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -37229,7 +36846,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -37455,7 +37072,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -37491,7 +37108,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -37507,7 +37124,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 3,
             skill_filter: Some(SkillType::Burst),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -37592,7 +37209,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Normal),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -37608,7 +37225,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Elemental),
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -37713,7 +37330,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: true,
             per_round_limit: 0,
         },
@@ -37807,7 +37424,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         trigger: TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
-            elem_filter: None,
+            elem_mask: 0,
             consume_usage: false,
             per_round_limit: 0,
         },
@@ -37820,4 +37437,11 @@ pub static FULL_REGISTRY: Registry = Registry {
     cards: GEN_CARDS,
     summons: GEN_SUMMONS,
     statuses: GEN_STATUSES,
+    frozen_status_idx: 1,
+    crystallize_shield_idx: 2,
+    burning_flame_summon_idx: 0,
+    dendro_core_idx: 3,
+    catalyze_field_idx: 4,
+    reflection_summon_idx: 14,
+    inspiration_field_idx: 95,
 };

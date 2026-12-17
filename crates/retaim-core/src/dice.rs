@@ -62,10 +62,8 @@ impl DicePool {
             return;
         }
         let shift = dice.idx() as u32 * Self::SLOT_BITS;
-        let cur = self.count_idx(dice.idx());
-        let next = cur + add_n;
-        self.0 = (self.0 & !(Self::SLOT_MASK << shift)) | ((next as u64) << shift);
-        self.set_total(cur_total + add_n);
+        // SWAR add: cur + add_n <= MAX_DICE (16) < 32, so neither the 5-bit lane nor total overflows.
+        self.0 += ((add_n as u64) << shift) | ((add_n as u64) << Self::TOTAL_SHIFT);
     }
 
     #[inline(always)]
@@ -82,27 +80,20 @@ impl DicePool {
             return false;
         }
         let shift = idx as u32 * Self::SLOT_BITS;
-        let next = cur - amount;
-        self.0 = (self.0 & !(Self::SLOT_MASK << shift)) | ((next as u64) << shift);
-        self.set_total(self.total() - amount);
+        // SWAR sub: cur >= amount and total >= amount, so zero cross-lane borrow.
+        self.0 -= ((amount as u64) << shift) | ((amount as u64) << Self::TOTAL_SHIFT);
         true
     }
 
     #[inline(always)]
     pub fn subtract_pool(&mut self, used: DicePool) {
+        #[cfg(debug_assertions)]
         for idx in 0..8 {
-            let n = used.count_idx(idx);
-            if n > 0 {
-                let ok = self.remove(DiceType::from_idx(idx), n);
-                debug_assert!(ok);
-            }
+            debug_assert!(self.count_idx(idx) >= used.count_idx(idx));
         }
-    }
-
-    #[inline(always)]
-    fn set_total(&mut self, total: u8) {
-        self.0 = (self.0 & !(Self::TOTAL_MASK << Self::TOTAL_SHIFT))
-            | ((total as u64) << Self::TOTAL_SHIFT);
+        debug_assert!(self.total() >= used.total());
+        // Single-instruction SWAR subtraction across all 8 5-bit lanes + cached total byte.
+        self.0 -= used.0;
     }
 
     #[inline]
@@ -175,17 +166,23 @@ impl DicePool {
     }
 
     /// Fast exact check whether `self` can pay `cost` (with active character energy and legend status).
-    #[inline]
+    /// Fast path for `cost.aligned == 0` (most skills and event cards) runs in ~3 register instructions.
+    #[inline(always)]
     pub fn can_pay(self, cost: DiceCost, energy: u8, legend_used: bool) -> bool {
-        if cost.energy > energy {
-            return false;
-        }
-        if cost.legend > 0 && legend_used {
+        if cost.energy > energy || (cost.legend > 0 && legend_used) {
             return false;
         }
         let total_needed = cost.total_dice();
         if self.total() < total_needed {
             return false;
+        }
+
+        // Ultra-fast path when no Aligned requirement (covers all skills, switches, and most cards)
+        if cost.aligned == 0 {
+            if cost.elem_count == 0 || matches!(cost.elem_type, DiceType::Unspecified) {
+                return true;
+            }
+            return self.count_idx(cost.elem_type.idx()) + self.omni() >= cost.elem_count;
         }
 
         let mut remaining_omni = self.omni();
@@ -208,20 +205,13 @@ impl DicePool {
         }
 
         // 2. Aligned (same-element) requirement
-        if cost.aligned > 0 {
-            let mut max_elem = 0u8;
-            for c in counts[0..7].iter() {
-                if *c > max_elem {
-                    max_elem = *c;
-                }
-            }
-            if max_elem + remaining_omni < cost.aligned {
-                return false;
+        let mut max_elem = 0u8;
+        for &c in &counts[0..7] {
+            if c > max_elem {
+                max_elem = c;
             }
         }
-
-        // 3. Void (any-element) requirement is guaranteed satisfied because total() >= total_needed.
-        true
+        max_elem + remaining_omni >= cost.aligned
     }
 
     /// Compute canonical (dominated-pruned) dice payment for AI & server execution.

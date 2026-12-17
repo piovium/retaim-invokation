@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Static compile-time card, character, skill, summon, and status definitions.
-// All tables are sorted by `official_id` for O(log N) binary search with zero heap allocation.
+// All cross-references are pre-resolved to dense `DefIdx` at codegen time for O(1) hot-path indexing.
 
 use crate::dice::DiceCost;
 use crate::types::{CardKind, DamageType, DefIdx, DiceType, EquipmentSlot, OfficialId, SkillType};
@@ -29,16 +29,13 @@ pub mod event_mask {
 pub enum CardTargetKind {
     #[default]
     None = 0,
-    /// Target one of our alive characters (0..3)
     MyAliveChar = 1,
-    /// Target one of our injured alive characters (0..3)
     MyInjuredChar = 2,
-    /// Target one of opponent's alive characters (0..3)
     OppAliveChar = 3,
-    /// Must target a specific friendly character matching weapon tag or talent char ID
     MyMatchingChar = 4,
 }
 
+/// Pre-resolved O(1) effect primitive executed with zero binary search and zero heap allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectOp {
     DamageActive { dmg_type: DamageType, value: i8 },
@@ -48,15 +45,15 @@ pub enum EffectOp {
     DrawCards { count: u8 },
     GenerateDice { dice_type: DiceType, count: u8 },
     GainEnergy { value: u8 },
-    CreateSummon { summon_id: OfficialId },
-    AddCombatStatus { status_id: OfficialId },
-    AddCharStatus { status_id: OfficialId, on_opp: bool },
+    CreateSummon { summon_idx: DefIdx },
+    AddCombatStatus { status_idx: DefIdx },
+    AddCharStatus { status_idx: DefIdx, on_opp: bool },
     ConvertToOmni { count: u8 },
     SwitchNextMyChar,
     ForceSwitchOpp,
     ApplySelfAura { dmg_type: DamageType },
-    CreateHandCard { card_id: OfficialId },
-    TriggerSkill { skill_id: OfficialId },
+    CreateHandCard { card_idx: DefIdx },
+    TriggerSkill { skill_idx: DefIdx },
     GainShield { value: i8 },
     IncreaseMaxHp { value: i8 },
     DiscardLowestHand,
@@ -79,9 +76,9 @@ pub struct CharacterDef {
     pub element: DiceType,
     pub max_hp: i8,
     pub max_energy: u8,
-    /// Bitmask from `types::char_tag` (weapon type + faction).
     pub tags: u32,
-    pub skills: &'static [OfficialId],
+    /// Pre-resolved indices into `Registry::skills` (O(1) lookup on hot path).
+    pub skill_idxs: &'static [DefIdx],
     pub listen_mask: u64,
 }
 
@@ -97,7 +94,7 @@ pub enum TriggerKind {
     IncreaseDamage {
         delta: i8,
         skill_filter: Option<SkillType>,
-        elem_filter: Option<DamageType>,
+        elem_mask: u16,
         consume_usage: bool,
         per_round_limit: u8,
     },
@@ -171,9 +168,7 @@ pub struct CardDef {
     pub is_legend: bool,
     pub target_kind: CardTargetKind,
     pub equipment_slot: EquipmentSlot,
-    /// Required weapon tag bit (`char_tag::SWORD` etc., 0 = any) for weapon cards.
     pub weapon_tag: u32,
-    /// If Talent card, official ID of required character (0 = none).
     pub talent_char_id: OfficialId,
     pub play_ops: &'static [EffectOp],
     pub initial_usage: u8,
@@ -181,13 +176,20 @@ pub struct CardDef {
     pub ongoing_trigger: Option<TriggerKind>,
 }
 
-/// Static registry sorted by `official_id` providing O(log N) binary search and O(1) slice indexing.
+/// Static registry sorted by `official_id` with pre-resolved system indices for O(1) execution.
 pub struct Registry {
     pub characters: &'static [CharacterDef],
     pub skills: &'static [SkillDef],
     pub cards: &'static [CardDef],
     pub summons: &'static [SummonDef],
     pub statuses: &'static [StatusDef],
+    pub frozen_status_idx: DefIdx,
+    pub crystallize_shield_idx: DefIdx,
+    pub burning_flame_summon_idx: DefIdx,
+    pub dendro_core_idx: DefIdx,
+    pub catalyze_field_idx: DefIdx,
+    pub reflection_summon_idx: DefIdx,
+    pub inspiration_field_idx: DefIdx,
 }
 
 impl Registry {

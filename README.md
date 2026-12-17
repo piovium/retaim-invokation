@@ -8,7 +8,7 @@ License: **AGPL-3.0-or-later** ([LICENSE](./LICENSE)).
 
 | Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (920 bytes), `u64` bitpacked dice, O(1) reactions, `u64` event-mask short-circuiting, 1,998-definition GTS registry (156 chars / 607 skills / 628 cards / 107 summons / 500 statuses), 8-archetype Meta Pool, Entity-Centric encoder, Alpha-Beta search |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (920 bytes), SWAR `u64` bitpacked dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 1,999-definition GTS registry (156 chars / 607 skills / 629 cards / 107 summons / 500 statuses), 8-archetype Meta Pool, Entity-Centric encoder, Alpha-Beta search |
 | `crates/retaim-data-gen` | GamingTS (`.gts`) → Rust static `FULL_REGISTRY` transpiler |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`) and live `/api/rooms` HTTP/SSE/Base64-Protobuf bot client |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL Entity-Centric Transformer, Asymmetric Actor-Critic + Belief Aux Head + PFSP Self-Play PPO trainer, evaluator, and live server bot |
@@ -17,9 +17,8 @@ License: **AGPL-3.0-or-later** ([LICENSE](./LICENSE)).
 ## Benchmarks (2-Thread x86_64)
 
 - `GameState` size: **920 bytes** (`Copy`)
-- Core rollout (1 thread): **26,147 games/s** · **4.51M steps/s**
-- Core rollout (2 threads, Rayon): **42,473 games/s** · **7.31M steps/s**
-- Core + Transformer feature encoding (2 threads): **20,607 games/s** · **3.54M steps/s**
+- Core rollout (2 threads, Rayon): **52,229 games/s** · **8.80M steps/s**
+- Core + Transformer feature encoding (2 threads): **23,929 games/s** · **4.02M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
 
 ## Usage

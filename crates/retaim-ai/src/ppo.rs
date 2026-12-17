@@ -11,13 +11,12 @@ use std::time::Instant;
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
-use burn::tensor::TensorData;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
 use retaim_core::rng::MinStdRng;
 
 use crate::model::{RetaimNet, RetaimNetConfig};
-use crate::vec_env::RustBatchEnv;
+use crate::vec_env::{RustBatchEnv, StepBatchOut};
 
 #[derive(Clone, Debug)]
 pub struct PpoConfig {
@@ -140,8 +139,10 @@ pub fn evaluate_net(
     search_depth: u8,
 ) -> f32 {
     let mut env = RustBatchEnv::new(num_games, if vs_search { 99991 } else { 77773 }, 0.0);
-    let mut step_out = env.reset_all();
+    let mut step_out = StepBatchOut::new(num_games);
+    env.reset_all_into(&mut step_out);
     let mut finished = vec![false; num_games];
+    let mut chosen = vec![57usize; num_games];
     let mut wins = 0usize;
     let mut rng = MinStdRng::new(12345);
 
@@ -149,21 +150,12 @@ pub fn evaluate_net(
         if finished.iter().all(|&f| f) {
             break;
         }
-        let obs_t = Tensor::<2>::from_data(
-            TensorData::new(step_out.actor_obs.clone(), [num_games, ACTOR_OBS_DIM]),
-            infer_device,
-        );
-        let tok_t = Tensor::<2, Int>::from_data(
-            TensorData::new(step_out.token_ids.clone(), [num_games, NUM_ENTITY_TOKENS]),
-            infer_device,
-        );
-        let msk_t = Tensor::<2>::from_data(
-            TensorData::new(
-                step_out.action_mask_f32.clone(),
-                [num_games, ACTION_SPACE_SIZE],
-            ),
-            infer_device,
-        );
+        let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+            .reshape([num_games, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+            .reshape([num_games, NUM_ENTITY_TOKENS]);
+        let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
+            .reshape([num_games, ACTION_SPACE_SIZE]);
         let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
 
@@ -188,7 +180,6 @@ pub fn evaluate_net(
                 .collect()
         };
 
-        let mut chosen = vec![57usize; num_games];
         for i in 0..num_games {
             let model_seat = (i % 2) as u8;
             if step_out.next_actors[i] == model_seat {
@@ -201,7 +192,7 @@ pub fn evaluate_net(
             }
         }
 
-        step_out = env.step_batch(&chosen);
+        env.step_batch_into(&chosen, &mut step_out);
         for (i, fin) in finished.iter_mut().enumerate() {
             if step_out.dones[i] && !*fin {
                 *fin = true;
@@ -243,7 +234,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         .init();
 
     let mut env = RustBatchEnv::new(cfg.num_envs, cfg.seed, cfg.hp_shaping);
-    let mut step_out = env.reset_all();
+    let mut step_out = StepBatchOut::new(cfg.num_envs);
+    env.reset_all_into(&mut step_out);
+    let mut step_acts = vec![57usize; cfg.num_envs];
     let mut rng = MinStdRng::new(cfg.seed.wrapping_mul(997) + 17);
 
     let mut pool: VecDeque<RetaimNet> = VecDeque::with_capacity(cfg.pfsp_pool_size);
@@ -302,22 +295,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 .copy_from_slice(&step_out.action_mask_f32);
             actor_id_buf[row_off..row_off + n].copy_from_slice(&step_out.next_actors);
 
-            let obs_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.actor_obs.clone(), [n, ACTOR_OBS_DIM]),
-                infer_device,
-            );
-            let tok_t = Tensor::<2, Int>::from_data(
-                TensorData::new(step_out.token_ids.clone(), [n, NUM_ENTITY_TOKENS]),
-                infer_device,
-            );
-            let priv_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.critic_priv.clone(), [n, PRIVILEGED_DIM]),
-                infer_device,
-            );
-            let msk_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.action_mask_f32.clone(), [n, ACTION_SPACE_SIZE]),
-                infer_device,
-            );
+            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+                .reshape([n, ACTOR_OBS_DIM]);
+            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+                .reshape([n, NUM_ENTITY_TOKENS]);
+            let priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+                .reshape([n, PRIVILEGED_DIM]);
+            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
+                .reshape([n, ACTION_SPACE_SIZE]);
 
             let (lp_t, val_t, _) =
                 infer_net.forward_all(obs_t.clone(), tok_t.clone(), priv_t, msk_t.clone());
@@ -333,7 +318,6 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 olp.into_data().try_to_vec().unwrap()
             });
 
-            let mut step_acts = vec![57usize; n];
             for i in 0..n {
                 let mrow =
                     &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
@@ -353,7 +337,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 val_buf[row_off + i] = val_vec[i];
             }
 
-            step_out = env.step_batch(&step_acts);
+            env.step_batch_into(&step_acts, &mut step_out);
             rew_buf[row_off..row_off + n].copy_from_slice(&step_out.rewards);
             done_buf[row_off..row_off + n].copy_from_slice(&step_out.dones);
             games_done += step_out.dones.iter().filter(|&&d| d).count();
@@ -362,22 +346,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         // ---- 2. Bootstrap final values + Zero-Sum Sign-Aware GAE ----
         let next_vals: Vec<f32> = {
-            let obs_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.actor_obs.clone(), [n, ACTOR_OBS_DIM]),
-                infer_device,
-            );
-            let tok_t = Tensor::<2, Int>::from_data(
-                TensorData::new(step_out.token_ids.clone(), [n, NUM_ENTITY_TOKENS]),
-                infer_device,
-            );
-            let priv_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.critic_priv.clone(), [n, PRIVILEGED_DIM]),
-                infer_device,
-            );
-            let msk_t = Tensor::<2>::from_data(
-                TensorData::new(step_out.action_mask_f32.clone(), [n, ACTION_SPACE_SIZE]),
-                infer_device,
-            );
+            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+                .reshape([n, ACTOR_OBS_DIM]);
+            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+                .reshape([n, NUM_ENTITY_TOKENS]);
+            let priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+                .reshape([n, PRIVILEGED_DIM]);
+            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
+                .reshape([n, ACTION_SPACE_SIZE]);
             let (_, v, _) = infer_net.forward_all(obs_t, tok_t, priv_t, msk_t);
             v.into_data().try_to_vec().unwrap()
         };
@@ -422,19 +398,28 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let mut perm: Vec<usize> = (0..batch_total).collect();
         let mut total_loss_acc = 0.0f32;
         let mut mb_count = 0usize;
+        let max_mb = cfg.minibatch_size.min(batch_total);
+        let mut mb_obs = Vec::with_capacity(max_mb * ACTOR_OBS_DIM);
+        let mut mb_tok = Vec::with_capacity(max_mb * NUM_ENTITY_TOKENS);
+        let mut mb_priv = Vec::with_capacity(max_mb * PRIVILEGED_DIM);
+        let mut mb_mask = Vec::with_capacity(max_mb * ACTION_SPACE_SIZE);
+        let mut mb_act = Vec::with_capacity(max_mb);
+        let mut mb_old_lp = Vec::with_capacity(max_mb);
+        let mut mb_adv = Vec::with_capacity(max_mb);
+        let mut mb_ret = Vec::with_capacity(max_mb);
 
         for _ in 0..cfg.ppo_epochs {
             rng.shuffle(&mut perm);
             for chunk in perm.chunks(cfg.minibatch_size) {
                 let m = chunk.len();
-                let mut mb_obs = Vec::with_capacity(m * ACTOR_OBS_DIM);
-                let mut mb_tok = Vec::with_capacity(m * NUM_ENTITY_TOKENS);
-                let mut mb_priv = Vec::with_capacity(m * PRIVILEGED_DIM);
-                let mut mb_mask = Vec::with_capacity(m * ACTION_SPACE_SIZE);
-                let mut mb_act = Vec::with_capacity(m);
-                let mut mb_old_lp = Vec::with_capacity(m);
-                let mut mb_adv = Vec::with_capacity(m);
-                let mut mb_ret = Vec::with_capacity(m);
+                mb_obs.clear();
+                mb_tok.clear();
+                mb_priv.clear();
+                mb_mask.clear();
+                mb_act.clear();
+                mb_old_lp.clear();
+                mb_adv.clear();
+                mb_ret.clear();
 
                 for &idx in chunk {
                     mb_obs.extend_from_slice(
@@ -455,28 +440,19 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     mb_ret.push(returns[idx]);
                 }
 
-                let obs_t = Tensor::<2>::from_data(
-                    TensorData::new(mb_obs, [m, ACTOR_OBS_DIM]),
-                    &train_device,
-                );
-                let tok_t = Tensor::<2, Int>::from_data(
-                    TensorData::new(mb_tok, [m, NUM_ENTITY_TOKENS]),
-                    &train_device,
-                );
-                let priv_t = Tensor::<2>::from_data(
-                    TensorData::new(mb_priv, [m, PRIVILEGED_DIM]),
-                    &train_device,
-                );
-                let msk_t = Tensor::<2>::from_data(
-                    TensorData::new(mb_mask, [m, ACTION_SPACE_SIZE]),
-                    &train_device,
-                );
+                let obs_t = Tensor::<1>::from_data(mb_obs.as_slice(), &train_device)
+                    .reshape([m, ACTOR_OBS_DIM]);
+                let tok_t = Tensor::<1, Int>::from_data(mb_tok.as_slice(), &train_device)
+                    .reshape([m, NUM_ENTITY_TOKENS]);
+                let priv_t = Tensor::<1>::from_data(mb_priv.as_slice(), &train_device)
+                    .reshape([m, PRIVILEGED_DIM]);
+                let msk_t = Tensor::<1>::from_data(mb_mask.as_slice(), &train_device)
+                    .reshape([m, ACTION_SPACE_SIZE]);
                 let act_t =
-                    Tensor::<2, Int>::from_data(TensorData::new(mb_act, [m, 1]), &train_device);
-                let old_lp_t =
-                    Tensor::<1>::from_data(TensorData::new(mb_old_lp, [m]), &train_device);
-                let adv_t = Tensor::<1>::from_data(TensorData::new(mb_adv, [m]), &train_device);
-                let ret_t = Tensor::<1>::from_data(TensorData::new(mb_ret, [m]), &train_device);
+                    Tensor::<1, Int>::from_data(mb_act.as_slice(), &train_device).reshape([m, 1]);
+                let old_lp_t = Tensor::<1>::from_data(mb_old_lp.as_slice(), &train_device);
+                let adv_t = Tensor::<1>::from_data(mb_adv.as_slice(), &train_device);
+                let ret_t = Tensor::<1>::from_data(mb_ret.as_slice(), &train_device);
 
                 let (log_probs, values, belief_pred) =
                     model.forward_all(obs_t, tok_t, priv_t.clone(), msk_t.clone());

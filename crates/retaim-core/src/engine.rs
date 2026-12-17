@@ -6,11 +6,7 @@
 
 use crate::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
 use crate::card_def::{CardTargetKind, EffectOp, Registry, TriggerKind, event_mask};
-use crate::cards::{
-    CARD_TIMMIE, CHAR_MONA, CORE_REGISTRY, DeckSpec, STATUS_CATALYZE_FIELD,
-    STATUS_CRYSTALLIZE_SHIELD, STATUS_DENDRO_CORE, STATUS_FROZEN, STATUS_INSPIRATION_FIELD,
-    SUMMON_BURNING_FLAME, SUMMON_REFLECTION,
-};
+use crate::cards::{CARD_TIMMIE, CHAR_MONA, CORE_REGISTRY, DeckSpec};
 use crate::dice::{DiceCost, DicePool};
 use crate::fixed_vec::FixedVec;
 use crate::reaction::{reaction_bonus_damage, resolve_reaction};
@@ -297,6 +293,7 @@ fn consume_switch_modifiers(reg: &Registry, p: &mut PlayerState) -> (DiceCost, b
         p.mona_passive_used = true;
     }
 
+    let mut removed_any = false;
     let mut i = 0;
     while i < p.combat_statuses.len() {
         let st = p.combat_statuses.as_slice()[i];
@@ -331,6 +328,7 @@ fn consume_switch_modifiers(reg: &Registry, p: &mut PlayerState) -> (DiceCost, b
         }
         if remove {
             p.combat_statuses.remove(i);
+            removed_any = true;
         } else {
             i += 1;
         }
@@ -360,7 +358,9 @@ fn consume_switch_modifiers(reg: &Registry, p: &mut PlayerState) -> (DiceCost, b
         }
     }
 
-    recompute_listen_mask(reg, p);
+    if removed_any {
+        recompute_listen_mask(reg, p);
+    }
     (cost, fast)
 }
 
@@ -422,6 +422,7 @@ fn consume_skill_cost_modifiers(reg: &Registry, p: &mut PlayerState, skill_type:
         active.artifact_round_used += 1;
     }
 
+    let mut removed_any = false;
     if skill_type == SkillType::Normal {
         let mut i = 0;
         while i < active.statuses.len() {
@@ -441,12 +442,15 @@ fn consume_skill_cost_modifiers(reg: &Registry, p: &mut PlayerState, skill_type:
             }
             if remove {
                 active.statuses.remove(i);
+                removed_any = true;
             } else {
                 i += 1;
             }
         }
     }
-    recompute_listen_mask(reg, p);
+    if removed_any {
+        recompute_listen_mask(reg, p);
+    }
 }
 
 #[inline]
@@ -539,18 +543,16 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
             let active_def = &reg.characters[active.def_idx as usize];
             let active_elem = active_def.element;
 
-            // 1. Active character skills
+            // 1. Active character skills (O(1) pre-resolved DefIdx lookup)
             if !is_skill_disabled(reg, active) {
-                for (slot, &skill_id) in active_def.skills.iter().take(4).enumerate() {
-                    if let Some(sidx) = reg.find_skill_idx(skill_id) {
-                        let sdef = &reg.skills[sidx as usize];
-                        if sdef.skill_type == SkillType::Passive {
-                            continue;
-                        }
-                        let eff_cost = compute_skill_cost(reg, p, sdef.skill_type, sdef.cost);
-                        if p.dice.can_pay(eff_cost, active.energy, p.legend_used) {
-                            out.push(Action::UseSkill(slot as u8));
-                        }
+                for (slot, &sidx) in active_def.skill_idxs.iter().take(4).enumerate() {
+                    let sdef = &reg.skills[sidx as usize];
+                    if sdef.skill_type == SkillType::Passive {
+                        continue;
+                    }
+                    let eff_cost = compute_skill_cost(reg, p, sdef.skill_type, sdef.cost);
+                    if p.dice.can_pay(eff_cost, active.energy, p.legend_used) {
+                        out.push(Action::UseSkill(slot as u8));
                     }
                 }
             }
@@ -656,14 +658,124 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
     }
 }
 
+/// Fill a flat `[bool; ACTION_SPACE_SIZE]` mask directly without allocating an intermediate `ActionBuf`.
 #[inline]
 pub fn legal_action_mask(reg: &Registry, state: &GameState, mask: &mut [bool; ACTION_SPACE_SIZE]) {
     mask.fill(false);
-    let mut buf = ActionBuf::new();
-    legal_actions(reg, state, &mut buf);
-    for a in buf.iter() {
-        if let Some(idx) = a.to_index() {
-            mask[idx] = true;
+    match state.waiting {
+        WaitingFor::GameOver => {}
+        WaitingFor::InitHands { .. } => {
+            mask[58..90].fill(true);
+        }
+        WaitingFor::InitActive { .. } => {
+            mask[0..3].fill(true);
+        }
+        WaitingFor::DefeatedSwitch { who, .. } => {
+            let p = &state.players[who as usize];
+            for (ch, slot) in p.characters.iter().zip(mask.iter_mut()) {
+                if ch.is_alive() {
+                    *slot = true;
+                }
+            }
+        }
+        WaitingFor::Reroll { who, .. } => {
+            let p = &state.players[who as usize];
+            let mut seen = 0u128;
+            let mut present = 0u8;
+            for idx in 0..7 {
+                if p.dice.count_idx(idx) > 0 {
+                    present |= 1 << idx;
+                }
+            }
+            for preset in 0..14u8 {
+                let bit = 1u128 << (reroll_preset_to_keep_mask(reg, p, preset) & present);
+                if (seen & bit) == 0 {
+                    seen |= bit;
+                    mask[90 + preset as usize] = true;
+                }
+            }
+        }
+        WaitingFor::Action { who } => {
+            let p = &state.players[who as usize];
+            let active = p.active();
+            let active_def = &reg.characters[active.def_idx as usize];
+            let active_elem = active_def.element;
+
+            if !is_skill_disabled(reg, active) {
+                for (slot, &sidx) in active_def.skill_idxs.iter().take(4).enumerate() {
+                    let sdef = &reg.skills[sidx as usize];
+                    if sdef.skill_type != SkillType::Passive {
+                        let eff_cost = compute_skill_cost(reg, p, sdef.skill_type, sdef.cost);
+                        if p.dice.can_pay(eff_cost, active.energy, p.legend_used) {
+                            mask[3 + slot] = true;
+                        }
+                    }
+                }
+            }
+
+            let active_idx = active_elem.idx();
+            let has_tunable = (0..7).any(|i| i != active_idx && p.dice.count_idx(i) > 0);
+            let opp = &state.players[(who ^ 1) as usize];
+
+            for (hand_idx, hc) in p.hands.iter().enumerate() {
+                let cdef = &reg.cards[hc.def_idx as usize];
+                let mut eff_cost = cdef.cost;
+                if hc.cost_delta < 0 {
+                    eff_cost = eff_cost.reduce((-hc.cost_delta) as u8, false);
+                }
+                if p.dice.can_pay(eff_cost, active.energy, p.legend_used) {
+                    let base = 7 + hand_idx * 4;
+                    match cdef.target_kind {
+                        CardTargetKind::None => mask[base] = true,
+                        CardTargetKind::MyAliveChar => {
+                            for c in 0..MAX_CHARS {
+                                let ch = &p.characters[c];
+                                if ch.is_alive() && (!cdef.is_food || !ch.satiated) {
+                                    mask[base + c + 1] = true;
+                                }
+                            }
+                        }
+                        CardTargetKind::MyInjuredChar => {
+                            for c in 0..MAX_CHARS {
+                                let ch = &p.characters[c];
+                                if ch.is_alive()
+                                    && ch.hp < ch.max_hp
+                                    && (!cdef.is_food || !ch.satiated)
+                                {
+                                    mask[base + c + 1] = true;
+                                }
+                            }
+                        }
+                        CardTargetKind::MyMatchingChar => {
+                            for c in 0..MAX_CHARS {
+                                if char_matches_equipment(reg, p, c, cdef) {
+                                    mask[base + c + 1] = true;
+                                }
+                            }
+                        }
+                        CardTargetKind::OppAliveChar => {
+                            for c in 0..MAX_CHARS {
+                                if opp.characters[c].is_alive() {
+                                    mask[base + c + 1] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_tunable {
+                    mask[47 + hand_idx] = true;
+                }
+            }
+
+            let (sw_cost, _) = compute_switch_modifiers(reg, p);
+            if p.dice.can_pay(sw_cost, active.energy, p.legend_used) {
+                for (c, (ch, slot)) in p.characters.iter().zip(mask.iter_mut()).enumerate() {
+                    if c != p.active_idx as usize && ch.is_alive() {
+                        *slot = true;
+                    }
+                }
+            }
+            mask[57] = true;
         }
     }
 }
@@ -1090,9 +1202,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
         Action::UseSkill(slot) => {
             let active_def_idx = state.players[who as usize].active().def_idx;
             let active_def = &reg.characters[active_def_idx as usize];
-            if let Some(&skill_id) = active_def.skills.get(slot as usize)
-                && let Some(sidx) = reg.find_skill_idx(skill_id)
-            {
+            if let Some(&sidx) = active_def.skill_idxs.get(slot as usize) {
                 let sdef = &reg.skills[sidx as usize];
                 let eff_cost = compute_skill_cost(
                     reg,
@@ -1325,13 +1435,13 @@ fn execute_ops(
                     ch.energy = (ch.energy + value).min(ch.max_energy);
                 }
             }
-            EffectOp::CreateSummon { summon_id } => {
-                add_summon(reg, &mut state.players[who as usize], summon_id);
+            EffectOp::CreateSummon { summon_idx } => {
+                add_summon(reg, &mut state.players[who as usize], summon_idx);
             }
-            EffectOp::AddCombatStatus { status_id } => {
-                add_combat_status(reg, &mut state.players[who as usize], status_id);
+            EffectOp::AddCombatStatus { status_idx } => {
+                add_combat_status(reg, &mut state.players[who as usize], status_idx);
             }
-            EffectOp::AddCharStatus { status_id, on_opp } => {
+            EffectOp::AddCharStatus { status_idx, on_opp } => {
                 let owner = if on_opp { opp } else { who };
                 let char_idx = if !on_opp && target_slot >= 1 && (target_slot as usize) <= MAX_CHARS
                 {
@@ -1339,7 +1449,12 @@ fn execute_ops(
                 } else {
                     state.players[owner as usize].active_idx as usize
                 };
-                add_char_status(reg, &mut state.players[owner as usize], char_idx, status_id);
+                add_char_status(
+                    reg,
+                    &mut state.players[owner as usize],
+                    char_idx,
+                    status_idx,
+                );
             }
             EffectOp::ConvertToOmni { count } => {
                 let p = &mut state.players[who as usize];
@@ -1377,36 +1492,32 @@ fn execute_ops(
                     ch.aura = new_aura;
                 }
             }
-            EffectOp::CreateHandCard { card_id } => {
-                if let Some(cidx) = reg.find_card_idx(card_id) {
-                    let p = &mut state.players[who as usize];
-                    let already_has = p.hands.iter().any(|h| h.def_idx == cidx);
-                    if !already_has && p.hands.len() < MAX_HANDS {
-                        p.hands.push(HandCard {
-                            def_idx: cidx,
-                            cost_delta: 0,
-                        });
-                    }
+            EffectOp::CreateHandCard { card_idx } => {
+                let p = &mut state.players[who as usize];
+                let already_has = p.hands.iter().any(|h| h.def_idx == card_idx);
+                if !already_has && p.hands.len() < MAX_HANDS {
+                    p.hands.push(HandCard {
+                        def_idx: card_idx,
+                        cost_delta: 0,
+                    });
                 }
             }
-            EffectOp::TriggerSkill { skill_id } => {
-                if let Some(sidx) = reg.find_skill_idx(skill_id) {
-                    let sdef = &reg.skills[sidx as usize];
-                    execute_ops(reg, state, who, target_slot, sdef.ops, sdef.skill_type);
-                    if sdef.gain_energy {
-                        let act = state.players[who as usize].active_mut();
-                        if act.is_alive() && act.energy < act.max_energy {
-                            act.energy += 1;
-                        }
+            EffectOp::TriggerSkill { skill_idx } => {
+                let sdef = &reg.skills[skill_idx as usize];
+                execute_ops(reg, state, who, target_slot, sdef.ops, sdef.skill_type);
+                if sdef.gain_energy {
+                    let act = state.players[who as usize].active_mut();
+                    if act.is_alive() && act.energy < act.max_energy {
+                        act.energy += 1;
                     }
-                    trigger_after_skill(reg, state, who, sdef.skill_type);
                 }
+                trigger_after_skill(reg, state, who, sdef.skill_type);
             }
             EffectOp::GainShield { .. } => {
                 add_combat_status(
                     reg,
                     &mut state.players[who as usize],
-                    STATUS_CRYSTALLIZE_SHIELD,
+                    reg.crystallize_shield_idx,
                 );
             }
             EffectOp::IncreaseMaxHp { value } => {
@@ -1539,7 +1650,7 @@ fn apply_damage(
                         reg,
                         &mut state.players[defender as usize],
                         target_idx,
-                        STATUS_FROZEN,
+                        reg.frozen_status_idx,
                     );
                 }
             }
@@ -1574,28 +1685,28 @@ fn apply_damage(
                 add_combat_status(
                     reg,
                     &mut state.players[attacker as usize],
-                    STATUS_CRYSTALLIZE_SHIELD,
+                    reg.crystallize_shield_idx,
                 );
             }
             Reaction::Burning => {
                 add_summon(
                     reg,
                     &mut state.players[attacker as usize],
-                    SUMMON_BURNING_FLAME,
+                    reg.burning_flame_summon_idx,
                 );
             }
             Reaction::Bloom | Reaction::LunarBloom => {
                 add_combat_status(
                     reg,
                     &mut state.players[attacker as usize],
-                    STATUS_DENDRO_CORE,
+                    reg.dendro_core_idx,
                 );
             }
             Reaction::Quicken => {
                 add_combat_status(
                     reg,
                     &mut state.players[attacker as usize],
-                    STATUS_CATALYZE_FIELD,
+                    reg.catalyze_field_idx,
                 );
             }
             Reaction::Melt | Reaction::Vaporize => {}
@@ -1619,14 +1730,14 @@ fn apply_increase_damage_hooks(
             && let Some(TriggerKind::IncreaseDamage {
                 delta,
                 skill_filter,
-                elem_filter,
+                elem_mask,
                 per_round_limit,
                 ..
             }) = reg.cards[w_idx as usize].ongoing_trigger
         {
             let used = p.characters[active_idx].weapon_round_used;
             if skill_filter.is_none_or(|sf| sf == skill_type)
-                && elem_filter.is_none_or(|ef| ef == dmg_type)
+                && (elem_mask == 0 || (elem_mask & (1u16 << (dmg_type as u8))) != 0)
                 && (per_round_limit == 0 || used < per_round_limit)
             {
                 dmg += delta;
@@ -1640,14 +1751,14 @@ fn apply_increase_damage_hooks(
             && let Some(TriggerKind::IncreaseDamage {
                 delta,
                 skill_filter,
-                elem_filter,
+                elem_mask,
                 per_round_limit,
                 ..
             }) = reg.cards[t_idx as usize].ongoing_trigger
         {
             let used = p.characters[active_idx].talent_round_used;
             if skill_filter.is_none_or(|sf| sf == skill_type)
-                && elem_filter.is_none_or(|ef| ef == dmg_type)
+                && (elem_mask == 0 || (elem_mask & (1u16 << (dmg_type as u8))) != 0)
                 && (per_round_limit == 0 || used < per_round_limit)
             {
                 dmg += delta;
@@ -1659,6 +1770,7 @@ fn apply_increase_damage_hooks(
     }
 
     // 2. Active character statuses
+    let mut removed_any = false;
     let mut i = 0;
     while i < p.characters[active_idx].statuses.len() {
         let st = p.characters[active_idx].statuses.as_slice()[i];
@@ -1666,12 +1778,12 @@ fn apply_increase_damage_hooks(
         if let TriggerKind::IncreaseDamage {
             delta,
             skill_filter,
-            elem_filter,
+            elem_mask,
             consume_usage,
             ..
         } = reg.statuses[st.def_idx as usize].trigger
             && skill_filter.is_none_or(|sf| sf == skill_type)
-            && elem_filter.is_none_or(|ef| ef == dmg_type)
+            && (elem_mask == 0 || (elem_mask & (1u16 << (dmg_type as u8))) != 0)
         {
             dmg += delta;
             if consume_usage {
@@ -1684,6 +1796,7 @@ fn apply_increase_damage_hooks(
         }
         if remove {
             p.characters[active_idx].statuses.remove(i);
+            removed_any = true;
         } else {
             i += 1;
         }
@@ -1699,12 +1812,12 @@ fn apply_increase_damage_hooks(
             TriggerKind::IncreaseDamage {
                 delta,
                 skill_filter,
-                elem_filter,
+                elem_mask,
                 consume_usage,
                 ..
             } => {
                 if skill_filter.is_none_or(|sf| sf == skill_type)
-                    && elem_filter.is_none_or(|ef| ef == dmg_type)
+                    && (elem_mask == 0 || (elem_mask & (1u16 << (dmg_type as u8))) != 0)
                 {
                     dmg += delta;
                     if consume_usage {
@@ -1730,6 +1843,7 @@ fn apply_increase_damage_hooks(
         }
         if remove {
             p.combat_statuses.remove(j);
+            removed_any = true;
         } else {
             j += 1;
         }
@@ -1737,7 +1851,9 @@ fn apply_increase_damage_hooks(
     if double_triggered {
         dmg = dmg.saturating_mul(2);
     }
-    recompute_listen_mask(reg, p);
+    if removed_any {
+        recompute_listen_mask(reg, p);
+    }
     dmg
 }
 
@@ -1748,6 +1864,7 @@ fn apply_reduce_damage_hooks(
     is_active: bool,
     mut dmg: i8,
 ) -> i8 {
+    let mut removed_any = false;
     let mut i = 0;
     while i < p.characters[target_idx].statuses.len() && dmg > 0 {
         let st = p.characters[target_idx].statuses.as_slice()[i];
@@ -1771,20 +1888,23 @@ fn apply_reduce_damage_hooks(
         }
         if remove {
             p.characters[target_idx].statuses.remove(i);
+            removed_any = true;
         } else {
             i += 1;
         }
     }
 
     if !is_active || dmg <= 0 {
-        recompute_listen_mask(reg, p);
+        if removed_any {
+            recompute_listen_mask(reg, p);
+        }
         return dmg;
     }
 
     let mut s = 0;
     while s < p.summons.len() && dmg > 0 {
         let sm = p.summons.as_slice()[s];
-        if reg.summons[sm.def_idx as usize].official_id == SUMMON_REFLECTION && sm.round_used == 0 {
+        if sm.def_idx == reg.reflection_summon_idx && sm.round_used == 0 {
             dmg = (dmg - 1).max(0);
             p.summons.get_mut(s).unwrap().round_used = 1;
         }
@@ -1824,19 +1944,20 @@ fn apply_reduce_damage_hooks(
         }
         if remove {
             p.combat_statuses.remove(j);
+            removed_any = true;
         } else {
             j += 1;
         }
     }
 
-    recompute_listen_mask(reg, p);
+    if removed_any {
+        recompute_listen_mask(reg, p);
+    }
     dmg
 }
 
-fn add_summon(reg: &Registry, p: &mut PlayerState, summon_id: OfficialId) {
-    let Some(def_idx) = reg.find_summon_idx(summon_id) else {
-        return;
-    };
+#[inline]
+fn add_summon(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
     let sdef = &reg.summons[def_idx as usize];
     for sm in p.summons.iter_mut() {
         if sm.def_idx == def_idx {
@@ -1854,10 +1975,8 @@ fn add_summon(reg: &Registry, p: &mut PlayerState, summon_id: OfficialId) {
     }
 }
 
-fn add_combat_status(reg: &Registry, p: &mut PlayerState, status_id: OfficialId) {
-    let Some(def_idx) = reg.find_status_idx(status_id) else {
-        return;
-    };
+#[inline]
+fn add_combat_status(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
     let sdef = &reg.statuses[def_idx as usize];
     for st in p.combat_statuses.iter_mut() {
         if st.def_idx == def_idx {
@@ -1885,10 +2004,8 @@ fn add_combat_status(reg: &Registry, p: &mut PlayerState, status_id: OfficialId)
     p.listen_mask |= sdef.listen_mask;
 }
 
-fn add_char_status(reg: &Registry, p: &mut PlayerState, char_idx: usize, status_id: OfficialId) {
-    let Some(def_idx) = reg.find_status_idx(status_id) else {
-        return;
-    };
+#[inline]
+fn add_char_status(reg: &Registry, p: &mut PlayerState, char_idx: usize, def_idx: DefIdx) {
     let sdef = &reg.statuses[def_idx as usize];
     let ch = &mut p.characters[char_idx];
     for st in ch.statuses.iter_mut() {
@@ -2038,7 +2155,7 @@ fn finish_end_phase_and_next_round(reg: &Registry, state: &mut GameState) {
             let st = p.combat_statuses.as_slice()[j];
             let sdef = &reg.statuses[st.def_idx as usize];
             let mut remove = sdef.one_duration;
-            if sdef.official_id == STATUS_INSPIRATION_FIELD {
+            if st.def_idx == reg.inspiration_field_idx {
                 let st_mut = p.combat_statuses.get_mut(j).unwrap();
                 st_mut.usage = st_mut.usage.saturating_sub(1);
                 if st_mut.usage == 0 {
