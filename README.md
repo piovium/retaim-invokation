@@ -42,15 +42,12 @@ cd retaim-invokation
 cargo test --workspace
 cargo run --release -p retaim-bench -- 8000
 
-# 2. Setup Python env (uv) and build PyO3 extension for Apple Silicon
+# 2. Sync Python env + build PyO3 Rust extension automatically via uv
 cd python
-uv venv
-source .venv/bin/activate
-uv pip install -e .
-maturin develop --release -m ../crates/retaim-py/Cargo.toml
+uv sync
 
-# 3. Start local M4 MPS training & debugging
-python -m retaim_ai.train_ppo --config configs/m4_debug.json
+# 3. Start local M4 MPS training & debugging (no manual venv activation needed)
+uv run retaim-train --config configs/m4_debug.json
 ```
 
 ---
@@ -63,9 +60,9 @@ Zero changes are required on `piovium/genius-invokation/packages/server`. Both t
 # Option A: Pure Rust heuristic bot (creates a room; pass <room_id> to join existing room)
 cargo run --release -p retaim-bench -- bot http://localhost:3000 [room_id]
 
-# Option B: Trained PyTorch neural AI bot
+# Option B: Trained PyTorch neural AI bot (via uv)
 cd python
-python -m retaim_ai.server_bot \
+uv run retaim-bot \
   --server http://localhost:3000 \
   --checkpoint checkpoints/m4_debug/ckpt_latest.pt
 ```
@@ -83,7 +80,8 @@ Because `retaim-core` saturates CPU sampling at millions of steps/s and `RetaimN
 
 ```bash
 # On GCP Spot L4 VM (Ubuntu 22.04/24.04 + CUDA):
-python -m retaim_ai.train_ppo \
+cd python
+uv run retaim-train \
   --config configs/gcp_300usd.json \
   --resume checkpoints/gcp_l4/ckpt_latest.pt \
   --gcs-bucket gs://YOUR_BUCKET/retaim-ckpts

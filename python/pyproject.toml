@@ -8,8 +8,11 @@ dependencies = [
     "numpy>=1.26",
     "torch>=2.3",
     "requests>=2.31",
-    "maturin>=1.7",
+    "retaim-py",
 ]
+
+[tool.uv.sources]
+retaim-py = { path = "../crates/retaim-py", editable = true }
 
 [project.scripts]
 retaim-train = "retaim_ai.train_ppo:main"
