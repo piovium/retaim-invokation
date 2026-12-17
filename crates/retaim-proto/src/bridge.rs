@@ -11,8 +11,15 @@ use prost::Message as _;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::dice::DicePool;
-use retaim_core::encoder::{ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM};
-use retaim_core::types::{Aura, DiceType};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM, encode_card_semantics,
+};
+use retaim_core::rng::MinStdRng;
+use retaim_core::state::{
+    GameConfig, GameState, HandCard, HistoryEntry, MAX_HISTORY, PlayerState, StatusInst,
+    SummonInst, SupportInst, WaitingFor, default_char, history_kind,
+};
+use retaim_core::types::{Aura, DiceType, INVALID_DEF, Phase};
 
 use crate::pb;
 
@@ -51,11 +58,26 @@ fn official_to_token_id(official_id: u32, is_character: bool, is_summon: bool) -
     0
 }
 
-/// Encode live `pb::State` (from server SSE) into `retaim-core`'s Transformer observation format.
+/// Encode live `pb::State` (from server SSE) into `retaim-core`'s Transformer observation format
+/// without external history (convenience wrapper over `encode_pb_state_with_history`).
 pub fn encode_pb_state(
     state: &pb::State,
     my_who: usize,
     req: Option<&pb::Request>,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    mask_out: &mut [bool; ACTION_SPACE_SIZE],
+) {
+    encode_pb_state_with_history(state, my_who, req, &[], actor_out, token_ids_out, mask_out);
+}
+
+/// Encode live `pb::State` plus recent observable action history (newest first) into
+/// `retaim-core`'s exact 40-token Entity+History Transformer observation format.
+pub fn encode_pb_state_with_history(
+    state: &pb::State,
+    my_who: usize,
+    req: Option<&pb::Request>,
+    history_newest_first: &[HistoryEntry],
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     mask_out: &mut [bool; ACTION_SPACE_SIZE],
@@ -142,7 +164,8 @@ pub fn encode_pb_state(
     for h in 0..10 {
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         if let Some(card) = p_me.hand_card.get(h) {
-            token_ids_out[tok] = official_to_token_id(card.definition_id as u32, false, false);
+            let cid = card.definition_id as u32;
+            token_ids_out[tok] = official_to_token_id(cid, false, false);
             let total_cost: i32 = card
                 .definition_cost
                 .iter()
@@ -153,6 +176,14 @@ pub fn encode_pb_state(
             actor_out[base + 1] = total_cost as f32 / 5.0;
             actor_out[base + 6] = card.r#type as f32 / 6.0;
             actor_out[base + 8] = h as f32 / 10.0;
+            if let Some(def_idx) = CORE_REGISTRY.find_card_idx(cid) {
+                let cdef = &CORE_REGISTRY.cards[def_idx as usize];
+                actor_out[base + 2] = cdef.cost.aligned as f32 / 3.0;
+                actor_out[base + 3] = cdef.cost.void as f32 / 3.0;
+                actor_out[base + 4] = if cdef.is_fast { 1.0 } else { 0.0 };
+                actor_out[base + 5] = if cdef.is_food { 1.0 } else { 0.0 };
+                encode_card_semantics(cdef, &mut actor_out[base + 9..base + 16]);
+            }
         }
         tok += 1;
     }
@@ -180,6 +211,33 @@ pub fn encode_pb_state(
                 actor_out[base + 2] = sp.variable_value.unwrap_or(1) as f32 / 4.0;
             }
             tok += 1;
+        }
+    }
+
+    // Recent observable action history tokens (tokens 32..40, newest first)
+    for (age, entry) in history_newest_first.iter().take(MAX_HISTORY).enumerate() {
+        let base = GLOBAL_FEAT_DIM + (tok + age) * TOKEN_FEAT_DIM;
+        let is_me = entry.who == me as u8;
+        token_ids_out[tok + age] = if entry.def_idx == INVALID_DEF {
+            0
+        } else {
+            match entry.kind {
+                history_kind::USE_SKILL => 1500 + (entry.def_idx as i32),
+                history_kind::PLAY_CARD => 200 + (entry.def_idx as i32),
+                history_kind::SWITCH_ACTIVE => 1 + (entry.def_idx as i32),
+                history_kind::ELEMENTAL_TUNING if is_me => 200 + (entry.def_idx as i32),
+                _ => 0,
+            }
+        };
+        actor_out[base] = 1.0;
+        actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
+        actor_out[base + 2] = entry.kind as f32 / 5.0;
+        actor_out[base + 3] = (MAX_HISTORY - age) as f32 * 0.125;
+        actor_out[base + 4] = entry.round as f32 / 15.0;
+        actor_out[base + 5] = entry.meta as f32 / 5.0;
+        let kind_slot = (entry.kind as usize).saturating_sub(1);
+        if kind_slot < 5 {
+            actor_out[base + 6 + kind_slot] = 1.0;
         }
     }
 
@@ -487,4 +545,322 @@ pub fn choose_heuristic_response(
     pb::Response {
         response: Some(resp),
     }
+}
+
+/// Tracks observable action history across consecutive live `pb::State` updates from SSE.
+#[derive(Default, Clone, Debug)]
+pub struct LiveHistoryTracker {
+    prev_state: Option<pb::State>,
+    entries: Vec<HistoryEntry>, // newest at front (capped at MAX_HISTORY)
+}
+
+impl LiveHistoryTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn newest_first(&self) -> &[HistoryEntry] {
+        &self.entries
+    }
+
+    fn push_entry(entries: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+        entries.insert(0, entry);
+        if entries.len() > MAX_HISTORY {
+            entries.truncate(MAX_HISTORY);
+        }
+    }
+
+    /// Diff `next` against previous `pb::State` to infer observable actions cleanly.
+    pub fn observe(&mut self, next: &pb::State) {
+        if next.player.len() < 2 {
+            return;
+        }
+        if let Some(prev) = self.prev_state.as_ref()
+            && prev.player.len() >= 2
+        {
+            let round = next.round_number.clamp(0, 15) as u8;
+            for who in 0..2usize {
+                let p0 = &prev.player[who];
+                let p1 = &next.player[who];
+                let opp0 = &prev.player[who ^ 1];
+                let opp1 = &next.player[who ^ 1];
+                let dice_spent = p0.dice.len().saturating_sub(p1.dice.len()).min(16) as u8;
+
+                if !p0.declared_end && p1.declared_end {
+                    Self::push_entry(
+                        &mut self.entries,
+                        HistoryEntry {
+                            who: who as u8,
+                            kind: history_kind::DECLARE_END,
+                            round,
+                            meta: 0,
+                            def_idx: INVALID_DEF,
+                        },
+                    );
+                } else if p0.active_character_id != p1.active_character_id
+                    && let Some(aid) = p1.active_character_id
+                {
+                    let def_idx = p1
+                        .character
+                        .iter()
+                        .find(|c| c.id == aid)
+                        .and_then(|c| CORE_REGISTRY.find_character_idx(c.definition_id as u32))
+                        .unwrap_or(INVALID_DEF);
+                    Self::push_entry(
+                        &mut self.entries,
+                        HistoryEntry {
+                            who: who as u8,
+                            kind: history_kind::SWITCH_ACTIVE,
+                            round,
+                            meta: dice_spent,
+                            def_idx,
+                        },
+                    );
+                } else if p1.support.len() > p0.support.len() {
+                    let def_idx = p1
+                        .support
+                        .last()
+                        .and_then(|sp| CORE_REGISTRY.find_card_idx(sp.definition_id as u32))
+                        .unwrap_or(INVALID_DEF);
+                    Self::push_entry(
+                        &mut self.entries,
+                        HistoryEntry {
+                            who: who as u8,
+                            kind: history_kind::PLAY_CARD,
+                            round,
+                            meta: dice_spent,
+                            def_idx,
+                        },
+                    );
+                } else if p0.hand_card.len() > p1.hand_card.len() {
+                    let kind = if dice_spent == 0 && p0.dice.len() == p1.dice.len() {
+                        history_kind::ELEMENTAL_TUNING
+                    } else {
+                        history_kind::PLAY_CARD
+                    };
+                    Self::push_entry(
+                        &mut self.entries,
+                        HistoryEntry {
+                            who: who as u8,
+                            kind,
+                            round,
+                            meta: dice_spent,
+                            def_idx: INVALID_DEF,
+                        },
+                    );
+                } else {
+                    let opp_hp0: i32 = opp0.character.iter().map(|c| c.health).sum();
+                    let opp_hp1: i32 = opp1.character.iter().map(|c| c.health).sum();
+                    if opp_hp1 < opp_hp0 && dice_spent > 0 {
+                        Self::push_entry(
+                            &mut self.entries,
+                            HistoryEntry {
+                                who: who as u8,
+                                kind: history_kind::USE_SKILL,
+                                round,
+                                meta: dice_spent,
+                                def_idx: INVALID_DEF,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        self.prev_state = Some(next.clone());
+    }
+}
+
+/// Reconstruct a best-effort `retaim_core::GameState` shadow copy from a live `pb::State` + `pb::Request`
+/// so test-time Belief-PUCT search can run directly on `packages/server` matches.
+pub fn reconstruct_shadow_game_state(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+    tracker: &LiveHistoryTracker,
+) -> Option<GameState> {
+    if state.player.len() < 2 {
+        return None;
+    }
+    let me = my_who & 1;
+    let reg = CORE_REGISTRY;
+
+    let mut players = [PlayerState::default(), PlayerState::default()];
+    for (p_idx, pb_p) in state.player.iter().take(2).enumerate() {
+        let mut ps = PlayerState::default();
+        if pb_p.character.len() < 3 {
+            return None;
+        }
+        for (c_idx, pb_ch) in pb_p.character.iter().take(3).enumerate() {
+            let def_idx = reg.find_character_idx(pb_ch.definition_id as u32)?;
+            let mut ch = default_char(
+                def_idx,
+                pb_ch.max_health.clamp(1, 50) as i8,
+                pb_ch.max_energy.clamp(0, 10) as u8,
+            );
+            ch.hp = pb_ch.health.clamp(0, 50) as i8;
+            ch.energy = pb_ch.energy.clamp(0, 10) as u8;
+            ch.alive = !pb_ch.defeated && ch.hp > 0;
+            ch.aura = Aura::from_proto(pb_ch.aura);
+            for ent in &pb_ch.entity {
+                let did = ent.definition_id as u32;
+                if let Some(c_def) = reg.find_card_idx(did) {
+                    let cd = &reg.cards[c_def as usize];
+                    match cd.equipment_slot {
+                        retaim_core::types::EquipmentSlot::Weapon => ch.weapon_idx = c_def,
+                        retaim_core::types::EquipmentSlot::Artifact => ch.artifact_idx = c_def,
+                        retaim_core::types::EquipmentSlot::Talent
+                        | retaim_core::types::EquipmentSlot::Technique => ch.talent_idx = c_def,
+                    }
+                } else if let Some(st_idx) = reg.find_status_idx(did) {
+                    let sdef = &reg.statuses[st_idx as usize];
+                    ch.statuses.push(StatusInst {
+                        def_idx: st_idx,
+                        usage: ent
+                            .variable_value
+                            .unwrap_or(sdef.initial_usage as i32)
+                            .clamp(1, 20) as u8,
+                        round_used: 0,
+                        duration: if sdef.one_duration { 1 } else { 0 },
+                        counter: 0,
+                    });
+                }
+            }
+            if pb_p.active_character_id == Some(pb_ch.id) {
+                ps.active_idx = c_idx as u8;
+            }
+            ps.characters[c_idx] = ch;
+        }
+
+        let mut pool = DicePool::empty();
+        for &d in &pb_p.dice {
+            pool.add(DiceType::from_u8(d as u8), 1);
+        }
+        ps.dice = pool;
+        ps.declared_end = pb_p.declared_end;
+        ps.legend_used = pb_p.legend_used;
+        ps.can_charged = ps.dice.total().is_multiple_of(2);
+
+        // Hands: known for `me`, generic competitive staple placeholder for opponent's hidden cards
+        let fallback_card = reg.find_card_idx(332004).unwrap_or(0);
+        for hc in pb_p.hand_card.iter().take(retaim_core::state::MAX_HANDS) {
+            let cid = if p_idx == me {
+                reg.find_card_idx(hc.definition_id as u32)
+                    .unwrap_or(fallback_card)
+            } else {
+                fallback_card
+            };
+            ps.hands.push(HandCard {
+                def_idx: cid,
+                cost_delta: 0,
+            });
+        }
+        for _ in 0..pb_p.pile_card.len().min(retaim_core::state::MAX_PILE) {
+            ps.pile.push(fallback_card);
+        }
+
+        for sm in pb_p.summon.iter().take(retaim_core::state::MAX_SUMMONS) {
+            if let Some(sidx) = reg.find_summon_idx(sm.definition_id as u32) {
+                let sdef = &reg.summons[sidx as usize];
+                ps.summons.push(SummonInst {
+                    def_idx: sidx,
+                    usage: sm
+                        .variable_value
+                        .unwrap_or(sdef.initial_usage as i32)
+                        .clamp(1, 20) as u8,
+                    round_used: 0,
+                });
+            }
+        }
+        for sp in pb_p.support.iter().take(retaim_core::state::MAX_SUPPORTS) {
+            if let Some(cidx) = reg.find_card_idx(sp.definition_id as u32) {
+                let cdef = &reg.cards[cidx as usize];
+                ps.supports.push(SupportInst {
+                    def_idx: cidx,
+                    usage: sp
+                        .variable_value
+                        .unwrap_or(cdef.initial_usage as i32)
+                        .clamp(1, 255) as u8,
+                    round_used: 0,
+                    counter: 0,
+                });
+            }
+        }
+        for cs in pb_p
+            .combat_status
+            .iter()
+            .take(retaim_core::state::MAX_COMBAT_STATUSES)
+        {
+            if let Some(st_idx) = reg.find_status_idx(cs.definition_id as u32) {
+                let sdef = &reg.statuses[st_idx as usize];
+                ps.combat_statuses.push(StatusInst {
+                    def_idx: st_idx,
+                    usage: cs
+                        .variable_value
+                        .unwrap_or(sdef.initial_usage as i32)
+                        .clamp(1, 20) as u8,
+                    round_used: 0,
+                    duration: if sdef.one_duration { 1 } else { 0 },
+                    counter: 0,
+                });
+            }
+        }
+        // Populate listen_mask conservatively so all board triggers fire in shadow rollouts
+        ps.listen_mask = u64::MAX;
+        players[p_idx] = ps;
+    }
+
+    let waiting = match req.request.as_ref()? {
+        pb::request::Request::SwitchHands(_) => WaitingFor::InitHands { who: me as u8 },
+        pb::request::Request::ChooseActive(_) => {
+            if state.phase == pb::PhaseType::InitActives as i32 {
+                WaitingFor::InitActive { who: me as u8 }
+            } else {
+                WaitingFor::DefeatedSwitch {
+                    who: me as u8,
+                    next_turn_after: me as u8,
+                }
+            }
+        }
+        pb::request::Request::RerollDice(_) => WaitingFor::Reroll {
+            who: me as u8,
+            remaining: 1,
+        },
+        pb::request::Request::Action(_) => WaitingFor::Action { who: me as u8 },
+        pb::request::Request::SelectCard(_) | pb::request::Request::SelectOption(_) => return None,
+    };
+
+    let phase = match state.phase {
+        0 => Phase::InitHands,
+        1 => Phase::InitActives,
+        2 => Phase::Roll,
+        3 => Phase::Action,
+        4 => Phase::End,
+        _ => Phase::GameEnd,
+    };
+
+    let mut gs = GameState {
+        config: GameConfig::default(),
+        rng: MinStdRng::new((state.round_number.max(1) as u32) * 997 + (me as u32) + 1),
+        phase,
+        round: state.round_number.clamp(0, 15) as u8,
+        current_turn: me as u8,
+        first_end_player: if players[0].declared_end {
+            0
+        } else if players[1].declared_end {
+            1
+        } else {
+            255
+        },
+        winner: 255,
+        waiting,
+        players,
+        history: [HistoryEntry::default(); MAX_HISTORY],
+        history_head: 0,
+        history_len: 0,
+        step_count: 0,
+    };
+    for entry in tracker.newest_first().iter().rev() {
+        gs.push_history(entry.who, entry.kind, entry.meta, entry.def_idx);
+    }
+    Some(gs)
 }

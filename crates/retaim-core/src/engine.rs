@@ -12,8 +12,9 @@ use crate::fixed_vec::FixedVec;
 use crate::reaction::{reaction_bonus_damage, resolve_reaction};
 use crate::rng::MinStdRng;
 use crate::state::{
-    GameConfig, GameState, HandCard, MAX_CHARS, MAX_HANDS, MAX_SUMMONS, MAX_SUPPORTS, PlayerState,
-    StatusInst, SummonInst, SupportInst, WaitingFor, default_char,
+    GameConfig, GameState, HandCard, HistoryEntry, MAX_CHARS, MAX_HANDS, MAX_HISTORY, MAX_PILE,
+    MAX_SUMMONS, MAX_SUPPORTS, PlayerState, StatusInst, SummonInst, SupportInst, WaitingFor,
+    default_char, history_kind,
 };
 use crate::types::{
     Aura, CardKind, DamageType, DefIdx, DiceType, EquipmentSlot, INVALID_DEF, OfficialId, Phase,
@@ -75,12 +76,60 @@ pub fn new_game_from_ids(
         winner: 255,
         waiting: WaitingFor::InitHands { who: host },
         players: [p0, p1],
+        history: [HistoryEntry::default(); MAX_HISTORY],
+        history_head: 0,
+        history_len: 0,
         step_count: 0,
     };
 
     draw_cards(&mut state.players[0], INITIAL_HANDS);
     draw_cards(&mut state.players[1], INITIAL_HANDS);
     state
+}
+
+/// Information-set consistent determinization for Belief-PUCT / ISMCTS search.
+///
+/// Preserves every piece of public information and `observer`'s own hand, while randomly
+/// re-dealing opponent's unobserved `hands ∪ pile`, shuffling `observer`'s own deck order,
+/// and reseeding RNG so search never cheats by peeking at hidden cards or future rolls.
+pub fn determinize_for_observer(state: &GameState, observer: u8, rng: &mut MinStdRng) -> GameState {
+    let mut det = *state;
+    let me = (observer & 1) as usize;
+    let opp = me ^ 1;
+
+    // 1. Shuffle opponent's hidden cards (hands ∪ pile) preserving exact hand_len and pile_len
+    let opp_hand_len = det.players[opp].hands.len();
+    let opp_pile_len = det.players[opp].pile.len();
+    let total_opp = opp_hand_len + opp_pile_len;
+    if total_opp > 1 {
+        let mut pool = [INVALID_DEF; MAX_HANDS + MAX_PILE];
+        for (i, hc) in det.players[opp].hands.as_slice().iter().enumerate() {
+            pool[i] = hc.def_idx;
+        }
+        for (i, &cid) in det.players[opp].pile.as_slice().iter().enumerate() {
+            pool[opp_hand_len + i] = cid;
+        }
+        rng.shuffle(&mut pool[..total_opp]);
+        det.players[opp].hands.clear();
+        for &cid in &pool[..opp_hand_len] {
+            det.players[opp].hands.push(HandCard {
+                def_idx: cid,
+                cost_delta: 0,
+            });
+        }
+        det.players[opp].pile.clear();
+        for &cid in &pool[opp_hand_len..total_opp] {
+            det.players[opp].pile.push(cid);
+        }
+    }
+
+    // 2. Shuffle observer's own draw pile so search cannot peek at topdecks
+    rng.shuffle(det.players[me].pile.as_mut_slice());
+
+    // 3. Reseed RNG for independent future dice rolls
+    let new_seed = rng.next_u32().max(1);
+    det.rng = MinStdRng::new(new_seed);
+    det
 }
 
 fn init_player(
@@ -1059,6 +1108,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
             if state.first_end_player > 1 {
                 state.first_end_player = who;
             }
+            state.push_history(who, history_kind::DECLARE_END, 0, INVALID_DEF);
         }
         Action::ElementalTuning { hand_idx, burn_die } => {
             ends_turn = false;
@@ -1072,8 +1122,14 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                 if let Some(d) = die_to_burn {
                     let active_elem = reg.characters[p.active().def_idx as usize].element;
                     if p.dice.remove(d, 1) {
-                        p.hands.remove(hand_idx as usize);
+                        let tuned_card = p.hands.remove(hand_idx as usize);
                         p.dice.add(active_elem, 1);
+                        state.push_history(
+                            who,
+                            history_kind::ELEMENTAL_TUNING,
+                            1,
+                            tuned_card.def_idx,
+                        );
                     }
                 }
             }
@@ -1091,7 +1147,10 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                     p.dice.subtract_pool(used);
                     p.active_idx = target_idx;
                     p.plunging = PlungingStatus::Eligible;
+                    let char_def_idx = p.characters[target_idx as usize].def_idx;
+                    let spent = used.total();
                     ends_turn = !fast;
+                    state.push_history(who, history_kind::SWITCH_ACTIVE, spent, char_def_idx);
                 }
             }
         }
@@ -1121,6 +1180,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                         p.legend_used = true;
                     }
                     p.hands.remove(hand_idx as usize);
+                    let spent = used.total();
                     ends_turn = !cdef.is_fast;
 
                     if cdef.is_food && target_slot >= 1 && (target_slot as usize) <= MAX_CHARS {
@@ -1194,6 +1254,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             );
                         }
                     }
+                    state.push_history(who, history_kind::PLAY_CARD, spent, hc.def_idx);
                 } else {
                     ends_turn = false;
                 }
@@ -1233,6 +1294,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                     }
 
                     execute_ops(reg, state, who, 0, sdef.ops, sdef.skill_type);
+                    state.push_history(who, history_kind::USE_SKILL, used.total(), sidx);
 
                     if sdef.gain_energy {
                         let act = state.players[who as usize].active_mut();

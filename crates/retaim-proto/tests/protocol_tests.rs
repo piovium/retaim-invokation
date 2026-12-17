@@ -723,3 +723,71 @@ fn mock_http_sse_server_propagates_error_event_cleanly() {
     );
     handle.join().unwrap();
 }
+
+#[test]
+fn live_history_tracker_and_shadow_game_state_reconstruction() {
+    use retaim_core::encoder::{GLOBAL_FEAT_DIM, TOKEN_FEAT_DIM};
+    use retaim_core::engine::legal_action_mask;
+    use retaim_proto::bridge::{
+        LiveHistoryTracker, encode_pb_state_with_history, reconstruct_shadow_game_state,
+    };
+
+    let s0 = sample_pb_state();
+    let mut s1 = s0.clone();
+    // Simulate opponent switching active char (301 -> 302) and P0 declaring end
+    s1.player[1].active_character_id = Some(302);
+    s1.player[0].declared_end = true;
+
+    let mut tracker = LiveHistoryTracker::new();
+    tracker.observe(&s0);
+    assert!(tracker.newest_first().is_empty());
+    tracker.observe(&s1);
+    assert_eq!(tracker.newest_first().len(), 2);
+
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    encode_pb_state_with_history(
+        &s1,
+        0,
+        Some(&act_req),
+        tracker.newest_first(),
+        &mut obs,
+        &mut tok,
+        &mut mask,
+    );
+    // History tokens 32 & 33 must be marked present
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 32 * TOKEN_FEAT_DIM], 1.0);
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 33 * TOKEN_FEAT_DIM], 1.0);
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 34 * TOKEN_FEAT_DIM], 0.0);
+    // Hand card 0 is Strategize (332004 -> draw 2 -> semantic draw feature > 0)
+    assert!(
+        obs[GLOBAL_FEAT_DIM + 6 * TOKEN_FEAT_DIM + 11] > 0.0,
+        "Strategize must encode Cardsformer draw semantic feature"
+    );
+
+    // Shadow state reconstruction for live Belief-PUCT
+    let shadow = reconstruct_shadow_game_state(&s0, 0, &act_req, &tracker)
+        .expect("shadow state must reconstruct cleanly");
+    assert_eq!(shadow.round, 2);
+    assert_eq!(shadow.players[0].dice.total(), 8);
+    assert_eq!(shadow.players[0].hands.len(), 5);
+    assert_eq!(shadow.players[0].characters[0].hp, 10);
+    assert!(!shadow.players[0].characters[2].is_alive());
+    let mut shadow_mask = [false; ACTION_SPACE_SIZE];
+    legal_action_mask(retaim_core::cards::CORE_REGISTRY, &shadow, &mut shadow_mask);
+    assert!(
+        shadow_mask.iter().any(|&m| m),
+        "reconstructed shadow state must have >= 1 legal action"
+    );
+}

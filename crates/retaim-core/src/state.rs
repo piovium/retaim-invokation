@@ -18,6 +18,45 @@ pub const MAX_SUPPORTS: usize = 4;
 pub const MAX_CHAR_STATUSES: usize = 8;
 pub const MAX_COMBAT_STATUSES: usize = 8;
 pub const MAX_ROUNDS: u8 = 15;
+pub const MAX_HISTORY: usize = 8;
+
+/// Observable action kinds stored in the `GameState` history ring buffer.
+pub mod history_kind {
+    pub const NONE: u8 = 0;
+    pub const USE_SKILL: u8 = 1;
+    pub const PLAY_CARD: u8 = 2;
+    pub const SWITCH_ACTIVE: u8 = 3;
+    pub const ELEMENTAL_TUNING: u8 = 4;
+    pub const DECLARE_END: u8 = 5;
+}
+
+/// Compact 6-byte record of an observable match action for history-aware Transformer modeling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// Acting player (0 or 1), or 255 for empty slot.
+    pub who: u8,
+    /// See `history_kind::*`.
+    pub kind: u8,
+    /// Round number when executed.
+    pub round: u8,
+    /// Extra metadata: dice spent or target slot.
+    pub meta: u8,
+    /// Entity DefIdx (skill_idx for UseSkill, card_idx for PlayCard, char_def_idx for SwitchActive).
+    pub def_idx: DefIdx,
+}
+
+impl Default for HistoryEntry {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            who: 255,
+            kind: history_kind::NONE,
+            round: 0,
+            meta: 0,
+            def_idx: INVALID_DEF,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct StatusInst {
@@ -167,10 +206,38 @@ pub struct GameState {
     pub winner: u8,
     pub waiting: WaitingFor,
     pub players: [PlayerState; 2],
+    pub history: [HistoryEntry; MAX_HISTORY],
+    pub history_head: u8,
+    pub history_len: u8,
     pub step_count: u16,
 }
 
 impl GameState {
+    #[inline(always)]
+    pub fn push_history(&mut self, who: u8, kind: u8, meta: u8, def_idx: DefIdx) {
+        let idx = self.history_head as usize;
+        self.history[idx] = HistoryEntry {
+            who,
+            kind,
+            round: self.round,
+            meta,
+            def_idx,
+        };
+        self.history_head = ((idx + 1) & (MAX_HISTORY - 1)) as u8;
+        if (self.history_len as usize) < MAX_HISTORY {
+            self.history_len += 1;
+        }
+    }
+
+    /// Fetch the `age`-th most recent history entry (`age = 0` is newest, up to `history_len - 1`).
+    #[inline(always)]
+    pub fn history_newest(&self, age: usize) -> Option<HistoryEntry> {
+        if age >= self.history_len as usize {
+            return None;
+        }
+        let idx = (self.history_head as usize + MAX_HISTORY - 1 - age) & (MAX_HISTORY - 1);
+        Some(self.history[idx])
+    }
     #[inline(always)]
     pub const fn is_terminal(&self) -> bool {
         matches!(self.waiting, WaitingFor::GameOver)

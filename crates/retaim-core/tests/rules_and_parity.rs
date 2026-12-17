@@ -1019,3 +1019,128 @@ fn golden_official_character_and_card_definitions_parity() {
     assert_eq!(flowing.talent_char_id, 1301);
     assert!(!flowing.is_fast, "FlowingFlame must be a Combat Action");
 }
+
+// ============================================================================
+// 6. SOTA v2: Action History, Zero Hidden-Info Leak, Determinization & Semantics
+// ============================================================================
+
+#[test]
+fn action_history_ring_buffer_and_zero_info_leak_in_encoder() {
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOKEN_FEAT_DIM,
+        encode_observation,
+    };
+    use retaim_core::state::{MAX_HISTORY, history_kind};
+
+    let mut state = setup_action_phase(&DECK_PYRO_VAPE, &DECK_ELECTRO_CHARGED, 91, false);
+    state.players[0].dice = DicePool::empty();
+    state.players[0].dice.add(DiceType::Cryo, 1);
+    state.players[0].dice.add(DiceType::Omni, 6);
+    set_hand_single(&mut state, 0, 332004); // Strategize
+
+    // P0 performs ElementalTuning (discards hidden card 332004) then UseSkill(1) (passes turn to P1)
+    step(
+        CORE_REGISTRY,
+        &mut state,
+        Action::ElementalTuning {
+            hand_idx: 0,
+            burn_die: DiceType::Unspecified,
+        },
+    );
+    step(CORE_REGISTRY, &mut state, Action::UseSkill(1));
+
+    // Now it is P1's turn! Newest entry (age=0) is P0 UseSkill, age=1 is P0 ElementalTuning
+    assert_eq!(state.waiting, WaitingFor::Action { who: 1 });
+    assert_eq!(state.history_len, 2);
+    let newest = state.history_newest(0).unwrap();
+    let prev = state.history_newest(1).unwrap();
+    assert_eq!(newest.who, 0);
+    assert_eq!(newest.kind, history_kind::USE_SKILL);
+    assert_eq!(prev.who, 0);
+    assert_eq!(prev.kind, history_kind::ELEMENTAL_TUNING);
+
+    // Encode from P1's perspective:
+    // - token 32 (age=0, P0 UseSkill) must expose skill token ID (>= 1500)
+    // - token 33 (age=1, P0 ElementalTuning) MUST mask card ID to 0 (no hidden-info leak!)
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut priv_buf = [0.0f32; PRIVILEGED_DIM];
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    encode_observation(
+        CORE_REGISTRY,
+        &state,
+        &mut obs,
+        &mut tok,
+        &mut priv_buf,
+        &mut mask,
+    );
+    assert!(
+        tok[32] >= 1500,
+        "public UseSkill must encode skill token ID"
+    );
+    assert_eq!(
+        tok[33], 0,
+        "opponent ElementalTuning card ID MUST be masked to 0 (zero hidden-info leak)"
+    );
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 32 * TOKEN_FEAT_DIM], 1.0);
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 33 * TOKEN_FEAT_DIM], 1.0);
+    assert_eq!(obs[GLOBAL_FEAT_DIM + 34 * TOKEN_FEAT_DIM], 0.0);
+
+    // Push > MAX_HISTORY entries and verify ring wraps cleanly
+    for i in 0..12u8 {
+        state.push_history(i & 1, history_kind::DECLARE_END, i, u16::MAX);
+    }
+    assert_eq!(state.history_len as usize, MAX_HISTORY);
+    assert_eq!(state.history_newest(0).unwrap().meta, 11);
+    assert_eq!(state.history_newest(MAX_HISTORY - 1).unwrap().meta, 4);
+}
+
+#[test]
+fn determinize_for_observer_preserves_public_info_and_shuffles_hidden_cards() {
+    use retaim_core::engine::determinize_for_observer;
+
+    let state = setup_action_phase(&DECK_PYRO_VAPE, &DECK_ELECTRO_CHARGED, 105, false);
+    let mut rng = MinStdRng::new(777);
+
+    let mut orig_opp_cards: Vec<u16> = state.players[1]
+        .hands
+        .as_slice()
+        .iter()
+        .map(|h| h.def_idx)
+        .chain(state.players[1].pile.as_slice().iter().copied())
+        .collect();
+    orig_opp_cards.sort_unstable();
+
+    let mut saw_diff_opp_hand = false;
+    for _ in 0..8 {
+        let det = determinize_for_observer(&state, 0, &mut rng);
+        // Observer's own hand and all board state must be 100% unchanged
+        assert_eq!(
+            det.players[0].hands.as_slice(),
+            state.players[0].hands.as_slice()
+        );
+        assert_eq!(det.players[0].dice, state.players[0].dice);
+        assert_eq!(det.players[1].dice, state.players[1].dice);
+        assert_eq!(det.players[1].hands.len(), state.players[1].hands.len());
+        assert_eq!(det.players[1].pile.len(), state.players[1].pile.len());
+
+        // Multiset of opponent's (hands ∪ pile) must be strictly conserved
+        let mut det_opp_cards: Vec<u16> = det.players[1]
+            .hands
+            .as_slice()
+            .iter()
+            .map(|h| h.def_idx)
+            .chain(det.players[1].pile.as_slice().iter().copied())
+            .collect();
+        det_opp_cards.sort_unstable();
+        assert_eq!(det_opp_cards, orig_opp_cards);
+
+        if det.players[1].hands.as_slice() != state.players[1].hands.as_slice() {
+            saw_diff_opp_hand = true;
+        }
+    }
+    assert!(
+        saw_diff_opp_hand,
+        "determinize_for_observer should sample diverse opponent hands across worlds"
+    );
+}

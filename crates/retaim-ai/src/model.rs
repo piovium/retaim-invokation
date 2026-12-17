@@ -1,8 +1,11 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Pure-Rust Entity-Centric Transformer with Asymmetric Actor-Critic & Auxiliary Belief Head
-// built on Burn 0.22 (backend-agnostic runtime `Device`: Flex CPU / M4 Metal / GCP CUDA + CubeCL Fusion).
+// SOTA v2 Pure-Rust History-Aware Entity-Centric Transformer with:
+// - Pre-LN Transformer over [Global CLS] + 32 Board Entities + 8 Action History Tokens
+// - Present-Masked Entity Pooling (empty slots never dilute active entities)
+// - Asymmetric Oracle Critic + Auxiliary Belief Head
+// - Zero-extra-parameter Belief-Conditioned Public Value head (`forward_search`) for Belief-PUCT.
 
 use burn::config::Config;
 use burn::module::Module;
@@ -41,13 +44,17 @@ impl RetaimNetConfig {
             .with_norm_first(true)
             .init(device);
 
-        let actor_fc1 = LinearConfig::new(d * 2, d).init(device);
+        // Separate board-entity pooled summary + history pooled summary + global CLS -> 3 * d
+        let actor_fc1 = LinearConfig::new(d * 3, d).init(device);
+        let actor_ln = LayerNormConfig::new(d).init(device);
         let actor_fc2 = LinearConfig::new(d, ACTION_SPACE_SIZE).init(device);
 
-        let critic_fc1 = LinearConfig::new(d * 2 + PRIVILEGED_DIM, d).init(device);
+        let critic_fc1 = LinearConfig::new(d * 3 + PRIVILEGED_DIM, d).init(device);
+        let critic_ln = LayerNormConfig::new(d).init(device);
         let critic_fc2 = LinearConfig::new(d, 1).init(device);
 
-        let belief_head = LinearConfig::new(d * 2, PRIVILEGED_DIM).init(device);
+        let belief_fc1 = LinearConfig::new(d * 3, d).init(device);
+        let belief_fc2 = LinearConfig::new(d, PRIVILEGED_DIM).init(device);
 
         RetaimNet {
             id_emb,
@@ -57,10 +64,13 @@ impl RetaimNetConfig {
             token_ln,
             encoder,
             actor_fc1,
+            actor_ln,
             actor_fc2,
             critic_fc1,
+            critic_ln,
             critic_fc2,
-            belief_head,
+            belief_fc1,
+            belief_fc2,
             gelu: Gelu::new(),
         }
     }
@@ -75,15 +85,19 @@ pub struct RetaimNet {
     token_ln: LayerNorm,
     encoder: TransformerEncoder,
     actor_fc1: Linear,
+    actor_ln: LayerNorm,
     actor_fc2: Linear,
     critic_fc1: Linear,
+    critic_ln: LayerNorm,
     critic_fc2: Linear,
-    belief_head: Linear,
+    belief_fc1: Linear,
+    belief_fc2: Linear,
     gelu: Gelu,
 }
 
 impl RetaimNet {
-    /// Encode `[B, ACTOR_OBS_DIM]` + `[B, 32]` token IDs into `[B, 2 * d_model]`.
+    /// Encode `[B, ACTOR_OBS_DIM]` + `[B, 40]` token IDs into `[B, 3 * d_model]`
+    /// combining `[CLS, masked_mean(board_tokens 0..32), masked_mean(history_tokens 32..40)]`.
     pub fn encode_backbone(&self, actor_obs: Tensor<2>, token_ids: Tensor<2, Int>) -> Tensor<2> {
         let [bsz, _] = actor_obs.dims();
         let g_feat = actor_obs.clone().slice([0..bsz, 0..GLOBAL_FEAT_DIM]);
@@ -94,18 +108,21 @@ impl RetaimNet {
             ])
             .reshape([bsz, NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM]);
 
+        // Feature 0 of every entity/history token is its `present` flag (0.0 or 1.0)
+        let present = t_feat.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..1]); // [B, 40, 1]
+
         let g_tok = self
             .gelu
             .forward(self.global_ln.forward(self.global_fc.forward(g_feat)))
             .unsqueeze_dim::<3>(1); // [B, 1, D]
 
-        let id_vec = self.id_emb.forward(token_ids.clamp(0, 4499)); // [B, T, 32]
-        let t_in = Tensor::cat(vec![t_feat, id_vec], 2); // [B, T, 48]
+        let id_vec = self.id_emb.forward(token_ids.clamp(0, 4499)); // [B, 40, 32]
+        let t_in = Tensor::cat(vec![t_feat, id_vec], 2); // [B, 40, 48]
         let e_tok = self
             .gelu
-            .forward(self.token_ln.forward(self.token_fc.forward(t_in))); // [B, T, D]
+            .forward(self.token_ln.forward(self.token_fc.forward(t_in))); // [B, 40, D]
 
-        let seq = Tensor::cat(vec![g_tok, e_tok], 1); // [B, T+1, D]
+        let seq = Tensor::cat(vec![g_tok, e_tok], 1); // [B, 41, D]
         let out = self.encoder.forward(TransformerEncoderInput::new(seq));
         let d_model = out.dims()[2];
 
@@ -113,12 +130,49 @@ impl RetaimNet {
             .clone()
             .slice([0..bsz, 0..1, 0..d_model])
             .reshape([bsz, d_model]);
-        let ent_mean = out
-            .slice([0..bsz, 1..(NUM_ENTITY_TOKENS + 1), 0..d_model])
-            .mean_dim(1)
+
+        // Masked mean over board entities (tokens 0..32 -> seq indices 1..33)
+        let board_mask = present.clone().slice([0..bsz, 0..32, 0..1]);
+        let board_denom = board_mask.clone().sum_dim(1).clamp_min(1.0); // [B, 1, 1]
+        let board_mean = (out.clone().slice([0..bsz, 1..33, 0..d_model]) * board_mask)
+            .sum_dim(1)
+            .div(board_denom)
             .reshape([bsz, d_model]);
 
-        Tensor::cat(vec![cls_out, ent_mean], 1) // [B, 2D]
+        // Masked mean over action history tokens (tokens 32..40 -> seq indices 33..41)
+        let hist_mask = present.slice([0..bsz, 32..NUM_ENTITY_TOKENS, 0..1]);
+        let hist_denom = hist_mask.clone().sum_dim(1).clamp_min(1.0);
+        let hist_mean = (out.slice([0..bsz, 33..(NUM_ENTITY_TOKENS + 1), 0..d_model]) * hist_mask)
+            .sum_dim(1)
+            .div(hist_denom)
+            .reshape([bsz, d_model]);
+
+        Tensor::cat(vec![cls_out, board_mean, hist_mean], 1) // [B, 3D]
+    }
+
+    #[inline]
+    fn policy_from_repr(&self, repr: Tensor<2>, action_mask: Tensor<2>) -> Tensor<2> {
+        let h = self
+            .gelu
+            .forward(self.actor_ln.forward(self.actor_fc1.forward(repr)));
+        let logits = self.actor_fc2.forward(h);
+        let penalty = (Tensor::ones_like(&action_mask) - action_mask).mul_scalar(-1e9f32);
+        log_softmax(logits + penalty, 1)
+    }
+
+    #[inline]
+    fn belief_from_repr(&self, repr: Tensor<2>) -> Tensor<2> {
+        let h = self.gelu.forward(self.belief_fc1.forward(repr));
+        self.belief_fc2.forward(h)
+    }
+
+    #[inline]
+    fn value_from_repr_and_priv(&self, repr: Tensor<2>, priv_vec: Tensor<2>) -> Tensor<1> {
+        let critic_in = Tensor::cat(vec![repr, priv_vec], 1);
+        let v_h = self
+            .gelu
+            .forward(self.critic_ln.forward(self.critic_fc1.forward(critic_in)));
+        self.critic_fc2.forward(v_h).squeeze_dim::<1>(1)
     }
 
     /// Masked policy log-probabilities `[B, ACTION_SPACE_SIZE]` and backbone representation.
@@ -129,15 +183,26 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>) {
         let repr = self.encode_backbone(actor_obs, token_ids);
-        let h = self.gelu.forward(self.actor_fc1.forward(repr.clone()));
-        let logits = self.actor_fc2.forward(h);
-        let penalty = (Tensor::ones_like(&action_mask) - action_mask).mul_scalar(-1e9f32);
-        let masked_logits = logits + penalty;
-        let log_probs = log_softmax(masked_logits, 1);
+        let log_probs = self.policy_from_repr(repr.clone(), action_mask);
         (log_probs, repr)
     }
 
-    /// Full forward pass returning `(log_probs [B, A], values [B], belief_pred [B, 48])`.
+    /// Public-information Policy + Belief-Conditioned Value `(log_probs [B, A], values [B])`
+    /// for test-time Belief-PUCT search & live server play (feeds predicted belief into Critic).
+    pub fn forward_search(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>) {
+        let repr = self.encode_backbone(actor_obs, token_ids);
+        let log_probs = self.policy_from_repr(repr.clone(), action_mask);
+        let belief = self.belief_from_repr(repr.clone());
+        let values = self.value_from_repr_and_priv(repr, belief);
+        (log_probs, values)
+    }
+
+    /// Full training forward pass returning `(log_probs [B, A], values [B], belief_pred [B, 48])`.
     pub fn forward_all(
         &self,
         actor_obs: Tensor<2>,
@@ -145,11 +210,10 @@ impl RetaimNet {
         critic_priv: Tensor<2>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
-        let (log_probs, repr) = self.forward_policy(actor_obs, token_ids, action_mask);
-        let critic_in = Tensor::cat(vec![repr.clone(), critic_priv], 1);
-        let v_h = self.gelu.forward(self.critic_fc1.forward(critic_in));
-        let values = self.critic_fc2.forward(v_h).squeeze_dim::<1>(1);
-        let belief = self.belief_head.forward(repr);
+        let repr = self.encode_backbone(actor_obs, token_ids);
+        let log_probs = self.policy_from_repr(repr.clone(), action_mask);
+        let values = self.value_from_repr_and_priv(repr.clone(), critic_priv);
+        let belief = self.belief_from_repr(repr);
         (log_probs, values, belief)
     }
 }

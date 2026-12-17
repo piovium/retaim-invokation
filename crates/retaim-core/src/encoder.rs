@@ -8,17 +8,34 @@
 // - `critic_obs`: [f32; CRITIC_OBS_DIM] — actor_obs + privileged opponent hand/pile features for Critic
 // - `action_mask`: [bool; ACTION_SPACE_SIZE]
 
+use std::sync::LazyLock;
+
 use crate::action::ACTION_SPACE_SIZE;
-use crate::card_def::Registry;
+use crate::card_def::{CardDef, EffectOp, Registry, TriggerKind};
 use crate::engine::legal_action_mask;
-use crate::state::{GameState, MAX_CHARS, PlayerState, WaitingFor};
+use crate::generated_registry::FULL_REGISTRY;
+use crate::state::{GameState, MAX_CHARS, MAX_HISTORY, PlayerState, WaitingFor, history_kind};
+use crate::types::INVALID_DEF;
+
+static FULL_CARD_SEMANTICS: LazyLock<Box<[[f32; 7]]>> = LazyLock::new(|| {
+    FULL_REGISTRY
+        .cards
+        .iter()
+        .map(|cdef| {
+            let mut f = [0.0f32; 7];
+            compute_card_semantics(cdef, &mut f);
+            f
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+});
 
 /// Global scalar features (phase, round, turn, dice pools, flags).
 pub const GLOBAL_FEAT_DIM: usize = 32;
 /// Number of entity tokens for Transformer encoder:
-/// 3 my chars + 3 opp chars + 10 my hands + 4 my summons + 4 opp summons + 4 my supports + 4 opp supports = 32 tokens.
-pub const NUM_ENTITY_TOKENS: usize = 32;
-/// Per-token numeric feature dimension (excluding card/char embedding ID).
+/// 3 my chars + 3 opp chars + 10 my hands + 4 my summons + 4 opp summons + 4 my supports + 4 opp supports + 8 action history = 40 tokens.
+pub const NUM_ENTITY_TOKENS: usize = 40;
+/// Per-token numeric feature dimension (excluding card/char/skill embedding ID).
 pub const TOKEN_FEAT_DIM: usize = 16;
 
 /// Flat actor observation vector: GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * (1 + TOKEN_FEAT_DIM)
@@ -120,6 +137,8 @@ pub fn encode_observation(
         actor_out[base + 6] = (cdef.kind as u8) as f32 * INV_6;
         actor_out[base + 7] = hc.cost_delta as f32 * INV_3;
         actor_out[base + 8] = h as f32 * INV_10;
+        let sem = &FULL_CARD_SEMANTICS[hc.def_idx as usize];
+        actor_out[base + 9..base + 16].copy_from_slice(sem);
     }
 
     // 2d. My 4 summons (tokens 16..20) & Opp 4 summons (tokens 20..24)
@@ -129,6 +148,9 @@ pub fn encode_observation(
     // 2e. My 4 supports (tokens 24..28) & Opp 4 supports (tokens 28..32)
     encode_supports(p_me, true, actor_out, token_ids_out, 24);
     encode_supports(p_opp, false, actor_out, token_ids_out, 28);
+
+    // 2f. Recent observable action history (tokens 32..40, newest first — Metamon-style opponent modeling)
+    encode_history(state, me as u8, actor_out, token_ids_out, 32);
 
     // ---- 3. Privileged Critic features (opponent hidden hand & dice distribution) ----
     for (i, slot) in critic_priv_out.iter_mut().enumerate().take(8) {
@@ -228,5 +250,107 @@ fn encode_supports(
             sp.usage as f32 * 0.25
         };
         actor_out[base + 3] = sp.counter as f32 * INV_3;
+    }
+}
+
+/// Cardsformer-style structural mechanic summary for fast generalization across all 629 cards.
+#[inline]
+pub fn encode_card_semantics(cdef: &CardDef, out: &mut [f32]) {
+    compute_card_semantics(cdef, out);
+}
+
+#[inline]
+fn compute_card_semantics(cdef: &CardDef, out: &mut [f32]) {
+    let mut dmg = 0i8;
+    let mut heal = 0i8;
+    let mut draw = 0u8;
+    let mut resource = 0u8;
+    let mut creates_entity = false;
+    for op in cdef.play_ops {
+        match *op {
+            EffectOp::DamageActive { value, .. } | EffectOp::DamageOppStandby { value, .. } => {
+                dmg = dmg.saturating_add(value);
+            }
+            EffectOp::HealTarget { value } | EffectOp::HealAllMy { value } => {
+                heal = heal.saturating_add(value);
+            }
+            EffectOp::DrawCards { count } => draw = draw.saturating_add(count),
+            EffectOp::GenerateDice { count, .. }
+            | EffectOp::ConvertToOmni { count }
+            | EffectOp::GainEnergy { value: count } => {
+                resource = resource.saturating_add(count);
+            }
+            EffectOp::GainShield { value } => heal = heal.saturating_add(value),
+            EffectOp::CreateSummon { .. }
+            | EffectOp::AddCombatStatus { .. }
+            | EffectOp::AddCharStatus { .. }
+            | EffectOp::TriggerSkill { .. }
+            | EffectOp::SwitchNextMyChar
+            | EffectOp::ForceSwitchOpp
+            | EffectOp::ApplySelfAura { .. } => creates_entity = true,
+            EffectOp::CreateHandCard { .. } => draw = draw.saturating_add(1),
+            _ => {}
+        }
+    }
+    let has_ongoing = match cdef.ongoing_trigger {
+        Some(
+            TriggerKind::IncreaseDamage { .. }
+            | TriggerKind::ReduceDamage { .. }
+            | TriggerKind::ModifySwitch { .. }
+            | TriggerKind::ModifyCardOrSkillCost { .. }
+            | TriggerKind::RoundStartOps { .. }
+            | TriggerKind::EndPhaseOps { .. }
+            | TriggerKind::AfterSkillOps { .. }
+            | TriggerKind::LibenCollect,
+        ) => 1.0,
+        _ => 0.0,
+    };
+    out[0] = dmg as f32 * INV_5;
+    out[1] = heal as f32 * 0.25;
+    out[2] = draw as f32 * INV_3;
+    out[3] = resource as f32 * 0.25;
+    out[4] = if creates_entity { 1.0 } else { 0.0 };
+    out[5] = has_ongoing;
+    out[6] = if cdef.is_legend { 1.0 } else { 0.0 };
+}
+
+#[inline]
+fn encode_history(
+    state: &GameState,
+    me: u8,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    start_tok: usize,
+) {
+    let hlen = (state.history_len as usize).min(MAX_HISTORY);
+    for age in 0..hlen {
+        let Some(entry) = state.history_newest(age) else {
+            break;
+        };
+        let tok = start_tok + age;
+        let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+        let is_me = entry.who == me;
+        token_ids_out[tok] = if entry.def_idx == INVALID_DEF {
+            0
+        } else {
+            match entry.kind {
+                history_kind::USE_SKILL => 1500 + (entry.def_idx as i32),
+                history_kind::PLAY_CARD => 200 + (entry.def_idx as i32),
+                history_kind::SWITCH_ACTIVE => 1 + (entry.def_idx as i32),
+                // Opponent's tuned card is hidden in official rules -> zero information leak
+                history_kind::ELEMENTAL_TUNING if is_me => 200 + (entry.def_idx as i32),
+                _ => 0,
+            }
+        };
+        actor_out[base] = 1.0; // present
+        actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
+        actor_out[base + 2] = entry.kind as f32 * INV_5;
+        actor_out[base + 3] = (MAX_HISTORY - age) as f32 * 0.125;
+        actor_out[base + 4] = entry.round as f32 * INV_15;
+        actor_out[base + 5] = entry.meta as f32 * INV_5;
+        let kind_slot = (entry.kind as usize).saturating_sub(1);
+        if kind_slot < 5 {
+            actor_out[base + 6 + kind_slot] = 1.0;
+        }
     }
 }

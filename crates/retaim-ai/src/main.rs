@@ -11,20 +11,27 @@
 
 mod model;
 mod ppo;
+mod search_nn;
 mod vec_env;
 
 use std::env;
 
 use burn::prelude::*;
-use burn::tensor::TensorData;
-use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::cards::DECK_PYRO_VAPE;
+use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+use retaim_core::cards::{CORE_REGISTRY, DECK_PYRO_VAPE, META_DECKS};
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-use retaim_proto::bridge::{choose_heuristic_response, encode_pb_state, rl_index_to_pb_response};
+use retaim_core::engine::{legal_action_mask, new_game, step};
+use retaim_core::search::search_best_action;
+use retaim_core::state::{GameConfig, WaitingFor};
+use retaim_proto::bridge::{
+    LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_history,
+    reconstruct_shadow_game_state, rl_index_to_pb_response,
+};
 use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{PpoConfig, evaluate_net, load_checkpoint, run_ppo_training};
+use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -36,6 +43,7 @@ fn run_neural_server_bot(
     server_url: &str,
     room_id: Option<i64>,
     name: &str,
+    search_cfg: Option<BeliefSearchConfig>,
 ) {
     let deck = DeckPayload {
         characters: DECK_PYRO_VAPE.characters.to_vec(),
@@ -55,16 +63,19 @@ fn run_neural_server_bot(
     };
 
     let mut rpc_count = 0usize;
+    let mut history = LiveHistoryTracker::new();
     let winner = client
         .run_match(|state, my_who, req| {
             rpc_count += 1;
+            history.observe(state);
             let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
             let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
             let mut bool_mask = [false; ACTION_SPACE_SIZE];
-            encode_pb_state(
+            encode_pb_state_with_history(
                 state,
                 my_who,
                 Some(req),
+                history.newest_first(),
                 &mut actor_obs,
                 &mut token_ids,
                 &mut bool_mask,
@@ -72,33 +83,45 @@ fn run_neural_server_bot(
 
             let any_valid = bool_mask.iter().any(|&b| b);
             let chosen_idx = if any_valid {
-                let mask_f32: Vec<f32> = bool_mask
-                    .iter()
-                    .map(|&b| if b { 1.0 } else { 0.0 })
-                    .collect();
-                let obs_t = Tensor::<2>::from_data(
-                    TensorData::new(actor_obs.to_vec(), [1, ACTOR_OBS_DIM]),
-                    device,
-                );
-                let tok_t = Tensor::<2, Int>::from_data(
-                    TensorData::new(token_ids.to_vec(), [1, NUM_ENTITY_TOKENS]),
-                    device,
-                );
-                let msk_t = Tensor::<2>::from_data(
-                    TensorData::new(mask_f32, [1, ACTION_SPACE_SIZE]),
-                    device,
-                );
-                let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
-                let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-                let mut best_i = 57usize;
-                let mut best_v = f32::NEG_INFINITY;
-                for (i, (&lp, &ok)) in lp_vec.iter().zip(bool_mask.iter()).enumerate() {
-                    if ok && lp > best_v {
-                        best_v = lp;
-                        best_i = i;
+                // Optional test-time Belief-PUCT lookahead on shadow state
+                let search_choice = search_cfg.and_then(|scfg| {
+                    let shadow = reconstruct_shadow_game_state(state, my_who, req, &history)?;
+                    let idx = belief_puct_search(
+                        CORE_REGISTRY,
+                        &shadow,
+                        net,
+                        device,
+                        scfg,
+                        (rpc_count as u32) * 997 + 13,
+                    );
+                    (idx < ACTION_SPACE_SIZE && bool_mask[idx]).then_some(idx)
+                });
+
+                if let Some(idx) = search_choice {
+                    idx
+                } else {
+                    let mask_f32: Vec<f32> = bool_mask
+                        .iter()
+                        .map(|&b| if b { 1.0 } else { 0.0 })
+                        .collect();
+                    let obs_t = Tensor::<1>::from_data(actor_obs.as_slice(), device)
+                        .reshape([1, ACTOR_OBS_DIM]);
+                    let tok_t = Tensor::<1, Int>::from_data(token_ids.as_slice(), device)
+                        .reshape([1, NUM_ENTITY_TOKENS]);
+                    let msk_t = Tensor::<1>::from_data(mask_f32.as_slice(), device)
+                        .reshape([1, ACTION_SPACE_SIZE]);
+                    let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
+                    let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
+                    let mut best_i = 57usize;
+                    let mut best_v = f32::NEG_INFINITY;
+                    for (i, (&lp, &ok)) in lp_vec.iter().zip(bool_mask.iter()).enumerate() {
+                        if ok && lp > best_v {
+                            best_v = lp;
+                            best_i = i;
+                        }
                     }
+                    best_i
                 }
-                best_i
             } else {
                 999
             };
@@ -108,6 +131,62 @@ fn run_neural_server_bot(
         .expect("match error");
 
     println!("[RetaimAI] Match finished after {rpc_count} neural RPCs! Winner: {winner:?}");
+}
+
+fn evaluate_belief_puct_vs_search(
+    net: &RetaimNet,
+    device: &Device,
+    scfg: BeliefSearchConfig,
+    num_games: usize,
+    opp_depth: u8,
+) -> f32 {
+    let mut wins = 0usize;
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    for g in 0..num_games {
+        let d0 = &META_DECKS[g % META_DECKS.len()];
+        let d1 = &META_DECKS[(g + 1) % META_DECKS.len()];
+        let mut st = new_game(
+            CORE_REGISTRY,
+            d0,
+            d1,
+            (g as u32) * 131 + 7,
+            GameConfig::default(),
+        );
+        let model_seat = (g % 2) as u8;
+        let mut step_i = 0u32;
+        while !st.is_terminal() && step_i < 600 {
+            let actor = st.current_actor().unwrap_or(0);
+            let act = if actor == model_seat {
+                let idx = belief_puct_search(
+                    CORE_REGISTRY,
+                    &st,
+                    net,
+                    device,
+                    scfg,
+                    (g as u32) * 1009 + step_i + 1,
+                );
+                let is_choose = matches!(
+                    st.waiting,
+                    WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
+                );
+                legal_action_mask(CORE_REGISTRY, &st, &mut mask);
+                let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
+                    idx
+                } else {
+                    mask.iter().position(|&m| m).unwrap_or(57)
+                };
+                Action::from_index(safe_idx, is_choose).unwrap_or(Action::DeclareEnd)
+            } else {
+                search_best_action(CORE_REGISTRY, &st, opp_depth).0
+            };
+            step(CORE_REGISTRY, &mut st, act);
+            step_i += 1;
+        }
+        if st.winner == model_seat {
+            wins += 1;
+        }
+    }
+    (wins as f32) / (num_games.max(1) as f32)
 }
 
 fn main() {
@@ -155,6 +234,15 @@ fn main() {
             if let Some(v) = arg_val(&args, "--log-every").and_then(|s| s.parse().ok()) {
                 cfg.log_every = v;
             }
+            if let Some(v) = arg_val(&args, "--save-every").and_then(|s| s.parse().ok()) {
+                cfg.save_every = v;
+            }
+            if let Some(v) = arg_val(&args, "--rnad-eta").and_then(|s| s.parse().ok()) {
+                cfg.rnad_eta = v;
+            }
+            if let Some(v) = arg_val(&args, "--rnad-sync").and_then(|s| s.parse().ok()) {
+                cfg.rnad_sync_every = v;
+            }
             if let Some(v) = arg_val(&args, "--save") {
                 cfg.save_path = v;
             }
@@ -166,6 +254,12 @@ fn main() {
             let games = arg_val(&args, "--games")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(32usize);
+            let search_sims = arg_val(&args, "--search-sims")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0usize);
+            let search_worlds = arg_val(&args, "--search-worlds")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(8usize);
             let net_cfg = RetaimNetConfig::new()
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
@@ -173,11 +267,28 @@ fn main() {
             let net = load_checkpoint(&net_cfg, &ckpt, &device);
             let wr_rnd = evaluate_net(&net, &device, false, games, 0);
             let wr_d2 = evaluate_net(&net, &device, true, games.min(24), 2);
-            println!(
-                "[RetaimAI Eval] ckpt={ckpt} | vs Random: {:.1}% | vs Search(d=2): {:.1}%",
-                wr_rnd * 100.0,
-                wr_d2 * 100.0
-            );
+            if search_sims > 0 {
+                let scfg = BeliefSearchConfig {
+                    num_worlds: search_worlds,
+                    sims_per_world: search_sims,
+                    ..BeliefSearchConfig::default()
+                };
+                let wr_puct = evaluate_belief_puct_vs_search(&net, &device, scfg, games.min(16), 2);
+                println!(
+                    "[RetaimAI Eval] ckpt={ckpt} | Policy vs Random: {:.1}% | Policy vs Search(d=2): {:.1}% | Belief-PUCT({}x{}) vs Search(d=2): {:.1}%",
+                    wr_rnd * 100.0,
+                    wr_d2 * 100.0,
+                    search_worlds,
+                    search_sims,
+                    wr_puct * 100.0,
+                );
+            } else {
+                println!(
+                    "[RetaimAI Eval] ckpt={ckpt} | vs Random: {:.1}% | vs Search(d=2): {:.1}%",
+                    wr_rnd * 100.0,
+                    wr_d2 * 100.0
+                );
+            }
         }
         "bot" => {
             let server =
@@ -215,7 +326,18 @@ fn main() {
                     Some(ckpt) => load_checkpoint(&net_cfg, &ckpt, &device),
                     None => net_cfg.init(&device),
                 };
-                run_neural_server_bot(&net, &device, &server, room_id, &name);
+                let search_sims = arg_val(&args, "--search-sims")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0usize);
+                let search_worlds = arg_val(&args, "--search-worlds")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(8usize);
+                let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
+                    num_worlds: search_worlds,
+                    sims_per_world: search_sims,
+                    ..BeliefSearchConfig::default()
+                });
+                run_neural_server_bot(&net, &device, &server, room_id, &name, search_cfg);
             }
         }
         _ => {
@@ -390,6 +512,127 @@ mod tests {
                 "checkpoint logit mismatch: {x} vs {y}"
             );
         }
+        let _ = std::fs::remove_file(&ckpt_path);
+    }
+
+    #[test]
+    fn belief_puct_search_finds_immediate_lethal_and_respects_legality() {
+        use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
+        use retaim_core::dice::DicePool;
+        use retaim_core::engine::{legal_action_mask, new_game, step};
+        use retaim_core::state::{GameConfig, WaitingFor};
+        use retaim_core::types::DiceType;
+
+        use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
+
+        let device = Device::default();
+        let cfg = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1);
+        let net = cfg.init(&device);
+
+        // Set up Action phase where Diluc Elemental Skill (slot 1 -> RL idx 4) wins immediately!
+        let mut st = new_game(
+            CORE_REGISTRY,
+            &DECK_PYRO_VAPE,
+            &DECK_ELECTRO_CHARGED,
+            42,
+            GameConfig {
+                always_omni: true,
+                ..GameConfig::default()
+            },
+        );
+        while !matches!(st.waiting, WaitingFor::Action { .. }) {
+            match st.waiting {
+                WaitingFor::InitHands { .. } => {
+                    step(
+                        CORE_REGISTRY,
+                        &mut st,
+                        retaim_core::action::Action::SwitchHands(0),
+                    );
+                }
+                WaitingFor::InitActive { .. } => {
+                    step(
+                        CORE_REGISTRY,
+                        &mut st,
+                        retaim_core::action::Action::ChooseActive(0),
+                    );
+                }
+                WaitingFor::Reroll { .. } => {
+                    step(
+                        CORE_REGISTRY,
+                        &mut st,
+                        retaim_core::action::Action::RerollPreset(0),
+                    );
+                }
+                _ => break,
+            }
+        }
+        st.players[0].dice = DicePool::empty();
+        st.players[0].dice.add(DiceType::Omni, 6);
+        st.players[0].hands.clear();
+        // Opponent has 1 alive character at 3 HP -> Diluc skill 1 deals 3 Pyro = immediate win!
+        st.players[1].characters[0].hp = 3;
+        st.players[1].characters[1].hp = 0;
+        st.players[1].characters[1].alive = false;
+        st.players[1].characters[2].hp = 0;
+        st.players[1].characters[2].alive = false;
+
+        let chosen = belief_puct_search(
+            CORE_REGISTRY,
+            &st,
+            &net,
+            &device,
+            BeliefSearchConfig {
+                num_worlds: 4,
+                sims_per_world: 24,
+                c_puct: 1.5,
+            },
+            99,
+        );
+        let mut mask = [false; ACTION_SPACE_SIZE];
+        legal_action_mask(CORE_REGISTRY, &st, &mut mask);
+        assert!(
+            mask[chosen],
+            "Belief-PUCT must return a strictly legal action"
+        );
+        assert_eq!(
+            chosen, 4,
+            "Belief-PUCT must discover immediate winning lethal skill (RL idx 4)"
+        );
+    }
+
+    #[test]
+    fn rnad_ppo_weighted_pfsp_training_smoke_runs_end_to_end() {
+        use crate::ppo::{PpoConfig, run_ppo_training};
+
+        let device = Device::default();
+        let ckpt_path = std::env::temp_dir().join("retaim_sota_v2_rnad_test.mpk");
+        let cfg = PpoConfig {
+            num_envs: 4,
+            rollout_steps: 8,
+            total_updates: 2,
+            minibatch_size: 16,
+            ppo_epochs: 1,
+            d_model: 32,
+            n_heads: 2,
+            n_layers: 1,
+            rnad_eta: 0.05,
+            rnad_sync_every: 1,
+            pfsp_pool_size: 2,
+            pfsp_snapshot_every: 1,
+            log_every: 0,
+            eval_every: 0,
+            save_every: 0,
+            save_path: ckpt_path.to_str().unwrap().to_string(),
+            ..PpoConfig::default()
+        };
+        run_ppo_training(&cfg, &device);
+        assert!(
+            ckpt_path.exists(),
+            "R-NaD training must write final checkpoint"
+        );
         let _ = std::fs::remove_file(&ckpt_path);
     }
 }
