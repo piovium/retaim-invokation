@@ -51,7 +51,7 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 - Core rollout (2 threads, Rayon): **56,045 games/s** · **9.45M steps/s**
 - Core + 40-token Entity/History/Semantic encoding (2 threads): **21,715 games/s** · **3.65M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
-- Test suite (`cargo test --workspace`): **31/31 passing** (core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Test suite (`cargo test --workspace`): **46/46 passing** (15 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants & TS differential parity regressions, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
 - Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml).
 
 ---

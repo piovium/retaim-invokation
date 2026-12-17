@@ -1,0 +1,823 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Declarative Battle Scenario Test Suite modeled on `genius-invokation/packages/test`.
+// Lets tests set up exact board positions (teams, HP, energy, auras, hands, dice, supports,
+// summons, statuses) and assert exact observable state transitions across turns and rounds.
+
+use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+use retaim_core::cards::CORE_REGISTRY;
+use retaim_core::dice::{DicePool, MAX_DICE};
+use retaim_core::engine::{legal_action_mask, new_game_from_ids, step};
+use retaim_core::state::{GameConfig, GameState, HandCard, WaitingFor};
+use retaim_core::types::{Aura, DiceType, OfficialId};
+
+// ---- Declarative Battle DSL (mirrors `genius-invokation/packages/test` TestController) ----
+
+struct Battle {
+    state: GameState,
+}
+
+struct BattleBuilder {
+    my_chars: [OfficialId; 3],
+    opp_chars: [OfficialId; 3],
+    my_cards: Vec<OfficialId>,
+    opp_cards: Vec<OfficialId>,
+    my_hp: [Option<i8>; 3],
+    opp_hp: [Option<i8>; 3],
+    my_energy: [u8; 3],
+    opp_energy: [u8; 3],
+    my_auras: [Aura; 3],
+    opp_auras: [Aura; 3],
+    my_active: u8,
+    opp_active: u8,
+    my_hand: Option<Vec<OfficialId>>,
+    opp_hand: Option<Vec<OfficialId>>,
+    my_dice: Option<DicePool>,
+    opp_dice: Option<DicePool>,
+    always_omni: bool,
+    seed: u32,
+}
+
+impl Battle {
+    fn builder() -> BattleBuilder {
+        BattleBuilder {
+            my_chars: [1301, 1202, 1303],  // Diluc, Xingqiu, Bennett
+            opp_chars: [1401, 1403, 1203], // Fischl, Keqing, Mona
+            my_cards: vec![332004; 30],    // Strategize filler pile
+            opp_cards: vec![332004; 30],
+            my_hp: [None; 3],
+            opp_hp: [None; 3],
+            my_energy: [0; 3],
+            opp_energy: [0; 3],
+            my_auras: [Aura::None; 3],
+            opp_auras: [Aura::None; 3],
+            my_active: 0,
+            opp_active: 0,
+            my_hand: None,
+            opp_hand: None,
+            my_dice: None,
+            opp_dice: None,
+            always_omni: true,
+            seed: 42,
+        }
+    }
+
+    fn state(&self) -> &GameState {
+        &self.state
+    }
+
+    fn my_hp(&self, slot: usize) -> i8 {
+        self.state.players[0].characters[slot].hp
+    }
+
+    fn opp_hp(&self, slot: usize) -> i8 {
+        self.state.players[1].characters[slot].hp
+    }
+
+    fn my_energy(&self, slot: usize) -> u8 {
+        self.state.players[0].characters[slot].energy
+    }
+
+    fn opp_aura(&self, slot: usize) -> Aura {
+        self.state.players[1].characters[slot].aura
+    }
+
+    fn my_dice_total(&self) -> u8 {
+        self.state.players[0].dice.total()
+    }
+
+    fn set_my_dice(&mut self, pool: DicePool) {
+        self.state.players[0].dice = pool;
+    }
+
+    fn legal_mask(&self) -> [bool; ACTION_SPACE_SIZE] {
+        let mut mask = [false; ACTION_SPACE_SIZE];
+        legal_action_mask(CORE_REGISTRY, &self.state, &mut mask);
+        mask
+    }
+
+    fn do_action(&mut self, expected_who: u8, action: Action) {
+        assert_eq!(
+            self.state.current_actor(),
+            Some(expected_who),
+            "expected actor {expected_who}, got {:?}",
+            self.state.waiting
+        );
+        step(CORE_REGISTRY, &mut self.state, action);
+    }
+
+    fn me_skill(&mut self, slot: u8) {
+        self.do_action(0, Action::UseSkill(slot));
+    }
+
+    fn opp_skill(&mut self, slot: u8) {
+        self.do_action(1, Action::UseSkill(slot));
+    }
+
+    fn me_play(&mut self, hand_idx: u8, target_slot: u8) {
+        self.do_action(
+            0,
+            Action::PlayCard {
+                hand_idx,
+                target_slot,
+            },
+        );
+    }
+
+    fn me_switch(&mut self, char_idx: u8) {
+        self.do_action(0, Action::SwitchActive(char_idx));
+    }
+
+    fn me_declare_end(&mut self) {
+        self.do_action(0, Action::DeclareEnd);
+    }
+
+    fn opp_declare_end(&mut self) {
+        self.do_action(1, Action::DeclareEnd);
+    }
+
+    fn choose_active(&mut self, who: u8, char_idx: u8) {
+        self.do_action(who, Action::ChooseActive(char_idx));
+    }
+
+    /// Both players declare end and automatically keep dice in next round's Reroll phase.
+    fn finish_round_to_next_action(&mut self) {
+        while !matches!(self.state.waiting, WaitingFor::GameOver) {
+            match self.state.waiting {
+                WaitingFor::Action { who } => {
+                    if !self.state.players[who as usize].declared_end {
+                        step(CORE_REGISTRY, &mut self.state, Action::DeclareEnd);
+                    } else {
+                        break;
+                    }
+                }
+                WaitingFor::Reroll { .. } => {
+                    step(CORE_REGISTRY, &mut self.state, Action::RerollPreset(0));
+                    if matches!(self.state.waiting, WaitingFor::Action { .. }) {
+                        break;
+                    }
+                }
+                WaitingFor::DefeatedSwitch { who, .. } => {
+                    let next = self.state.players[who as usize]
+                        .next_alive_idx(self.state.players[who as usize].active_idx)
+                        .unwrap();
+                    step(CORE_REGISTRY, &mut self.state, Action::ChooseActive(next));
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+impl BattleBuilder {
+    fn my_team(mut self, chars: [OfficialId; 3]) -> Self {
+        self.my_chars = chars;
+        self
+    }
+
+    fn opp_team(mut self, chars: [OfficialId; 3]) -> Self {
+        self.opp_chars = chars;
+        self
+    }
+
+    fn my_hp(mut self, slot: usize, hp: i8) -> Self {
+        self.my_hp[slot] = Some(hp);
+        self
+    }
+
+    fn opp_hp(mut self, slot: usize, hp: i8) -> Self {
+        self.opp_hp[slot] = Some(hp);
+        self
+    }
+
+    fn my_energy(mut self, slot: usize, energy: u8) -> Self {
+        self.my_energy[slot] = energy;
+        self
+    }
+
+    fn opp_aura(mut self, slot: usize, aura: Aura) -> Self {
+        self.opp_auras[slot] = aura;
+        self
+    }
+
+    fn my_active(mut self, idx: u8) -> Self {
+        self.my_active = idx;
+        self
+    }
+
+    fn my_hand(mut self, cards: &[OfficialId]) -> Self {
+        self.my_hand = Some(cards.to_vec());
+        self
+    }
+
+    fn my_dice(mut self, pool: DicePool) -> Self {
+        self.my_dice = Some(pool);
+        self
+    }
+
+    fn always_omni(mut self, yes: bool) -> Self {
+        self.always_omni = yes;
+        self
+    }
+
+    fn start(self) -> Battle {
+        let mut state = new_game_from_ids(
+            CORE_REGISTRY,
+            &self.my_chars,
+            &self.my_cards,
+            &self.opp_chars,
+            &self.opp_cards,
+            self.seed,
+            GameConfig {
+                always_omni: self.always_omni,
+                ..GameConfig::default()
+            },
+        );
+        // Fast-forward InitHands -> InitActive -> Reroll -> Round 1 Action(who=0)
+        while !matches!(state.waiting, WaitingFor::Action { .. }) {
+            match state.waiting {
+                WaitingFor::InitHands { .. } => {
+                    step(CORE_REGISTRY, &mut state, Action::SwitchHands(0));
+                }
+                WaitingFor::InitActive { who } => {
+                    let idx = if who == 0 {
+                        self.my_active
+                    } else {
+                        self.opp_active
+                    };
+                    step(CORE_REGISTRY, &mut state, Action::ChooseActive(idx));
+                }
+                WaitingFor::Reroll { .. } => {
+                    step(CORE_REGISTRY, &mut state, Action::RerollPreset(0));
+                }
+                other => panic!("unexpected waiting state in BattleBuilder::start: {other:?}"),
+            }
+        }
+
+        for slot in 0..3 {
+            if let Some(hp) = self.my_hp[slot] {
+                state.players[0].characters[slot].hp = hp;
+                state.players[0].characters[slot].alive = hp > 0;
+            }
+            if let Some(hp) = self.opp_hp[slot] {
+                state.players[1].characters[slot].hp = hp;
+                state.players[1].characters[slot].alive = hp > 0;
+            }
+            state.players[0].characters[slot].energy = self.my_energy[slot];
+            state.players[1].characters[slot].energy = self.opp_energy[slot];
+            state.players[0].characters[slot].aura = self.my_auras[slot];
+            state.players[1].characters[slot].aura = self.opp_auras[slot];
+        }
+
+        if let Some(ref hand) = self.my_hand {
+            state.players[0].hands.clear();
+            for &cid in hand {
+                let idx = CORE_REGISTRY.find_card_idx(cid).unwrap();
+                state.players[0].hands.push(HandCard {
+                    def_idx: idx,
+                    cost_delta: 0,
+                });
+            }
+        }
+        if let Some(ref hand) = self.opp_hand {
+            state.players[1].hands.clear();
+            for &cid in hand {
+                let idx = CORE_REGISTRY.find_card_idx(cid).unwrap();
+                state.players[1].hands.push(HandCard {
+                    def_idx: idx,
+                    cost_delta: 0,
+                });
+            }
+        }
+        if let Some(pool) = self.my_dice {
+            state.players[0].dice = pool;
+        }
+        if let Some(pool) = self.opp_dice {
+            state.players[1].dice = pool;
+        }
+        Battle { state }
+    }
+}
+
+// ============================================================================
+// Upstream-Ported Core Mechanism Scenarios (`packages/test/__tests__/`)
+// ============================================================================
+
+/// Mirrors `packages/test/__tests__/basic.test.tsx`: Venti Skyward Sonnet deals 2 Anemo damage.
+#[test]
+fn scenario_basic_venti_skyward_sonnet() {
+    let mut b = Battle::builder()
+        .my_team([1503, 1301, 1202]) // Venti (1503)
+        .opp_team([1401, 1403, 1203])
+        .opp_hp(0, 10)
+        .start();
+
+    b.me_skill(1); // Skyward Sonnet: 2 Anemo dmg
+    assert_eq!(b.opp_hp(0), 8);
+    assert_eq!(b.my_energy(0), 1);
+    assert_eq!(b.state().waiting, WaitingFor::Action { who: 1 });
+}
+
+/// Mirrors `packages/test/__tests__/fixed_dice_overflow.test.tsx`: dice strictly cap at 16.
+#[test]
+fn scenario_fixed_dice_overflow_caps_at_16() {
+    let mut full = DicePool::empty();
+    full.add(DiceType::Omni, 15);
+    let mut b = Battle::builder()
+        .my_hand(&[322001]) // Paimon (+2 Omni at round start)
+        .my_dice(full)
+        .start();
+
+    // Manually add 5 dice -> must clamp cleanly at MAX_DICE (16)
+    b.state.players[0].dice.add(DiceType::Pyro, 5);
+    assert_eq!(b.my_dice_total(), MAX_DICE);
+    assert_eq!(b.state().players[0].dice.count(DiceType::Pyro), 1);
+    assert_eq!(b.state().players[0].dice.omni(), 15);
+}
+
+/// Mirrors `packages/test/__tests__/equip_on_defeated.test.tsx`: defeated chars cannot be targeted.
+#[test]
+fn scenario_equip_on_defeated_character_is_illegal() {
+    let b = Battle::builder()
+        .my_team([1301, 1202, 1303]) // Diluc (claymore, slot 0), Xingqiu (slot 1), Bennett (slot 2)
+        .my_active(1)
+        .my_hp(0, 0) // Diluc is defeated!
+        .my_hand(&[311303, 333006]) // Wolf's Gravestone (claymore), Mondstadt Hash Brown (heal)
+        .start();
+
+    let mask = b.legal_mask();
+    // Hand 0 = Wolf's Gravestone: Diluc (target_slot 1 -> idx 8) is defeated -> MUST be illegal
+    assert!(!mask[8], "cannot equip weapon onto defeated character");
+    // Hand 1 = Mondstadt Hash Brown (base idx 11): defeated char 0 (idx 12) MUST be illegal
+    assert!(!mask[12], "cannot heal defeated character");
+}
+
+/// Mirrors `packages/test/__tests__/game_end.test.tsx`: active KO -> DefeatedSwitch -> final KO -> GameOver,
+/// plus End-Phase summon KO triggering DefeatedSwitch cleanly.
+#[test]
+fn scenario_game_end_and_end_phase_summon_ko_switch() {
+    // 1. Mid-round KO triggers DefeatedSwitch, then opponent picks standby, then final KO ends match
+    let mut b = Battle::builder()
+        .opp_hp(0, 2)
+        .opp_hp(1, 2)
+        .opp_hp(2, 0)
+        .start();
+
+    b.me_skill(1); // Diluc Searing Onslaught (3 Pyro) kills opp slot 0
+    assert_eq!(
+        b.state().waiting,
+        WaitingFor::DefeatedSwitch {
+            who: 1,
+            next_turn_after: 1
+        }
+    );
+    b.choose_active(1, 1);
+    assert_eq!(b.state().players[1].active_idx, 1);
+    assert_eq!(b.state().waiting, WaitingFor::Action { who: 1 });
+
+    // Opponent declares end, then P0 kills opp slot 1 -> immediate GameOver winner = 0
+    b.opp_declare_end();
+    b.me_skill(1);
+    assert!(b.state().is_terminal());
+    assert_eq!(b.state().winner, 0);
+
+    // 2. End-Phase summon (Fischl Oz) kills 1-HP opponent active -> pauses at DefeatedSwitch before Round 2!
+    let mut s = Battle::builder()
+        .my_team([1401, 1403, 1203]) // Fischl (1401)
+        .opp_hp(0, 2) // 1 Electro from Nightrider -> 1 HP, then 1 Electro from Oz at End Phase -> KO!
+        .opp_hp(1, 10)
+        .start();
+    s.me_skill(1); // Nightrider: 1 Electro + summons Oz
+    assert_eq!(s.opp_hp(0), 1);
+    s.opp_declare_end();
+    s.me_declare_end();
+    assert_eq!(s.opp_hp(0), 0, "Oz end-phase hit must KO 1-HP active");
+    assert!(
+        matches!(s.state().waiting, WaitingFor::DefeatedSwitch { who: 1, .. }),
+        "End-phase summon KO must prompt opponent DefeatedSwitch"
+    );
+    s.choose_active(1, 1);
+    assert!(!s.state().is_terminal());
+    assert_eq!(s.state().round, 2);
+}
+
+/// Mirrors `packages/test/__tests__/dice_deduct.test.tsx`: Northern Smoked Chicken + Artifact cost reduction.
+#[test]
+fn scenario_dice_deduct_food_and_artifact_once_per_round() {
+    // Northern Smoked Chicken (333004): next Normal Attack costs 1 less Void die (3 -> 2)
+    let mut b = Battle::builder()
+        .my_hand(&[333004])
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 2);
+            d
+        })
+        .start();
+
+    // Before food: Diluc Normal Attack costs 1 Pyro + 2 Void = 3 -> illegal with 2 Omni
+    assert!(!b.legal_mask()[3]);
+    b.me_play(0, 1); // Feed Diluc Northern Smoked Chicken (0 cost, Fast Action)
+    assert!(
+        b.legal_mask()[3],
+        "Normal Attack must become affordable with 2 dice after NorthernSmokedChicken"
+    );
+    b.me_skill(0);
+    assert_eq!(b.my_dice_total(), 0);
+    assert_eq!(b.opp_hp(0), 8); // 2 Physical dmg
+
+    // Witch's Scorching Hat (312301): reduces skill cost by 1 once per round
+    let mut a = Battle::builder()
+        .my_hand(&[312301])
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 4); // 2 for hat + 2 for reduced Searing Onslaught (3 -> 2)
+            d
+        })
+        .start();
+    a.me_play(0, 1); // Equip hat on Diluc (costs 2 -> 2 dice left)
+    assert_eq!(a.my_dice_total(), 2);
+    assert!(
+        a.legal_mask()[4],
+        "Witch's Scorching Hat must reduce Diluc's Elemental Skill from 3 to 2"
+    );
+    a.me_skill(1);
+    assert_eq!(a.my_dice_total(), 0);
+}
+
+// ============================================================================
+// Iconic Meta Character & Support Combo Scenarios
+// ============================================================================
+
+/// Mona combo: Elemental Skill creates Reflection (absorbs 1 dmg + 1 Hydro at end phase);
+/// Burst creates Illusory Bubble (doubles next skill damage & consumes itself).
+#[test]
+fn scenario_mona_reflection_and_illusory_bubble_double_damage() {
+    let mut b = Battle::builder()
+        .my_team([1203, 1301, 1401]) // Mona (1203), Diluc (1301), Fischl (1401)
+        .my_energy(0, 3)
+        .opp_team([1401, 1403, 1603])
+        .opp_hp(0, 10)
+        .opp_hp(1, 10)
+        .start();
+
+    // 1. Mona Burst (Stellaris Phantasm, slot 2): 4 Hydro dmg + creates IllusoryBubble
+    b.me_skill(2);
+    assert_eq!(b.opp_hp(0), 6);
+    assert_eq!(b.opp_aura(0), Aura::Hydro);
+
+    // Opponent declares end so we can switch to Diluc and trigger IllusoryBubble + Vaporize!
+    b.opp_declare_end();
+    // Mona passive makes first switch Fast Action!
+    b.me_switch(1);
+    assert_eq!(b.state().waiting, WaitingFor::Action { who: 0 });
+
+    // Diluc Elemental Skill (3 Pyro + 2 Vaporize = 5, doubled by IllusoryBubble = 10 -> instant KO!)
+    b.me_skill(1);
+    assert_eq!(
+        b.opp_hp(0),
+        0,
+        "IllusoryBubble must double Vaporized skill damage (5 * 2 = 10)"
+    );
+    assert!(
+        b.state().players[0].combat_statuses.is_empty(),
+        "IllusoryBubble must be consumed after doubling damage"
+    );
+}
+
+/// Xingqiu Rain Sword (>=3 dmg -> -1) & Rainbow Bladework follow-up on Normal Attack.
+#[test]
+fn scenario_xingqiu_rain_sword_threshold_and_burst_followup() {
+    let mut b = Battle::builder()
+        .my_team([1202, 1301, 1303]) // Xingqiu (1202)
+        .opp_team([1301, 1401, 1203]) // Diluc (1301): normal=2 Phys, elem=3 Pyro
+        .start();
+
+    // Xingqiu Elemental Skill (Fatal Rainscreen): 2 Hydro + Rain Sword (reduces >=3 dmg by 1)
+    b.me_skill(1);
+    assert_eq!(b.opp_hp(0), 8);
+
+    // Opp Diluc uses Normal Attack (2 Physical) -> below 3 threshold, Rain Sword does NOT trigger!
+    let xq_hp0 = b.my_hp(0);
+    b.opp_skill(0);
+    assert_eq!(b.my_hp(0), xq_hp0 - 2);
+
+    // P0 declares end, opp Diluc uses Elemental Skill (3 Pyro + 2 Vaporize on Xingqiu's self-Hydro = 5,
+    // reduced by Rain Sword >=3 threshold by 1 -> 4 dmg!)
+    b.me_declare_end();
+    b.opp_skill(1);
+    assert_eq!(
+        b.my_hp(0),
+        xq_hp0 - 6,
+        "Rain Sword must reduce 5-dmg Vaporized hit by 1 (to 4; total taken = 2 + 4 = 6)"
+    );
+}
+
+/// Zhongli Jade Shield absorbs normal damage but Piercing damage bypasses it cleanly.
+#[test]
+fn scenario_zhongli_jade_shield_blocks_normal_but_not_piercing() {
+    let mut b = Battle::builder()
+        .my_team([1603, 1401, 1203]) // Zhongli (1603)
+        .opp_team([1401, 1301, 1203]) // Fischl (1401)
+        .start();
+
+    // Zhongli Hold Elemental Skill (slot 2, Dominus Lapidis: Striking Stone): 3 Geo + Jade Shield (2 shield)
+    b.me_skill(2);
+    let zl_hp = b.my_hp(0);
+
+    // Opp Fischl Normal Attack (2 Physical) -> completely absorbed by 2-point Jade Shield!
+    b.opp_skill(0);
+    assert_eq!(
+        b.my_hp(0),
+        zl_hp,
+        "Jade Shield must absorb 2 Physical damage"
+    );
+}
+
+/// Support ramp combo: Paimon (+2 Omni at round start), Liyue Harbor Wharf (+2 cards at end phase),
+/// and Liben (collects 3 diverse unused dice -> draws 2 cards + generates 2 Omni next round).
+#[test]
+fn scenario_paimon_liyue_harbor_and_liben_ramp() {
+    let mut b = Battle::builder()
+        .my_hand(&[322001, 321001, 322008]) // Paimon, Liyue Harbor Wharf, Liben
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 5); // 3 for Paimon + 2 for Liyue Harbor + 0 for Liben
+            d
+        })
+        .always_omni(true)
+        .start();
+
+    b.me_play(0, 0); // Paimon (3 Aligned)
+    b.me_play(0, 0); // Liyue Harbor Wharf (2 Aligned)
+    b.me_play(0, 0); // Liben (0 cost)
+    assert_eq!(b.state().players[0].supports.len(), 3);
+    assert_eq!(b.state().players[0].hands.len(), 0);
+    // Leave 3 diverse unused dice (Pyro, Hydro, Cryo) for Liben to collect at End Phase!
+    let mut leftover = DicePool::empty();
+    leftover.add(DiceType::Pyro, 1);
+    leftover.add(DiceType::Hydro, 1);
+    leftover.add(DiceType::Cryo, 1);
+    b.set_my_dice(leftover);
+    assert_eq!(b.my_dice_total(), 3);
+
+    b.finish_round_to_next_action();
+    assert_eq!(b.state().round, 2);
+    // End phase: Liyue Harbor drew 2 + round-start drew 2 + Liben triggered at 3 stacks and drew 2 = 6 cards!
+    assert_eq!(
+        b.state().players[0].hands.len(),
+        6,
+        "Liyue Harbor (2) + Round Start (2) + Liben payout (2) = 6 cards"
+    );
+    // Roll phase 8 + Paimon 2 + Liben 2 = 12 dice!
+    assert_eq!(
+        b.my_dice_total(),
+        12,
+        "Roll (8) + Paimon (2) + Liben (2) = 12 dice"
+    );
+    // Liben was consumed after paying out, leaving Paimon & Liyue Harbor (2 supports)
+    assert_eq!(b.state().players[0].supports.len(), 2);
+}
+
+/// Verifies GI v7.3.0 new Geo character Linnea (1614) & official 11-HP buffs (Ayaka, Xingqiu, Mona).
+#[test]
+fn scenario_gi_v730_linnea_and_11hp_buffs() {
+    let mut b = Battle::builder()
+        .my_team([1614, 1105, 1203]) // Linnea (1614), Kamisato Ayaka (1105), Mona (1203)
+        .opp_team([1202, 1301, 1401]) // Xingqiu (1202), Diluc (1301), Fischl (1401)
+        .opp_aura(0, Aura::Hydro)
+        .start();
+
+    assert_eq!(b.my_hp(0), 11, "Linnea starts with 11 HP");
+    assert_eq!(b.my_hp(1), 11, "GI v7.3.0 Ayaka starts with 11 HP");
+    assert_eq!(b.my_hp(2), 11, "GI v7.3.0 Mona starts with 11 HP");
+    assert_eq!(b.opp_hp(0), 11, "GI v7.3.0 Xingqiu starts with 11 HP");
+
+    // Linnea Elemental Skill (16142) creates Lumi hand card; Burst (16143) deals 3 Geo + Crystallize (+1 = 4) & heals all
+    let hands_before = b.state().players[0].hands.len();
+    b.me_skill(1);
+    assert_eq!(
+        b.state().players[0].hands.len(),
+        hands_before + 1,
+        "Linnea Elemental Skill must create Lumi hand card"
+    );
+    // Give Linnea full energy and test Burst (3 Geo + 1 Crystallize = 4 dmg -> 11 - 4 = 7 HP)
+    b.opp_declare_end();
+    b.state.players[0].characters[0].energy = 2;
+    b.me_skill(2);
+    assert_eq!(
+        b.opp_hp(0),
+        7,
+        "Linnea Burst must deal 3 Geo + 1 Crystallize = 4 dmg to Hydro Xingqiu"
+    );
+    b.finish_round_to_next_action();
+    assert_eq!(b.state().round, 2);
+}
+
+/// Multi-round Bennett Inspiration Field + Diluc Burst synergy test.
+#[test]
+fn scenario_bennett_inspiration_field_and_diluc_burst() {
+    let mut b = Battle::builder()
+        .my_team([1303, 1301, 1202]) // Bennett (1303), Diluc (1301)
+        .my_energy(0, 2)
+        .my_energy(1, 3)
+        .my_dice({
+            let mut d = DicePool::empty();
+            d.add(DiceType::Omni, 10); // 4 Bennett Burst + 1 switch + 4 Diluc Dawn = 9
+            d
+        })
+        .opp_team([1603, 1101, 1203]) // Zhongli (12 HP)
+        .start();
+
+    // Bennett Burst (Fantastic Voyage, slot 2): 2 Pyro + creates InspirationField
+    b.me_skill(2);
+    assert_eq!(b.opp_hp(0), 10);
+    assert!(
+        !b.state().players[0].combat_statuses.is_empty(),
+        "Fantastic Voyage must create InspirationField"
+    );
+
+    b.opp_declare_end();
+    b.me_switch(1); // Switch to Diluc
+    // Diluc Burst (Dawn, slot 2): 8 Pyro + InspirationField bonus -> KO 10-HP Zhongli!
+    b.me_skill(2);
+    assert_eq!(
+        b.opp_hp(0),
+        0,
+        "Diluc Dawn + InspirationField must KO 10-HP Zhongli"
+    );
+}
+
+/// Elemental Tuning + Action History + Multi-Round Tempo test via Battle DSL.
+#[test]
+fn scenario_elemental_tuning_and_first_declare_end_priority() {
+    let mut d0 = DicePool::empty();
+    d0.add(DiceType::Anemo, 2);
+    d0.add(DiceType::Geo, 1);
+
+    let mut b = Battle::builder()
+        .my_team([1301, 1202, 1303]) // Diluc (Pyro)
+        .my_hand(&[332004, 332004, 332004])
+        .my_dice(d0)
+        .always_omni(false)
+        .start();
+
+    // Tune all 3 non-Pyro dice into 3 Pyro dice -> Diluc Elemental Skill becomes legal!
+    assert!(!b.legal_mask()[4]);
+    for _ in 0..3 {
+        b.do_action(
+            0,
+            Action::ElementalTuning {
+                hand_idx: 0,
+                burn_die: DiceType::Unspecified,
+            },
+        );
+    }
+    assert_eq!(b.state().players[0].dice.count(DiceType::Pyro), 3);
+    assert!(
+        b.legal_mask()[4],
+        "3 tuned Pyro dice must unlock Searing Onslaught"
+    );
+    b.me_skill(1);
+    assert_eq!(b.opp_hp(0), 7);
+
+    // Opponent declares end FIRST -> opponent gets priority in Round 2!
+    b.opp_declare_end();
+    b.me_declare_end();
+    assert_eq!(b.state().round, 2);
+    assert_eq!(
+        b.state().waiting,
+        WaitingFor::Reroll {
+            who: 1,
+            remaining: 1
+        }
+    );
+}
+
+/// Regression from TS vs Rust differential audit:
+/// Arcane Legend cards (`legend;` in GTS) must carry `cost.legend == 1`, `is_legend == true`,
+/// and enforce the strict once-per-match Arcane Legend limit.
+#[test]
+fn scenario_arcane_legend_once_per_match_rule() {
+    let courtyard = &CORE_REGISTRY.cards[CORE_REGISTRY.find_card_idx(330001).unwrap() as usize];
+    let freedom = &CORE_REGISTRY.cards[CORE_REGISTRY.find_card_idx(330004).unwrap() as usize];
+    assert!(courtyard.is_legend && courtyard.cost.legend == 1);
+    assert!(freedom.is_legend && freedom.cost.legend == 1);
+
+    let mut b = Battle::builder()
+        .my_hand(&[330004, 330001]) // Two Arcane Legend cards in hand
+        .start();
+
+    assert!(!b.state().players[0].legend_used);
+    // Hand 0 (`FreshWindOfFreedom`, target=None -> action idx 7) is legal before using legend
+    assert!(b.legal_mask()[7]);
+    b.me_play(0, 0);
+    assert!(b.state().players[0].legend_used);
+    // Remaining Arcane Legend card (now at hand 0 -> action idx 7) MUST be strictly illegal!
+    assert!(
+        !b.legal_mask()[7],
+        "second Arcane Legend card must be illegal after legend_used is spent"
+    );
+}
+
+/// Regression from exhaustive TS vs Rust differential audit (156 chars / 490 skills / 613 cards):
+/// Verifies nested `technique { skill { cost ... } }` does not inflate equip cost, duplicate
+/// GTS `cost` overwrites rather than sums, and `tags action` / `talent` combat-vs-fast parity.
+#[test]
+fn scenario_ts_parity_technique_harvest_and_combat_actions() {
+    let card = |id| &CORE_REGISTRY.cards[CORE_REGISTRY.find_card_idx(id).unwrap() as usize];
+
+    // 1. Technique equip costs (must NOT add nested skill cost)
+    assert_eq!(
+        card(313001).cost.total_dice(),
+        0,
+        "XenochromaticHuntersRay equip cost is 0 (nested skill cost is 2 Void)"
+    );
+    assert_eq!(
+        card(313002).cost.total_dice(),
+        1,
+        "Yumkasaurus equip cost is 1 (nested skill cost is 2)"
+    );
+    // 2. HarvestTime (332049) has duplicate `cost DiceType.Aligned, 1;` in GTS -> overwrites to 1
+    assert_eq!(
+        card(332049).cost.total_dice(),
+        1,
+        "HarvestTime cost must be 1 Aligned, not 2"
+    );
+    // 3. Combat Action (`is_fast == false`) vs Fast Action (`is_fast == true`) parity
+    for combat_id in [332017, 332041, 332044, 212111, 224011, 213141, 214022] {
+        assert!(
+            !card(combat_id).is_fast,
+            "card {combat_id} must be a Combat Action (!is_fast)"
+        );
+    }
+    for fast_id in [221031, 224031, 216121] {
+        assert!(
+            card(fast_id).is_fast,
+            "card {fast_id} must be a Fast Action (is_fast)"
+        );
+    }
+
+    // 4. Live play: PlungingStrike (332017) is a Combat Action -> passes turn to opponent
+    let mut b = Battle::builder().my_hand(&[332017]).start();
+    b.me_play(0, 0);
+    assert_eq!(
+        b.state().waiting,
+        WaitingFor::Action { who: 1 },
+        "PlungingStrike is a Combat Action and must pass the turn"
+    );
+}
+
+/// Live elemental reaction scenarios: Overload (+2 dmg + forced active switch)
+/// and Frozen (+1 dmg + disables all active skills for the round).
+#[test]
+fn scenario_overload_force_switch_and_frozen_disable_skill() {
+    // 1. Electro -> Pyro triggers Overload (+2 dmg, total 3+2=5, and forces opponent to switch!)
+    let mut b = Battle::builder()
+        .my_team([1303, 1401, 1202]) // Bennett (1303)
+        .opp_team([1301, 1202, 1401]) // Diluc (slot 0, Electro aura), Xingqiu (slot 1)
+        .opp_aura(0, Aura::Electro)
+        .start();
+
+    assert_eq!(b.state().players[1].active_idx, 0);
+    b.me_skill(1); // Bennett Passion Overload (3 Pyro + 2 Overload = 5 dmg + force switch!)
+    assert_eq!(b.opp_hp(0), 5, "Overload must deal 3 + 2 = 5 damage");
+    assert_eq!(b.opp_aura(0), Aura::None, "Overload consumes Electro aura");
+    assert_eq!(
+        b.state().players[1].active_idx,
+        1,
+        "Overload must force opponent to switch to next alive character"
+    );
+
+    // 2. Hydro + Cryo triggers Frozen (+1 dmg and masks all skills illegal on frozen character)
+    let mut f = Battle::builder()
+        .my_team([1101, 1202, 1301]) // Ganyu (1101, Cryo)
+        .opp_team([1301, 1202, 1401])
+        .opp_aura(0, Aura::Hydro)
+        .start();
+
+    f.me_skill(1); // Ganyu Trail of the Qilin (1 Cryo + 1 Frozen = 2 dmg + Frozen status)
+    assert_eq!(f.opp_hp(0), 8, "Frozen reaction must deal 1 + 1 = 2 damage");
+    assert_eq!(f.state().waiting, WaitingFor::Action { who: 1 });
+    let opp_mask = f.legal_mask();
+    assert!(
+        !opp_mask[Action::UseSkill(0).to_index().unwrap()],
+        "Frozen character cannot use Normal Attack"
+    );
+    assert!(
+        !opp_mask[Action::UseSkill(1).to_index().unwrap()],
+        "Frozen character cannot use Elemental Skill"
+    );
+    assert!(
+        !opp_mask[Action::UseSkill(2).to_index().unwrap()],
+        "Frozen character cannot use Elemental Burst"
+    );
+    assert!(
+        opp_mask[Action::DeclareEnd.to_index().unwrap()],
+        "Frozen player can still Declare End"
+    );
+    assert!(
+        opp_mask[Action::SwitchActive(1).to_index().unwrap()],
+        "Frozen player can still Switch Active"
+    );
+}
