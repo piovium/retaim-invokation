@@ -233,53 +233,95 @@ fn extract_directive<'a>(body: &'a str, keyword: &str) -> Option<&'a str> {
     None
 }
 
-fn parse_cost(body: &str) -> ParsedCost {
-    let mut c = ParsedCost::default();
+fn has_standalone_directive(body: &str, keyword: &str) -> bool {
+    let mut depth = 0i32;
     for raw_line in body.lines() {
         let line = raw_line.trim();
-        if let Some(rest) = line.strip_prefix("cost ") {
-            let cleaned = rest.trim_end_matches(';').trim();
-            let parts: Vec<&str> = cleaned.split(',').map(|s| s.trim()).collect();
-            if parts.len() == 2
-                && let Ok(n) = parts[1].parse::<u8>()
-            {
-                match parts[0] {
-                    "DiceType.Cryo" => {
-                        c.elem_type = "DiceType::Cryo".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
+        if depth == 0 && line == format!("{keyword};") {
+            return true;
+        }
+        for ch in line.bytes() {
+            match ch {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn has_tag(body: &str, tag: &str) -> bool {
+    extract_directive(body, "tags")
+        .map(|s| {
+            s.split(|c: char| c == ',' || c.is_whitespace())
+                .any(|tok| tok == tag)
+        })
+        .unwrap_or(false)
+}
+
+fn parse_cost(body: &str) -> ParsedCost {
+    let mut c = ParsedCost::default();
+    let mut depth = 0i32;
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if depth == 0 {
+            if line == "legend;" {
+                c.legend = 1;
+            } else if let Some(rest) = line.strip_prefix("cost ") {
+                let cleaned = rest.trim_end_matches(';').trim();
+                let parts: Vec<&str> = cleaned.split(',').map(|s| s.trim()).collect();
+                if parts.len() == 2
+                    && let Ok(n) = parts[1].parse::<u8>()
+                {
+                    match parts[0] {
+                        "DiceType.Cryo" => {
+                            c.elem_type = "DiceType::Cryo".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Hydro" => {
+                            c.elem_type = "DiceType::Hydro".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Pyro" => {
+                            c.elem_type = "DiceType::Pyro".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Electro" => {
+                            c.elem_type = "DiceType::Electro".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Anemo" => {
+                            c.elem_type = "DiceType::Anemo".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Geo" => {
+                            c.elem_type = "DiceType::Geo".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Dendro" => {
+                            c.elem_type = "DiceType::Dendro".into();
+                            c.elem_count = n;
+                        }
+                        "DiceType.Aligned" => c.aligned = n,
+                        "DiceType.Void" => c.void = n,
+                        "DiceType.Energy" => c.energy = n,
+                        "DiceType.Legend" => c.legend = n,
+                        _ => {}
                     }
-                    "DiceType.Hydro" => {
-                        c.elem_type = "DiceType::Hydro".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Pyro" => {
-                        c.elem_type = "DiceType::Pyro".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Electro" => {
-                        c.elem_type = "DiceType::Electro".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Anemo" => {
-                        c.elem_type = "DiceType::Anemo".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Geo" => {
-                        c.elem_type = "DiceType::Geo".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Dendro" => {
-                        c.elem_type = "DiceType::Dendro".into();
-                        c.elem_count = c.elem_count.saturating_add(n);
-                    }
-                    "DiceType.Aligned" => c.aligned = c.aligned.saturating_add(n),
-                    "DiceType.Void" => c.void = c.void.saturating_add(n),
-                    "DiceType.Energy" => c.energy = c.energy.saturating_add(n),
-                    "DiceType.Legend" => c.legend = c.legend.saturating_add(n),
-                    _ => {}
                 }
             }
         }
+        for ch in line.bytes() {
+            match ch {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    if has_tag(body, "legend") && c.legend == 0 {
+        c.legend = 1;
     }
     c
 }
@@ -1143,7 +1185,10 @@ fn main() {
                             lm = "event_mask::NONE".into();
                             tr = format!("TriggerKind::InfuseNormal {{ dmg_type: {dt} }}");
                             break;
-                        } else if ev == "deductVoidDiceSkill" || ev == "deductOmniDiceSkill" {
+                        } else if ev == "deductVoidDiceSkill"
+                            || ev == "deductOmniDiceSkill"
+                            || ev == "deductElementDice"
+                        {
                             let consume = *is_once || hu > 0;
                             lm = "event_mask::MODIFY_ACTION_COST".into();
                             tr = format!(
@@ -1209,12 +1254,37 @@ fn main() {
                 let is_food = b.body.contains("food;")
                     || b.body.contains("food {")
                     || b.body.contains("food{");
-                let is_legend = cost.legend > 0 || b.body.contains("tags legend");
+                let is_legend = cost.legend > 0
+                    || has_standalone_directive(&b.body, "legend")
+                    || has_tag(&b.body, "legend");
                 let weapon_tag = parse_weapon_tag(&b.body);
 
                 let mut eq_slot = "EquipmentSlot::Talent";
                 let mut talent_char_id = 0u32;
-                let mut is_fast = true;
+                let mut is_fast = !has_tag(&b.body, "action")
+                    && !has_standalone_directive(&b.body, "combatAction")
+                    && b.official_id != 114031;
+
+                if let Some(rest) = extract_directive(&b.body, "talent") {
+                    // `talent Zhongli;` / `talent [FurinaPneuma, FurinaOusia];` / `talent Razor, action;` -> Combat Action
+                    // `talent Fischl, none;` / `talent Illuga, active;` -> Fast Action
+                    let parts = split_args(rest);
+                    if parts.len() == 1 || parts.get(1).map(String::as_str) == Some("action") {
+                        is_fast = false;
+                    }
+                    if let Some(first) = parts.first() {
+                        let sym = first
+                            .trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .split(',')
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if let Some(cid) = resolve_sym(b.file_idx, sym, &local_syms, &global_syms) {
+                            talent_char_id = cid;
+                        }
+                    }
+                }
 
                 if b.kind == "equipment" {
                     if weapon_tag != 0 {
@@ -1225,34 +1295,7 @@ fn main() {
                         eq_slot = "EquipmentSlot::Technique";
                     } else {
                         eq_slot = "EquipmentSlot::Talent";
-                        for raw_line in b.body.lines() {
-                            let line = raw_line.trim();
-                            if let Some(rest) = line.strip_prefix("talent ") {
-                                let cleaned = rest.trim_end_matches(';').trim();
-                                // `talent Zhongli;` -> Combat Action; `talent Fischl, none;` -> Fast Action
-                                let parts: Vec<&str> =
-                                    cleaned.split(',').map(|s| s.trim()).collect();
-                                if parts.len() == 1 || parts.get(1) == Some(&"active") {
-                                    is_fast = false;
-                                }
-                                let sym = parts[0]
-                                    .trim_start_matches('[')
-                                    .split(',')
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim();
-                                if let Some(cid) =
-                                    resolve_sym(b.file_idx, sym, &local_syms, &global_syms)
-                                {
-                                    talent_char_id = cid;
-                                }
-                            }
-                        }
                     }
-                } else if b.kind == "eventCard"
-                    && (b.body.contains("combatAction;") || b.official_id == 114031)
-                {
-                    is_fast = false;
                 }
 
                 let target_kind = if b.kind == "equipment" {
@@ -1371,7 +1414,10 @@ fn main() {
                                 "Some(TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: false, per_round_limit: {hpr} }})"
                             );
                             break;
-                        } else if ev == "deductVoidDiceSkill" || ev == "deductOmniDiceSkill" {
+                        } else if ev == "deductVoidDiceSkill"
+                            || ev == "deductOmniDiceSkill"
+                            || ev == "deductElementDice"
+                        {
                             let pr = if hpr > 0 { hpr } else { 1 };
                             lm = "event_mask::MODIFY_ACTION_COST".into();
                             og = format!(
