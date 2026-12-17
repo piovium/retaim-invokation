@@ -5437,6 +5437,7 @@ dependencies = [
  "rayon",
  "retaim-core",
  "retaim-proto",
+ "serde_json",
 ]
 
 [[package]]

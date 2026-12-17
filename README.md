@@ -34,8 +34,8 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 | Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables, `u64` event-mask short-circuiting, 2,023-definition GTS registry (GI v7.3.0), 8-archetype Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
-| `crates/retaim-data-gen` | GamingTS (`.gts`) → Rust static `FULL_REGISTRY` transpiler |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (968 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables (2,023 GI v7.3.0 defs), native 68-char Deck Share Code codec (`share_code`), versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator (124 verified zero-diff chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
+| `crates/retaim-data-gen` | GamingTS (`.gts`) + `share_id.json` → Rust static `FULL_REGISTRY` & `generated_share_ids.rs` transpiler |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
 | `crates/retaim-bench` | Core engine & search throughput benchmark |
@@ -52,15 +52,15 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 - Core rollout (2 threads, Rayon): **56,045 games/s** · **9.45M steps/s**
 - Core + 40-token Entity/History/Semantic encoding (2 threads): **21,715 games/s** · **3.65M steps/s**
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
-- Test suite (`cargo test --workspace`): **50/50 passing** (19 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, 2,023-entry registry invariants & TS differential parity regressions, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
-- Differential Fuzzing vs official TS `@gi-tcg/core` v7.3.0 (`retaim-diff`): **47/47 Meta skills (100.0%)**, **28/28 Meta cards (100.0%)**, **65/65 full multi-round Meta games (3,876/3,876 consecutive steps, 0 legal mismatches, 0 state mismatches across both omni and `--real-dice`)**, plus **548/603 skills (90.9%) / 118/157 perfect characters** across the full official catalog.
-- Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml).
+- Test suite (`cargo test --workspace`): **56/56 passing** (19 declarative `Battle` scenario tests modeled on `packages/test` + core rules & all 17+3 reactions, 200-game action-mask parity, `UPSTREAM.toml` ↔ generated code SHA pinning, 68-char share-code roundtrip & live GI v7.3.0 decoding, `decks/meta.toml` + Synergy-Aware deck playtests, zero hidden-info leak, determinization, all 6 Protobuf RPCs + mock HTTP/SSE server lifecycle, Burn autodiff/checkpoint/R-NaD/Belief-PUCT lethal search).
+- Differential Fuzzing vs official TS `@gi-tcg/core` v7.3.0 (`retaim-diff`): **47/47 Meta skills (100.0%)**, **28/28 Meta cards (100.0%)**, **65/65 full multi-round Meta games (3,876/3,876 consecutive steps, 0 legal mismatches, 0 state mismatches across both omni and `--real-dice`)**, plus **564/603 skills (93.5%) / 130/157 perfect characters (82.8%) / 124 verified playable characters** across the full official catalog.
+- Upstream tracking: synced to `piovium/genius-invokation` commit recorded in [UPSTREAM.toml](./UPSTREAM.toml), with pinned differential CI in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml).
 
 ---
 
 ## Prerequisites & Backend Selection
 
-- **Rust**: 1.90+ (`edition = 2024`). No Python, no system `protoc` required (`protoc-bin-vendored` is bundled).
+- **Rust**: 1.100+ (`edition = 2024`). No Python, no system `protoc` required (`protoc-bin-vendored` is bundled).
 - **Burn 0.22 Backend Feature** (pass `--no-default-features --features <backend>` for GPU):
   - `flex` *(default)* — Pure-Rust SIMD CPU
   - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion
@@ -127,9 +127,9 @@ cargo run --release -p retaim-ai -- bot \
 
 | Command | Key Flags (with defaults) |
 | --- | --- |
-| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>` |
-| `eval` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--checkpoint checkpoints/burn_latest`, `--d-model 128`, `--heads 4`, `--layers 3`, `--games 32`, `--search-worlds 8`, `--search-sims 0` (`> 0` enables Belief-PUCT) |
-| `bot` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--server http://127.0.0.1:3000`, `--room <id>` *(optional)*, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint <path>`, `--d-model 128`, `--heads 4`, `--layers 3`, `--search-worlds 8`, `--search-sims 0` |
+| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--decks <v7.3\|classic\|path.toml>` *(default: latest v7.3.0 `decks/meta.toml`)*, `--mix-random 0.30` *(Synergy-Aware general decks from 124 verified chars)*, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest` *(writes `.meta.json`)*, `--resume <path>` |
+| `eval` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--decks <v7.3\|classic\|path.toml>`, `--checkpoint checkpoints/burn_latest`, `--d-model 128`, `--heads 4`, `--layers 3`, `--games 32`, `--search-worlds 8`, `--search-sims 0` (`> 0` enables Belief-PUCT) |
+| `bot` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--deck-code <68-char-code>` *(any live Genshin TCG share code)*, `--decks <v7.3\|classic\|path.toml>`, `--server http://127.0.0.1:3000`, `--room <id>` *(optional)*, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint <path>`, `--d-model 128`, `--heads 4`, `--layers 3`, `--search-worlds 8`, `--search-sims 0` |
 
 ---
 

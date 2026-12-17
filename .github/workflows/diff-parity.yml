@@ -1,0 +1,69 @@
+name: Differential Parity (Pinned UPSTREAM.toml)
+
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "Number of lockstep fuzz games per mode"
+        required: false
+        default: "30"
+  schedule:
+    # Weekly Monday 03:00 UTC differential parity audit against pinned genius-invokation commit
+    - cron: "0 3 * * 1"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  diff-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout retaim-invokation
+        uses: actions/checkout@v4
+        with:
+          path: retaim-invokation
+
+      - name: Read pinned upstream commit from UPSTREAM.toml
+        id: upstream
+        run: |
+          SHA=$(grep -E '^commit\s*=' retaim-invokation/UPSTREAM.toml | head -n1 | sed -E 's/.*"([0-9a-f]+)".*/\1/')
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Pinned piovium/genius-invokation commit: $SHA"
+
+      - name: Checkout pinned piovium/genius-invokation
+        uses: actions/checkout@v4
+        with:
+          repository: piovium/genius-invokation
+          ref: ${{ steps.upstream.outputs.sha }}
+          path: genius-invokation
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: retaim-invokation
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: genius-invokation/pnpm-lock.yaml
+
+      - name: Build official @gi-tcg/core and @gi-tcg/data
+        working-directory: genius-invokation
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @gi-tcg/core --filter @gi-tcg/data build
+
+      - name: Run strict Meta differential parity gates
+        working-directory: retaim-invokation
+        run: |
+          GAMES="${{ github.event.inputs.games || '30' }}"
+          cargo run --release -p retaim-diff -- micro-skills --gi-repo ../genius-invokation --scope meta --fail-on-diff
+          cargo run --release -p retaim-diff -- micro-cards --gi-repo ../genius-invokation --scope meta --fail-on-diff
+          cargo run --release -p retaim-diff -- fuzz --gi-repo ../genius-invokation --mode meta --games "$GAMES" --fail-on-diff
+          cargo run --release -p retaim-diff -- fuzz --gi-repo ../genius-invokation --mode meta --games 20 --real-dice --fail-on-diff

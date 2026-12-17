@@ -19,8 +19,12 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use burn::tensor::Distribution;
 use retaim_core::action::ACTION_SPACE_SIZE;
+use retaim_core::cards::CORE_REGISTRY;
+use retaim_core::deck_pool::DeckPool;
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
 use retaim_core::rng::MinStdRng;
+
+const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::vec_env::{RustBatchEnv, StepBatchOut};
@@ -55,6 +59,10 @@ pub struct PpoConfig {
     pub save_path: String,
     /// Optional checkpoint path stem to resume training weights from.
     pub resume_path: Option<String>,
+    /// Deck pool source (`None` / `"v7.3"` -> latest embedded `decks/meta.toml`, `"classic"` -> 8 classic Meta decks, or TOML file path).
+    pub decks_path: Option<String>,
+    /// Fraction `[0.0, 1.0]` of training episodes using Synergy-Aware General Decks from all 124 verified characters.
+    pub mix_random: f32,
     pub seed: u32,
 }
 
@@ -86,6 +94,8 @@ impl Default for PpoConfig {
             save_every: 20,
             save_path: "checkpoints/burn_latest".to_string(),
             resume_path: None,
+            decks_path: None,
+            mix_random: 0.30,
             seed: 42,
         }
     }
@@ -239,15 +249,32 @@ pub fn argmax_masked(log_probs_row: &[f32], mask_row: &[f32]) -> usize {
     best_i
 }
 
-/// Evaluate an inference `RetaimNet` against random or Rust Alpha-Beta search.
-pub fn evaluate_net(
+/// Resolve a CLI `--decks` option into a loaded `DeckPool`.
+pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
+    match spec {
+        None | Some("v7.3") | Some("latest") => DeckPool::builtin_v73(),
+        Some("classic") => DeckPool::classic_meta(),
+        Some(path) => DeckPool::from_file(CORE_REGISTRY, Path::new(path))
+            .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
+    }
+}
+
+/// Evaluate an inference `RetaimNet` on a specific `DeckPool`.
+pub fn evaluate_net_with_pool(
     net: &RetaimNet,
     infer_device: &Device,
     vs_search: bool,
     num_games: usize,
     search_depth: u8,
+    deck_pool: &DeckPool,
 ) -> f32 {
-    let mut env = RustBatchEnv::new(num_games, if vs_search { 99991 } else { 77773 }, 0.0);
+    let mut env = RustBatchEnv::with_decks(
+        num_games,
+        if vs_search { 99991 } else { 77773 },
+        0.0,
+        deck_pool.clone(),
+        0.0,
+    );
     let mut step_out = StepBatchOut::new(num_games);
     env.reset_all_into(&mut step_out);
     let mut finished = vec![false; num_games];
@@ -325,11 +352,46 @@ pub fn save_checkpoint(net: &RetaimNet, path: &str) {
         .expect("failed to save Burn checkpoint");
 }
 
+fn parse_upstream_field(key: &str) -> String {
+    UPSTREAM_TOML
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim().trim_matches('"').to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn save_checkpoint_with_meta(
+    net: &RetaimNet,
+    cfg: &PpoConfig,
+    pool: &DeckPool,
+    updates_done: usize,
+) {
+    save_checkpoint(net, &cfg.save_path);
+    let meta = serde_json::json!({
+        "upstream_commit": parse_upstream_field("commit"),
+        "gi_version": parse_upstream_field("gi_version"),
+        "decks_source": pool.source,
+        "num_decks": pool.len(),
+        "mix_random": cfg.mix_random,
+        "updates": updates_done,
+        "d_model": cfg.d_model,
+        "n_heads": cfg.n_heads,
+        "n_layers": cfg.n_layers,
+        "rnad_eta": cfg.rnad_eta,
+    });
+    let meta_path = format!("{}.meta.json", cfg.save_path);
+    if let Ok(pretty) = serde_json::to_string_pretty(&meta) {
+        let _ = std::fs::write(meta_path, pretty);
+    }
+}
+
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
     cfg.init(device).load_file(path)
 }
 
 pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
+    let deck_pool = resolve_deck_pool(cfg.decks_path.as_deref());
     let train_device = Device::autodiff(infer_device.clone());
     let net_cfg = RetaimNetConfig::new()
         .with_d_model(cfg.d_model)
@@ -350,7 +412,13 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         .with_grad_clipping(Some(GradientClippingConfig::Norm(0.5)))
         .init();
 
-    let mut env = RustBatchEnv::new(cfg.num_envs, cfg.seed, cfg.hp_shaping);
+    let mut env = RustBatchEnv::with_decks(
+        cfg.num_envs,
+        cfg.seed,
+        cfg.hp_shaping,
+        deck_pool.clone(),
+        cfg.mix_random,
+    );
     let mut step_out = StepBatchOut::new(cfg.num_envs);
     env.reset_all_into(&mut step_out);
     let mut step_acts = vec![57usize; cfg.num_envs];
@@ -385,8 +453,15 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut global_steps = 0usize;
 
     println!(
-        "[Retaim SOTA-v2 Burn-RL] M4-ZeroSync R-NaD+PPO+PFSP | device={infer_device:?} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={}",
-        cfg.minibatch_size, cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.rnad_eta,
+        "[Retaim SOTA-v2 Burn-RL] M4-ZeroSync R-NaD+PPO+PFSP | device={infer_device:?} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
+        cfg.minibatch_size,
+        cfg.d_model,
+        cfg.n_heads,
+        cfg.n_layers,
+        cfg.rnad_eta,
+        deck_pool.source,
+        deck_pool.len(),
+        cfg.mix_random,
     );
 
     for update in 1..=cfg.total_updates {
@@ -676,8 +751,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         if cfg.eval_every > 0 && update % cfg.eval_every == 0 {
             let eval_net = model.valid().to_device(infer_device);
-            let wr_rnd = evaluate_net(&eval_net, infer_device, false, 32, 0);
-            let wr_srch = evaluate_net(&eval_net, infer_device, true, 16, 2);
+            let wr_rnd = evaluate_net_with_pool(&eval_net, infer_device, false, 32, 0, &deck_pool);
+            let wr_srch = evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, &deck_pool);
             println!(
                 "  >>> [Burn Eval @ upd={update}] vs Random: {:.1}% | vs Search(d=2): {:.1}%",
                 wr_rnd * 100.0,
@@ -686,13 +761,23 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         }
 
         if cfg.save_every > 0 && update % cfg.save_every == 0 {
-            save_checkpoint(&model.valid().to_device(infer_device), &cfg.save_path);
+            save_checkpoint_with_meta(
+                &model.valid().to_device(infer_device),
+                cfg,
+                &deck_pool,
+                update,
+            );
         }
     }
 
-    save_checkpoint(&model.valid().to_device(infer_device), &cfg.save_path);
+    save_checkpoint_with_meta(
+        &model.valid().to_device(infer_device),
+        cfg,
+        &deck_pool,
+        cfg.total_updates,
+    );
     println!(
-        "[Retaim SOTA-v2 Burn-RL] Saved final checkpoint to {}",
+        "[Retaim SOTA-v2 Burn-RL] Saved final checkpoint to {} (+ .meta.json)",
         cfg.save_path
     );
 }

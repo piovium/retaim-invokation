@@ -305,7 +305,7 @@ fn parse_cost(body: &str) -> ParsedCost {
                         }
                         "DiceType.Aligned" => c.aligned = n,
                         "DiceType.Void" => c.void = n,
-                        "DiceType.Energy" => c.energy = n,
+                        "DiceType.Energy" | "DiceType.SpecialEnergy" => c.energy = n,
                         "DiceType.Legend" => c.legend = n,
                         _ => {}
                     }
@@ -568,7 +568,8 @@ fn select_default_branches(code: &str) -> String {
                             continue;
                         } else {
                             let is_gated = cond.contains("hasEquipment")
-                                || cond.contains("countOfSkill")
+                                || (cond.contains("countOfSkill")
+                                    && !cond.contains("countOfSkill() === 0"))
                                 || cond.contains("health <=");
                             if !is_gated {
                                 out.push_str(&select_default_branches(then_body));
@@ -645,12 +646,32 @@ fn extract_ops(
 
         match op_name {
             "damage" if args.len() >= 2 => {
-                if let (Some(dt), Some(val)) =
-                    (parse_damage_type(&args[0]), parse_first_int(&args[1]))
-                {
+                let resolved_val = parse_first_int(&args[1]).or_else(|| {
+                    let var = args[1].trim();
+                    if var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        let decl = format!("const {var} =");
+                        code.find(&decl)
+                            .and_then(|p| parse_first_int(&code[p + decl.len()..]))
+                    } else {
+                        None
+                    }
+                });
+                if let (Some(dt), Some(val)) = (parse_damage_type(&args[0]), resolved_val) {
                     let v = val.clamp(0, 30) as i8;
+                    let is_self = args
+                        .get(2)
+                        .is_some_and(|t| t.contains(":self") && !t.contains("$.opp"));
                     let is_standby = args.get(2).is_some_and(|t| t.contains("standby"));
-                    if is_standby {
+                    if is_self {
+                        let min_hp = raw_code
+                            .find("health >=")
+                            .and_then(|p| parse_first_int(&raw_code[p + 9..]))
+                            .unwrap_or(0)
+                            .clamp(0, 20) as i8;
+                        ops.push(format!(
+                            "EffectOp::SelfDamage {{ value: {v}, min_hp: {min_hp} }}"
+                        ));
+                    } else if is_standby {
                         ops.push(format!(
                             "EffectOp::DamageOppStandby {{ dmg_type: {dt}, value: {v} }}"
                         ));
@@ -692,7 +713,14 @@ fn extract_ops(
             "gainEnergy" if !args.is_empty() => {
                 if let Some(val) = parse_first_int(&args[0]) {
                     let v = val.clamp(1, 4) as u8;
-                    ops.push(format!("EffectOp::GainEnergy {{ value: {v} }}"));
+                    let is_standby = args
+                        .get(1)
+                        .is_some_and(|t| t.contains("exclude(:self)") || t.contains("standby"));
+                    if is_standby {
+                        ops.push(format!("EffectOp::GainStandbyEnergy {{ value: {v} }}"));
+                    } else {
+                        ops.push(format!("EffectOp::GainEnergy {{ value: {v} }}"));
+                    }
                 }
             }
             "summon" if !args.is_empty() => {
@@ -1023,6 +1051,9 @@ fn main() {
                             _ => "SkillType::Passive",
                         };
                     }
+                }
+                if has_standalone_directive(&b.body, "prepared") {
+                    sk_type = "SkillType::Passive";
                 }
                 let gain_energy = sk_type != "SkillType::Burst"
                     && sk_type != "SkillType::Passive"
@@ -1728,6 +1759,17 @@ fn main() {
 
     fs::write(&registry_out, reg).expect("failed to write generated_registry.rs");
 
+    // Emit generated_share_ids.rs from sibling `assets-manager/src/data/share_id.json` if present.
+    let share_json = src_dir.join("../../assets-manager/src/data/share_id.json");
+    if share_json.exists() {
+        let share_out = registry_out
+            .parent()
+            .unwrap_or_else(|| Path::new("crates/retaim-core/src"))
+            .join("generated_share_ids.rs");
+        let n_share = emit_share_ids(&share_json, &share_out, upstream_commit.as_deref());
+        println!("  share_ids:  {n_share} -> {}", share_out.display());
+    }
+
     println!(
         "Generated FULL_REGISTRY from {} .gts files:\n  characters: {}\n  skills:     {} ({} with executable ops)\n  cards:      {}\n  summons:    {}\n  statuses:   {}",
         files.len(),
@@ -1738,4 +1780,67 @@ fn main() {
         summon_entries.len(),
         status_entries.len(),
     );
+}
+
+fn emit_share_ids(share_json: &Path, out_path: &Path, upstream_commit: Option<&str>) -> usize {
+    let raw = fs::read_to_string(share_json).expect("failed to read share_id.json");
+    let mut by_share: BTreeMap<u16, u32> = BTreeMap::new();
+    let mut by_official: BTreeMap<u32, u16> = BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let ks = k.trim().trim_matches('"');
+            let vs = v.trim();
+            if let (Ok(sid), Ok(oid)) = (ks.parse::<u16>(), vs.parse::<u32>()) {
+                by_share.insert(sid, oid);
+                by_official.entry(oid).or_insert(sid);
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(32 * 1024);
+    out.push_str("// Copyright (C) 2026 Piovium Labs\n");
+    out.push_str("// SPDX-License-Identifier: AGPL-3.0-or-later\n");
+    out.push_str("//\n");
+    out.push_str("// AUTO-GENERATED by `retaim-data-gen` from `piovium/genius-invokation` `share_id.json`.\n");
+    if let Some(sha) = upstream_commit {
+        out.push_str(&format!("// Upstream commit: {sha}\n"));
+    }
+    out.push_str(
+        "// Sorted lookup tables for O(log N) 68-char deck share code encoding/decoding.\n\n",
+    );
+    out.push_str("use crate::types::OfficialId;\n\n");
+
+    out.push_str("pub static SHARE_ID_TO_OFFICIAL: &[(u16, OfficialId)] = &[\n");
+    for (sid, oid) in &by_share {
+        out.push_str(&format!("    ({sid}, {oid}),\n"));
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static OFFICIAL_TO_SHARE_ID: &[(OfficialId, u16)] = &[\n");
+    for (oid, sid) in &by_official {
+        out.push_str(&format!("    ({oid}, {sid}),\n"));
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("/// Look up official card/character ID from an official 12-bit share ID.\n");
+    out.push_str("#[inline]\n");
+    out.push_str("pub fn share_id_to_official(share_id: u16) -> Option<OfficialId> {\n");
+    out.push_str("    SHARE_ID_TO_OFFICIAL\n");
+    out.push_str("        .binary_search_by_key(&share_id, |&(s, _)| s)\n");
+    out.push_str("        .ok()\n");
+    out.push_str("        .map(|i| SHARE_ID_TO_OFFICIAL[i].1)\n");
+    out.push_str("}\n\n");
+
+    out.push_str("/// Look up official 12-bit share ID from an official card/character ID.\n");
+    out.push_str("#[inline]\n");
+    out.push_str("pub fn official_to_share_id(official_id: OfficialId) -> Option<u16> {\n");
+    out.push_str("    OFFICIAL_TO_SHARE_ID\n");
+    out.push_str("        .binary_search_by_key(&official_id, |&(o, _)| o)\n");
+    out.push_str("        .ok()\n");
+    out.push_str("        .map(|i| OFFICIAL_TO_SHARE_ID[i].1)\n");
+    out.push_str("}\n");
+
+    fs::write(out_path, out).expect("failed to write generated_share_ids.rs");
+    by_share.len()
 }

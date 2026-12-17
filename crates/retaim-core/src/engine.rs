@@ -2018,6 +2018,31 @@ fn execute_ops(
                     ch.energy = (ch.energy + value).min(ch.max_energy);
                 }
             }
+            EffectOp::GainStandbyEnergy { value } => {
+                let p = &mut state.players[who as usize];
+                let act = p.active_idx as usize;
+                for (i, ch) in p.characters.iter_mut().enumerate() {
+                    if i != act && ch.is_alive() {
+                        ch.energy = (ch.energy + value).min(ch.max_energy);
+                    }
+                }
+            }
+            EffectOp::SelfDamage { value, min_hp } => {
+                let act = state.players[who as usize].active_idx as usize;
+                let ch = state.players[who as usize].characters[act];
+                if ch.is_alive() && ch.hp >= min_hp {
+                    apply_damage(
+                        reg,
+                        state,
+                        who,
+                        who,
+                        act,
+                        DamageType::Piercing,
+                        value,
+                        SkillType::Passive,
+                    );
+                }
+            }
             EffectOp::CreateSummon { summon_idx } => {
                 let mut resolved_idx = summon_idx;
                 if summon_idx == reg.oz_summon_idx {

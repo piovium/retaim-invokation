@@ -1,0 +1,103 @@
+# Official-format Genshin Impact Genius Invokation TCG Meta Deck Pool (v7.3.0)
+# Every `share_code` is a live 68-character official share code verified against
+# `FULL_REGISTRY` and `generated_share_ids.rs` (`UPSTREAM.toml` pinned commit).
+#
+# Usage:
+#   cargo run --release -p retaim-ai -- train --decks decks/meta.toml --mix-random 0.35
+#   cargo run --release -p retaim-diff -- fuzz --decks decks/meta.toml --games 20
+
+[[deck]]
+name = "Ineffa-Flins-Columbina (Lunar-Charged)"
+share_code = "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA"
+weight = 1.5
+tags = ["v7.3", "lunar-charged", "electro", "hydro"]
+
+[[deck]]
+name = "Lauma-Nefer-Mona (Lunar Bloom Hypercarry)"
+share_code = "JCKSQ1QOALCy60wkJVJyRSYkImJhRlcPFRBx8TYPE0Bh9LkPG2GQ28IdDLEg1MMdJUAA"
+weight = 1.5
+tags = ["v7.3", "lunar-bloom", "dendro", "hydro"]
+
+[[deck]]
+name = "Mona-Lauma-Kokomi (Lauma Bloom Control)"
+share_code = "APKyT0kNAGLQUkkkJDDA4XwOBxDA4pcOFCCB8UgPGBAR9IEPC0HQA74QDDEgPsMTJOAA"
+weight = 1.3
+tags = ["v7.3", "lunar-bloom", "hydro", "dendro"]
+
+[[deck]]
+name = "Mona-Durin-Klee (Durin Vaporize)"
+share_code = "ADCy42AOAUBi8mYPJiBg9FIPJkBy+GMPCYFwlZcmE6JRazUmDbGQDNkQDcHiEDcRDgAA"
+weight = 1.5
+tags = ["v7.3", "vaporize", "pyro", "hydro"]
+
+[[deck]]
+name = "Skirk-Chasca-Narwhal (Skirk Whale)"
+share_code = "G7v6FdgdEBv7OxwaG8kq7dsIFzob/BQJGiqqNX4REZpJg7wSBUspDMoaBisKMo0cGon5"
+weight = 1.5
+tags = ["v7.3", "skirk", "whale", "cryo"]
+
+[[deck]]
+name = "Skirk-HydroRogue-Chasca (Skirk Tempo)"
+share_code = "IlIBHZkPHSDy8iMPIkAx9OIPHmAg9pcTCbFwiqQYCqFB+cEfHJEQCsEQDKER1IUdGEAA"
+weight = 1.3
+tags = ["v7.3", "skirk", "freeze", "cryo"]
+
+[[deck]]
+name = "Mavuika-Kinich-Kachina (Ma-Ji-Ka Aggro)"
+share_code = "HrLi6sgQHSHS99ARCnJxCJgUFrJyPFgdG0KyxawUDOJhP7cbDfJhsMceG0IS1aIeDsEB"
+weight = 1.5
+tags = ["v7.3", "mavuika", "natlan", "aggro"]
+
+[[deck]]
+name = "Citlali-Yelan-Mavuika (Mavuika Melt)"
+share_code = "HWDRxhgcHTHh5+AeHpAB9OEcHkEQxJccGrGxy6sdHLER28EQC+FgD7YQC/HR1NIdDEAA"
+weight = 1.4
+tags = ["v7.3", "mavuika", "melt", "pyro", "cryo"]
+
+[[deck]]
+name = "Mavuika-Xilonen-Citlali (Natlan Nightsoul)"
+share_code = "HZDh0dYaHRHRoeENHuER6dgPHWCA9pcQCYFxOzATE7EByzMcE7Ew27YdDLFA1MQdDEAA"
+weight = 1.3
+tags = ["v7.3", "mavuika", "natlan", "melt"]
+
+[[deck]]
+name = "Mavuika-Citlali-Chiori (Mavuika Geo)"
+share_code = "HZDhyd0NGhFBOOENGuBx8n0PCUBw9JcPE2EBAzATGLEh24IdC7Fg6r0eDKFA1MQdDEAA"
+weight = 1.2
+tags = ["v7.3", "mavuika", "geo", "melt"]
+
+[[deck]]
+name = "Albedo-Varesa-Ayaka (Varesa Plunge)"
+share_code = "AmDS3gkPACBS8gwPBkCQ9GkPCVFwA5cQEzEROzETGbExDJMQDMER1DYdE0Fg3MYdDMAA"
+weight = 1.3
+tags = ["v7.3", "varesa", "superconduct", "plunge"]
+
+[[deck]]
+name = "Escoffier-Mizuki-Lisa (Escoffier Cooking)"
+share_code = "IRBR8fsPAiAh8v4PH0Dg9JcPCVBx9jMPE2ExupMbGaEwDMYQDMFgPsoTDOGg1NsdD0AA"
+weight = 1.3
+tags = ["v7.3", "escoffier", "cryo", "anemo"]
+
+[[deck]]
+name = "Furina-Wriothesley-Neuvillette (Fontaine Freeze)"
+share_code = "FpHBWWsNFKDx4SwOEhDA4p0OCSHRiUgPFGCB9oEWGIEQaL0QC7HRD1gRDBFAacQWFZAA"
+weight = 1.2
+tags = ["v7.3", "fontaine", "freeze", "hydro", "cryo"]
+
+[[deck]]
+name = "Collei-Fischl-Alhaitham (Alhaitham Quicken)"
+share_code = "AtDw6xoOEbDA7IMOCcBw8JcPCgBB8TUPExBQ9cYPE2FxAjcQDZGQCdkQE7GBCzgRDTAA"
+weight = 1.1
+tags = ["v7.3", "quicken", "dendro", "electro"]
+
+[[deck]]
+name = "Keqing-Raiden-Ganyu (Raiden Superconduct)"
+share_code = "AXLAQiAcADIQNpcOCVBw5ZkPCRCQ8bUPC0FQTL0iDKKgKsojDILAOMwmDLHwCs8QFqAA"
+weight = 1.1
+tags = ["v7.3", "superconduct", "electro", "cryo"]
+
+[[deck]]
+name = "Noelle-Dehya-Gorou (Noelle Geo Stall)"
+share_code = "AnGwSRkNEZCw2WcNCOBg6YgOCJCA6p0OCaDQ8cIPDCEgAsYQDFGQENERDQERTTcUE9AA"
+weight = 1.0
+tags = ["v7.3", "geo", "stall"]

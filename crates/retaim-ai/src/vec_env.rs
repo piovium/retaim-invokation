@@ -6,9 +6,11 @@
 
 use rayon::prelude::*;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
-use retaim_core::cards::{CORE_REGISTRY, META_DECKS};
+use retaim_core::cards::CORE_REGISTRY;
+use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
-use retaim_core::engine::{legal_actions, new_game, step};
+use retaim_core::engine::{legal_actions, new_game_from_ids, step};
+use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::state::{GameConfig, GameState, WaitingFor};
 
@@ -46,8 +48,8 @@ struct EnvSlot {
 }
 
 impl EnvSlot {
-    fn new(seed: u32, matchup_idx: usize) -> Self {
-        let state = spawn_match(seed, matchup_idx);
+    fn new(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> Self {
+        let state = spawn_match(seed, matchup_idx, pool, mix_random);
         let prev_hp_diff = calc_hp_diff(&state);
         Self {
             state,
@@ -57,20 +59,47 @@ impl EnvSlot {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self, pool: &DeckPool, mix_random: f32) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        self.state = spawn_match(self.seed_counter, self.matchup_idx);
+        self.state = spawn_match(self.seed_counter, self.matchup_idx, pool, mix_random);
         self.prev_hp_diff = calc_hp_diff(&self.state);
     }
 }
 
 #[inline]
-fn spawn_match(seed: u32, matchup_idx: usize) -> GameState {
-    let n = META_DECKS.len();
-    let d0 = &META_DECKS[matchup_idx % n];
-    let d1 = &META_DECKS[(matchup_idx / n) % n];
-    new_game(CORE_REGISTRY, d0, d1, seed, GameConfig::default())
+fn spawn_match(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> GameState {
+    let mut rng = MinStdRng::new(
+        seed.wrapping_mul(1_664_525)
+            .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
+            .max(1),
+    );
+    let use_rand = |r: &mut MinStdRng| -> bool {
+        mix_random > 0.0 && (r.next_u32() as f32 / 2_147_483_647.0) < mix_random
+    };
+    let (c0, k0) = if use_rand(&mut rng) {
+        let d = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        (d.characters, d.cards)
+    } else {
+        let d = pool.sample(&mut rng);
+        (d.characters, d.cards)
+    };
+    let (c1, k1) = if use_rand(&mut rng) {
+        let d = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        (d.characters, d.cards)
+    } else {
+        let d = pool.sample(&mut rng);
+        (d.characters, d.cards)
+    };
+    new_game_from_ids(
+        CORE_REGISTRY,
+        &c0,
+        &k0,
+        &c1,
+        &k1,
+        seed,
+        GameConfig::default(),
+    )
 }
 
 #[inline]
@@ -91,14 +120,33 @@ fn calc_hp_diff(state: &GameState) -> [i16; 2] {
 pub struct RustBatchEnv {
     envs: Vec<EnvSlot>,
     hp_shaping: f32,
+    deck_pool: DeckPool,
+    mix_random: f32,
 }
 
 impl RustBatchEnv {
+    #[cfg(test)]
     pub fn new(num_envs: usize, seed: u32, hp_shaping: f32) -> Self {
+        Self::with_decks(num_envs, seed, hp_shaping, DeckPool::builtin_v73(), 0.0)
+    }
+
+    pub fn with_decks(
+        num_envs: usize,
+        seed: u32,
+        hp_shaping: f32,
+        deck_pool: DeckPool,
+        mix_random: f32,
+    ) -> Self {
+        let mix = mix_random.clamp(0.0, 1.0);
         let envs = (0..num_envs)
-            .map(|i| EnvSlot::new(seed.wrapping_add((i as u32) * 1009 + 1), i))
+            .map(|i| EnvSlot::new(seed.wrapping_add((i as u32) * 1009 + 1), i, &deck_pool, mix))
             .collect();
-        Self { envs, hp_shaping }
+        Self {
+            envs,
+            hp_shaping,
+            deck_pool,
+            mix_random: mix,
+        }
     }
 
     /// Reset all environments in-place into a pre-allocated `StepBatchOut` (zero heap allocation).
@@ -106,6 +154,8 @@ impl RustBatchEnv {
         out.rewards.fill(0.0);
         out.dones.fill(false);
         out.winners.fill(255);
+        let pool = &self.deck_pool;
+        let mix = self.mix_random;
 
         self.envs
             .par_iter_mut()
@@ -115,7 +165,7 @@ impl RustBatchEnv {
             .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
             .zip(out.next_actors.par_iter_mut())
             .for_each(|(((((slot, a_out), t_out), c_out), m_out), actor_out)| {
-                slot.reset();
+                slot.reset(pool, mix);
                 *actor_out = slot.state.current_actor().unwrap_or(0);
                 let mut bool_mask = [false; ACTION_SPACE_SIZE];
                 encode_observation(
@@ -136,6 +186,8 @@ impl RustBatchEnv {
     pub fn step_batch_into(&mut self, actions: &[usize], out: &mut StepBatchOut) {
         debug_assert_eq!(actions.len(), self.envs.len());
         let shaping = self.hp_shaping;
+        let pool = &self.deck_pool;
+        let mix = self.mix_random;
 
         self.envs
             .par_iter_mut()
@@ -183,7 +235,7 @@ impl RustBatchEnv {
                         } else {
                             0.0
                         };
-                        slot.reset();
+                        slot.reset(pool, mix);
                     } else {
                         *done = false;
                         *win_out = 255;

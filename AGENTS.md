@@ -4,7 +4,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 ## 1. Repository Overview
 
-- **Stack**: 100% Pure Rust (`edition = 2024`, Rust 1.90+), zero Python runtime.
+- **Stack**: 100% Pure Rust (`edition = 2024`, Rust 1.100+), zero Python runtime.
 - **RL & Deep Learning**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `cuda` NVIDIA / `wgpu`).
 - **License**: **AGPL-3.0-or-later**. Every `.rs` file MUST start with:
   ```rust
@@ -17,8 +17,8 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Crate | Responsibility | Key Entry Points |
 | --- | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (< 1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), 8-deck Meta Pool, 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
-| `crates/retaim-data-gen` | Parses official `.gts` files (`../genius-invokation/packages/data/src`) and regenerates `crates/retaim-core/src/generated_registry.rs` | `src/main.rs` |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (< 1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), native 68-char share-code codec, versioned `decks/meta.toml` (16 latest v7.3.0 decks) + Synergy-Aware General Deck Generator (124 verified zero-diff chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
+| `crates/retaim-data-gen` | Parses official `.gts` files + `share_id.json` (`../genius-invokation/packages/data/src`) and regenerates `generated_registry.rs` + `generated_share_ids.rs` | `src/main.rs` |
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (masked pooling Transformer + Oracle Critic + Belief Head), DeepNash R-NaD + Clipped-Value PPO + win-rate-weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
@@ -84,8 +84,10 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 | `--log-every` | `5` | Print `sps`, `roll=..ms`, `opt=..ms`, games, pool, LR, and loss every N updates (`0` disables) |
 | `--eval-every` | `20` | Evaluate vs Random (32g) and `Search(d=2)` (16g) every N updates (`0` disables) |
 | `--save-every` | `20` | Save checkpoint every N updates (`0` saves only at the end) |
-| `--save` | `checkpoints/burn_latest` | Checkpoint output path stem |
+| `--save` | `checkpoints/burn_latest` | Checkpoint output path stem (also writes `<stem>.meta.json` with `upstream_commit`, `gi_version`, deck pool & model dims) |
 | `--resume` | *(none)* | Resume training weights from an existing checkpoint path stem |
+| `--decks` | `v7.3` | Deck pool: `v7.3` (embedded `decks/meta.toml`, 16 current GI v7.3.0 decks), `classic` (8 classic Meta decks), or custom `.toml` path |
+| `--mix-random` | `0.30` | Fraction `[0.0, 1.0]` of episodes using Synergy-Aware General Decks generated from all 124 zero-diff verified characters |
 
 Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (cosine annealed to `0.1 * lr`), `gamma = 0.995`, `gae_lambda = 0.95`, `clip_coef = 0.2`, `ent_coef = 0.015`, `vf_coef = 0.5`, `belief_coef = 0.25`, `hp_shaping = 0.015`, `pfsp_pool_size = 8`, `pfsp_snapshot_every = 15`.
 
@@ -94,6 +96,7 @@ Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (c
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--checkpoint` | `checkpoints/burn_latest` | Checkpoint path stem to evaluate |
+| `--decks` | `v7.3` | Deck pool to evaluate on (`v7.3`, `classic`, or custom `.toml` path) |
 | `--games` | `32` | Number of games vs Random (and up to `min(games, 24)` vs `Search(d=2)`) |
 | `--search-sims` | `0` | Simulations per determinized world for Belief-PUCT (`0` = policy argmax only) |
 | `--search-worlds` | `8` | Lockstep determinized worlds `K` for Belief-PUCT (`total_sims = K * sims`) |
@@ -105,6 +108,8 @@ Built-in defaults in `PpoConfig` (`crates/retaim-ai/src/ppo.rs`): `lr = 3e-4` (c
 | `--server` | `http://127.0.0.1:3000` | Base URL of `genius-invokation/packages/server` (with or without `/api`) |
 | `--room` | *(create new)* | Room ID to join; omit to create a new room and print its ID |
 | `--name` | `RetaimBurnAI` | Guest display name |
+| `--deck-code` | *(first deck in `--decks`)* | Official 68-character Genshin Impact TCG deck share code to play on the server |
+| `--decks` | `v7.3` | Deck pool fallback when `--deck-code` is omitted (`v7.3`, `classic`, or custom `.toml`) |
 | `--heuristic` | `false` | Use built-in zero-ML heuristic responder instead of `RetaimNet` |
 | `--checkpoint` | *(random init)* | Trained checkpoint path stem |
 | `--search-sims` | `0` | Enable live test-time Belief-PUCT lookahead on reconstructed shadow state (`> 0`) |

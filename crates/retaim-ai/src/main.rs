@@ -18,10 +18,12 @@ use std::env;
 
 use burn::prelude::*;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
-use retaim_core::cards::{CORE_REGISTRY, DECK_PYRO_VAPE, META_DECKS};
+use retaim_core::cards::CORE_REGISTRY;
+use retaim_core::deck_pool::DeckPool;
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-use retaim_core::engine::{legal_action_mask, new_game, step};
+use retaim_core::engine::{legal_action_mask, new_game_from_ids, step};
 use retaim_core::search::search_best_action;
+use retaim_core::share_code::decode_share_code;
 use retaim_core::state::{GameConfig, WaitingFor};
 use retaim_proto::bridge::{
     LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_history,
@@ -30,11 +32,30 @@ use retaim_proto::bridge::{
 use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
-use crate::ppo::{PpoConfig, evaluate_net, load_checkpoint, run_ppo_training};
+use crate::ppo::{
+    PpoConfig, evaluate_net_with_pool, load_checkpoint, resolve_deck_pool, run_ppo_training,
+};
 use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn resolve_bot_deck(deck_code: Option<&str>, decks_arg: Option<&str>) -> DeckPayload {
+    if let Some(code) = deck_code {
+        let (chars, cards) = decode_share_code(CORE_REGISTRY, code)
+            .unwrap_or_else(|e| panic!("invalid --deck-code: {e}"));
+        return DeckPayload {
+            characters: chars.to_vec(),
+            cards: cards.to_vec(),
+        };
+    }
+    let pool = resolve_deck_pool(decks_arg);
+    let first = &pool.decks[0];
+    DeckPayload {
+        characters: first.characters.to_vec(),
+        cards: first.cards.to_vec(),
+    }
 }
 
 fn run_neural_server_bot(
@@ -43,19 +64,16 @@ fn run_neural_server_bot(
     server_url: &str,
     room_id: Option<i64>,
     name: &str,
+    deck: &DeckPayload,
     search_cfg: Option<BeliefSearchConfig>,
 ) {
-    let deck = DeckPayload {
-        characters: DECK_PYRO_VAPE.characters.to_vec(),
-        cards: DECK_PYRO_VAPE.cards.to_vec(),
-    };
     let client = match room_id {
         Some(rid) => {
             println!("[RetaimAI] Joining room {rid} on {server_url}...");
-            ServerBotClient::join_room(server_url, rid, name, &deck).expect("failed to join room")
+            ServerBotClient::join_room(server_url, rid, name, deck).expect("failed to join room")
         }
         None => {
-            let (c, rid) = ServerBotClient::create_room(server_url, name, &deck)
+            let (c, rid) = ServerBotClient::create_room(server_url, name, deck)
                 .expect("failed to create room");
             println!("[RetaimAI] Created room {rid} on {server_url}, waiting for opponent...");
             c
@@ -139,16 +157,19 @@ fn evaluate_belief_puct_vs_search(
     scfg: BeliefSearchConfig,
     num_games: usize,
     opp_depth: u8,
+    deck_pool: &DeckPool,
 ) -> f32 {
     let mut wins = 0usize;
     let mut mask = [false; ACTION_SPACE_SIZE];
     for g in 0..num_games {
-        let d0 = &META_DECKS[g % META_DECKS.len()];
-        let d1 = &META_DECKS[(g + 1) % META_DECKS.len()];
-        let mut st = new_game(
+        let d0 = &deck_pool.decks[g % deck_pool.len()];
+        let d1 = &deck_pool.decks[(g + 1) % deck_pool.len()];
+        let mut st = new_game_from_ids(
             CORE_REGISTRY,
-            d0,
-            d1,
+            &d0.characters,
+            &d0.cards,
+            &d1.characters,
+            &d1.cards,
             (g as u32) * 131 + 7,
             GameConfig::default(),
         );
@@ -272,6 +293,12 @@ fn main() {
             if let Some(v) = arg_val(&args, "--resume") {
                 cfg.resume_path = Some(v);
             }
+            if let Some(v) = arg_val(&args, "--decks") {
+                cfg.decks_path = Some(v);
+            }
+            if let Some(v) = arg_val(&args, "--mix-random").and_then(|s| s.parse().ok()) {
+                cfg.mix_random = v;
+            }
             run_ppo_training(&cfg, &device);
         }
         "eval" => {
@@ -279,6 +306,7 @@ fn main() {
                 Some(p) => PpoConfig::from_preset(p),
                 None => PpoConfig::default(),
             };
+            let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
             let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
             let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
             let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
@@ -298,17 +326,25 @@ fn main() {
                 .with_n_heads(n_heads)
                 .with_n_layers(n_layers);
             let net = load_checkpoint(&net_cfg, &ckpt, &device);
-            let wr_rnd = evaluate_net(&net, &device, false, games, 0);
-            let wr_d2 = evaluate_net(&net, &device, true, games.min(24), 2);
+            let wr_rnd = evaluate_net_with_pool(&net, &device, false, games, 0, &deck_pool);
+            let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
             if search_sims > 0 {
                 let scfg = BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
                     ..BeliefSearchConfig::default()
                 };
-                let wr_puct = evaluate_belief_puct_vs_search(&net, &device, scfg, games.min(16), 2);
+                let wr_puct = evaluate_belief_puct_vs_search(
+                    &net,
+                    &device,
+                    scfg,
+                    games.min(16),
+                    2,
+                    &deck_pool,
+                );
                 println!(
-                    "[RetaimAI Eval] ckpt={ckpt} | Policy vs Random: {:.1}% | Policy vs Search(d=2): {:.1}% | Belief-PUCT({}x{}) vs Search(d=2): {:.1}%",
+                    "[RetaimAI Eval] ckpt={ckpt} decks={} | Policy vs Random: {:.1}% | Policy vs Search(d=2): {:.1}% | Belief-PUCT({}x{}) vs Search(d=2): {:.1}%",
+                    deck_pool.source,
                     wr_rnd * 100.0,
                     wr_d2 * 100.0,
                     search_worlds,
@@ -317,7 +353,8 @@ fn main() {
                 );
             } else {
                 println!(
-                    "[RetaimAI Eval] ckpt={ckpt} | vs Random: {:.1}% | vs Search(d=2): {:.1}%",
+                    "[RetaimAI Eval] ckpt={ckpt} decks={} | vs Random: {:.1}% | vs Search(d=2): {:.1}%",
+                    deck_pool.source,
                     wr_rnd * 100.0,
                     wr_d2 * 100.0
                 );
@@ -335,11 +372,11 @@ fn main() {
                 arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
             let room_id = arg_val(&args, "--room").and_then(|s| s.parse::<i64>().ok());
             let name = arg_val(&args, "--name").unwrap_or_else(|| "RetaimBurnAI".to_string());
+            let deck = resolve_bot_deck(
+                arg_val(&args, "--deck-code").as_deref(),
+                arg_val(&args, "--decks").as_deref(),
+            );
             if args.iter().any(|a| a == "--heuristic") {
-                let deck = DeckPayload {
-                    characters: DECK_PYRO_VAPE.characters.to_vec(),
-                    cards: DECK_PYRO_VAPE.cards.to_vec(),
-                };
                 let client = match room_id {
                     Some(rid) => {
                         println!("[RetaimAI] Joining room {rid} on {server} (heuristic)...");
@@ -377,7 +414,7 @@ fn main() {
                     sims_per_world: search_sims,
                     ..BeliefSearchConfig::default()
                 });
-                run_neural_server_bot(&net, &device, &server, room_id, &name, search_cfg);
+                run_neural_server_bot(&net, &device, &server, room_id, &name, &deck, search_cfg);
             }
         }
         _ => {
@@ -673,6 +710,11 @@ mod tests {
             ckpt_path.exists(),
             "R-NaD training must write final checkpoint"
         );
+        let meta_path = format!("{}.meta.json", ckpt_path.to_str().unwrap());
+        assert!(
+            std::path::Path::new(&meta_path).exists(),
+            "R-NaD training must write .meta.json alongside checkpoint"
+        );
         // Verify checkpoint resume path works cleanly
         let resume_cfg = PpoConfig {
             total_updates: 1,
@@ -681,5 +723,6 @@ mod tests {
         };
         run_ppo_training(&resume_cfg, &device);
         let _ = std::fs::remove_file(&ckpt_path);
+        let _ = std::fs::remove_file(&meta_path);
     }
 }

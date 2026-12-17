@@ -1145,3 +1145,87 @@ fn determinize_for_observer_preserves_public_info_and_shuffles_hidden_cards() {
         "determinize_for_observer should sample diverse opponent hands across worlds"
     );
 }
+
+#[test]
+fn upstream_toml_commit_matches_generated_registry_and_share_ids() {
+    let upstream = include_str!("../../../UPSTREAM.toml");
+    let expected_sha = upstream
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == "commit")
+        .map(|(_, v)| v.trim().trim_matches('"'))
+        .expect("UPSTREAM.toml must define `commit`");
+    assert_eq!(expected_sha.len(), 40, "commit SHA must be 40 hex chars");
+
+    let reg_src = include_str!("../src/generated_registry.rs");
+    let share_src = include_str!("../src/generated_share_ids.rs");
+    let needle = format!("// Upstream commit: {expected_sha}");
+    assert!(
+        reg_src.contains(&needle),
+        "generated_registry.rs commit header out of sync with UPSTREAM.toml ({expected_sha})"
+    );
+    assert!(
+        share_src.contains(&needle),
+        "generated_share_ids.rs commit header out of sync with UPSTREAM.toml ({expected_sha})"
+    );
+}
+
+#[test]
+fn v73_meta_toml_decks_and_synergy_decks_play_cleanly() {
+    use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
+    use retaim_core::engine::new_game_from_ids;
+
+    let pool = DeckPool::builtin_v73();
+    assert!(pool.len() >= 16);
+
+    let mut rng = MinStdRng::new(20260703);
+    let mut buf = ActionBuf::new();
+
+    // 1. Every v7.3 deck in decks/meta.toml plays to clean termination
+    for i in 0..pool.len() {
+        let d0 = &pool.decks[i];
+        let d1 = &pool.decks[(i + 1) % pool.len()];
+        let mut st = new_game_from_ids(
+            CORE_REGISTRY,
+            &d0.characters,
+            &d0.cards,
+            &d1.characters,
+            &d1.cards,
+            (i as u32) * 97 + 1,
+            GameConfig::default(),
+        );
+        let mut steps = 0usize;
+        while !st.is_terminal() && steps < 600 {
+            legal_actions(CORE_REGISTRY, &st, &mut buf);
+            assert!(!buf.is_empty(), "stalled game for {}", d0.name);
+            let act = buf.as_slice()[rng.next_bound(buf.len())];
+            step(CORE_REGISTRY, &mut st, act);
+            steps += 1;
+        }
+        assert!(st.is_terminal(), "deck {} did not terminate", d0.name);
+    }
+
+    // 2. Synergy-Aware General Decks from all 124 verified characters play cleanly
+    for g in 0..16u32 {
+        let d0 = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        let d1 = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        let mut st = new_game_from_ids(
+            CORE_REGISTRY,
+            &d0.characters,
+            &d0.cards,
+            &d1.characters,
+            &d1.cards,
+            g * 131 + 11,
+            GameConfig::default(),
+        );
+        let mut steps = 0usize;
+        while !st.is_terminal() && steps < 600 {
+            legal_actions(CORE_REGISTRY, &st, &mut buf);
+            assert!(!buf.is_empty());
+            let act = buf.as_slice()[rng.next_bound(buf.len())];
+            step(CORE_REGISTRY, &mut st, act);
+            steps += 1;
+        }
+        assert!(st.is_terminal());
+    }
+}

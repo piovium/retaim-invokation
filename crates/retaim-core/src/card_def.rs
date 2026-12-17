@@ -45,6 +45,8 @@ pub enum EffectOp {
     DrawCards { count: u8 },
     GenerateDice { dice_type: DiceType, count: u8 },
     GainEnergy { value: u8 },
+    GainStandbyEnergy { value: u8 },
+    SelfDamage { value: i8, min_hp: i8 },
     CreateSummon { summon_idx: DefIdx },
     AddCombatStatus { status_idx: DefIdx },
     AddCharStatus { status_idx: DefIdx, on_opp: bool },

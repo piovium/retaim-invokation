@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::cards::{CORE_REGISTRY, META_DECKS};
+use retaim_core::deck_pool::DeckPool;
 use retaim_core::dice::DicePool;
 use retaim_core::engine::{legal_action_mask, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
@@ -860,6 +861,7 @@ fn run_lockstep_fuzz(
     seed: u32,
     max_steps: usize,
     always_omni: bool,
+    custom_pool: Option<&DeckPool>,
 ) -> usize {
     let mut rng = MinStdRng::new(seed.max(1));
     let all_chars: Vec<OfficialId> = CORE_REGISTRY
@@ -878,7 +880,16 @@ fn run_lockstep_fuzz(
     let mut sample_repros: Vec<String> = Vec::new();
 
     for g in 0..games {
-        let (p0_chars, p0_cards, p1_chars, p1_cards) = if mode == "meta" {
+        let (p0_chars, p0_cards, p1_chars, p1_cards) = if let Some(pool) = custom_pool {
+            let d0 = pool.sample(&mut rng);
+            let d1 = pool.sample(&mut rng);
+            (
+                d0.characters,
+                d0.cards.to_vec(),
+                d1.characters,
+                d1.cards.to_vec(),
+            )
+        } else if mode == "meta" {
             let d0 = &META_DECKS[(rng.next_u32() as usize) % META_DECKS.len()];
             let d1 = &META_DECKS[(rng.next_u32() as usize) % META_DECKS.len()];
             (
@@ -1111,6 +1122,7 @@ fn main() {
     let mut max_steps = 60usize;
     let mut always_omni = true;
     let mut fail_on_diff = false;
+    let mut decks_arg: Option<String> = None;
 
     let mut i = 2;
     while i < args.len() {
@@ -1121,6 +1133,10 @@ fn main() {
             }
             "--scope" | "--mode" if i + 1 < args.len() => {
                 scope = args[i + 1].clone();
+                i += 2;
+            }
+            "--decks" if i + 1 < args.len() => {
+                decks_arg = Some(args[i + 1].clone());
                 i += 2;
             }
             "--games" if i + 1 < args.len() => {
@@ -1155,11 +1171,26 @@ fn main() {
         .canonicalize()
         .expect("genius-invokation repo not found; pass --gi-repo <path>");
 
+    let custom_pool = decks_arg.as_deref().map(|spec| match spec {
+        "v7.3" | "latest" => DeckPool::builtin_v73(),
+        "classic" => DeckPool::classic_meta(),
+        path => DeckPool::from_file(CORE_REGISTRY, Path::new(path))
+            .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
+    });
+
     let mut oracle = TsOracle::spawn(&gi_repo_abs, &worker_script);
     let diffs = match subcmd {
         "micro-skills" => run_micro_skills(&mut oracle, &scope),
         "micro-cards" => run_micro_cards(&mut oracle, &scope),
-        "fuzz" => run_lockstep_fuzz(&mut oracle, &scope, games, seed, max_steps, always_omni),
+        "fuzz" => run_lockstep_fuzz(
+            &mut oracle,
+            &scope,
+            games,
+            seed,
+            max_steps,
+            always_omni,
+            custom_pool.as_ref(),
+        ),
         other => {
             eprintln!("Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz");
             std::process::exit(2);

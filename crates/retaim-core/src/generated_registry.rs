@@ -2675,14 +2675,20 @@ static GEN_SKILLS: &[SkillDef] = &[
             elem_count: 3,
             aligned: 0,
             void: 0,
-            energy: 0,
+            energy: 2,
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::DamageOppStandby {
-            dmg_type: DamageType::Piercing,
-            value: 2,
-        }],
+        ops: &[
+            EffectOp::DamageOppStandby {
+                dmg_type: DamageType::Piercing,
+                value: 2,
+            },
+            EffectOp::DamageActive {
+                dmg_type: DamageType::Cryo,
+                value: 0,
+            },
+        ],
     },
     SkillDef {
         official_id: 11164,
@@ -3328,7 +3334,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 12074,
         name: "HeronStrike",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -3337,7 +3343,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Hydro,
             value: 3,
@@ -3548,7 +3554,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 12104,
         name: "EquitableJudgment",
-        skill_type: SkillType::Normal,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -3557,7 +3563,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Hydro,
             value: 2,
@@ -3788,7 +3794,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 12135,
         name: "MedicalInterventionOfPureIntention",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -4687,7 +4693,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 13095,
         name: "IncinerationDrive",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -4715,9 +4721,9 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::DamageActive {
-            dmg_type: DamageType::Piercing,
+        ops: &[EffectOp::SelfDamage {
             value: 1,
+            min_hp: 7,
         }],
     },
     SkillDef {
@@ -4757,9 +4763,9 @@ static GEN_SKILLS: &[SkillDef] = &[
                 value: 2,
             },
             EffectOp::CreateSummon { summon_idx: 25 },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 6,
             },
         ],
     },
@@ -5158,14 +5164,20 @@ static GEN_SKILLS: &[SkillDef] = &[
             elem_count: 4,
             aligned: 0,
             void: 0,
-            energy: 0,
+            energy: 3,
             legend: 0,
         },
         gain_energy: false,
-        ops: &[EffectOp::AddCharStatus {
-            status_idx: 123,
-            on_opp: false,
-        }],
+        ops: &[
+            EffectOp::DamageActive {
+                dmg_type: DamageType::Pyro,
+                value: 0,
+            },
+            EffectOp::AddCharStatus {
+                status_idx: 123,
+                on_opp: false,
+            },
+        ],
     },
     SkillDef {
         official_id: 13154,
@@ -5185,7 +5197,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 13155,
         name: "FlamestriderFullThrottlePreparedSkill",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -5194,7 +5206,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::AddCombatStatus { status_idx: 126 }],
     },
     SkillDef {
@@ -5721,7 +5733,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 14054,
         name: "Wavestrider",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -5730,7 +5742,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Electro,
             value: 3,
@@ -5847,7 +5859,7 @@ static GEN_SKILLS: &[SkillDef] = &[
                 dmg_type: DamageType::Electro,
                 value: 3,
             },
-            EffectOp::GainEnergy { value: 2 },
+            EffectOp::GainStandbyEnergy { value: 2 },
         ],
     },
     SkillDef {
@@ -6088,9 +6100,9 @@ static GEN_SKILLS: &[SkillDef] = &[
         gain_energy: true,
         ops: &[
             EffectOp::AddCombatStatus { status_idx: 150 },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            EffectOp::SelfDamage {
                 value: 2,
+                min_hp: 6,
             },
         ],
     },
@@ -6451,7 +6463,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 14155,
         name: "GuardianVentVolcanoKablam",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -6692,7 +6704,16 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: true,
-        ops: &[],
+        ops: &[
+            EffectOp::DamageActive {
+                dmg_type: DamageType::Electro,
+                value: 1,
+            },
+            EffectOp::AddCharStatus {
+                status_idx: 163,
+                on_opp: false,
+            },
+        ],
     },
     SkillDef {
         official_id: 14183,
@@ -6745,7 +6766,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 14185,
         name: "ThunderousSymphony",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -7225,7 +7246,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 15074,
         name: "FuufuuWhirlwindKick",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -7234,7 +7255,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Anemo,
             value: 2,
@@ -7660,7 +7681,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 15135,
         name: "HeartstopperStrikeCharge",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -7669,7 +7690,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Anemo,
             value: 4,
@@ -7952,7 +7973,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 15174,
         name: "FourWindsAscension",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -7961,7 +7982,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Anemo,
             value: 6,
@@ -7970,7 +7991,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 15175,
         name: "AzureDevour",
-        skill_type: SkillType::Normal,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -7979,7 +8000,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Physical,
             value: 2,
@@ -8436,7 +8457,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 16074,
         name: "SpearFlourish",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -8445,7 +8466,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Geo,
             value: 2,
@@ -9262,7 +9283,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Dendro,
+            value: 4,
+        }],
     },
     SkillDef {
         official_id: 17071,
@@ -10203,7 +10227,10 @@ static GEN_SKILLS: &[SkillDef] = &[
             legend: 0,
         },
         gain_energy: false,
-        ops: &[],
+        ops: &[EffectOp::DamageActive {
+            dmg_type: DamageType::Hydro,
+            value: 4,
+        }],
     },
     SkillDef {
         official_id: 22021,
@@ -10349,7 +10376,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 22035,
         name: "RipplingBlades",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Hydro,
             elem_count: 3,
@@ -10358,7 +10385,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Hydro,
             value: 1,
@@ -10622,18 +10649,18 @@ static GEN_SKILLS: &[SkillDef] = &[
         },
         gain_energy: false,
         ops: &[
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            EffectOp::SelfDamage {
                 value: 2,
+                min_hp: 3,
             },
             EffectOp::CreateSummon { summon_idx: 87 },
             EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
                 value: 2,
             },
-            EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 3,
             },
             EffectOp::GainEnergy { value: 1 },
         ],
@@ -10863,7 +10890,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 22085,
         name: "Overflow",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -10872,7 +10899,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Hydro,
             value: 1,
@@ -11223,7 +11250,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 23046,
         name: "SearingBlast",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -11528,7 +11555,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 24015,
         name: "RockpaperscissorsComboScissors",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -11537,7 +11564,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Electro,
             value: 2,
@@ -11546,7 +11573,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 24016,
         name: "RockpaperscissorsComboPaper",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -11555,7 +11582,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Electro,
             value: 3,
@@ -11791,7 +11818,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 24044,
         name: "SurgingThunder",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12127,7 +12154,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 25025,
         name: "PerpetualCleansing",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12136,7 +12163,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[
             EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
@@ -12151,7 +12178,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 25026,
         name: "UltimateCleansing",
-        skill_type: SkillType::Elemental,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12160,7 +12187,7 @@ static GEN_SKILLS: &[SkillDef] = &[
             energy: 0,
             legend: 0,
         },
-        gain_energy: true,
+        gain_energy: false,
         ops: &[EffectOp::DamageActive {
             dmg_type: DamageType::Anemo,
             value: 2,
@@ -12337,7 +12364,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 25045,
         name: "RecklessStance",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12361,7 +12388,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 25046,
         name: "GalePursuit",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12683,7 +12710,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 26045,
         name: "GreataxeStrike",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -12716,7 +12743,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 26047,
         name: "MastersStrike",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -13188,7 +13215,7 @@ static GEN_SKILLS: &[SkillDef] = &[
     SkillDef {
         official_id: 27055,
         name: "SproutsOfTheBlightedRot",
-        skill_type: SkillType::Burst,
+        skill_type: SkillType::Passive,
         cost: DiceCost {
             elem_type: DiceType::Unspecified,
             elem_count: 0,
@@ -22902,7 +22929,7 @@ static GEN_CARDS: &[CardDef] = &[
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
-            ops: &[EffectOp::GainEnergy { value: 1 }],
+            ops: &[EffectOp::GainStandbyEnergy { value: 1 }],
         }],
     },
     CardDef {
@@ -27799,7 +27826,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[
             EffectOp::GainEnergy { value: 1 },
-            EffectOp::GainEnergy { value: 1 },
+            EffectOp::GainStandbyEnergy { value: 1 },
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
@@ -32839,9 +32866,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Cryo,
+            ops: &[EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 0,
             }],
         },
     },
@@ -33806,9 +33833,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
+            ops: &[EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 0,
             }],
         },
     },
@@ -34836,9 +34863,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            ops: &[EffectOp::SelfDamage {
                 value: 2,
+                min_hp: 6,
             }],
         },
     },
@@ -35804,9 +35831,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Cryo,
+            ops: &[EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 0,
             }],
         },
     },
@@ -36283,10 +36310,16 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageOppStandby {
-                dmg_type: DamageType::Piercing,
-                value: 1,
-            }],
+            ops: &[
+                EffectOp::DamageOppStandby {
+                    dmg_type: DamageType::Piercing,
+                    value: 1,
+                },
+                EffectOp::DamageActive {
+                    dmg_type: DamageType::Pyro,
+                    value: 1,
+                },
+            ],
         },
     },
     StatusDef {
@@ -36935,9 +36968,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Pyro,
+            ops: &[EffectOp::SelfDamage {
                 value: 1,
+                min_hp: 0,
             }],
         },
     },
@@ -37288,9 +37321,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         listen_mask: event_mask::ON_END_PHASE,
         trigger: TriggerKind::EndPhaseOps {
-            ops: &[EffectOp::DamageActive {
-                dmg_type: DamageType::Piercing,
+            ops: &[EffectOp::SelfDamage {
                 value: 2,
+                min_hp: 0,
             }],
         },
     },
