@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "retaim-py"
+version = "0.1.0"
+description = "Zero-copy Rayon-parallelized Rust vectorized environment & server bridge for Genius Invokation TCG AI"
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-or-later" }
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+module-name = "retaim_py"

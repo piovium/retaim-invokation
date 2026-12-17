@@ -1,0 +1,10 @@
+[package]
+name = "retaim-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+retaim-core = { workspace = true }
+retaim-proto = { workspace = true }
+rayon = { workspace = true }

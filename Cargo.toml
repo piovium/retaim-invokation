@@ -4,6 +4,8 @@ members = [
   "crates/retaim-core",
   "crates/retaim-data-gen",
   "crates/retaim-proto",
+  "crates/retaim-py",
+  "crates/retaim-bench",
 ]
 
 [workspace.package]
