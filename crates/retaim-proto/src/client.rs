@@ -70,10 +70,19 @@ struct SseRpcData {
 
 pub struct ServerBotClient {
     http: Client,
+    /// Separate timeout-free client for the long-lived SSE notification stream (avoids reqwest's 30s default timeout).
+    sse_http: Client,
     base_url: String,
     access_token: String,
     room_id: i64,
     player_id: String,
+}
+
+fn build_sse_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(None)
+        .build()
+        .map_err(|e| format!("failed to build SSE HTTP client: {e}"))
 }
 
 fn normalize_api_base(base_url: &str) -> String {
@@ -93,6 +102,7 @@ impl ServerBotClient {
         deck: &DeckPayload,
     ) -> Result<(Self, i64), String> {
         let http = Client::new();
+        let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms");
         let resp: GuestCreateResp = http
@@ -108,6 +118,7 @@ impl ServerBotClient {
         Ok((
             Self {
                 http,
+                sse_http,
                 base_url: api_base,
                 access_token: resp.access_token,
                 room_id,
@@ -125,6 +136,7 @@ impl ServerBotClient {
         deck: &DeckPayload,
     ) -> Result<Self, String> {
         let http = Client::new();
+        let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms/{room_id}/players");
         let resp: GuestJoinResp = http
@@ -138,6 +150,7 @@ impl ServerBotClient {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             http,
+            sse_http,
             base_url: api_base,
             access_token: resp.access_token,
             room_id,
@@ -146,16 +159,30 @@ impl ServerBotClient {
     }
 
     /// Subscribe to the room's SSE stream and respond to every RPC using `decide`.
-    pub fn run_match<F>(&self, mut decide: F) -> Result<Option<i32>, String>
+    pub fn run_match<F>(&self, decide: F) -> Result<Option<i32>, String>
     where
         F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
+    {
+        self.run_match_with_observer(decide, |_, _| {})
+    }
+
+    /// Subscribe to the room's SSE stream, invoking `on_state` on every notification (for live history
+    /// tracking across opponent actions) and `decide` on every RPC request.
+    pub fn run_match_with_observer<F, O>(
+        &self,
+        mut decide: F,
+        mut on_state: O,
+    ) -> Result<Option<i32>, String>
+    where
+        F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
+        O: FnMut(&pb::State, usize),
     {
         let sse_url = format!(
             "{}/rooms/{}/players/{}/notification",
             self.base_url, self.room_id, self.player_id
         );
         let response = self
-            .http
+            .sse_http
             .get(&sse_url)
             .bearer_auth(&self.access_token)
             .send()
@@ -176,17 +203,16 @@ impl ServerBotClient {
             if json_str.is_empty() {
                 continue;
             }
-            let Ok(ev) = serde_json::from_str::<SseEvent>(json_str) else {
-                continue;
-            };
+            let ev: SseEvent = serde_json::from_str(json_str)
+                .map_err(|e| format!("SSE JSON decode error: {e} (payload: {json_str})"))?;
             match ev {
                 SseEvent::Initialized { who } => {
                     my_who = who;
                 }
                 SseEvent::Notification { data } => {
-                    if let Ok(notif) = decode_notification_b64(&data)
-                        && let Some(st) = notif.state
-                    {
+                    let notif = decode_notification_b64(&data)?;
+                    if let Some(st) = notif.state {
+                        on_state(&st, my_who);
                         latest_state = st;
                         if latest_state.phase == pb::PhaseType::GameEnd as i32 {
                             return Ok(latest_state.winner);
@@ -207,7 +233,7 @@ impl ServerBotClient {
                 | SseEvent::Rpc { data: None } => {}
             }
         }
-        Ok(latest_state.winner)
+        Err("SSE stream closed before GameEnd".to_string())
     }
 
     fn post_action_response(&self, rpc_id: i64, resp: &pb::Response) -> Result<(), String> {

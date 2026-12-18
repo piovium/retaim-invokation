@@ -11,10 +11,15 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect } from "vitest";
 
-const giRepo = path.resolve(
-  process.env.GI_REPO_DIR ||
-    path.join(import.meta.dirname, "../../genius-invokation"),
-);
+function resolveDefaultGiRepo() {
+  const submodule = path.join(import.meta.dirname, "../vendor/genius-invokation");
+  if (fs.existsSync(path.join(submodule, "packages/core/src/index.ts"))) {
+    return submodule;
+  }
+  return path.join(import.meta.dirname, "../../genius-invokation");
+}
+
+const giRepo = path.resolve(process.env.GI_REPO_DIR || resolveDefaultGiRepo());
 const { Game, CURRENT_VERSION } = await import(
   pathToFileURL(path.join(giRepo, "packages/core/src/index.ts")).href
 );

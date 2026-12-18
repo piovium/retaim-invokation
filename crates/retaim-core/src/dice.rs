@@ -34,7 +34,18 @@ impl DicePool {
 
     #[inline(always)]
     pub const fn count_idx(self, idx: usize) -> u8 {
+        debug_assert!(idx < 8);
         ((self.0 >> (idx as u32 * Self::SLOT_BITS)) & Self::SLOT_MASK) as u8
+    }
+
+    #[inline]
+    pub fn debug_assert_invariants(self) {
+        let mut sum = 0u8;
+        for i in 0..8 {
+            sum = sum.saturating_add(self.count_idx(i));
+        }
+        debug_assert_eq!(sum, self.total(), "DicePool SWAR total mismatch");
+        debug_assert!(self.total() <= MAX_DICE, "DicePool overflow > MAX_DICE");
     }
 
     #[inline(always)]

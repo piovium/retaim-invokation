@@ -182,6 +182,13 @@ impl Drop for TsOracle {
     fn drop(&mut self) {
         let _ = writeln!(self.stdin, "{{\"cmd\":\"quit\"}}");
         let _ = self.stdin.flush();
+        for _ in 0..20 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -189,32 +196,16 @@ impl Drop for TsOracle {
 fn dice_from_ts(ts_dice: &[u8]) -> DicePool {
     let mut pool = DicePool::empty();
     for &d in ts_dice {
-        let dt = match d {
-            1 => DiceType::Cryo,
-            2 => DiceType::Hydro,
-            3 => DiceType::Pyro,
-            4 => DiceType::Electro,
-            5 => DiceType::Anemo,
-            6 => DiceType::Geo,
-            7 => DiceType::Dendro,
-            8 => DiceType::Omni,
-            _ => continue,
-        };
-        pool.add(dt, 1);
+        let dt = DiceType::from_u8(d);
+        if !matches!(dt, DiceType::Unspecified) {
+            pool.add(dt, 1);
+        }
     }
     pool
 }
 
 fn aura_from_ts(a: u8) -> Aura {
-    match a {
-        1 => Aura::Cryo,
-        2 => Aura::Hydro,
-        3 => Aura::Pyro,
-        4 => Aura::Electro,
-        7 => Aura::Dendro,
-        0x71 => Aura::CryoDendro,
-        _ => Aura::None,
-    }
+    Aura::from_proto(a as i32)
 }
 
 /// Canonical action key for comparing legal sets across TS and Rust.
@@ -476,7 +467,7 @@ fn sync_stochastic_from_ts(rs: &mut GameState, ts: &TsSnapshot) {
                 if let Some(idx) = CORE_REGISTRY.find_card_idx(cid)
                     && rp.pile.len() < retaim_core::state::MAX_PILE
                 {
-                    rp.pile.push(idx);
+                    rp.pile.push(retaim_core::state::PileCard::initial(idx));
                 }
             }
         }
@@ -570,7 +561,7 @@ fn sync_intraround_stochastic(rs: &mut GameState, ts: &TsSnapshot) {
                 if let Some(idx) = CORE_REGISTRY.find_card_idx(cid)
                     && rp.pile.len() < retaim_core::state::MAX_PILE
                 {
-                    rp.pile.push(idx);
+                    rp.pile.push(retaim_core::state::PileCard::initial(idx));
                 }
             }
         }
@@ -1109,6 +1100,10 @@ fn run_lockstep_fuzz(
             p1_hp: None,
         });
         if !ts_snap.ok {
+            state_mismatches += 1;
+            if sample_repros.len() < 15 {
+                sample_repros.push(format!("Game #{g} START ORACLE ERROR: {:?}", ts_snap.error));
+            }
             continue;
         }
         let mut rs = init_rust_synced(
@@ -1178,6 +1173,14 @@ fn run_lockstep_fuzz(
             advance_rust_rerolls(&mut rs);
 
             if !next_ts.ok {
+                state_mismatches += 1;
+                game_clean = false;
+                if sample_repros.len() < 15 {
+                    sample_repros.push(format!(
+                        "Game #{g} step {step_idx} TS ORACLE ERROR after p{actor}:{action_label}: {:?} trace={trace:?}",
+                        next_ts.error
+                    ));
+                }
                 break;
             }
 
@@ -1201,6 +1204,66 @@ fn run_lockstep_fuzz(
                     diffs[0].split(':').next().unwrap_or("diff")
                 );
                 *leaderboard.entry(key).or_insert(0) += 1;
+                if std::env::var_os("RETAIM_DIFF_DEBUG").is_some() {
+                    let rs_cs0: Vec<(u32, u8, i8)> = rs.players[0]
+                        .combat_statuses
+                        .iter()
+                        .map(|s| {
+                            (
+                                CORE_REGISTRY.statuses[s.def_idx as usize].official_id,
+                                s.usage,
+                                s.counter,
+                            )
+                        })
+                        .collect();
+                    let rs_cs1: Vec<(u32, u8, i8)> = rs.players[1]
+                        .combat_statuses
+                        .iter()
+                        .map(|s| {
+                            (
+                                CORE_REGISTRY.statuses[s.def_idx as usize].official_id,
+                                s.usage,
+                                s.counter,
+                            )
+                        })
+                        .collect();
+                    let rs_h0: Vec<(u32, i8)> = rs.players[0]
+                        .hands
+                        .iter()
+                        .map(|h| {
+                            (
+                                CORE_REGISTRY.cards[h.def_idx as usize].official_id,
+                                h.cost_delta,
+                            )
+                        })
+                        .collect();
+                    eprintln!(
+                        "DEBUG Game #{g} step {step_idx}:\n  pre_ts.p0.hands={:?} pre_ts.p1.hp={:?}\n  post_ts.p0.hands={:?} post_ts.p1.hp={:?}\n  rs.p0.chars={:?} rs.p0.hands={rs_h0:?}\n  rs.p0.cs={rs_cs0:?} rs.p1.cs={rs_cs1:?}\n  ts.p0.cs={:?} ts.p1.cs={:?}",
+                        ts_snap.players[0].hands,
+                        ts_snap.players[1]
+                            .characters
+                            .iter()
+                            .map(|c| (c.id, c.hp, c.aura))
+                            .collect::<Vec<_>>(),
+                        next_ts.players[0].hands,
+                        next_ts.players[1]
+                            .characters
+                            .iter()
+                            .map(|c| (c.id, c.hp, c.aura))
+                            .collect::<Vec<_>>(),
+                        rs.players[0]
+                            .characters
+                            .iter()
+                            .map(|c| (
+                                CORE_REGISTRY.characters[c.def_idx as usize].official_id,
+                                c.hp,
+                                c.max_hp
+                            ))
+                            .collect::<Vec<_>>(),
+                        next_ts.players[0].combat_statuses,
+                        next_ts.players[1].combat_statuses,
+                    );
+                }
                 if sample_repros.len() < 15 {
                     sample_repros.push(format!(
                         "Game #{g} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) STATE DIFF after p{actor}:{action_label} (pre_dice rs={pre_rs_dice} ts={pre_ts_dice}): {} | trace={trace:?}",
@@ -1346,6 +1409,13 @@ fn run_certify_chars(
                 p1_hp: None,
             });
             if !ts_snap.ok {
+                state_mismatches += 1;
+                if sample_repros.len() < 12 {
+                    sample_repros.push(format!(
+                        "Certify #{total_games} START ORACLE ERROR: {:?}",
+                        ts_snap.error
+                    ));
+                }
                 continue;
             }
             let mut rs = init_rust_synced(
@@ -1398,6 +1468,14 @@ fn run_certify_chars(
                 step(CORE_REGISTRY, &mut rs, act.to_rust());
                 advance_rust_rerolls(&mut rs);
                 if !next_ts.ok {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "Game #{total_games} step {step_idx} TS ORACLE ERROR after p{actor}:{action_label}: {:?} trace={trace:?}",
+                            next_ts.error
+                        ));
+                    }
                     break;
                 }
                 let diffs = compare_states(&rs, &next_ts);
@@ -1825,6 +1903,14 @@ fn run_certify_cards(
                 step(CORE_REGISTRY, &mut rs, act.to_rust());
                 advance_rust_rerolls(&mut rs);
                 if !next_ts.ok {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "Game #{total_games} step {step_idx} TS ORACLE ERROR after p{actor}:{action_label}: {:?} trace={trace:?}",
+                            next_ts.error
+                        ));
+                    }
                     break;
                 }
                 let diffs = compare_states(&rs, &next_ts);
@@ -2160,6 +2246,14 @@ fn run_adversarial(
                 step(CORE_REGISTRY, &mut rs, act.to_rust());
                 advance_rust_rerolls(&mut rs);
                 if !next_ts.ok {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "Game #{total_games} step {step_idx} TS ORACLE ERROR after p{actor}:{action_label}: {:?} trace={trace:?}",
+                            next_ts.error
+                        ));
+                    }
                     break;
                 }
                 let diffs = compare_states(&rs, &next_ts);
@@ -2343,7 +2437,7 @@ fn main() {
         "adversarial" => run_adversarial(&mut oracle, games.min(10), seed, max_steps, always_omni),
         other => {
             eprintln!(
-                "Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz | certify-chars | certify-cards | adversarial"
+                "Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz | certify-chars | certify-cards | adversarial | upstream-traces"
             );
             std::process::exit(2);
         }

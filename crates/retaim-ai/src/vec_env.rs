@@ -14,7 +14,7 @@ use retaim_core::encoder::{
 use retaim_core::engine::{legal_actions, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
-use retaim_core::state::{GameConfig, GameState, WaitingFor};
+use retaim_core::state::{GameConfig, GameState};
 
 pub struct StepBatchOut {
     pub actor_obs: Vec<f32>,
@@ -141,7 +141,14 @@ impl RustBatchEnv {
     ) -> Self {
         let mix = mix_random.clamp(0.0, 1.0);
         let envs = (0..num_envs)
-            .map(|i| EnvSlot::new(seed.wrapping_add((i as u32) * 1009 + 1), i, &deck_pool, mix))
+            .map(|i| {
+                EnvSlot::new(
+                    seed.wrapping_add((i as u32).wrapping_mul(1009).wrapping_add(1)),
+                    i,
+                    &deck_pool,
+                    mix,
+                )
+            })
             .collect();
         Self {
             envs,
@@ -216,25 +223,32 @@ impl RustBatchEnv {
                     win_out,
                 )| {
                     let actor = slot.state.current_actor().unwrap_or(0);
-                    let is_choose = matches!(
-                        slot.state.waiting,
-                        WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
-                    );
-                    let action = Action::from_index(act_idx, is_choose).unwrap_or_else(|| {
+                    let is_choose = slot.state.waiting.is_choose_active();
+                    let action = if act_idx < ACTION_SPACE_SIZE
+                        && let Some(cand) = Action::from_index(act_idx, is_choose)
+                    {
+                        let mut legal = [false; ACTION_SPACE_SIZE];
+                        retaim_core::engine::legal_action_mask(
+                            CORE_REGISTRY,
+                            &slot.state,
+                            &mut legal,
+                        );
+                        if legal[act_idx] {
+                            cand
+                        } else {
+                            let first_ok = legal.iter().position(|&b| b).unwrap_or(57);
+                            Action::from_index(first_ok, is_choose).unwrap_or(Action::DeclareEnd)
+                        }
+                    } else {
                         let mut buf = ActionBuf::new();
                         legal_actions(CORE_REGISTRY, &slot.state, &mut buf);
                         buf.as_slice()
                             .first()
                             .copied()
                             .unwrap_or(Action::DeclareEnd)
-                    });
+                    };
 
                     let outcome = step(CORE_REGISTRY, &mut slot.state, action);
-                    let new_hp_diff = calc_hp_diff(&slot.state);
-                    let delta_hp =
-                        f32::from(new_hp_diff[actor as usize] - slot.prev_hp_diff[actor as usize]);
-                    slot.prev_hp_diff = new_hp_diff;
-
                     if outcome.terminal {
                         *done = true;
                         *win_out = outcome.winner;
@@ -247,6 +261,11 @@ impl RustBatchEnv {
                         };
                         slot.reset(pool, mix);
                     } else {
+                        let new_hp_diff = calc_hp_diff(&slot.state);
+                        let delta_hp = f32::from(
+                            new_hp_diff[actor as usize] - slot.prev_hp_diff[actor as usize],
+                        );
+                        slot.prev_hp_diff = new_hp_diff;
                         *done = false;
                         *win_out = 255;
                         *rew = shaping * delta_hp;
@@ -270,10 +289,15 @@ impl RustBatchEnv {
         self.step_range_into(0..self.envs.len(), actions, out);
     }
 
-    pub fn search_actions_batch(&self, depth: u8) -> Vec<usize> {
+    /// Run Alpha-Beta search only on active environments where `run_mask[i]` is true.
+    pub fn search_actions_masked(&self, depth: u8, run_mask: &[bool]) -> Vec<usize> {
         self.envs
             .par_iter()
-            .map(|slot| {
+            .zip(run_mask.par_iter())
+            .map(|(slot, &active)| {
+                if !active {
+                    return 57;
+                }
                 let (act, _) = search_best_action(CORE_REGISTRY, &slot.state, depth);
                 act.to_index().unwrap_or(57)
             })

@@ -29,7 +29,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 9
+          package_json_file: vendor/genius-invokation/package.json
 
       - uses: actions/setup-node@v4
         with:
@@ -37,12 +37,17 @@ jobs:
           cache: pnpm
           cache-dependency-path: vendor/genius-invokation/pnpm-lock.yaml
 
-      - name: Build official @gi-tcg/core and @gi-tcg/data from submodule
+      - name: Build official @gi-tcg/core, @gi-tcg/data, and transitive @gi-tcg/typings
         working-directory: vendor/genius-invokation
         run: |
           pnpm install --frozen-lockfile
-          pnpm --filter @gi-tcg/core --filter @gi-tcg/data build
+          pnpm --filter @gi-tcg/core... --filter @gi-tcg/data... build
 
-      - name: Run integrated full-catalog & lockstep fuzz parity tests
+      - name: Run all 13 integrated differential & upstream edge-case parity tests
         run: |
-          cargo test --release -p retaim-diff -- --ignored --nocapture
+          cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
+
+      - name: Run workflow_dispatch custom-length Meta fuzz gate (if requested)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo run --release -p retaim-diff -- fuzz --mode meta --games "${{ inputs.games }}" --max-steps 36 --fail-on-diff --gi-repo vendor/genius-invokation

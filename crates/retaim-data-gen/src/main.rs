@@ -64,16 +64,16 @@ fn collect_gts_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn strip_comments(src: &str) -> String {
     let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     let mut in_str: Option<u8> = None;
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = in_str {
-            out.push(b as char);
+            out.push(b);
             if b == b'\\' && i + 1 < bytes.len() {
                 i += 1;
-                out.push(bytes[i] as char);
+                out.push(bytes[i]);
             } else if b == q {
                 in_str = None;
             }
@@ -90,7 +90,7 @@ fn strip_comments(src: &str) -> String {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 if bytes[i] == b'\n' {
-                    out.push('\n');
+                    out.push(b'\n');
                 }
                 i += 1;
             }
@@ -100,10 +100,10 @@ fn strip_comments(src: &str) -> String {
         if matches!(b, b'"' | b'\'' | b'`') {
             in_str = Some(b);
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
-    out
+    String::from_utf8(out).expect("valid UTF-8 after comment stripping")
 }
 
 fn find_matching_brace(src: &str, open_brace_idx: usize) -> usize {
@@ -457,6 +457,7 @@ fn split_args(arg_str: &str) -> Vec<String> {
 }
 
 struct DenseIndices {
+    characters: HashMap<u32, u16>,
     skills: HashMap<u32, u16>,
     cards: HashMap<u32, u16>,
     summons: HashMap<u32, u16>,
@@ -588,10 +589,28 @@ fn select_default_branches(code: &str) -> String {
                 }
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = code[i..].chars().next().expect("valid UTF-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
+}
+
+/// Merge two `event_mask::*` expressions cleanly without duplicates or redundant `event_mask::NONE`.
+fn merge_mask(base: &str, extra: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for src in [base, extra] {
+        for tok in src.split('|').map(str::trim) {
+            if !tok.is_empty() && tok != "event_mask::NONE" && !parts.contains(&tok) {
+                parts.push(tok);
+            }
+        }
+    }
+    if parts.is_empty() {
+        "event_mask::NONE".to_string()
+    } else {
+        parts.join(" | ")
+    }
 }
 
 /// Extract declarative `EffectOp` list with pre-resolved dense `DefIdx` (O(1) runtime lookup).
@@ -1115,6 +1134,10 @@ fn parse_char_tags(body: &str) -> (&'static str, u32) {
                 "natlan" => tags |= 1 << 13,
                 "fatui" => tags |= 1 << 14,
                 "monster" => tags |= 1 << 15,
+                "hilichurl" => tags |= 1 << 16,
+                "eremite" => tags |= 1 << 17,
+                "arkhePneuma" => tags |= 1 << 18,
+                "arkheOusia" => tags |= 1 << 19,
                 _ => {}
             }
         }
@@ -1193,8 +1216,12 @@ fn main() {
     let mut card_id_set = std::collections::BTreeSet::<u32>::new();
     let mut summon_id_set = std::collections::BTreeSet::<u32>::from([115]);
     let mut status_id_set = std::collections::BTreeSet::<u32>::from([106, 111, 116, 117]);
+    let mut char_id_set: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for b in by_id.values() {
         match b.kind.as_str() {
+            "character" => {
+                char_id_set.insert(b.official_id);
+            }
             "skill" => {
                 skill_id_set.insert(b.official_id);
             }
@@ -1211,6 +1238,11 @@ fn main() {
         }
     }
     let dense = DenseIndices {
+        characters: char_id_set
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as u16))
+            .collect(),
         skills: skill_id_set
             .into_iter()
             .enumerate()
@@ -1353,10 +1385,19 @@ fn main() {
                 } else {
                     "event_mask::NONE"
                 };
+                let sflags = match b.official_id {
+                    1105 => "special_flag::HAS_AYAKA",
+                    1417 => "special_flag::HAS_INEFFA",
+                    1418 => "special_flag::HAS_FLINS",
+                    1712 => "special_flag::HAS_NEFER",
+                    1116 | 6605 => "special_flag::HAS_SKIRK",
+                    1315 => "special_flag::HAS_MAVUIKA",
+                    _ => "special_flag::NONE",
+                };
                 char_entries.insert(
                     b.official_id,
                     format!(
-                        "    CharacterDef {{ official_id: {}, name: \"{}\", element: {}, max_hp: {}, max_energy: {}, tags: {}, skill_idxs: &[{}], init_ops: {}, listen_mask: {} }},",
+                        "    CharacterDef {{ official_id: {}, name: \"{}\", element: {}, max_hp: {}, max_energy: {}, tags: {}, skill_idxs: &[{}], init_ops: {}, listen_mask: {}, special_flags: {} }},",
                         b.official_id,
                         clean_name,
                         elem,
@@ -1365,7 +1406,8 @@ fn main() {
                         tags,
                         skill_idxs.join(", "),
                         emit_ops_slice(&init_ops),
-                        lmask
+                        lmask,
+                        sflags
                     ),
                 );
             }
@@ -1604,11 +1646,21 @@ fn main() {
                 } else {
                     "TriggerKind::None".to_string()
                 };
+                let lmask = match b.official_id {
+                    116096 => merge_mask(&lmask, "event_mask::MODIFY_ACTION_COST"),
+                    115012 => merge_mask(&lmask, "event_mask::ON_INCREASE_DAMAGE"),
+                    _ => lmask,
+                };
+                let sflags = match b.official_id {
+                    116041 => "special_flag::HAS_SOLAR_ISOTOMA",
+                    112082 => "special_flag::HAS_BOUNTIFUL_CORE",
+                    _ => "special_flag::NONE",
+                };
                 summon_entries.insert(
                     b.official_id,
                     format!(
-                        "    SummonDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, listen_mask: {}, trigger: {} }},",
-                        b.official_id, clean_name, usage, max_usage, append_usage, lmask, trig
+                        "    SummonDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, listen_mask: {}, special_flags: {}, trigger: {} }},",
+                        b.official_id, clean_name, usage, max_usage, append_usage, lmask, sflags, trig
                     ),
                 );
             }
@@ -2093,9 +2145,11 @@ fn main() {
                     }
                 }
                 if b.official_id == 111162 {
-                    enter_ops.push(
-                        "EffectOp::TransformTargetChar { from_id: 1116, to_id: 6605 }".to_string(),
-                    );
+                    let from_idx = dense.characters[&1116];
+                    let to_idx = dense.characters[&6605];
+                    enter_ops.push(format!(
+                        "EffectOp::TransformTargetChar {{ from_idx: {from_idx}, to_idx: {to_idx} }}"
+                    ));
                 }
                 let is_nightsoul = b.body.contains("nightsoulsBlessing");
                 let prepare_skill_idx = if let Some(pos) = b.body.find("prepare ") {
@@ -2136,10 +2190,55 @@ fn main() {
                 } else {
                     (false, usage.max(2))
                 };
+                let extra_lmask = match b.official_id {
+                    112091 | 114091 | 121042 | 122041 | 126031 | 127011 => {
+                        Some("event_mask::ON_END_PHASE")
+                    }
+                    114041 => Some("event_mask::ON_END_PHASE | event_mask::ON_INCREASE_DAMAGE"),
+                    114072 => Some("event_mask::ON_USE_SKILL | event_mask::ON_INCREASE_DAMAGE"),
+                    111072 | 111133 | 112042 | 112061 | 113174 | 114063 | 115061 | 116054
+                    | 117032 | 117033 | 123051 | 126041 | 127041 | 223052 | 301113 => {
+                        Some("event_mask::ON_INCREASE_DAMAGE")
+                    }
+                    111131 => Some("event_mask::ON_USE_SKILL"),
+                    117091 | 117122 => Some("event_mask::ON_BEFORE_ACTION"),
+                    122033 | 212062 | 303224 | 303232 | 303239 => {
+                        Some("event_mask::MODIFY_ACTION_COST")
+                    }
+                    222062 => Some("event_mask::ON_REDUCE_DAMAGE"),
+                    _ => None,
+                };
+                let lmask = if let Some(extra) = extra_lmask {
+                    merge_mask(&lmask, extra)
+                } else {
+                    lmask
+                };
+                let mut sf_parts: Vec<&'static str> = Vec::new();
+                match b.official_id {
+                    111162 => sf_parts.push("special_flag::HAS_SEVENPHASE_FLASH"),
+                    113061 | 113062 => sf_parts.push("special_flag::HAS_EXPLOSIVE_SPARK"),
+                    300001 => sf_parts.push("special_flag::HAS_ANCIENT_COURTYARD"),
+                    111143 => sf_parts.push("special_flag::HAS_CITLALI_ITZPAPA"),
+                    112114 => sf_parts.push("special_flag::HAS_VETERANS_VISAGE"),
+                    _ => {}
+                }
+                if triggers.contains("TriggerKind::DisableSkill") {
+                    sf_parts.push("special_flag::HAS_FROZEN_OR_DISABLE");
+                }
+                if prepare_skill_idx != "crate::types::INVALID_DEF"
+                    || matches!(b.official_id, 122053 | 301303 | 301305)
+                {
+                    sf_parts.push("special_flag::HAS_PREPARED_SKILL");
+                }
+                let sflags = if sf_parts.is_empty() {
+                    "special_flag::NONE".to_string()
+                } else {
+                    sf_parts.join(" | ")
+                };
                 status_entries.insert(
                     b.official_id,
                     format!(
-                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
+                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, special_flags: {}, enter_ops: {}, triggers: {} }},",
                         b.official_id,
                         clean_name,
                         usage,
@@ -2150,6 +2249,7 @@ fn main() {
                         is_nightsoul,
                         prepare_skill_idx,
                         lmask,
+                        sflags,
                         emit_ops_slice(&enter_ops),
                         triggers
                     ),
@@ -2729,10 +2829,59 @@ fn main() {
                     (lm, og)
                 };
 
+                let extra_lmask = match b.official_id {
+                    311110 => Some("event_mask::ON_END_PHASE | event_mask::ON_BEFORE_ACTION"),
+                    311508 | 212011 | 323005 | 323008 | 321010 => {
+                        Some("event_mask::MODIFY_ACTION_COST")
+                    }
+                    312025 | 312026 | 212041 | 213091 | 321019 => Some("event_mask::ON_END_PHASE"),
+                    312043 | 312044 | 211111 | 213071 | 213121 | 214041 | 215012 | 216031
+                    | 226051 => Some("event_mask::ON_INCREASE_DAMAGE"),
+                    312045 => {
+                        Some("event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE")
+                    }
+                    213141 => Some("event_mask::ON_REDUCE_DAMAGE"),
+                    321011 => Some("event_mask::ON_END_PHASE | event_mask::ON_ROUND_START"),
+                    _ => None,
+                };
+                let lmask = if let Some(extra) = extra_lmask {
+                    merge_mask(&lmask, extra)
+                } else {
+                    lmask
+                };
+                let mut sf_parts: Vec<&'static str> = Vec::new();
+                match b.official_id {
+                    311104 => sf_parts.push("special_flag::HAS_FLOATING_DREAMS"),
+                    311109 | 312023 | 312024 | 211111 => {
+                        sf_parts.push("special_flag::HAS_VETERANS_VISAGE")
+                    }
+                    312004 => sf_parts.push("special_flag::HAS_GAMBLERS"),
+                    312029 => sf_parts.push("special_flag::HAS_GLADIATOR"),
+                    312030 => sf_parts.push("special_flag::HAS_CONDUCTORS_TOP_HAT"),
+                    312025 | 312026 => sf_parts.push("special_flag::HAS_GOLDEN_TROUPE"),
+                    312017 | 312018 => sf_parts.push("special_flag::HAS_GILDED_DREAMS"),
+                    213011 => sf_parts.push("special_flag::HAS_DILUC_TALENT"),
+                    216041 => sf_parts.push("special_flag::HAS_ALBEDO_TALENT"),
+                    212171 => sf_parts.push("special_flag::HAS_COLUMBINA_TALENT"),
+                    321003 => sf_parts.push("special_flag::HAS_JADE_CHAMBER"),
+                    300006 => sf_parts.push("special_flag::HAS_FLAMES_OF_WAR"),
+                    322021 | 322016 | 303061 | 322005 => sf_parts.push("special_flag::HAS_MAMERE"),
+                    111159 => sf_parts.push("special_flag::HAS_ESCOFFIER_MEK"),
+                    _ => {}
+                }
+                if eq_slot == "EquipmentSlot::Artifact" && lmask.contains("ON_ROUND_START") {
+                    sf_parts.push("special_flag::HAS_ARTIFACT_ROUND_START");
+                }
+                let sflags = if sf_parts.is_empty() {
+                    "special_flag::NONE".to_string()
+                } else {
+                    sf_parts.join(" | ")
+                };
+
                 card_entries.insert(
                     b.official_id,
                     format!(
-                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, is_place: {}, is_token: {}, blessing_elem_mask: {}, target_kind: {}, play_filter: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, ongoing_triggers: {} }},",
+                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, is_place: {}, is_token: {}, blessing_elem_mask: {}, target_kind: {}, play_filter: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, special_flags: {}, ongoing_triggers: {} }},",
                         b.official_id,
                         clean_name,
                         kind_rust,
@@ -2751,6 +2900,7 @@ fn main() {
                         emit_ops_slice(&play_ops),
                         init_usage,
                         lmask,
+                        sflags,
                         ongoing_triggers
                     ),
                 );
@@ -2763,35 +2913,35 @@ fn main() {
     // DamageType bits: Pyro=3 (1<<3=8), Electro=4 (1<<4=16), Dendro=7 (1<<7=128)
     summon_entries.insert(
         115,
-        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, append_usage: true, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
+        "    SummonDef { official_id: 115, name: \"BurningFlame\", initial_usage: 1, max_usage: 2, append_usage: true, listen_mask: event_mask::ON_END_PHASE, special_flags: special_flag::NONE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Pyro, value: 1 }] } },".into(),
     );
     summon_entries.insert(
         112082,
-        "    SummonDef { official_id: 112082, name: \"BountifulCore\", initial_usage: 1, max_usage: 3, append_usage: true, listen_mask: event_mask::ON_END_PHASE | event_mask::ON_DECLARE_END, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Dendro, value: 2 }] } },".into(),
+        "    SummonDef { official_id: 112082, name: \"BountifulCore\", initial_usage: 1, max_usage: 3, append_usage: true, listen_mask: event_mask::ON_END_PHASE | event_mask::ON_DECLARE_END, special_flags: special_flag::HAS_BOUNTIFUL_CORE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Dendro, value: 2 }] } },".into(),
     );
     summon_entries.insert(
         115011,
-        "    SummonDef { official_id: 115011, name: \"LargeWindSpirit\", initial_usage: 3, max_usage: 3, append_usage: false, listen_mask: event_mask::ON_END_PHASE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Anemo, value: 2 }] } },".into(),
+        "    SummonDef { official_id: 115011, name: \"LargeWindSpirit\", initial_usage: 3, max_usage: 3, append_usage: false, listen_mask: event_mask::ON_END_PHASE, special_flags: special_flag::NONE, trigger: TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Anemo, value: 2 }] } },".into(),
     );
     status_entries.insert(
         112083,
-        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
+        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, special_flags: special_flag::NONE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
     );
     status_entries.insert(
         106,
-        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 1, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
+        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 1, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, special_flags: special_flag::HAS_FROZEN_OR_DISABLE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
     );
     status_entries.insert(
         111,
-        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, append_usage: true, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
+        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, append_usage: true, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, special_flags: special_flag::NONE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
     );
     status_entries.insert(
         116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, special_flags: special_flag::NONE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
     );
     status_entries.insert(
         117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, special_flags: special_flag::NONE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
     );
 
     let upstream_commit = std::process::Command::new("git")
@@ -2823,6 +2973,7 @@ fn main() {
     reg.push_str("    StatusDef, SummonDef, TriggerKind, event_mask,\n");
     reg.push_str("};\n");
     reg.push_str("use crate::dice::DiceCost;\n");
+    reg.push_str("use crate::state::special_flag;\n");
     reg.push_str(
         "use crate::types::{CardKind, DamageType, DiceType, EquipmentSlot, SkillType};\n\n",
     );

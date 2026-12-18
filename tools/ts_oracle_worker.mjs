@@ -225,6 +225,7 @@ class OracleSession {
       const active = pState.characters.find(
         (c) => c.id === pState.activeCharacterId,
       );
+      if (!active) return -1;
       const initSkills = active.definition.skills.filter(
         (s) => s.type !== "passive",
       );
@@ -250,7 +251,14 @@ class OracleSession {
         if (a.action.value.cardId !== hand.id) return false;
         const tids = a.action.value.targetIds;
         if (act.target_slot === 0) {
-          return tids.length === 0;
+          if (tids.length === 0) return true;
+          if (tids.length === 1) {
+            const isCharTarget =
+              pState.characters.some((ch) => ch.id === tids[0]) ||
+              oppState.characters.some((ch) => ch.id === tids[0]);
+            return !isCharTarget;
+          }
+          return false;
         }
         if (tids.length !== 1) return false;
         const slot = act.target_slot - 1;

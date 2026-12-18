@@ -165,33 +165,16 @@ pub struct UpstreamAction {
 fn dice_from_u8s(raw: &[u8]) -> DicePool {
     let mut pool = DicePool::default();
     for &d in raw {
-        let dt = match d {
-            1 => DiceType::Cryo,
-            2 => DiceType::Hydro,
-            3 => DiceType::Pyro,
-            4 => DiceType::Electro,
-            5 => DiceType::Geo,
-            6 => DiceType::Dendro,
-            7 => DiceType::Anemo,
-            8 => DiceType::Omni,
-            _ => continue,
-        };
-        pool.add(dt, 1);
+        let dt = DiceType::from_u8(d);
+        if !matches!(dt, DiceType::Unspecified) {
+            pool.add(dt, 1);
+        }
     }
     pool
 }
 
 fn aura_from_u8(v: u8) -> Aura {
-    match v {
-        0 => Aura::None,
-        1 => Aura::Cryo,
-        2 => Aura::Hydro,
-        3 => Aura::Pyro,
-        4 => Aura::Electro,
-        7 => Aura::Dendro,
-        0x71 => Aura::CryoDendro,
-        _ => Aura::None,
-    }
+    Aura::from_proto(v as i32)
 }
 
 fn hydrate_state(ts: &UpstreamState, always_omni: bool) -> Result<GameState, String> {
@@ -199,10 +182,12 @@ fn hydrate_state(ts: &UpstreamState, always_omni: bool) -> Result<GameState, Str
         return Err("expected 2 players".into());
     }
     let reg = CORE_REGISTRY;
-    let mut rng = MinStdRng::new_exact(ts.random_seed);
-    for _ in 0..ts.random_iter {
-        rng.next_u32();
-    }
+    // In `@gi-tcg/core`, `state.iterators.random` holds the current 31-bit LCG state directly (NOT a step count!).
+    let rng = MinStdRng::new_exact(if ts.random_iter != 0 {
+        ts.random_iter
+    } else {
+        ts.random_seed
+    });
 
     let phase = match ts.phase.as_str() {
         "initHands" => Phase::InitHands,
@@ -399,15 +384,14 @@ fn hydrate_state(ts: &UpstreamState, always_omni: bool) -> Result<GameState, Str
             }
             if let Some(cidx) = reg.find_card_idx(cid) {
                 let orig_i = tp.pile.len() - 1 - rev_i;
-                let dst_i = rp.pile.len();
-                rp.pile.push(cidx);
-                if let Some(meta) = tp.pile_meta.get(orig_i) {
-                    if meta.not_in_initial_pile && dst_i < 16 {
-                        rp.pile_not_initial_mask |= 1u16 << dst_i;
-                    }
-                    if orig_i == 0 {
-                        rp.set_pile_top_cost_delta(meta.cost_delta);
-                    }
+                let meta = tp.pile_meta.get(orig_i);
+                let not_init = meta.is_some_and(|m| m.not_in_initial_pile);
+                rp.pile
+                    .push(retaim_core::state::PileCard::new(cidx, not_init));
+                if let Some(meta) = meta
+                    && orig_i == 0
+                {
+                    rp.set_pile_top_cost_delta(meta.cost_delta);
                 }
             }
         }
@@ -551,8 +535,18 @@ fn hydrate_state(ts: &UpstreamState, always_omni: bool) -> Result<GameState, Str
 fn convert_action(act: &UpstreamAction) -> Result<Action, String> {
     match act.kind.as_str() {
         "declareEnd" => Ok(Action::DeclareEnd),
-        "switchActive" => Ok(Action::SwitchActive(act.slot as u8)),
-        "chooseActive" => Ok(Action::ChooseActive(act.slot as u8)),
+        "switchActive" => {
+            if act.slot < 0 {
+                return Err(format!("negative switchActive slot {}", act.slot));
+            }
+            Ok(Action::SwitchActive(act.slot as u8))
+        }
+        "chooseActive" => {
+            if act.slot < 0 {
+                return Err(format!("negative chooseActive slot {}", act.slot));
+            }
+            Ok(Action::ChooseActive(act.slot as u8))
+        }
         "useSkill" => {
             if act.slot < 0 {
                 return Err(format!("negative skill slot for skill {}", act.skill_id));
@@ -568,10 +562,15 @@ fn convert_action(act: &UpstreamAction) -> Result<Action, String> {
                 target_slot: act.target_slot,
             })
         }
-        "elementalTuning" => Ok(Action::ElementalTuning {
-            hand_idx: act.hand_idx as u8,
-            burn_die: DiceType::Unspecified,
-        }),
+        "elementalTuning" => {
+            if act.hand_idx < 0 {
+                return Err(format!("negative tuning hand_idx {}", act.hand_idx));
+            }
+            Ok(Action::ElementalTuning {
+                hand_idx: act.hand_idx as u8,
+                burn_die: DiceType::Unspecified,
+            })
+        }
         "switchHands" => {
             let mut mask = 0u8;
             for &i in &act.indices {
@@ -675,7 +674,9 @@ pub fn run_upstream_traces(path: &Path, filter: Option<&str>) -> usize {
         let trace: UpstreamTrace = match serde_json::from_str(&line) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("parse error: {e}");
+                total += 1;
+                failed += 1;
+                failures.push(format!("JSONL parse error: {e}"));
                 continue;
             }
         };
@@ -734,11 +735,15 @@ pub fn run_upstream_traces(path: &Path, filter: Option<&str>) -> usize {
                         .map(|st| st.players[p_idx].hands.len())
                         .unwrap_or(5);
                     for _ in 0..draw_n {
-                        if let Some(cidx) = rs.players[p_idx].pile.pop() {
+                        if let Some(pc) = rs.players[p_idx].pile.pop() {
                             rs.players[p_idx].hands.push(HandCard {
-                                def_idx: cidx,
+                                def_idx: pc.def_idx(),
                                 cost_delta: 0,
-                                conductive: 0,
+                                conductive: if pc.not_initial() {
+                                    retaim_core::state::NOT_IN_INITIAL_PILE_BIT
+                                } else {
+                                    0
+                                },
                             });
                         }
                     }
@@ -834,4 +839,48 @@ pub fn run_upstream_traces(path: &Path, filter: Option<&str>) -> usize {
         }
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_dice_and_aura_match_official_proto_enum_order() {
+        // Proto enum order: 1=Cryo, 2=Hydro, 3=Pyro, 4=Electro, 5=Anemo, 6=Geo, 7=Dendro, 8=Omni
+        let pool = dice_from_u8s(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(pool.total(), 8);
+        assert_eq!(pool.count(DiceType::Cryo), 1);
+        assert_eq!(pool.count(DiceType::Hydro), 1);
+        assert_eq!(pool.count(DiceType::Pyro), 1);
+        assert_eq!(pool.count(DiceType::Electro), 1);
+        assert_eq!(pool.count(DiceType::Anemo), 1);
+        assert_eq!(pool.count(DiceType::Geo), 1);
+        assert_eq!(pool.count(DiceType::Dendro), 1);
+        assert_eq!(pool.count(DiceType::Omni), 1);
+        assert_eq!(aura_from_u8(0x71), Aura::CryoDendro);
+    }
+
+    #[test]
+    fn convert_action_rejects_negative_indices() {
+        let bad = UpstreamAction {
+            who: 0,
+            kind: "switchActive".into(),
+            slot: -1,
+            hand_idx: 0,
+            target_slot: 0,
+            skill_id: 0,
+            card_id: 0,
+            target_area: String::new(),
+            indices: vec![],
+        };
+        assert!(convert_action(&bad).is_err());
+        let bad_tune = UpstreamAction {
+            kind: "elementalTuning".into(),
+            slot: 0,
+            hand_idx: -1,
+            ..bad
+        };
+        assert!(convert_action(&bad_tune).is_err());
+    }
 }

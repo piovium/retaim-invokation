@@ -298,6 +298,7 @@ impl BattleBuilder {
         if let Some(pool) = self.opp_dice {
             state.players[1].dice = pool;
         }
+        retaim_core::engine::refresh_listen_masks(CORE_REGISTRY, &mut state);
         Battle { state }
     }
 }

@@ -954,3 +954,109 @@ fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
         "Frozen active character in shadow state must have skills masked illegal"
     );
 }
+
+#[test]
+fn train_serve_feature_parity_and_reroll_presets_match_core() {
+    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::cards::CORE_REGISTRY;
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOKEN_FEAT_DIM,
+        encode_observation,
+    };
+    use retaim_core::engine::reroll_preset_to_keep_mask;
+    use retaim_proto::bridge::{
+        LiveHistoryTracker, encode_pb_state_with_history, reconstruct_shadow_game_state,
+        rl_index_to_pb_response,
+    };
+
+    let mut st = sample_pb_state();
+    // Equip weapon (Wolf's Gravestone 311303) + Satiated (101) + status (106) on P0 char 0
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 8001,
+        definition_id: 311303,
+        ..Default::default()
+    });
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 8002,
+        definition_id: 101,
+        ..Default::default()
+    });
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 8003,
+        definition_id: 106,
+        variable_value: Some(1),
+        ..Default::default()
+    });
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let tracker = LiveHistoryTracker::new();
+    let shadow = reconstruct_shadow_game_state(&st, 0, &act_req, &tracker).unwrap();
+
+    let mut pb_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut pb_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut pb_mask = [false; ACTION_SPACE_SIZE];
+    encode_pb_state_with_history(
+        &st,
+        0,
+        Some(&act_req),
+        &[],
+        &mut pb_obs,
+        &mut pb_tok,
+        &mut pb_mask,
+    );
+
+    let mut core_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut core_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut core_priv = [0.0f32; PRIVILEGED_DIM];
+    let mut core_mask = [false; ACTION_SPACE_SIZE];
+    encode_observation(
+        CORE_REGISTRY,
+        &shadow,
+        &mut core_obs,
+        &mut core_tok,
+        &mut core_priv,
+        &mut core_mask,
+    );
+
+    // Character 0 features (element, satiated, non-equip status count, weapon/artifact/talent) must match core exactly!
+    let c0 = GLOBAL_FEAT_DIM;
+    for f in 0..TOKEN_FEAT_DIM {
+        assert!(
+            (pb_obs[c0 + f] - core_obs[c0 + f]).abs() < 1e-5,
+            "char0 train-serve feature skew at offset {f}: pb={} core={}",
+            pb_obs[c0 + f],
+            core_obs[c0 + f]
+        );
+    }
+
+    // Reroll presets 0..14 must reroll the exact same dice set as core::reroll_preset_to_keep_mask
+    let reroll_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(
+            pb::RerollDiceRequest::default(),
+        )),
+    };
+    for preset in 0..14u8 {
+        let resp = rl_index_to_pb_response(&st, 0, &reroll_req, 90 + preset as usize);
+        let pb::response::Response::RerollDice(rr) = resp.response.unwrap() else {
+            panic!("expected RerollDice response for preset {preset}");
+        };
+        let keep_mask = reroll_preset_to_keep_mask(CORE_REGISTRY, &shadow.players[0], preset);
+        let expected: Vec<i32> = st.player[0]
+            .dice
+            .iter()
+            .copied()
+            .filter(|&d| d != pb::DiceType::Omni as i32 && (keep_mask & (1u8 << (d - 1))) == 0)
+            .collect();
+        assert_eq!(
+            rr.dice_to_reroll, expected,
+            "RerollDice preset {preset} diverged from core keep_mask"
+        );
+    }
+}

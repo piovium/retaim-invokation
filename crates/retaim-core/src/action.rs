@@ -21,6 +21,14 @@ use crate::types::DiceType;
 pub const ACTION_SPACE_SIZE: usize = 104;
 pub const MAX_LEGAL_ACTIONS: usize = 64;
 
+pub const IDX_SWITCH_BASE: usize = 0;
+pub const IDX_SKILL_BASE: usize = 3;
+pub const IDX_PLAY_BASE: usize = 7;
+pub const IDX_TUNE_BASE: usize = 47;
+pub const IDX_DECLARE_END: usize = 57;
+pub const IDX_MULLIGAN_BASE: usize = 58;
+pub const IDX_REROLL_BASE: usize = 90;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Action {
     ChooseActive(u8),
@@ -50,20 +58,22 @@ impl Action {
     #[inline]
     pub const fn to_index(self) -> Option<usize> {
         match self {
-            Action::ChooseActive(c) | Action::SwitchActive(c) if c < 3 => Some(c as usize),
-            Action::UseSkill(s) if s < 4 => Some(3 + s as usize),
+            Action::ChooseActive(c) | Action::SwitchActive(c) if c < 3 => {
+                Some(IDX_SWITCH_BASE + c as usize)
+            }
+            Action::UseSkill(s) if s < 4 => Some(IDX_SKILL_BASE + s as usize),
             Action::PlayCard {
                 hand_idx,
                 target_slot,
             } if hand_idx < 10 && target_slot < 4 => {
-                Some(7 + (hand_idx as usize) * 4 + (target_slot as usize))
+                Some(IDX_PLAY_BASE + (hand_idx as usize) * 4 + (target_slot as usize))
             }
             Action::ElementalTuning { hand_idx, .. } if hand_idx < 10 => {
-                Some(47 + hand_idx as usize)
+                Some(IDX_TUNE_BASE + hand_idx as usize)
             }
-            Action::DeclareEnd => Some(57),
-            Action::SwitchHands(mask) if mask < 32 => Some(58 + mask as usize),
-            Action::RerollPreset(p) if p < 14 => Some(90 + p as usize),
+            Action::DeclareEnd => Some(IDX_DECLARE_END),
+            Action::SwitchHands(mask) if mask < 32 => Some(IDX_MULLIGAN_BASE + mask as usize),
+            Action::RerollPreset(p) if p < 14 => Some(IDX_REROLL_BASE + p as usize),
             _ => None,
         }
     }
@@ -72,25 +82,25 @@ impl Action {
     pub const fn from_index(idx: usize, is_choose_active: bool) -> Option<Self> {
         match idx {
             0..=2 => Some(if is_choose_active {
-                Action::ChooseActive(idx as u8)
+                Action::ChooseActive((idx - IDX_SWITCH_BASE) as u8)
             } else {
-                Action::SwitchActive(idx as u8)
+                Action::SwitchActive((idx - IDX_SWITCH_BASE) as u8)
             }),
-            3..=6 => Some(Action::UseSkill((idx - 3) as u8)),
+            3..=6 => Some(Action::UseSkill((idx - IDX_SKILL_BASE) as u8)),
             7..=46 => {
-                let rel = idx - 7;
+                let rel = idx - IDX_PLAY_BASE;
                 Some(Action::PlayCard {
                     hand_idx: (rel / 4) as u8,
                     target_slot: (rel % 4) as u8,
                 })
             }
             47..=56 => Some(Action::ElementalTuning {
-                hand_idx: (idx - 47) as u8,
+                hand_idx: (idx - IDX_TUNE_BASE) as u8,
                 burn_die: DiceType::Unspecified,
             }),
-            57 => Some(Action::DeclareEnd),
-            58..=89 => Some(Action::SwitchHands((idx - 58) as u8)),
-            90..=103 => Some(Action::RerollPreset((idx - 90) as u8)),
+            IDX_DECLARE_END => Some(Action::DeclareEnd),
+            58..=89 => Some(Action::SwitchHands((idx - IDX_MULLIGAN_BASE) as u8)),
+            90..=103 => Some(Action::RerollPreset((idx - IDX_REROLL_BASE) as u8)),
             _ => None,
         }
     }

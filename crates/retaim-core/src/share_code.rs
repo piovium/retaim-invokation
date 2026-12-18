@@ -93,6 +93,10 @@ pub fn decode_raw_share_ids(code: &str) -> Result<[u16; 33], String> {
 
 /// Encode 33 official 12-bit share IDs into a 68-char share code with given salt byte (`0..=255`).
 pub fn encode_raw_share_ids(ids: &[u16; 33], salt: u8) -> String {
+    debug_assert!(
+        ids.iter().all(|&id| id < 4096),
+        "share IDs must fit in 12 bits (< 4096)"
+    );
     let mut padded = [0u16; 34];
     padded[..33].copy_from_slice(ids);
     padded[33] = 0;

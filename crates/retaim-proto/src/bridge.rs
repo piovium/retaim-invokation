@@ -94,13 +94,19 @@ pub fn encode_pb_state_with_history(
     let p_me = &state.player[me];
     let p_opp = &state.player[opp];
 
-    // Global features
+    // Global features (aligned 1:1 with `retaim_core::encoder::encode_observation`)
     actor_out[0] = state.round_number as f32 / 15.0;
     actor_out[1] = state.phase as f32 / 5.0;
     if let Some(r) = req {
         match &r.request {
             Some(pb::request::Request::SwitchHands(_)) => actor_out[2] = 1.0,
-            Some(pb::request::Request::ChooseActive(_)) => actor_out[3] = 1.0,
+            Some(pb::request::Request::ChooseActive(_)) => {
+                if state.phase == pb::PhaseType::InitActives as i32 {
+                    actor_out[3] = 1.0;
+                } else {
+                    actor_out[6] = 1.0; // DefeatedSwitch
+                }
+            }
             Some(pb::request::Request::RerollDice(_)) => actor_out[4] = 1.0,
             Some(pb::request::Request::Action(_)) => actor_out[5] = 1.0,
             _ => {}
@@ -129,6 +135,11 @@ pub fn encode_pb_state_with_history(
     };
     actor_out[24] = if p_me.legend_used { 1.0 } else { 0.0 };
     actor_out[25] = if p_opp.legend_used { 1.0 } else { 0.0 };
+    if p_me.declared_end && !p_opp.declared_end {
+        actor_out[26] = 1.0;
+    } else if p_opp.declared_end && !p_me.declared_end {
+        actor_out[27] = 1.0;
+    }
     actor_out[28] = p_me.character.iter().filter(|c| !c.defeated).count() as f32 / 3.0;
     actor_out[29] = p_opp.character.iter().filter(|c| !c.defeated).count() as f32 / 3.0;
     actor_out[30] = p_me.combat_status.len() as f32 / 8.0;
@@ -140,7 +151,31 @@ pub fn encode_pb_state_with_history(
         for c in 0..3 {
             let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
             if let Some(ch) = p.character.get(c) {
-                token_ids_out[tok] = official_to_token_id(ch.definition_id as u32, true, false);
+                let cid = ch.definition_id as u32;
+                token_ids_out[tok] = official_to_token_id(cid, true, false);
+                let elem_u8 = CORE_REGISTRY
+                    .find_character_idx(cid)
+                    .map_or(0, |i| CORE_REGISTRY.characters[i as usize].element as u8);
+                let mut satiated = false;
+                let mut has_weapon = false;
+                let mut has_artifact = false;
+                let mut has_talent = false;
+                let mut status_cnt = 0usize;
+                for ent in &ch.entity {
+                    let did = ent.definition_id as u32;
+                    if did == 101 {
+                        satiated = true;
+                    } else if let Some(c_idx) = CORE_REGISTRY.find_card_idx(did) {
+                        match CORE_REGISTRY.cards[c_idx as usize].equipment_slot {
+                            retaim_core::types::EquipmentSlot::Weapon => has_weapon = true,
+                            retaim_core::types::EquipmentSlot::Artifact => has_artifact = true,
+                            retaim_core::types::EquipmentSlot::Talent => has_talent = true,
+                            retaim_core::types::EquipmentSlot::Technique => {}
+                        }
+                    } else {
+                        status_cnt += 1;
+                    }
+                }
                 actor_out[base] = 1.0;
                 actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
                 actor_out[base + 2] = if !ch.defeated { 1.0 } else { 0.0 };
@@ -153,9 +188,14 @@ pub fn encode_pb_state_with_history(
                 actor_out[base + 5] = ch.max_health as f32 / 12.0;
                 actor_out[base + 6] = ch.energy as f32 / 3.0;
                 actor_out[base + 7] = ch.max_energy as f32 / 3.0;
+                actor_out[base + 8] = elem_u8 as f32 / 8.0;
                 actor_out[base + 9] = Aura::from_proto(ch.aura).table_idx() as f32 / 6.0;
-                actor_out[base + 11] = ch.entity.len() as f32 / 8.0;
+                actor_out[base + 10] = if satiated { 1.0 } else { 0.0 };
+                actor_out[base + 11] = status_cnt as f32 / 8.0;
                 actor_out[base + 12] = c as f32 / 2.0;
+                actor_out[base + 13] = if has_weapon { 1.0 } else { 0.0 };
+                actor_out[base + 14] = if has_artifact { 1.0 } else { 0.0 };
+                actor_out[base + 15] = if has_talent { 1.0 } else { 0.0 };
             }
             tok += 1;
         }
@@ -166,6 +206,15 @@ pub fn encode_pb_state_with_history(
         if let Some(card) = p_me.hand_card.get(h) {
             let cid = card.definition_id as u32;
             token_ids_out[tok] = official_to_token_id(cid, false, false);
+            let mut cost_delta: i32 = 0;
+            for att in &card.attachment {
+                let v = att.variable_value.unwrap_or(1);
+                if att.definition_id == 202 {
+                    cost_delta -= v;
+                } else if att.definition_id == 201 {
+                    cost_delta += v;
+                }
+            }
             let total_cost: i32 = card
                 .definition_cost
                 .iter()
@@ -175,9 +224,13 @@ pub fn encode_pb_state_with_history(
             actor_out[base] = 1.0;
             actor_out[base + 1] = total_cost as f32 / 5.0;
             actor_out[base + 6] = card.r#type as f32 / 6.0;
+            actor_out[base + 7] = cost_delta as f32 / 3.0;
             actor_out[base + 8] = h as f32 / 10.0;
             if let Some(def_idx) = CORE_REGISTRY.find_card_idx(cid) {
                 let cdef = &CORE_REGISTRY.cards[def_idx as usize];
+                if card.r#type == 0 {
+                    actor_out[base + 6] = (cdef.kind as u8) as f32 / 6.0;
+                }
                 actor_out[base + 2] = cdef.cost.aligned as f32 / 3.0;
                 actor_out[base + 3] = cdef.cost.void as f32 / 3.0;
                 actor_out[base + 4] = if cdef.is_fast { 1.0 } else { 0.0 };
@@ -205,10 +258,20 @@ pub fn encode_pb_state_with_history(
         for s in 0..4 {
             let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
             if let Some(sp) = p.support.get(s) {
-                token_ids_out[tok] = official_to_token_id(sp.definition_id as u32, false, false);
+                let sid = sp.definition_id as u32;
+                token_ids_out[tok] = official_to_token_id(sid, false, false);
+                let usage_v = sp.variable_value.unwrap_or_else(|| {
+                    CORE_REGISTRY
+                        .find_card_idx(sid)
+                        .map_or(1, |i| CORE_REGISTRY.cards[i as usize].initial_usage as i32)
+                });
                 actor_out[base] = 1.0;
                 actor_out[base + 1] = if is_me { 1.0 } else { -1.0 };
-                actor_out[base + 2] = sp.variable_value.unwrap_or(1) as f32 / 4.0;
+                actor_out[base + 2] = if usage_v >= 255 {
+                    1.0
+                } else {
+                    usage_v as f32 / 4.0
+                };
             }
             tok += 1;
         }
@@ -341,16 +404,17 @@ pub fn rl_index_to_pb_response(
             if (90..104).contains(&chosen_rl_idx) =>
         {
             let preset = (chosen_rl_idx - 90) as u8;
-            // Determine team element bitmask from registry
             let mut team_mask = 0u8;
             let mut active_bit = 0u8;
-            for ch in &pm.character {
-                if !ch.defeated
-                    && let Some(cidx) = CORE_REGISTRY.find_character_idx(ch.definition_id as u32)
-                {
+            let mut slot_bits = [0u8; 3];
+            for (ci, ch) in pm.character.iter().take(3).enumerate() {
+                if let Some(cidx) = CORE_REGISTRY.find_character_idx(ch.definition_id as u32) {
                     let elem = CORE_REGISTRY.characters[cidx as usize].element;
                     let bit = 1u8 << elem.idx();
-                    team_mask |= bit;
+                    slot_bits[ci] = bit;
+                    if !ch.defeated {
+                        team_mask |= bit;
+                    }
                     if pm.active_character_id == Some(ch.id) {
                         active_bit = bit;
                     }
@@ -359,7 +423,25 @@ pub fn rl_index_to_pb_response(
             let keep_mask: u8 = match preset {
                 0 => 0x7F,
                 1 => active_bit,
-                2 | 3 => team_mask,
+                2 => team_mask,
+                3 => {
+                    let mut counts = [0u8; 7];
+                    for &d in &pm.dice {
+                        if (1..=7).contains(&d) {
+                            counts[(d - 1) as usize] += 1;
+                        }
+                    }
+                    let mut m = team_mask;
+                    for (idx, &cnt) in counts.iter().enumerate() {
+                        if cnt >= 2 {
+                            m |= 1u8 << idx;
+                        }
+                    }
+                    m
+                }
+                4 => active_bit | slot_bits[0],
+                5 => active_bit | slot_bits[1],
+                6 => active_bit | slot_bits[2],
                 7..=13 => 1u8 << (preset - 7),
                 _ => team_mask,
             };
@@ -477,14 +559,18 @@ pub fn choose_heuristic_response(
             })
         }
         Some(pb::request::Request::RerollDice(_)) => {
-            // Keep Omni dice; reroll dice not matching active character's element if known
+            // Keep Omni dice and active character's element; reroll non-matching dice
             let to_reroll = p_me
                 .map(|p| {
+                    let active_elem_proto = p
+                        .active_character_id
+                        .and_then(|aid| p.character.iter().find(|c| c.id == aid))
+                        .and_then(|c| CORE_REGISTRY.find_character_idx(c.definition_id as u32))
+                        .map(|i| CORE_REGISTRY.characters[i as usize].element as i32);
                     p.dice
                         .iter()
                         .copied()
-                        .filter(|&d| d != pb::DiceType::Omni as i32)
-                        .take(4)
+                        .filter(|&d| d != pb::DiceType::Omni as i32 && Some(d) != active_elem_proto)
                         .collect()
                 })
                 .unwrap_or_default();
@@ -629,7 +715,12 @@ impl LiveHistoryTracker {
                         },
                     );
                 } else if p0.hand_card.len() > p1.hand_card.len() {
-                    let kind = if dice_spent == 0 && p0.dice.len() == p1.dice.len() {
+                    // Elemental tuning leaves dice count equal while transforming a die into active's element;
+                    // playing a 0-cost card leaves both dice count AND dice contents unchanged.
+                    let kind = if dice_spent == 0
+                        && p0.dice.len() == p1.dice.len()
+                        && p0.dice != p1.dice
+                    {
                         history_kind::ELEMENTAL_TUNING
                     } else {
                         history_kind::PLAY_CARD
@@ -647,7 +738,16 @@ impl LiveHistoryTracker {
                 } else {
                     let opp_hp0: i32 = opp0.character.iter().map(|c| c.health).sum();
                     let opp_hp1: i32 = opp1.character.iter().map(|c| c.health).sum();
-                    if opp_hp1 < opp_hp0 && dice_spent > 0 {
+                    let energy_changed = p0
+                        .character
+                        .iter()
+                        .zip(p1.character.iter())
+                        .any(|(a, b)| a.energy != b.energy);
+                    let summon_or_status_added = p1.summon.len() > p0.summon.len()
+                        || p1.combat_status.len() > p0.combat_status.len();
+                    if dice_spent > 0
+                        && (opp_hp1 < opp_hp0 || energy_changed || summon_or_status_added)
+                    {
                         Self::push_entry(
                             &mut self.entries,
                             HistoryEntry {
@@ -699,13 +799,21 @@ pub fn reconstruct_shadow_game_state(
             ch.aura = Aura::from_proto(pb_ch.aura);
             for ent in &pb_ch.entity {
                 let did = ent.definition_id as u32;
-                if let Some(c_def) = reg.find_card_idx(did) {
+                if did == 101 {
+                    ch.satiated = true;
+                } else if let Some(c_def) = reg.find_card_idx(did) {
                     let cd = &reg.cards[c_def as usize];
                     match cd.equipment_slot {
                         retaim_core::types::EquipmentSlot::Weapon => ch.weapon_idx = c_def,
                         retaim_core::types::EquipmentSlot::Artifact => ch.artifact_idx = c_def,
                         retaim_core::types::EquipmentSlot::Talent => ch.talent_idx = c_def,
-                        retaim_core::types::EquipmentSlot::Technique => ch.technique_idx = c_def,
+                        retaim_core::types::EquipmentSlot::Technique => {
+                            ch.technique_idx = c_def;
+                            ch.technique_usage =
+                                ent.variable_value
+                                    .unwrap_or(cd.initial_usage.max(2) as i32)
+                                    .clamp(0, 20) as u8;
+                        }
                     }
                 } else if let Some(st_idx) = reg.find_status_idx(did) {
                     let sdef = &reg.statuses[st_idx as usize];
@@ -714,7 +822,7 @@ pub fn reconstruct_shadow_game_state(
                         usage: ent
                             .variable_value
                             .unwrap_or(sdef.initial_usage as i32)
-                            .clamp(1, 20) as u8,
+                            .clamp(0, 20) as u8,
                         round_used: 0,
                         duration: sdef.duration,
                         counter: 0,
@@ -752,7 +860,8 @@ pub fn reconstruct_shadow_game_state(
             });
         }
         for _ in 0..pb_p.pile_card.len().min(retaim_core::state::MAX_PILE) {
-            ps.pile.push(fallback_card);
+            ps.pile
+                .push(retaim_core::state::PileCard::initial(fallback_card));
         }
 
         for sm in pb_p.summon.iter().take(retaim_core::state::MAX_SUMMONS) {
@@ -776,7 +885,7 @@ pub fn reconstruct_shadow_game_state(
                     usage: sp
                         .variable_value
                         .unwrap_or(cdef.initial_usage as i32)
-                        .clamp(1, 255) as u8,
+                        .clamp(0, 255) as u8,
                     round_used: 0,
                     counter: 0,
                 });
@@ -870,7 +979,10 @@ pub fn reconstruct_shadow_game_state(
         step_count: 0,
     };
     for entry in tracker.newest_first().iter().rev() {
+        let saved_round = gs.round;
+        gs.round = entry.round;
         gs.push_history(entry.who, entry.kind, entry.meta, entry.def_idx);
+        gs.round = saved_round;
     }
     Some(gs)
 }

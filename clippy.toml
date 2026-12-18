@@ -1,0 +1,8 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Strict Clippy thresholds inspired by Astral (uv/ruff), VoidZero (oxc), and TigerStyle.
+
+msrv = "1.100.0"
+too-many-arguments-threshold = 10
+type-complexity-threshold = 300

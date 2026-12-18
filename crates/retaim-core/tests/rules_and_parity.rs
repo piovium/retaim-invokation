@@ -811,6 +811,39 @@ fn full_registry_invariants_and_zero_dangling_indices() {
         reg.statuses[reg.inspiration_field_idx as usize].official_id,
         113031
     );
+    assert_eq!(
+        reg.statuses[reg.ayaka_infusion_idx as usize].official_id,
+        111052
+    );
+    assert_eq!(
+        reg.statuses[reg.ayaka_senho_idx as usize].official_id,
+        111054
+    );
+    assert_eq!(reg.summons[reg.oz_summon_idx as usize].official_id, 114011);
+    assert_eq!(
+        reg.summons[reg.oz01_summon_idx as usize].official_id,
+        114012
+    );
+    assert_eq!(
+        reg.statuses[reg.golden_chalice_idx as usize].official_id,
+        112081
+    );
+    assert_eq!(
+        reg.summons[reg.bountiful_core_idx as usize].official_id,
+        112082
+    );
+    assert_eq!(
+        reg.statuses[reg.lingering_aeon_idx as usize].official_id,
+        112083
+    );
+    assert_eq!(
+        reg.statuses[reg.electro_infusion_idx as usize].official_id,
+        114032
+    );
+    assert_eq!(
+        reg.cards[reg.lightning_stiletto_card_idx as usize].official_id,
+        114031
+    );
 
     // 3. Every character has valid HP/energy and >= 3 in-bounds skills
     for ch in reg.characters {
@@ -840,17 +873,27 @@ fn full_registry_invariants_and_zero_dangling_indices() {
     let check_ops = |ops: &[EffectOp], owner: &str| {
         for op in ops {
             match *op {
-                EffectOp::CreateSummon { summon_idx, .. } => {
+                EffectOp::CreateSummon { summon_idx, .. }
+                | EffectOp::DamageActiveIfSummon { summon_idx, .. }
+                | EffectOp::GainEnergyIfNoSummon { summon_idx, .. } => {
                     assert!(
                         (summon_idx as usize) < reg.summons.len(),
                         "dangling summon_idx on {owner}"
                     );
                 }
                 EffectOp::AddCombatStatus { status_idx }
+                | EffectOp::AddOppCombatStatus { status_idx }
                 | EffectOp::AddCharStatus { status_idx, .. } => {
                     assert!(
                         (status_idx as usize) < reg.statuses.len(),
                         "dangling status_idx on {owner}"
+                    );
+                }
+                EffectOp::TransformTargetChar { from_idx, to_idx } => {
+                    assert!(
+                        (from_idx as usize) < reg.characters.len()
+                            && (to_idx as usize) < reg.characters.len(),
+                        "dangling TransformTargetChar idx on {owner}"
                     );
                 }
                 EffectOp::CreateHandCard { card_idx }
@@ -881,6 +924,7 @@ fn full_registry_invariants_and_zero_dangling_indices() {
         | TriggerKind::RoundStartOps { ops }
         | TriggerKind::BeforeActionOps { ops, .. }
         | TriggerKind::DeclareEndOps { ops, .. }
+        | TriggerKind::OnSwitchActiveOps { ops, .. }
         | TriggerKind::OnDamagedOps { ops, .. }
         | TriggerKind::AfterNormalAttack { ops }
         | TriggerKind::AfterSkillOps { ops, .. } => check_ops(ops, owner),
@@ -893,7 +937,17 @@ fn full_registry_invariants_and_zero_dangling_indices() {
         _ => {}
     };
 
+    for ch in reg.characters {
+        check_ops(ch.init_ops, ch.name);
+    }
     for sk in reg.skills {
+        if sk.forbid_status_idx != retaim_core::types::INVALID_DEF {
+            assert!(
+                (sk.forbid_status_idx as usize) < reg.statuses.len(),
+                "dangling forbid_status_idx on {}",
+                sk.name
+            );
+        }
         check_ops(sk.ops, sk.name);
     }
     for card in reg.cards {
@@ -906,6 +960,14 @@ fn full_registry_invariants_and_zero_dangling_indices() {
         check_trigger(&sm.trigger, sm.name);
     }
     for st in reg.statuses {
+        if st.prepare_skill_idx != retaim_core::types::INVALID_DEF {
+            assert!(
+                (st.prepare_skill_idx as usize) < reg.skills.len(),
+                "dangling prepare_skill_idx on {}",
+                st.name
+            );
+        }
+        check_ops(st.enter_ops, st.name);
         for tr in st.triggers {
             check_trigger(tr, st.name);
         }
@@ -1121,7 +1183,13 @@ fn determinize_for_observer_preserves_public_info_and_shuffles_hidden_cards() {
         .as_slice()
         .iter()
         .map(|h| h.def_idx)
-        .chain(state.players[1].pile.as_slice().iter().copied())
+        .chain(
+            state.players[1]
+                .pile
+                .as_slice()
+                .iter()
+                .map(|pc| pc.def_idx()),
+        )
         .collect();
     orig_opp_cards.sort_unstable();
 
@@ -1144,7 +1212,7 @@ fn determinize_for_observer_preserves_public_info_and_shuffles_hidden_cards() {
             .as_slice()
             .iter()
             .map(|h| h.def_idx)
-            .chain(det.players[1].pile.as_slice().iter().copied())
+            .chain(det.players[1].pile.as_slice().iter().map(|pc| pc.def_idx()))
             .collect();
         det_opp_cards.sort_unstable();
         assert_eq!(det_opp_cards, orig_opp_cards);

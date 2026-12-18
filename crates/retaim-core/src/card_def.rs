@@ -182,8 +182,8 @@ pub enum EffectOp {
         dmg_type: DamageType,
     },
     TransformTargetChar {
-        from_id: OfficialId,
-        to_id: OfficialId,
+        from_idx: DefIdx,
+        to_idx: DefIdx,
     },
     GainSpecialEnergy {
         value: u8,
@@ -333,6 +333,7 @@ pub struct CharacterDef {
     /// Passive `on selfActivated` ops executed when the game starts (after initial actives settle).
     pub init_ops: &'static [EffectOp],
     pub listen_mask: u64,
+    pub special_flags: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -431,6 +432,7 @@ pub struct SummonDef {
     pub max_usage: u8,
     pub append_usage: bool,
     pub listen_mask: u64,
+    pub special_flags: u32,
     pub trigger: TriggerKind,
 }
 
@@ -448,6 +450,7 @@ pub struct StatusDef {
     /// If not `INVALID_DEF`, active character automatically casts this prepared skill on their next turn.
     pub prepare_skill_idx: DefIdx,
     pub listen_mask: u64,
+    pub special_flags: u32,
     pub enter_ops: &'static [EffectOp],
     pub triggers: &'static [TriggerKind],
 }
@@ -474,8 +477,12 @@ pub struct CardDef {
     pub play_ops: &'static [EffectOp],
     pub initial_usage: u8,
     pub listen_mask: u64,
+    pub special_flags: u32,
     pub ongoing_triggers: &'static [TriggerKind],
 }
+
+/// Compile-time compactness guardrail: keep every `EffectOp` <= 8 bytes so static `.rodata` slices stay tight.
+const _: () = assert!(core::mem::size_of::<EffectOp>() <= 8);
 
 /// Static registry sorted by `official_id` with pre-resolved system indices for O(1) execution.
 pub struct Registry {

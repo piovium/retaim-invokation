@@ -3,7 +3,7 @@
 
 //! Zero-allocation `#[derive(Clone, Copy)]` GameState with explicit decision state machine.
 //!
-//! Cloning the entire match state for MCTS/Expectimax is a single flat `memcpy` (~2.5 KB).
+//! Cloning the entire match state for MCTS/Expectimax is a single flat `memcpy` (~1 KB, <= 16 cache lines).
 
 use crate::dice::DicePool;
 use crate::fixed_vec::FixedVec;
@@ -19,6 +19,51 @@ pub const MAX_CHAR_STATUSES: usize = 8;
 pub const MAX_COMBAT_STATUSES: usize = 8;
 pub const MAX_ROUNDS: u8 = 15;
 pub const MAX_HISTORY: usize = 8;
+/// Sentinel player index meaning "no player / draw / empty slot".
+pub const NO_PLAYER: u8 = 255;
+/// Sentinel usage count meaning "unlimited / infinite usage".
+pub const INFINITE_USAGE: u8 = 255;
+
+/// Compact 2-byte pile entry encoding a 15-bit card `DefIdx` plus bit 15 (`not_initial`).
+/// Guarantees `not_initial` stays attached across all `MAX_PILE = 34` slots during `remove`, `rotate`, and `shuffle`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PileCard(u16);
+
+impl PileCard {
+    const NOT_INITIAL_BIT: u16 = 0x8000;
+    const DEF_MASK: u16 = 0x7FFF;
+
+    #[inline(always)]
+    pub const fn initial(def_idx: DefIdx) -> Self {
+        debug_assert!(def_idx <= Self::DEF_MASK);
+        Self(def_idx & Self::DEF_MASK)
+    }
+
+    #[inline(always)]
+    pub const fn generated(def_idx: DefIdx) -> Self {
+        debug_assert!(def_idx <= Self::DEF_MASK);
+        Self((def_idx & Self::DEF_MASK) | Self::NOT_INITIAL_BIT)
+    }
+
+    #[inline(always)]
+    pub const fn new(def_idx: DefIdx, not_initial: bool) -> Self {
+        if not_initial {
+            Self::generated(def_idx)
+        } else {
+            Self::initial(def_idx)
+        }
+    }
+
+    #[inline(always)]
+    pub const fn def_idx(self) -> DefIdx {
+        self.0 & Self::DEF_MASK
+    }
+
+    #[inline(always)]
+    pub const fn not_initial(self) -> bool {
+        (self.0 & Self::NOT_INITIAL_BIT) != 0
+    }
+}
 
 /// Observable action kinds stored in the `GameState` history ring buffer.
 pub mod history_kind {
@@ -171,8 +216,8 @@ pub struct PlayerState {
     pub active_idx: u8,
     pub dice: DicePool,
     pub hands: FixedVec<HandCard, MAX_HANDS>,
-    /// Lazy pile: stores compact card DefIdx directly (no entity overhead until drawn).
-    pub pile: FixedVec<DefIdx, MAX_PILE>,
+    /// Lazy pile: stores compact 2-byte `PileCard` (15-bit `DefIdx` + `not_initial` bit).
+    pub pile: FixedVec<PileCard, MAX_PILE>,
     pub summons: FixedVec<SummonInst, MAX_SUMMONS>,
     pub supports: FixedVec<SupportInst, MAX_SUPPORTS>,
     pub combat_statuses: FixedVec<StatusInst, MAX_COMBAT_STATUSES>,
@@ -185,8 +230,6 @@ pub struct PlayerState {
     /// Packed byte: bits 0..3 = `initial_talent_kinds` (0..=7), bit 3 = `has_defeated_this_round`,
     /// bits 4..8 = signed 4-bit `pile_top_cost_delta` (-8..=+7).
     pub misc_packed: u8,
-    /// Bitmask (`bit i` -> `pile[i]`) of pile cards marked `notInitial` (`!isInInitialPile`).
-    pub pile_not_initial_mask: u16,
     /// Cached bitmask of special board/hand effects for 1-cycle fast-path short-circuiting.
     pub special_flags: u32,
     /// Cached bitmask of all events subscribed by this player's active board entities.
@@ -233,11 +276,13 @@ impl PlayerState {
 
     #[inline(always)]
     pub fn active(&self) -> &CharacterState {
+        debug_assert!((self.active_idx as usize) < MAX_CHARS);
         &self.characters[self.active_idx as usize]
     }
 
     #[inline(always)]
     pub fn active_mut(&mut self) -> &mut CharacterState {
+        debug_assert!((self.active_idx as usize) < MAX_CHARS);
         &mut self.characters[self.active_idx as usize]
     }
 
@@ -257,6 +302,7 @@ impl PlayerState {
         None
     }
 
+    #[inline]
     pub fn prev_alive_idx(&self, from: u8) -> Option<u8> {
         for offset in 1..=MAX_CHARS {
             let idx = ((from as usize) + MAX_CHARS - offset) % MAX_CHARS;
@@ -277,6 +323,14 @@ pub enum WaitingFor {
     Action { who: u8 },
     DefeatedSwitch { who: u8, next_turn_after: u8 },
     GameOver,
+}
+
+impl WaitingFor {
+    /// True when action indices `0..=2` map to `Action::ChooseActive` (initial or post-KO switch).
+    #[inline(always)]
+    pub const fn is_choose_active(self) -> bool {
+        matches!(self, Self::InitActive { .. } | Self::DefeatedSwitch { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +443,47 @@ impl GameState {
             Some(self.winner)
         } else {
             None
+        }
+    }
+
+    /// TigerStyle paired invariant check (debug builds & tests): verify state consistency across players.
+    pub fn debug_assert_invariants(&self) {
+        debug_assert!(self.current_turn <= 1);
+        debug_assert!(self.first_end_player <= 1 || self.first_end_player == NO_PLAYER);
+        debug_assert!(self.winner <= 1 || self.winner == NO_PLAYER);
+        debug_assert!((self.history_head as usize) < MAX_HISTORY);
+        debug_assert!((self.history_len as usize) <= MAX_HISTORY);
+        for (pi, p) in self.players.iter().enumerate() {
+            debug_assert!(
+                (p.active_idx as usize) < MAX_CHARS,
+                "p{pi} active_idx out of bounds: {}",
+                p.active_idx
+            );
+            p.dice.debug_assert_invariants();
+            debug_assert!(p.hands.len() <= MAX_HANDS);
+            debug_assert!(p.pile.len() <= MAX_PILE);
+            debug_assert!(p.summons.len() <= MAX_SUMMONS);
+            debug_assert!(p.supports.len() <= MAX_SUPPORTS);
+            debug_assert!(p.combat_statuses.len() <= MAX_COMBAT_STATUSES);
+            for (ci, ch) in p.characters.iter().enumerate() {
+                debug_assert!(
+                    ch.max_hp > 0 && ch.hp <= ch.max_hp,
+                    "p{pi}.c{ci} invalid hp/max_hp: {}/{}",
+                    ch.hp,
+                    ch.max_hp
+                );
+                debug_assert!(
+                    ch.energy <= ch.max_energy,
+                    "p{pi}.c{ci} energy overflow: {}/{}",
+                    ch.energy,
+                    ch.max_energy
+                );
+                debug_assert!(
+                    !ch.alive || ch.hp > 0,
+                    "p{pi}.c{ci} alive=true with hp={}",
+                    ch.hp
+                );
+            }
         }
     }
 }

@@ -4,6 +4,7 @@
 // Zero-dependency core throughput benchmark & Alpha-Beta search sanity check.
 
 use std::env;
+use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, enc
 use retaim_core::engine::{legal_actions, new_game, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
-use retaim_core::state::{GameConfig, GameState, WaitingFor};
+use retaim_core::state::{GameConfig, GameState};
 
 #[inline]
 fn pick_random_from_mask(
@@ -30,12 +31,11 @@ fn pick_random_from_mask(
             count += 1;
         }
     }
+    if count == 0 {
+        return Action::DeclareEnd;
+    }
     let chosen = valid[rng.next_bound(count)] as usize;
-    let is_choose_active = matches!(
-        state.waiting,
-        WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
-    );
-    Action::from_index(chosen, is_choose_active).unwrap()
+    Action::from_index(chosen, state.waiting.is_choose_active()).unwrap_or(Action::DeclareEnd)
 }
 
 fn run_benchmark(num_games: usize, with_encoding: bool) {
@@ -56,12 +56,12 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
     let mut critic_priv = [0.0f32; PRIVILEGED_DIM];
     let mut mask = [false; ACTION_SPACE_SIZE];
 
-    let st_games = (num_games / 4).max(200);
+    let st_games = (num_games / 4).max(1);
     for g in 0..st_games {
         let d0 = &META_DECKS[g % META_DECKS.len()];
         let d1 = &META_DECKS[(g + 1) % META_DECKS.len()];
         let mut state = new_game(CORE_REGISTRY, d0, d1, (g as u32) + 1, GameConfig::default());
-        let mut rng = MinStdRng::new((g as u32) * 997 + 13);
+        let mut rng = MinStdRng::new((g as u32).wrapping_mul(997).wrapping_add(13));
         while !state.is_terminal() {
             let act = if with_encoding {
                 encode_observation(
@@ -72,6 +72,9 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut critic_priv,
                     &mut mask,
                 );
+                black_box(&actor_obs);
+                black_box(&token_ids);
+                black_box(&critic_priv);
                 pick_random_from_mask(&state, &mask, &mut rng)
             } else {
                 legal_actions(CORE_REGISTRY, &state, &mut buf);
@@ -81,7 +84,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
             total_steps += 1;
         }
     }
-    let dt = start.elapsed().as_secs_f64();
+    let dt = start.elapsed().as_secs_f64().max(1e-9);
     println!(
         "[1 thread, encode={with_encoding}] {st_games} games ({total_steps} steps) in {dt:.3}s => {:.0} games/s | {:.0} steps/s",
         (st_games as f64) / dt,
@@ -118,6 +121,9 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                     &mut c_priv,
                     &mut m_out,
                 );
+                black_box(&a_obs);
+                black_box(&t_ids);
+                black_box(&c_priv);
                 pick_random_from_mask(&state, &m_out, &mut rng)
             } else {
                 legal_actions(CORE_REGISTRY, &state, &mut local_buf);
@@ -128,7 +134,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         }
         mt_steps.fetch_add(steps, Ordering::Relaxed);
     });
-    let dt_mt = start_mt.elapsed().as_secs_f64();
+    let dt_mt = start_mt.elapsed().as_secs_f64().max(1e-9);
     let s_mt = mt_steps.load(Ordering::Relaxed);
     println!(
         "[Rayon ({} threads), encode={with_encoding}] {num_games} games ({s_mt} steps) in {dt_mt:.3}s => {:.0} games/s | {:.0} steps/s",
@@ -136,8 +142,9 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         (num_games as f64) / dt_mt,
         (s_mt as f64) / dt_mt
     );
+}
 
-    // 3. Search(depth=2) vs Random win-rate sanity check
+fn run_search_sanity() {
     let eval_games = 40;
     let start_eval = Instant::now();
     let wins = AtomicU64::new(0);
@@ -182,6 +189,7 @@ fn main() {
         .unwrap_or(4000);
     run_benchmark(num_games, false);
     run_benchmark(num_games, true);
+    run_search_sanity();
 }
 
 #[cfg(test)]

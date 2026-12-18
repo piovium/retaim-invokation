@@ -10,6 +10,7 @@ use crate::card_def::{
     SkillDef, StatusDef, SummonDef, TriggerKind, event_mask,
 };
 use crate::dice::DiceCost;
+use crate::state::special_flag;
 use crate::types::{CardKind, DamageType, DiceType, EquipmentSlot, SkillType};
 
 static GEN_CHARACTERS: &[CharacterDef] = &[
@@ -23,6 +24,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[0, 1, 2, 3],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1102,
@@ -34,6 +36,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[4, 5, 6],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1103,
@@ -45,6 +48,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[7, 8, 9],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1104,
@@ -56,6 +60,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[10, 11, 12],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1105,
@@ -67,6 +72,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[13, 14, 15, 16, 17],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_AYAKA,
     },
     CharacterDef {
         official_id: 1106,
@@ -78,6 +84,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[18, 19, 20],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1107,
@@ -89,6 +96,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[21, 22, 23],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1108,
@@ -100,6 +108,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[24, 25, 26],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1109,
@@ -111,6 +120,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[27, 28, 29],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1110,
@@ -122,6 +132,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[30, 31, 32],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1111,
@@ -133,6 +144,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[33, 34, 35, 38],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1112,
@@ -144,6 +156,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[39, 40, 41],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1113,
@@ -155,6 +168,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[42, 43, 44],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1114,
@@ -166,6 +180,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[45, 46, 47, 48],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1115,
@@ -180,6 +195,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1116,
@@ -191,6 +207,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[53, 54, 55, 56],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_SKIRK,
     },
     CharacterDef {
         official_id: 1117,
@@ -202,6 +219,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[60, 61, 62, 63],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1201,
@@ -213,6 +231,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[64, 65, 66],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1202,
@@ -224,6 +243,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[67, 68, 69],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1203,
@@ -235,6 +255,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[70, 71, 72, 73],
         init_ops: &[],
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1204,
@@ -249,6 +270,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1205,
@@ -260,6 +282,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[80, 81, 82],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1206,
@@ -271,6 +294,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[83, 84, 85],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1207,
@@ -282,6 +306,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[86, 87, 88, 89],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1208,
@@ -293,6 +318,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[90, 91, 92],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1209,
@@ -307,6 +333,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1210,
@@ -318,6 +345,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[97, 98, 99, 100, 101],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1211,
@@ -329,6 +357,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[102, 103, 104, 105, 106],
         init_ops: &[EffectOp::CreateHandCard { card_idx: 8 }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1212,
@@ -340,6 +369,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[107, 108, 104, 105, 106],
         init_ops: &[EffectOp::CreateHandCard { card_idx: 8 }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1213,
@@ -354,6 +384,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1214,
@@ -365,6 +396,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[116, 117, 118],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1215,
@@ -376,6 +408,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[119, 120, 121],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1216,
@@ -387,6 +420,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[122, 123, 124, 125],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1217,
@@ -398,6 +432,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[126, 127, 128, 129, 131],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1301,
@@ -409,6 +444,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[133, 134, 135],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1302,
@@ -420,6 +456,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[136, 137, 138],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1303,
@@ -431,6 +468,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[139, 140, 141],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1304,
@@ -442,6 +480,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[142, 143, 144],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1305,
@@ -453,6 +492,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[145, 146, 147],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1306,
@@ -464,6 +504,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[148, 149, 150],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1307,
@@ -475,6 +516,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[151, 152, 153],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1308,
@@ -486,6 +528,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[154, 155, 156],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1309,
@@ -493,10 +536,11 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         element: DiceType::Pyro,
         max_hp: 12,
         max_energy: 2,
-        tags: 2050,
+        tags: 133122,
         skill_idxs: &[157, 158, 159, 160, 161],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1310,
@@ -508,6 +552,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[162, 163, 164, 165],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1311,
@@ -519,6 +564,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[166, 167, 168],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1312,
@@ -530,6 +576,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[169, 170, 171],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1313,
@@ -541,6 +588,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[172, 173, 174, 175, 176],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1314,
@@ -552,6 +600,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[177, 178, 179, 180, 182],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1315,
@@ -563,6 +612,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[183, 184, 185, 186, 187],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_MAVUIKA,
     },
     CharacterDef {
         official_id: 1316,
@@ -574,6 +624,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[188, 189, 190, 191],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1317,
@@ -585,6 +636,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[193, 194, 195, 197],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1401,
@@ -596,6 +648,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[198, 199, 200],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1402,
@@ -607,6 +660,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[201, 202, 203],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1403,
@@ -618,6 +672,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[204, 205, 206],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1404,
@@ -632,6 +687,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1405,
@@ -643,6 +699,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[211, 212, 213, 214],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1406,
@@ -654,6 +711,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[215, 216, 217],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1407,
@@ -668,6 +726,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1408,
@@ -679,6 +738,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[222, 223, 224],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1409,
@@ -690,6 +750,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[225, 226, 227],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1410,
@@ -701,6 +762,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[228, 229, 230],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1411,
@@ -712,6 +774,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[231, 232, 233],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1412,
@@ -723,6 +786,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[234, 235, 236],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1413,
@@ -734,6 +798,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[237, 238, 239, 240],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1414,
@@ -745,6 +810,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[241, 242, 243, 244],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1415,
@@ -756,6 +822,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[247, 248, 249, 250, 251, 252],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1416,
@@ -767,6 +834,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[253, 254, 255, 256],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1417,
@@ -778,6 +846,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[258, 259, 260, 261],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_INEFFA,
     },
     CharacterDef {
         official_id: 1418,
@@ -789,6 +858,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[263, 264, 265, 266, 267],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_FLINS,
     },
     CharacterDef {
         official_id: 1501,
@@ -800,6 +870,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[270, 271, 272],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1502,
@@ -811,6 +882,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[273, 274, 275],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1503,
@@ -822,6 +894,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[276, 277, 278],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1504,
@@ -833,6 +906,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[279, 280, 281],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1505,
@@ -844,6 +918,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[282, 283, 284, 285],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1506,
@@ -855,6 +930,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[286, 287, 288],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1507,
@@ -866,6 +942,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[289, 290, 291, 292],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1508,
@@ -877,6 +954,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[293, 294, 295],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1509,
@@ -888,6 +966,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[296, 297, 298],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1510,
@@ -899,6 +978,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[299, 300, 301],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1511,
@@ -914,6 +994,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1512,
@@ -925,6 +1006,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[306, 307, 308],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1513,
@@ -936,6 +1018,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[309, 310, 311, 312, 313],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1514,
@@ -947,6 +1030,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[314, 315, 316],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1515,
@@ -958,6 +1042,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[317, 318, 319],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1516,
@@ -969,6 +1054,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[320, 321, 322, 323],
         init_ops: &[EffectOp::CreateHandCard { card_idx: 27 }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1517,
@@ -980,6 +1066,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[325, 326, 327, 328, 329],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1601,
@@ -991,6 +1078,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[330, 331, 332],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1602,
@@ -1002,6 +1090,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[333, 334, 335],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1603,
@@ -1013,6 +1102,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[336, 337, 338, 339],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1604,
@@ -1024,6 +1114,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[340, 341, 342],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1605,
@@ -1035,6 +1126,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[343, 344, 345],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1606,
@@ -1046,6 +1138,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[346, 347, 348],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1607,
@@ -1057,6 +1150,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[349, 350, 351, 352, 353],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1608,
@@ -1068,6 +1162,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[354, 355, 356, 357],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1609,
@@ -1079,6 +1174,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[358, 359, 360],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1610,
@@ -1090,6 +1186,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[361, 362, 363],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1611,
@@ -1101,6 +1198,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[364, 365, 366, 367],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1612,
@@ -1112,6 +1210,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[368, 369, 370, 371],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1614,
@@ -1123,6 +1222,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[372, 373, 374, 375],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1701,
@@ -1134,6 +1234,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[377, 378, 379],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1702,
@@ -1145,6 +1246,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[380, 381, 382],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1703,
@@ -1156,6 +1258,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[383, 384, 385, 386],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1704,
@@ -1167,6 +1270,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[387, 388, 389],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1705,
@@ -1178,6 +1282,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[390, 391, 392],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1706,
@@ -1189,6 +1294,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[393, 394, 395],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1707,
@@ -1200,6 +1306,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[396, 397, 398],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1708,
@@ -1211,6 +1318,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[399, 400, 401],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1709,
@@ -1222,6 +1330,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[402, 403, 404],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1710,
@@ -1233,6 +1342,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[406, 407, 408, 409],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1711,
@@ -1244,6 +1354,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[411, 412, 413, 414],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 1712,
@@ -1255,6 +1366,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[416, 417, 418, 419, 421],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_NEFER,
     },
     CharacterDef {
         official_id: 2101,
@@ -1266,6 +1378,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[422, 423, 424],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2102,
@@ -1280,6 +1393,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2103,
@@ -1294,6 +1408,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2104,
@@ -1305,6 +1420,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[434, 435, 436, 437],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2105,
@@ -1320,6 +1436,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2201,
@@ -1331,6 +1448,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[442, 443, 444, 445],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2202,
@@ -1342,6 +1460,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[446, 447, 448],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2203,
@@ -1356,6 +1475,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2204,
@@ -1367,6 +1487,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[456, 457, 458, 459],
         init_ops: &[EffectOp::AddCombatStatus { status_idx: 280 }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2205,
@@ -1374,10 +1495,11 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         element: DiceType::Hydro,
         max_hp: 11,
         max_energy: 2,
-        tags: 32768,
+        tags: 98304,
         skill_idxs: &[461, 462, 463, 464],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2206,
@@ -1389,6 +1511,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[465, 466, 467, 468],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2207,
@@ -1400,6 +1523,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[473, 474, 475, 476],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2208,
@@ -1414,6 +1538,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2301,
@@ -1428,6 +1553,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2302,
@@ -1442,6 +1568,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2303,
@@ -1449,10 +1576,11 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         element: DiceType::Pyro,
         max_hp: 10,
         max_energy: 2,
-        tags: 0,
+        tags: 131072,
         skill_idxs: &[492, 493, 494, 495],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2304,
@@ -1485,6 +1613,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             },
         ],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2305,
@@ -1499,6 +1628,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2306,
@@ -1510,6 +1640,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[507, 508, 509, 510],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2401,
@@ -1524,6 +1655,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2402,
@@ -1535,6 +1667,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[517, 518, 519, 520],
         init_ops: &[EffectOp::AddOppCombatStatus { status_idx: 310 }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2403,
@@ -1549,6 +1682,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2404,
@@ -1560,6 +1694,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[526, 527, 528, 529],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2405,
@@ -1571,6 +1706,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[530, 531, 532, 533],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2406,
@@ -1585,6 +1721,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2501,
@@ -1596,6 +1733,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[539, 540, 541, 542],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2502,
@@ -1607,6 +1745,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[543, 544, 545, 546, 547, 548],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2503,
@@ -1622,6 +1761,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2504,
@@ -1633,6 +1773,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[554, 555, 556, 557, 558, 559],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2601,
@@ -1640,7 +1781,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         element: DiceType::Geo,
         max_hp: 10,
         max_energy: 2,
-        tags: 32768,
+        tags: 98304,
         skill_idxs: &[560, 561, 562, 563],
         init_ops: &[
             EffectOp::AddCharStatus {
@@ -1653,6 +1794,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             },
         ],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2602,
@@ -1667,6 +1809,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2603,
@@ -1678,6 +1821,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[568, 569, 570],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2604,
@@ -1689,6 +1833,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[571, 572, 573, 574, 575, 577, 577],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2605,
@@ -1700,6 +1845,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[578, 579, 580],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2701,
@@ -1714,6 +1860,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2702,
@@ -1732,6 +1879,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             EffectOp::AddCombatStatus { status_idx: 352 },
         ],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2703,
@@ -1739,10 +1887,11 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         element: DiceType::Dendro,
         max_hp: 10,
         max_energy: 2,
-        tags: 0,
+        tags: 131072,
         skill_idxs: &[589, 590, 591, 592],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2704,
@@ -1754,6 +1903,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[593, 594, 595, 596, 597],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 2705,
@@ -1769,6 +1919,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6301,
@@ -1780,6 +1931,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[604, 605, 606],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6601,
@@ -1794,6 +1946,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6602,
@@ -1808,6 +1961,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6603,
@@ -1822,6 +1976,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6604,
@@ -1836,6 +1991,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
             on_opp: false,
         }],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
     CharacterDef {
         official_id: 6605,
@@ -1847,6 +2003,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[53, 54, 57, 56],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_SKIRK,
     },
     CharacterDef {
         official_id: 6606,
@@ -1858,6 +2015,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         skill_idxs: &[193, 194, 196, 197],
         init_ops: &[],
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
     },
 ];
 
@@ -17205,6 +17363,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17236,6 +17395,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17267,6 +17427,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17298,6 +17459,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17329,6 +17491,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17357,6 +17520,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_ESCOFFIER_MEK,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17388,6 +17552,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17416,6 +17581,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17444,6 +17610,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::SeatsSacredToggle],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17479,6 +17646,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17517,6 +17685,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17548,6 +17717,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17576,6 +17746,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17607,6 +17778,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17635,6 +17807,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17663,6 +17836,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17691,6 +17865,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17719,6 +17894,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 205 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17747,6 +17923,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17775,6 +17952,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17813,6 +17991,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17851,6 +18030,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17889,6 +18069,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17927,6 +18108,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17965,6 +18147,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -17996,6 +18179,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18024,6 +18208,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18061,6 +18246,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18098,6 +18284,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18135,6 +18322,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18172,6 +18360,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18209,6 +18398,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18237,6 +18427,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 33 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18268,6 +18459,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18299,6 +18491,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18333,6 +18526,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18361,6 +18555,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18389,6 +18584,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18420,6 +18616,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18451,6 +18648,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18488,6 +18686,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18516,6 +18715,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18547,6 +18747,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18578,6 +18779,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18606,6 +18808,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 421 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18645,6 +18848,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18673,6 +18877,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 368 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18701,6 +18906,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 369 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18729,6 +18935,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 370 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18757,6 +18964,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 371 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18785,6 +18993,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 372 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18813,6 +19022,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 373 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18841,6 +19051,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18869,6 +19080,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18904,6 +19116,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18935,6 +19148,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18963,6 +19177,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -18991,6 +19206,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19019,6 +19235,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19047,6 +19264,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19075,6 +19293,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19103,6 +19322,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19131,6 +19351,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19159,6 +19380,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19187,6 +19409,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19215,6 +19438,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19243,6 +19467,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19271,6 +19496,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19299,6 +19525,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19327,6 +19554,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19355,6 +19583,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19383,6 +19612,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19411,6 +19641,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19439,6 +19670,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 5 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19467,6 +19699,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 8 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -19501,6 +19734,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 11 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19529,6 +19763,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19557,6 +19792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19585,6 +19821,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 22 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19613,6 +19850,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 26 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19641,6 +19879,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 28 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19669,6 +19908,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 31 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
@@ -19702,7 +19942,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1111,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 33 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::HAS_VETERANS_VISAGE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19731,6 +19972,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 40 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
@@ -19765,6 +20007,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 43 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -19799,6 +20042,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19827,6 +20071,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 50 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19855,6 +20100,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19883,6 +20129,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 61 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19910,7 +20157,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1201,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 65 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19939,6 +20187,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 68 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19967,6 +20216,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 72 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -19998,6 +20248,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
                 for_skill: true,
@@ -20044,6 +20295,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 75 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
@@ -20077,6 +20329,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 82 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20105,6 +20358,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 84 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
@@ -20142,6 +20396,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 88 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20170,6 +20425,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 91 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20198,6 +20454,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 94 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20226,6 +20483,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 97 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -20263,6 +20521,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::FurinaTalentSkill],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
@@ -20300,6 +20559,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 110 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -20334,6 +20594,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20362,6 +20623,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 121 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20390,6 +20652,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 124 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20418,6 +20681,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 127 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_COLUMBINA_TALENT,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20446,6 +20710,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 134 }],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::HAS_DILUC_TALENT,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -20483,6 +20748,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 137 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20511,6 +20777,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 141 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20539,6 +20806,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 143 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20567,6 +20835,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 146 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20595,6 +20864,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 149 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20623,6 +20893,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 2,
@@ -20659,7 +20930,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1307,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 152 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20688,6 +20960,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 154 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20716,6 +20989,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 158 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
         }],
@@ -20746,6 +21020,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 163 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20774,6 +21049,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 168 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20801,7 +21077,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1312,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 169 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20830,6 +21107,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20870,7 +21148,8 @@ static GEN_CARDS: &[CardDef] = &[
             },
         ],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20899,6 +21178,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 15 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20927,6 +21207,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 190 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
@@ -20961,6 +21242,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -20989,6 +21271,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21017,6 +21300,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 199 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21048,6 +21332,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21076,6 +21361,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 202 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -21110,6 +21396,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21138,6 +21425,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 205 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21165,7 +21453,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1404,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 208 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21194,6 +21483,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 212 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21222,6 +21512,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 216 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21250,6 +21541,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 220 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21278,6 +21570,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 224 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21306,6 +21599,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21334,6 +21628,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 230 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21362,6 +21657,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 233 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21390,6 +21686,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 235 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21418,6 +21715,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21446,6 +21744,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 243 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21474,6 +21773,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: Some(SkillType::Burst),
@@ -21511,6 +21811,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21539,6 +21840,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AttachConductiveOppHand { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21567,6 +21869,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21595,6 +21898,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 272 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21625,7 +21929,8 @@ static GEN_CARDS: &[CardDef] = &[
             on_opp: false,
         }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21654,6 +21959,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 275 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21682,6 +21988,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 277 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21713,6 +22020,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21741,6 +22049,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 281 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21769,6 +22078,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 283 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21797,6 +22107,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 287 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21825,6 +22136,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 290 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21853,6 +22165,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 294 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21881,6 +22194,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 298 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21909,6 +22223,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 300 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21937,6 +22252,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 20 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -21965,6 +22281,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 307 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
@@ -21999,6 +22316,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 310 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22027,6 +22345,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 315 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22055,6 +22374,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealMostInjured { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22083,6 +22403,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 321 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22111,6 +22432,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 326 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22139,6 +22461,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 32 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22167,6 +22490,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 331 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22195,6 +22519,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 334 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22222,7 +22547,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1603,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 338 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22251,6 +22577,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 341 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_ALBEDO_TALENT,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22282,6 +22609,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22310,6 +22638,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 343 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22338,6 +22667,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 347 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22366,6 +22696,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 351 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22394,6 +22725,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 355 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -22431,6 +22763,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 359 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22459,6 +22792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22487,6 +22821,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 365 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22515,6 +22850,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 234 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22549,6 +22885,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -22586,6 +22923,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 378 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22614,6 +22952,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 381 }],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -22651,6 +22990,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 386 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22679,6 +23019,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 388 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22707,6 +23048,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 392 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22735,6 +23077,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 395 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22763,6 +23106,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 397 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22791,6 +23135,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 400 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22819,6 +23164,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22847,6 +23193,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22875,6 +23222,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 412 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22907,6 +23255,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22935,6 +23284,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 423 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22966,6 +23316,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -22997,6 +23348,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23025,6 +23377,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 435 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23053,6 +23406,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 45 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23081,6 +23435,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 445 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23109,6 +23464,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 447 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23137,6 +23493,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 276 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23165,6 +23522,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 457 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23193,6 +23551,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 462 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23224,6 +23583,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23252,6 +23612,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23280,6 +23641,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23308,6 +23670,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 484 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23336,6 +23699,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23364,6 +23728,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 493 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23395,6 +23760,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23423,6 +23789,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23451,6 +23818,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 509 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23485,6 +23853,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23513,6 +23882,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 518 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23544,6 +23914,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23572,6 +23943,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 527 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23600,6 +23972,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23628,6 +24001,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 324 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23656,6 +24030,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 540 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23684,6 +24059,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 544 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23712,6 +24088,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 54 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23740,6 +24117,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 555 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::AddCharStatus {
@@ -23783,6 +24161,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 562 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23817,6 +24196,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23845,6 +24225,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 569 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23876,6 +24257,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::ApplyAura {
                 dmg_type: DamageType::Geo,
@@ -23908,7 +24290,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 2605,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23937,6 +24320,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 582 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23969,6 +24353,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -23997,6 +24382,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 590 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24028,6 +24414,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24056,6 +24443,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24084,6 +24472,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 255,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_FLAMES_OF_WAR,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24112,6 +24501,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::UndrawHighestHand { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24143,6 +24533,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24178,6 +24569,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24209,6 +24601,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24240,6 +24633,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24271,6 +24665,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24302,6 +24697,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24336,6 +24732,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24370,6 +24767,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24398,6 +24796,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24426,6 +24825,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24454,6 +24854,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24485,6 +24886,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24513,6 +24915,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 426 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24541,6 +24944,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24569,6 +24973,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24597,6 +25002,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24625,6 +25031,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24653,6 +25060,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 430 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24681,6 +25089,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24709,6 +25118,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24737,6 +25147,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24769,6 +25180,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24801,6 +25213,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24829,6 +25242,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -24857,6 +25271,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealMostInjured { value: 2 }],
         }],
@@ -24887,6 +25302,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealMostInjured { value: 4 }],
         }],
@@ -24917,6 +25333,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealMostInjured { value: 6 }],
         }],
@@ -24947,6 +25364,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
         }],
@@ -24977,6 +25395,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 4 }],
         }],
@@ -25007,6 +25426,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DrawCards { count: 5 }],
         }],
@@ -25037,6 +25457,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
@@ -25070,6 +25491,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
@@ -25103,6 +25525,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
@@ -25139,6 +25562,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25167,6 +25591,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25195,6 +25620,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25223,6 +25649,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25251,6 +25678,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25279,6 +25707,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25307,6 +25736,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -25344,6 +25774,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_MAMERE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25372,6 +25803,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25400,6 +25832,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -25437,6 +25870,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25465,6 +25899,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
@@ -25498,6 +25933,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
@@ -25539,6 +25975,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::GainEnergy { value: 1 }],
         }],
@@ -25569,6 +26006,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25597,6 +26035,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25625,6 +26064,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25653,6 +26093,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -25690,6 +26131,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 1 }],
@@ -25721,6 +26163,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25749,6 +26192,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25777,6 +26221,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::ApplyAura {
@@ -25813,6 +26258,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -25874,6 +26320,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -25902,6 +26349,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -25939,6 +26387,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -25988,6 +26437,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26037,6 +26487,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::HAS_FLOATING_DREAMS,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26074,6 +26525,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26111,6 +26563,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -26139,6 +26592,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26188,6 +26642,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26225,6 +26680,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_VETERANS_VISAGE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -26255,7 +26711,8 @@ static GEN_CARDS: &[CardDef] = &[
             on_opp: false,
         }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -26284,6 +26741,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
@@ -26321,6 +26779,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -26349,6 +26808,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26386,6 +26846,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26435,6 +26896,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26484,6 +26946,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26533,6 +26996,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26582,6 +27046,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26619,6 +27084,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -26647,6 +27113,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: None,
@@ -26684,6 +27151,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
@@ -26721,6 +27189,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26758,6 +27227,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26807,6 +27277,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -26844,6 +27315,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26893,6 +27365,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -26941,6 +27414,7 @@ static GEN_CARDS: &[CardDef] = &[
         listen_mask: event_mask::ON_AFTER_DAMAGE
             | event_mask::ON_INCREASE_DAMAGE
             | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27000,6 +27474,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27037,6 +27512,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27065,6 +27541,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27093,6 +27570,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
@@ -27130,6 +27608,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27180,6 +27659,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27217,6 +27697,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27266,6 +27747,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27322,6 +27804,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergyIfZero { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27367,6 +27850,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27404,6 +27888,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27432,6 +27917,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
             skill_filter: Some(SkillType::Burst),
@@ -27469,6 +27955,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27497,6 +27984,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27534,6 +28022,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27583,6 +28072,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27629,6 +28119,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27678,6 +28169,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27724,6 +28216,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
                 delta: 1,
@@ -27776,6 +28269,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -27812,7 +28306,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27841,6 +28336,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27869,6 +28365,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 3,
@@ -27903,6 +28400,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
@@ -27937,6 +28435,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -27971,6 +28470,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_GAMBLERS,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -27999,6 +28499,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 3,
@@ -28036,6 +28537,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -28070,6 +28572,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -28104,6 +28607,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::AfterSkillOps {
                 skill_filter: Some(SkillType::Burst),
@@ -28150,6 +28654,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCharStatus {
                 status_idx: 408,
@@ -28183,6 +28688,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_AFTER_DAMAGE | event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[
             TriggerKind::RoundStartOps {
                 ops: &[EffectOp::AddCharStatus {
@@ -28222,6 +28728,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -28259,6 +28766,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -28296,6 +28804,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -28333,6 +28842,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
                 for_skill: true,
@@ -28382,6 +28892,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28410,6 +28921,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28438,6 +28950,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_GILDED_DREAMS,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28466,6 +28979,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GenerateDiceByTeamElements],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_GILDED_DREAMS,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28494,6 +29008,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
             per_round_limit: 1,
@@ -28528,6 +29043,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::AfterSkillOps {
                 skill_filter: Some(SkillType::Normal),
@@ -28574,6 +29090,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnDamagedOps {
             per_round_limit: 1,
             ops: &[EffectOp::DrawCards { count: 1 }],
@@ -28605,6 +29122,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_AFTER_DAMAGE | event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::OnDamagedOps {
                 per_round_limit: 1,
@@ -28641,6 +29159,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_VETERANS_VISAGE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28669,6 +29188,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_VETERANS_VISAGE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28696,7 +29216,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::HAS_GOLDEN_TROUPE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28724,7 +29245,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::HAS_GOLDEN_TROUPE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28753,6 +29275,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCombatStatus { status_idx: 415 }],
         }],
@@ -28783,6 +29306,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::GenerateDice {
@@ -28819,6 +29343,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_GLADIATOR,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28847,6 +29372,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_CONDUCTORS_TOP_HAT,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28875,6 +29401,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28903,6 +29430,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28931,6 +29459,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28959,6 +29488,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -28987,6 +29517,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -29015,6 +29546,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -29052,6 +29584,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -29089,6 +29622,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -29117,6 +29651,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -29157,6 +29692,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
@@ -29191,6 +29727,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -29224,7 +29761,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_USE_SKILL,
+        listen_mask: event_mask::ON_USE_SKILL | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
@@ -29258,7 +29796,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_USE_SKILL,
+        listen_mask: event_mask::ON_USE_SKILL | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -29292,7 +29831,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
             skill_filter: None,
@@ -29330,6 +29870,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
         }],
@@ -29360,6 +29901,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::HAS_ARTIFACT_ROUND_START,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
         }],
@@ -29390,6 +29932,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29427,6 +29970,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29464,6 +30008,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29501,6 +30046,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29538,6 +30084,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29575,6 +30122,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29612,6 +30160,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29649,6 +30198,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29686,6 +30236,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29723,6 +30274,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29760,6 +30312,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29797,6 +30350,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29834,6 +30388,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29871,6 +30426,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -29908,6 +30464,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -29936,6 +30493,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -29964,6 +30522,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -29992,6 +30551,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30020,6 +30580,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30051,6 +30612,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30082,6 +30644,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30110,6 +30673,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30138,6 +30702,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 422 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30166,6 +30731,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30194,6 +30760,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
         }],
@@ -30224,6 +30791,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30252,6 +30820,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_JADE_CHAMBER,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30280,6 +30849,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 255,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
             make_fast: false,
@@ -30313,6 +30883,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealStandby { value: 2 }],
         }],
@@ -30343,6 +30914,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 2 }],
         }],
@@ -30373,6 +30945,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
@@ -30406,6 +30979,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 2,
@@ -30443,6 +31017,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealAllMy { value: 1 }],
         }],
@@ -30472,7 +31047,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30500,7 +31076,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30529,6 +31106,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 4,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -30566,6 +31144,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30594,6 +31173,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 1,
             ops: &[EffectOp::GenerateDice {
@@ -30631,6 +31211,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 3,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -30668,6 +31249,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 2 }],
         }],
@@ -30698,6 +31280,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 1,
             ops: &[EffectOp::GenerateDice {
@@ -30732,6 +31315,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30759,7 +31343,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30788,6 +31373,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30816,6 +31402,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30844,6 +31431,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30872,6 +31460,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
@@ -30905,6 +31494,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30933,6 +31523,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30961,6 +31552,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -30989,6 +31581,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31017,6 +31610,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31048,6 +31642,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31076,6 +31671,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::CreateHandCard { card_idx: 234 }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31104,6 +31700,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::Adventure],
         }],
@@ -31134,6 +31731,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31165,6 +31763,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31193,6 +31792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31221,6 +31821,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Unspecified,
@@ -31254,6 +31855,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31285,6 +31887,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31313,6 +31916,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31341,6 +31945,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31369,6 +31974,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31397,6 +32003,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31425,6 +32032,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31453,6 +32061,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31481,6 +32090,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
@@ -31514,6 +32124,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 255,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
             make_fast: true,
@@ -31550,6 +32161,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31581,6 +32193,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31609,6 +32222,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_MAMERE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31637,6 +32251,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31665,6 +32280,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[
                 EffectOp::DrawCards { count: 1 },
@@ -31701,6 +32317,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::LibenCollect],
     },
     CardDef {
@@ -31729,6 +32346,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -31763,6 +32381,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -31800,6 +32419,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::GainFirstNotFullEnergy { value: 1 }],
         }],
@@ -31830,6 +32450,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31858,6 +32479,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31886,6 +32508,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
                 dice_type: DiceType::Omni,
@@ -31919,6 +32542,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31947,6 +32571,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 1,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_MAMERE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -31975,6 +32600,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Elemental),
             per_round_limit: 1,
@@ -32012,6 +32638,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32040,6 +32667,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32068,6 +32696,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32096,6 +32725,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_MAMERE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32124,6 +32754,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Burst),
             per_round_limit: 1,
@@ -32161,6 +32792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32193,6 +32825,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32221,6 +32854,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::CreatePileCards {
@@ -32258,6 +32892,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32289,6 +32924,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32317,6 +32953,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32348,6 +32985,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32384,6 +33022,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32415,6 +33054,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32443,6 +33083,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::Adventure],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32474,6 +33115,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32502,6 +33144,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32530,6 +33173,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32558,6 +33202,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -32598,6 +33243,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32626,6 +33272,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32654,6 +33301,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
             per_round_limit: 1,
@@ -32687,7 +33335,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32716,6 +33365,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32744,6 +33394,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 3,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32771,7 +33422,8 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32800,6 +33452,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 376 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32831,6 +33484,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32859,6 +33513,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32887,6 +33542,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 377 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32915,6 +33571,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::InEveryHouseAStove],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32943,6 +33600,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddOppCombatStatus { status_idx: 378 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -32974,6 +33632,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33002,6 +33661,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33036,6 +33696,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33073,6 +33734,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33101,6 +33763,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33129,6 +33792,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::UndrawOppHighestHand { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33160,6 +33824,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33191,6 +33856,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33219,6 +33885,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 501 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33247,6 +33914,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 8,
             card_idx: 268,
@@ -33278,6 +33946,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 2,
             card_idx: 270,
@@ -33309,6 +33978,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 294912,
             card_idx: 272,
@@ -33340,6 +34010,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 4096,
             card_idx: 274,
@@ -33371,6 +34042,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33399,6 +34071,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 512,
             card_idx: 278,
@@ -33430,6 +34103,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 128,
             card_idx: 280,
@@ -33461,6 +34135,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 65536,
             card_idx: 282,
@@ -33492,6 +34167,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 4,
             card_idx: 283,
@@ -33523,6 +34199,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 16384,
             card_idx: 285,
@@ -33554,6 +34231,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::OnReactionDisposeCreateCard {
             reaction_mask: 32,
             card_idx: 286,
@@ -33588,6 +34266,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33619,6 +34298,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33650,6 +34330,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33681,6 +34362,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33712,6 +34394,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33743,6 +34426,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33774,6 +34458,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33805,6 +34490,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33836,6 +34522,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33868,6 +34555,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33899,6 +34587,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33927,6 +34616,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 438 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33958,6 +34648,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -33990,6 +34681,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34018,6 +34710,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AttachCostReductionRandomHand],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34046,6 +34739,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 442 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34074,6 +34768,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 443 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34102,6 +34797,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34130,6 +34826,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34158,6 +34855,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::WaterAndJustice],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34189,6 +34887,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34217,6 +34916,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 444 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34248,6 +34948,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34276,6 +34977,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 446 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34304,6 +35006,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34332,6 +35035,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34367,6 +35071,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34395,6 +35100,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 448 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34423,6 +35129,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 449 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34451,6 +35158,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::GainEnergy { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34479,6 +35187,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::TransferStandbyEnergy],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34507,6 +35216,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34535,6 +35245,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34563,6 +35274,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34591,6 +35303,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34619,6 +35332,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34647,6 +35361,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AbyssalSummons],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34675,6 +35390,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34703,6 +35419,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::PlungingStrike],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34734,6 +35451,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34765,6 +35483,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34796,6 +35515,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34824,6 +35544,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 425 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34852,6 +35573,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 455 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34880,6 +35602,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 456 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34908,6 +35631,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 463 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34936,6 +35660,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 458 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34964,6 +35689,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 459 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -34995,6 +35721,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35032,6 +35759,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35060,6 +35788,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 461 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35088,6 +35817,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35120,6 +35850,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35155,6 +35886,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35190,6 +35922,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35225,6 +35958,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35253,6 +35987,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 4 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35281,6 +36016,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 464 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35315,6 +36051,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35343,6 +36080,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35371,6 +36109,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::EremiteTeatime],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35399,6 +36138,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35427,6 +36167,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 466 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35468,6 +36209,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35496,6 +36238,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35530,6 +36273,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35565,6 +36309,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35596,6 +36341,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35630,6 +36376,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35664,6 +36411,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35695,6 +36443,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35732,6 +36481,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35760,6 +36510,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35794,6 +36545,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35822,6 +36574,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::DrawCards { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35850,6 +36603,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::Adventure],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35878,6 +36632,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::NarzissenkreuzAdventure],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35906,6 +36661,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 473 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35934,6 +36690,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::UndrawAndRedrawMin { count: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35965,6 +36722,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -35996,6 +36754,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36024,6 +36783,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36058,6 +36818,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36086,6 +36847,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::AddCombatStatus { status_idx: 474 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36117,6 +36879,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36148,6 +36911,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36179,6 +36943,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36210,6 +36975,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36241,6 +37007,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36272,6 +37039,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36303,6 +37071,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36331,6 +37100,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36359,6 +37129,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36393,6 +37164,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36424,6 +37196,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36459,6 +37232,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36490,6 +37264,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36521,6 +37296,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36552,6 +37328,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36583,6 +37360,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36617,6 +37395,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36651,6 +37430,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36682,6 +37462,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36710,6 +37491,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36741,6 +37523,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36769,6 +37552,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36797,6 +37581,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36825,6 +37610,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::HealTarget { value: 2 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36856,6 +37642,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36887,6 +37674,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36918,6 +37706,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36949,6 +37738,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -36977,6 +37767,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::IncreaseMaxHp { value: 1 }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37008,6 +37799,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37042,6 +37834,7 @@ static GEN_CARDS: &[CardDef] = &[
         ],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37073,6 +37866,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37101,6 +37895,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[EffectOp::RouletteSpecial],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37132,6 +37927,7 @@ static GEN_CARDS: &[CardDef] = &[
         }],
         initial_usage: 0,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
     CardDef {
@@ -37160,6 +37956,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
             for_card: false,
@@ -37197,6 +37994,7 @@ static GEN_CARDS: &[CardDef] = &[
         play_ops: &[],
         initial_usage: 2,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
 ];
@@ -37209,6 +38007,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -37223,6 +38022,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 99,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37237,6 +38037,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 99,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37246,6 +38047,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37266,6 +38068,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37283,6 +38086,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -37297,6 +38101,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Physical,
@@ -37311,6 +38116,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -37325,6 +38131,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -37339,6 +38146,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -37353,6 +38161,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37370,6 +38179,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37387,6 +38197,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -37401,6 +38212,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::HealAllMy { value: 1 },
@@ -37418,6 +38230,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -37432,6 +38245,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 4,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37449,6 +38263,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -37463,6 +38278,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_DECLARE_END,
+        special_flags: special_flag::HAS_BOUNTIFUL_CORE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -37477,6 +38293,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 4,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::FurinaSalonTick],
         },
@@ -37488,6 +38305,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 4,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::FurinaSingerTick],
         },
@@ -37499,6 +38317,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 99,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -37513,6 +38332,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -37527,6 +38347,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -37541,6 +38362,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -37555,6 +38377,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -37569,6 +38392,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -37583,6 +38407,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37597,6 +38422,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37611,6 +38437,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37631,6 +38458,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37651,6 +38479,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37665,6 +38494,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 6,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37674,6 +38504,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37688,6 +38519,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37702,6 +38534,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::HealTarget { value: 2 },
@@ -37716,6 +38549,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37725,6 +38559,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37739,6 +38574,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -37753,6 +38589,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
@@ -37766,7 +38603,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 3,
         max_usage: 3,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37776,6 +38614,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37793,6 +38632,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SwitchNextMyChar],
         },
@@ -37804,6 +38644,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37813,6 +38654,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37830,6 +38672,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -37839,6 +38682,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
@@ -37853,6 +38697,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
@@ -37867,6 +38712,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::CreatePileCards {
                 card_idx: 25,
@@ -37882,6 +38728,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -37896,6 +38743,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_SOLAR_ISOTOMA,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -37910,6 +38758,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37930,6 +38779,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37947,6 +38797,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -37967,6 +38818,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -37981,6 +38833,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -37995,6 +38848,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38009,6 +38863,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38023,6 +38878,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38036,7 +38892,8 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 2,
         max_usage: 2,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38051,6 +38908,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38065,6 +38923,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38085,6 +38944,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealMostInjured { value: 1 }],
         },
@@ -38096,6 +38956,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38110,6 +38971,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Geo,
@@ -38124,6 +38986,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -38133,6 +38996,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -38142,6 +39006,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38156,6 +39021,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38170,6 +39036,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38187,6 +39054,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38204,6 +39072,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38221,6 +39090,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38241,6 +39111,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 6,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38255,6 +39126,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 6,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38269,6 +39141,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38289,6 +39162,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: true,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -38303,6 +39177,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -38317,6 +39192,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
     SummonDef {
@@ -38326,6 +39202,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38340,6 +39217,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38354,6 +39232,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38368,6 +39247,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38382,6 +39262,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38396,6 +39277,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::None,
     },
     SummonDef {
@@ -38405,6 +39287,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38419,6 +39302,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38433,6 +39317,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38447,6 +39332,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38461,6 +39347,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38475,6 +39362,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageOppStandby {
@@ -38495,6 +39383,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -38509,6 +39398,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -38523,6 +39413,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -38537,6 +39428,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -38551,6 +39443,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Anemo,
@@ -38565,6 +39458,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -38579,6 +39473,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
                 EffectOp::DamageActive {
@@ -38599,6 +39494,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38613,6 +39509,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38627,6 +39524,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38641,6 +39539,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Dendro,
@@ -38655,6 +39554,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Physical,
@@ -38669,6 +39569,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::AddCombatStatus { status_idx: 6 }],
         },
@@ -38680,6 +39581,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 1 }],
         },
@@ -38691,6 +39593,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealMostInjured { value: 2 }],
         },
@@ -38702,6 +39605,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 3,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Piercing,
@@ -38716,6 +39620,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Physical,
@@ -38730,6 +39635,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Cryo,
@@ -38744,6 +39650,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Hydro,
@@ -38758,6 +39665,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Pyro,
@@ -38772,6 +39680,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
                 dmg_type: DamageType::Electro,
@@ -38786,6 +39695,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         max_usage: 2,
         append_usage: false,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps { ops: &[] },
     },
 ];
@@ -38802,6 +39712,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -38816,6 +39727,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_FROZEN_OR_DISABLE,
         enter_ops: &[],
         triggers: &[TriggerKind::DisableSkill],
     },
@@ -38830,6 +39742,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -38849,6 +39762,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -38872,6 +39786,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -38895,6 +39810,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -38909,6 +39825,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -38928,6 +39845,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
@@ -38947,6 +39865,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -38961,6 +39880,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -38984,6 +39904,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Cryo,
@@ -39001,6 +39922,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Hydro,
@@ -39018,6 +39940,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Pyro,
@@ -39035,6 +39958,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Electro,
@@ -39052,6 +39976,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39071,6 +39996,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39094,6 +40020,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39113,6 +40040,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39127,6 +40055,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39141,6 +40070,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39155,6 +40085,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39169,6 +40100,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39192,6 +40124,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39215,6 +40148,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39234,6 +40168,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39253,6 +40188,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -39272,6 +40208,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -39292,6 +40229,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Cryo,
@@ -39309,6 +40247,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -39338,6 +40277,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Cryo,
@@ -39355,6 +40295,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -39384,6 +40325,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39407,6 +40349,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -39430,6 +40373,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39452,7 +40396,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39467,6 +40412,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -39487,6 +40433,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -39506,6 +40453,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39520,6 +40468,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SnappySilhouetteTick],
@@ -39538,6 +40487,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         listen_mask: event_mask::MODIFY_ACTION_COST
             | event_mask::ON_INCREASE_DAMAGE
             | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -39576,6 +40526,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -39596,6 +40547,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39610,6 +40562,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::UndrawHighestHand { count: 1 }],
@@ -39626,6 +40579,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39644,7 +40598,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39658,7 +40613,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39673,6 +40629,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39687,6 +40644,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39706,6 +40664,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_CITLALI_ITZPAPA,
         enter_ops: &[],
         triggers: &[],
     },
@@ -39720,6 +40679,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -39743,6 +40703,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -39766,6 +40727,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39789,9 +40751,10 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_SEVENPHASE_FLASH,
         enter_ops: &[EffectOp::TransformTargetChar {
-            from_id: 1116,
-            to_id: 6605,
+            from_idx: 15,
+            to_idx: 155,
         }],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Cryo,
@@ -39809,6 +40772,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39832,6 +40796,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[
@@ -39857,6 +40822,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -39880,6 +40846,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -39903,6 +40870,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -39926,6 +40894,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -39949,6 +40918,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::HealAllMy { value: 1 }],
@@ -39965,6 +40935,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -39984,6 +40955,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::DamageActive {
@@ -40003,6 +40975,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -40022,6 +40995,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::DoubleDamage {
             consume_usage: true,
@@ -40038,6 +41012,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40051,7 +41026,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Hydro,
@@ -40069,6 +41045,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40083,6 +41060,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -40103,6 +41081,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -40130,7 +41109,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Hydro,
@@ -40148,6 +41128,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -40167,6 +41148,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -40205,6 +41187,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         listen_mask: event_mask::ON_INCREASE_DAMAGE
             | event_mask::ON_SWITCH_ACTIVE
             | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -40247,6 +41230,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 89,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40261,6 +41245,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40275,6 +41260,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -40293,7 +41279,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40308,6 +41295,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::DamageActive {
@@ -40327,6 +41315,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40341,6 +41330,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 100,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40355,6 +41345,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -40378,6 +41369,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_VETERANS_VISAGE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40392,6 +41384,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -40415,6 +41408,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Hydro,
@@ -40432,6 +41426,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 113,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40446,6 +41441,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -40469,6 +41465,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40483,6 +41480,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40497,6 +41495,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40511,6 +41510,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnDamagedOps {
             per_round_limit: 0,
@@ -40528,6 +41528,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40542,6 +41543,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40556,6 +41558,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -40575,6 +41578,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -40594,6 +41598,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40608,6 +41613,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Pyro,
@@ -40625,6 +41631,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -40648,6 +41655,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -40671,6 +41679,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -40703,6 +41712,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -40732,6 +41742,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -40755,6 +41766,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -40790,6 +41802,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::HAS_EXPLOSIVE_SPARK,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -40813,6 +41826,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::HAS_EXPLOSIVE_SPARK,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -40836,6 +41850,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -40859,6 +41874,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -40888,6 +41904,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageSelfActive {
@@ -40907,6 +41924,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40921,6 +41939,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -40952,6 +41971,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40966,6 +41986,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 160,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -40980,6 +42001,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -40999,6 +42021,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41013,6 +42036,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -41032,6 +42056,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[
@@ -41054,6 +42079,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[
@@ -41076,6 +42102,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -41095,6 +42122,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_DECLARE_END,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::DeclareEndOps {
             switch_to_owner: false,
@@ -41115,6 +42143,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -41135,6 +42164,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -41158,6 +42188,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41172,6 +42203,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41186,6 +42218,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41200,6 +42233,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -41223,6 +42257,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41237,6 +42272,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 187,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41251,6 +42287,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::GenerateDice {
@@ -41270,6 +42307,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 191,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41284,6 +42322,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -41319,6 +42358,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41333,6 +42373,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -41356,6 +42397,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_DECLARE_END,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::DeclareEndOps {
             switch_to_owner: false,
@@ -41376,6 +42418,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -41399,6 +42442,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -41422,6 +42466,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::DamageActive {
@@ -41441,6 +42486,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41455,6 +42501,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41469,6 +42516,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::DamageActive {
@@ -41488,6 +42536,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Electro,
@@ -41505,6 +42554,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -41533,7 +42583,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41548,6 +42599,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -41567,6 +42619,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -41590,6 +42643,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::AfterNormalAttack {
@@ -41617,6 +42671,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 214,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41630,7 +42685,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41644,7 +42700,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_USE_SKILL | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41659,6 +42716,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -41682,6 +42740,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -41701,7 +42760,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41716,6 +42776,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 1,
@@ -41739,6 +42800,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -41768,6 +42830,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -41793,6 +42856,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         listen_mask: event_mask::MODIFY_ACTION_COST
             | event_mask::ON_INCREASE_DAMAGE
             | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -41844,6 +42908,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -41864,6 +42929,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41878,6 +42944,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -41901,6 +42968,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41915,6 +42983,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41929,6 +42998,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 251,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41943,6 +43013,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -41960,6 +43031,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::DamageActive {
@@ -41979,6 +43051,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -41993,6 +43066,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -42022,6 +43096,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 267,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42036,6 +43111,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -42055,6 +43131,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -42074,6 +43151,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -42097,6 +43175,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -42132,6 +43211,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -42155,6 +43235,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -42178,6 +43259,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 282,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -42203,6 +43285,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 282,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -42228,6 +43311,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 282,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -42253,6 +43337,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 282,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -42278,6 +43363,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 282,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -42303,6 +43389,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -42326,6 +43413,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -42349,6 +43437,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -42371,7 +43460,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42386,6 +43476,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -42405,6 +43496,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 292,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42419,6 +43511,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SelfDamage {
@@ -42438,6 +43531,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -42457,6 +43551,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -42480,6 +43575,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SwitchNextMyChar],
@@ -42496,6 +43592,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42510,6 +43607,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -42529,6 +43627,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -42560,6 +43659,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42574,6 +43674,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42588,6 +43689,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -42605,6 +43707,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -42624,6 +43727,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 313,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42638,6 +43742,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42652,6 +43757,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42672,6 +43778,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42692,6 +43799,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42712,6 +43820,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42732,6 +43841,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_DECLARE_END,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::DeclareEndOps {
             switch_to_owner: true,
@@ -42752,6 +43862,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42766,6 +43877,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42786,6 +43898,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42806,6 +43919,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42826,6 +43940,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -42846,6 +43961,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealMostInjured { value: 2 }],
@@ -42862,6 +43978,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::AfterNormalAttack {
@@ -42886,6 +44003,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[
@@ -42908,6 +44026,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[
@@ -42930,6 +44049,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 328,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42944,6 +44064,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 329,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -42958,6 +44079,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -42981,6 +44103,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -43000,6 +44123,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -43019,6 +44143,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -43058,6 +44183,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -43077,6 +44203,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_FROZEN_OR_DISABLE,
         enter_ops: &[],
         triggers: &[TriggerKind::DisableSkill],
     },
@@ -43091,6 +44218,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -43114,6 +44242,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -43148,7 +44277,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43163,6 +44293,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -43186,6 +44317,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -43205,6 +44337,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 352,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43219,6 +44352,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -43254,6 +44388,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::InfuseNormal {
             dmg_type: DamageType::Geo,
@@ -43271,6 +44406,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -43300,6 +44436,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43314,6 +44451,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43328,6 +44466,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43342,6 +44481,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43356,6 +44496,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43370,6 +44511,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43384,6 +44526,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43398,6 +44541,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43412,6 +44556,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -43435,6 +44580,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43449,6 +44595,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43463,6 +44610,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: Some(SkillType::Normal),
@@ -43486,6 +44634,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43499,7 +44648,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43513,7 +44663,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43528,6 +44679,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -43551,6 +44703,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AddCombatStatus { status_idx: 243 }],
@@ -43567,6 +44720,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -43586,6 +44740,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -43611,6 +44766,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -43634,6 +44790,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -43653,6 +44810,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43667,6 +44825,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::IncreaseDamage {
@@ -43699,6 +44858,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43713,6 +44873,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43726,7 +44887,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43741,6 +44903,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: true,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43755,6 +44918,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::BeforeActionOps {
             per_round_limit: 0,
@@ -43775,6 +44939,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43789,6 +44954,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActiveFromCounter {
@@ -43807,6 +44973,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43820,7 +44987,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_BEFORE_ACTION,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43835,6 +45003,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -43854,6 +45023,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -43873,6 +45043,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43887,6 +45058,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageSelfActive {
@@ -43906,6 +45078,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43920,6 +45093,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43934,6 +45108,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
@@ -43959,6 +45134,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::DamageOppStandby {
@@ -43978,6 +45154,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -43992,6 +45169,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44006,6 +45184,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44019,7 +45198,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44034,6 +45214,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44048,6 +45229,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44062,6 +45244,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -44080,6 +45263,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44094,6 +45278,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 453,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44107,7 +45292,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44122,6 +45308,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44136,6 +45323,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44150,6 +45338,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44164,6 +45353,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -44192,7 +45382,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44207,6 +45398,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44221,6 +45413,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44235,6 +45428,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44249,6 +45443,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_FROZEN_OR_DISABLE,
         enter_ops: &[],
         triggers: &[TriggerKind::DisableSkill],
     },
@@ -44263,6 +45458,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44277,6 +45473,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44291,6 +45488,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 481,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44305,6 +45503,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ReduceDamage {
@@ -44336,6 +45535,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ReduceDamage {
@@ -44371,6 +45571,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44385,6 +45586,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44399,6 +45601,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -44418,6 +45621,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44432,6 +45636,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -44455,6 +45660,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44469,6 +45675,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44483,6 +45690,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44497,6 +45705,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -44516,6 +45725,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 500,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44530,6 +45740,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44543,7 +45754,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44558,6 +45770,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44572,6 +45785,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
@@ -44597,6 +45811,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -44616,6 +45831,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 515,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44630,6 +45846,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 516,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44644,6 +45861,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44658,6 +45876,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44672,6 +45891,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44686,6 +45906,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -44709,6 +45930,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44723,6 +45945,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44737,6 +45960,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_DECLARE_END | event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ReduceDamage {
@@ -44762,6 +45986,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44776,6 +46001,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -44795,6 +46021,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 529,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44809,6 +46036,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44823,6 +46051,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -44846,6 +46075,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44860,6 +46090,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44874,6 +46105,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -44897,6 +46129,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44911,6 +46144,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44925,6 +46159,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44939,6 +46174,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44953,6 +46189,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 2,
@@ -44971,6 +46208,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 547,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44985,6 +46223,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 548,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -44999,6 +46238,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45013,6 +46253,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45027,6 +46268,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45041,6 +46283,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_SWITCH_ACTIVE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnSwitchActiveOps {
             per_round_limit: 0,
@@ -45061,6 +46304,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 558,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45075,6 +46319,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 559,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45089,6 +46334,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -45108,6 +46354,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::InfuseNormal {
@@ -45137,6 +46384,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45151,6 +46399,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnDamagedOps {
             per_round_limit: 1,
@@ -45171,6 +46420,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45184,7 +46434,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45198,7 +46449,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45213,6 +46465,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 575,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45227,6 +46480,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 577,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45241,6 +46495,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -45267,6 +46522,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[
@@ -45296,6 +46552,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45310,6 +46567,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -45332,7 +46590,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45347,6 +46606,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45361,6 +46621,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 3,
@@ -45384,6 +46645,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -45403,6 +46665,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45417,6 +46680,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45430,7 +46694,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45445,6 +46710,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -45464,6 +46730,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: 602,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45478,6 +46745,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageSelfActive {
@@ -45497,6 +46765,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45511,6 +46780,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[EffectOp::AddCharStatus {
             status_idx: 46,
             on_opp: false,
@@ -45537,6 +46807,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45550,7 +46821,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45565,6 +46837,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -45594,6 +46867,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -45612,6 +46886,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -45630,6 +46905,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -45648,6 +46924,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -45666,6 +46943,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -45684,6 +46962,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45698,6 +46977,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45712,6 +46992,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45726,6 +47007,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45740,6 +47022,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45754,6 +47037,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45767,7 +47051,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[
             EffectOp::ApplyAura {
                 dmg_type: DamageType::Hydro,
@@ -45791,6 +47076,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -45814,6 +47100,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::HAS_ANCIENT_COURTYARD,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45828,6 +47115,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45842,6 +47130,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45856,6 +47145,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -45875,6 +47165,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45889,6 +47180,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -45912,6 +47204,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::AttachCostReductionRandomHand],
@@ -45928,6 +47221,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[EffectOp::HealAllMy { value: 3 }],
@@ -45944,6 +47238,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[EffectOp::DiscardHighestHand { count: 3 }],
         triggers: &[],
     },
@@ -45958,6 +47253,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -45972,6 +47268,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SelfDamage {
@@ -45991,6 +47288,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46005,6 +47303,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[EffectOp::CreatePileCards {
             card_idx: 233,
             count: 1,
@@ -46023,6 +47322,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46046,6 +47346,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46060,6 +47361,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[EffectOp::HealTarget { value: 1 }],
         triggers: &[],
     },
@@ -46074,6 +47376,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46088,6 +47391,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46102,6 +47406,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46116,6 +47421,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46130,6 +47436,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -46149,6 +47456,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46172,6 +47480,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -46195,6 +47504,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -46218,6 +47528,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46241,6 +47552,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46264,6 +47576,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::GenerateDice {
@@ -46283,6 +47596,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -46306,6 +47620,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
             ops: &[EffectOp::GenerateDice {
@@ -46325,6 +47640,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -46360,6 +47676,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46382,7 +47699,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46397,6 +47715,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -46416,6 +47735,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46439,6 +47759,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -46462,6 +47783,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46485,6 +47807,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
             delta: 1,
@@ -46503,6 +47826,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -46526,6 +47850,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46549,6 +47874,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46563,6 +47889,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46586,6 +47913,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -46605,6 +47933,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46619,6 +47948,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46633,6 +47963,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -46652,6 +47983,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46666,6 +47998,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46680,6 +48013,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 3,
@@ -46699,6 +48033,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46713,6 +48048,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46727,6 +48063,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46741,6 +48078,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -46764,6 +48102,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46778,6 +48117,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -46801,6 +48141,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46815,6 +48156,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
             TriggerKind::ModifySwitch {
@@ -46842,6 +48184,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -46865,6 +48208,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -46888,6 +48232,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46902,6 +48247,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -46921,6 +48267,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46935,6 +48282,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
@@ -46954,6 +48302,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 3,
@@ -46973,6 +48322,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -46987,6 +48337,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47001,6 +48352,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47015,6 +48367,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47035,6 +48388,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[
@@ -47057,6 +48411,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47071,6 +48426,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47085,6 +48441,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -47104,6 +48461,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47118,6 +48476,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_FAST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
@@ -47137,6 +48496,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47157,6 +48517,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47180,6 +48541,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47203,6 +48565,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47226,6 +48589,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_USE_SKILL,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterSkillOps {
             skill_filter: None,
@@ -47249,6 +48613,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47263,6 +48628,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47277,6 +48643,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_DECLARE_END,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::DeclareEndOps {
             switch_to_owner: false,
@@ -47293,7 +48660,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47308,6 +48676,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47322,6 +48691,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47336,6 +48706,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::SwitchNextMyChar],
@@ -47352,6 +48723,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47366,6 +48738,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47379,7 +48752,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47394,6 +48768,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47408,6 +48783,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DrawCards { count: 1 }],
@@ -47424,6 +48800,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47437,7 +48814,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47452,6 +48830,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47466,6 +48845,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47480,6 +48860,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -47503,6 +48884,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47517,6 +48899,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47531,6 +48914,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47545,6 +48929,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47559,6 +48944,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -47582,6 +48968,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_ROUND_START,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::RoundStartOps {
             ops: &[
@@ -47604,6 +48991,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47618,6 +49006,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -47641,6 +49030,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 3,
@@ -47664,6 +49054,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 3,
@@ -47683,6 +49074,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -47706,6 +49098,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 1 }],
@@ -47722,6 +49115,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -47745,6 +49139,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47759,6 +49154,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -47782,6 +49178,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 2,
@@ -47805,6 +49202,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -47824,6 +49222,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -47847,6 +49246,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 1 }],
@@ -47863,6 +49263,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_AFTER_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::OnDamagedOps {
             per_round_limit: 0,
@@ -47880,6 +49281,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47894,6 +49296,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -47908,6 +49311,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -47931,6 +49335,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -47954,6 +49359,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 2,
@@ -47973,6 +49379,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ReduceDamage {
             delta: 1,
@@ -47992,6 +49399,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -48011,6 +49419,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },
@@ -48025,6 +49434,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::ON_END_PHASE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::EndPhaseOps {
             ops: &[EffectOp::HealTarget { value: 1 }],
@@ -48041,6 +49451,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -48064,6 +49475,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::NONE,
+        special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
     },

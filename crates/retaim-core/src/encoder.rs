@@ -37,8 +37,14 @@ pub const NUM_ENTITY_TOKENS: usize = 40;
 /// Per-token numeric feature dimension (excluding card/char/skill embedding ID).
 pub const TOKEN_FEAT_DIM: usize = 16;
 
-/// Flat actor observation vector: GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * (1 + TOKEN_FEAT_DIM)
-/// where the first element of each token is its normalized/integer DefIdx slot (also exported separately).
+/// Compile-time namespace guardrails: prevent silent embedding ID collisions as GI adds entities.
+const _: () = assert!(1 + FULL_REGISTRY.characters.len() < 200);
+const _: () = assert!(200 + FULL_REGISTRY.cards.len() < 1000);
+const _: () = assert!(1000 + FULL_REGISTRY.summons.len() < 1500);
+const _: () = assert!(1500 + FULL_REGISTRY.skills.len() < 4500);
+
+/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM`.
+/// Entity embedding IDs are exported separately in `token_ids_out: [i32; NUM_ENTITY_TOKENS]`.
 pub const ACTOR_OBS_DIM: usize = GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM;
 
 /// Privileged opponent features appended only for training Critic (Asymmetric Actor-Critic):
@@ -157,7 +163,11 @@ fn encode_observation_features(
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         let cdef = &reg.cards[hc.def_idx as usize];
         token_ids_out[tok] = 200 + (hc.def_idx as i32);
-        let sem = &FULL_CARD_SEMANTICS[hc.def_idx as usize];
+        let sem = if core::ptr::eq(reg.cards, FULL_REGISTRY.cards) {
+            FULL_CARD_SEMANTICS[hc.def_idx as usize]
+        } else {
+            compute_card_semantics_const(cdef)
+        };
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0, // present
             cdef.cost.total_dice() as f32 * INV_5,

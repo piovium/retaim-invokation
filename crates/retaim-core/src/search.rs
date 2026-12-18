@@ -46,19 +46,36 @@ pub fn evaluate_heuristic(state: &GameState, perspective: u8) -> f32 {
     score_player(me) - score_player(opp)
 }
 
+#[inline(always)]
+fn action_order_priority(act: Action) -> u8 {
+    match act {
+        Action::UseSkill(s) => 40u8.saturating_add(s),
+        Action::PlayCard { .. } => 30,
+        Action::SwitchActive(_) | Action::ChooseActive(_) => 20,
+        Action::ElementalTuning { .. } => 10,
+        Action::DeclareEnd => 1,
+        Action::SwitchHands(_) | Action::RerollKeepMask(_) | Action::RerollPreset(_) => 5,
+    }
+}
+
 /// Depth-limited negamax search with alpha-beta pruning (for deterministic action-phase tactics).
 /// Because `GameState` is `Copy` (~1KB), branching is a flat memcpy with zero heap allocations.
 pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Action, f32) {
     let mut actions = ActionBuf::new();
     legal_actions(reg, state, &mut actions);
+    let root_actor = state.current_actor().unwrap_or(0);
     if actions.is_empty() {
-        return (Action::DeclareEnd, 0.0);
+        return (Action::DeclareEnd, evaluate_heuristic(state, root_actor));
     }
     if actions.len() == 1 || depth == 0 {
-        return (actions.as_slice()[0], 0.0);
+        return (actions.as_slice()[0], evaluate_heuristic(state, root_actor));
     }
 
-    let root_actor = state.current_actor().unwrap_or(0);
+    // Simple tactical move ordering (Skills -> Cards -> Switches -> Tuning -> End) boosts alpha-beta cutoffs.
+    actions
+        .as_mut_slice()
+        .sort_unstable_by_key(|a| core::cmp::Reverse(action_order_priority(*a)));
+
     let mut best_action = actions.as_slice()[0];
     let mut best_val = f32::NEG_INFINITY;
     let mut alpha = f32::NEG_INFINITY;
@@ -196,9 +213,13 @@ mod tests {
         let out = step(CORE_REGISTRY, &mut next, best);
         assert!(out.terminal && out.winner == 0);
 
-        // Terminal state safely returns DeclareEnd with 0.0
+        // Terminal state safely returns DeclareEnd with exact terminal heuristic (1000.0 for p0 win)
         let (term_act, term_val) = search_best_action(CORE_REGISTRY, &next, 2);
         assert_eq!(term_act, Action::DeclareEnd);
-        assert_eq!(term_val, 0.0);
+        assert_eq!(term_val, evaluate_heuristic(&next, 0));
+
+        // Depth-0 returns the static heuristic instead of a placeholder 0.0
+        let (_, d0_val) = search_best_action(CORE_REGISTRY, &state, 0);
+        assert_eq!(d0_val, evaluate_heuristic(&state, 0));
     }
 }

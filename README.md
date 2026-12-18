@@ -47,24 +47,24 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8000`):
 
-- `GameState` size: **1,016 bytes** (`Copy`, incl. 8-step action history ring & 0-byte-overhead `special_flags`)
-- Core rollout (1 thread): **11,644 games/s** · **1.89M steps/s**
-- Core rollout (2 threads, Rayon): **23,687 games/s** · **3.86M steps/s**
-- Core + 40-token Entity/History/Semantic encoding (2 threads): **14,192 games/s** · **2.31M steps/s** (full 100%-parity rule hooks, `special_flags`, O(1) bitmask tuning/cost fast paths, compile-time `.rodata` Cardsformer LUT, partial-zero SIMD encoder & branchless `f32` mask conversion)
+- `GameState` size: **1,016 bytes** (`Copy`, incl. 8-step action history ring, type-safe `PileCard`, & 0-byte-overhead `special_flags`)
+- Core rollout (1 thread): **11,199 games/s** · **1.82M steps/s**
+- Core rollout (2 threads, Rayon): **20,751 games/s** · **3.38M steps/s**
+- Core + 40-token Entity/History/Semantic encoding (2 threads, `black_box`-verified): **13,675 games/s** · **2.23M steps/s** (11-module `engine/`, data-gen-baked `listen_mask`/`special_flags`, 8-byte `EffectOp`, fast-path/cold-outlined cost modifiers, compile-time `.rodata` Cardsformer LUT, partial-zero SIMD encoder & branchless `f32` mask conversion)
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
 
-### Full-Workspace Test Matrix (**92 tests across all 6 crates · 0 untested crates**)
+### Full-Workspace Test Matrix (**96 tests across all 6 crates · 0 untested crates**)
 
 | Crate | Pure-Rust (`cargo test --workspace`) | Integrated TS Oracle (`--ignored`) | What It Covers |
 | --- | :---: | :---: | --- |
-| `retaim-core` | **58** (17 unit + 23 scenario + 18 rules/parity) | — | SWAR `u64` dice & O(1) bitmask tuning, `FixedVec`, exhaustive 104-action bijection, Alpha-Beta lethal search, compile-time LUT + partial-zero `f32`-mask encoder bit-exactness, all 17+3 reactions, 200-game action-mask parity, `UPSTREAM.toml` ↔ submodule ↔ registry SHA pinning, 68-char share codes (incl. malformed inputs & salts), `decks/meta.toml` + `NaN`/`inf` weight sanitization + 149-char Synergy decks, zero hidden-info leak, determinization, max-round draw termination, 23 declarative `Battle` scenarios (incl. GI v7.3 Nahida Seed of Skandha/Albedo/Golden Troupe/Eula/Furina/Skirk/AgileSwitch/Stormzone/Citlali) |
-| `retaim-proto` | **7** | — | Base64 Protobuf codec, all 6 RPC types (`rl_index_to_pb_response` & `choose_heuristic_response`), empty/malformed RPC panic-safety, zero-leak opponent tuning in live encoder, `LiveHistoryTracker`, shadow `GameState` reconstruction with exact `recompute_player_masks` (`special_flags` + defeated-active recovery), mock HTTP+SSE match lifecycle & error handling |
-| `retaim-ai` | **7** | — | Zero-alloc `RustBatchEnv` + `step_range_into == step_batch_into` ping-pong equivalence, `RetaimNet` legal masking & FP16 rollout, Burn autodiff backward + checkpoint roundtrip, all 4 hardware presets (`m4`/`m4-pro`/`l4`/`cpu`), `--precision`, `DeckPool` resolver, evaluator, Belief-PUCT lethal search & NaN/terminal guards, single-env (`num_envs=1`)/`rnad_eta=0`/invalid-action clamping, end-to-end R-NaD+PPO+PFSP smoke & resume |
-| `retaim-data-gen` | **4** | — | UTF-8-safe `.gts` comment stripper (incl. unclosed block comments) & block extractor, cost/usage/hook/skill-filter/weapon-tag/default-branch/missing-id/nested-scope parsers |
+| `retaim-core` | **58** (17 unit + 23 scenario + 18 rules/parity) | — | Zero-dep core, SWAR `u64` dice + invariants, `FixedVec`, exhaustive 104-action bijection, Alpha-Beta lethal search + move ordering, compile-time LUT + namespace bounds asserts, all 17+3 reactions, unified `legal_actions`≡`legal_action_mask` across 200 games, TigerStyle `debug_assert_invariants()` across 84 games, exhaustive registry & `EffectOp` invariant audit, `UPSTREAM.toml` ↔ submodule ↔ registry SHA pinning, 68-char share codes, `decks/meta.toml` + 149-char Synergy decks, zero hidden-info leak, determinization, 23 declarative `Battle` scenarios (incl. GI v7.3 Nahida Seed of Skandha/Albedo/Golden Troupe/Eula/Furina/Skirk/AgileSwitch/Stormzone/Citlali) |
+| `retaim-proto` | **8** | — | Base64 Protobuf codec, all 6 RPC types (`rl_index_to_pb_response` & `choose_heuristic_response`), **bit-exact train-serve feature parity & RerollDice presets 0–13 parity**, timeout-free SSE client + notification observer, `LiveHistoryTracker`, shadow `GameState` reconstruction, mock HTTP+SSE match lifecycle & error handling |
+| `retaim-ai` | **7** | — | Zero-alloc `RustBatchEnv` + legal-action enforcement, `RetaimNet` dynamic `vocab_size` clamp & FP16 rollout + `forward_value`, Burn autodiff backward + checkpoint roundtrip, all 4 hardware presets (`m4`/`m4-pro`/`l4`/`cpu`), `--precision`, `DeckPool` resolver, fast masked evaluator, flat-arena Belief-PUCT lethal search & NaN/terminal guards, on-policy PFSP learner masking + R-NaD+PPO smoke & resume |
+| `retaim-data-gen` | **4** | — | UTF-8-safe `.gts` comment stripper & block extractor, cost/usage/hook/skill-filter/weapon-tag/default-branch/missing-id/nested-scope parsers, single-source-of-truth `listen_mask` + `special_flags` codegen |
 | `retaim-bench` | **2** | — | Mask-based action sampler legality across full matches & deterministic rollout reproducibility |
-| `retaim-diff` | **2** | **12** | TS enum/dice/aura/action wire converters + **12 `--fail-on-diff` Node.js TS oracle suites** against pinned `vendor/genius-invokation` submodule |
+| `retaim-diff` | **4** | **13** | TS/upstream proto enum/dice/aura/action wire converters + **13 `--fail-on-diff` Node.js TS oracle & upstream Vitest conformance suites** against pinned `vendor/genius-invokation` submodule |
 
-### Differential Oracle Parity vs Official TS (`@gi-tcg/core` + `@gi-tcg/data` v7.3.0) — **12/12 Suites 100.0% Zero-Diff**
+### Differential Oracle Parity vs Official TS (`@gi-tcg/core` + `@gi-tcg/data` v7.3.0) — **13/13 Suites 100.0% Zero-Diff**
 
 Run with `cargo test --release -p retaim-diff -- --ignored --nocapture` (and automatically in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml); **every test enforces `--fail-on-diff`**):
 
@@ -162,7 +162,7 @@ cargo run --release -p retaim-ai -- bot \
 # Clone with pinned upstream genius-invokation submodule
 git clone --recursive https://github.com/piovium/retaim-invokation.git
 
-# Format, lint & run all 80 pure-Rust workspace tests (no Node.js required)
+# Format, lint & run all 83 pure-Rust workspace tests (no Node.js required)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -170,8 +170,8 @@ cargo test --workspace
 # Regenerate FULL_REGISTRY & generated_share_ids.rs from vendor/genius-invokation submodule
 cargo run --release -p retaim-data-gen
 
-# Run all 12 `--fail-on-diff` TS-oracle differential parity tests (requires built submodule)
+# Run all 13 `--fail-on-diff` TS-oracle + upstream Vitest edge-case parity tests (requires built submodule)
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
-pnpm --dir vendor/genius-invokation --filter @gi-tcg/core --filter @gi-tcg/data build
-cargo test --release -p retaim-diff -- --ignored --nocapture
+pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
+cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
 ```

@@ -57,11 +57,13 @@ impl DiceType {
 
     #[inline(always)]
     pub const fn idx(self) -> usize {
+        debug_assert!(!matches!(self, Self::Unspecified));
         (self as u8).saturating_sub(1) as usize
     }
 
     #[inline(always)]
     pub const fn from_idx(idx: usize) -> Self {
+        debug_assert!(idx < 8);
         Self::from_u8((idx as u8) + 1)
     }
 
@@ -240,6 +242,28 @@ impl Reaction {
             Self::SwirlElectro => Some(DamageType::Electro),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    pub const fn is_electro_related(self) -> bool {
+        matches!(
+            self,
+            Self::Overloaded
+                | Self::Superconduct
+                | Self::ElectroCharged
+                | Self::SwirlElectro
+                | Self::CrystallizeElectro
+                | Self::Quicken
+                | Self::LunarElectroCharged
+        )
+    }
+
+    #[inline(always)]
+    pub const fn is_lunar(self) -> bool {
+        matches!(
+            self,
+            Self::LunarElectroCharged | Self::LunarBloom | Self::LunarCrystallizeHydro
+        )
     }
 }
 

@@ -250,22 +250,28 @@ fn sample_gumbel_on_device(
     let dims = log_probs.dims();
     let u = Tensor::<2>::random(dims, Distribution::Uniform(1e-6, 1.0 - 1e-6), device);
     let gumbel = -(-u.log()).log();
-    let penalty = (Tensor::ones_like(&mask) - mask).mul_scalar(-1e9f32);
+    let penalty = mask.sub_scalar(1.0f32).mul_scalar(1e9f32);
     let act_idx = (log_probs.clone() + gumbel + penalty).argmax(1); // [B, 1] Int
     let chosen_lp = log_probs.gather(1, act_idx.clone()); // [B, 1] Float
     (act_idx.float(), chosen_lp)
 }
 
 pub fn argmax_masked(log_probs_row: &[f32], mask_row: &[f32]) -> usize {
-    let mut best_i = 57usize;
+    let mut best_i: Option<usize> = None;
+    let mut first_legal: Option<usize> = None;
     let mut best_v = f32::NEG_INFINITY;
     for (i, (&lp, &m)) in log_probs_row.iter().zip(mask_row.iter()).enumerate() {
-        if m > 0.5 && lp > best_v {
-            best_v = lp;
-            best_i = i;
+        if m > 0.5 {
+            if first_legal.is_none() {
+                first_legal = Some(i);
+            }
+            if lp.is_finite() && lp > best_v {
+                best_v = lp;
+                best_i = Some(i);
+            }
         }
     }
-    best_i
+    best_i.or(first_legal).unwrap_or(57)
 }
 
 /// Resolve a CLI `--decks` option into a loaded `DeckPool`.
@@ -287,6 +293,9 @@ pub fn evaluate_net_with_pool(
     search_depth: u8,
     deck_pool: &DeckPool,
 ) -> f32 {
+    if num_games == 0 {
+        return 0.0;
+    }
     let mut env = RustBatchEnv::with_decks(
         num_games,
         if vs_search { 99991 } else { 77773 },
@@ -297,53 +306,70 @@ pub fn evaluate_net_with_pool(
     let mut step_out = StepBatchOut::new(num_games);
     env.reset_all_into(&mut step_out);
     let mut finished = vec![false; num_games];
+    let mut opp_need_search = vec![false; num_games];
     let mut chosen = vec![57usize; num_games];
     let mut wins = 0usize;
     let mut rng = MinStdRng::new(12345);
+    let mut valid_scratch = [0usize; ACTION_SPACE_SIZE];
 
     for _ in 0..1200 {
         if finished.iter().all(|&f| f) {
             break;
         }
-        let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
-            .reshape([num_games, ACTOR_OBS_DIM]);
-        let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
-            .reshape([num_games, NUM_ENTITY_TOKENS]);
-        let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
-            .reshape([num_games, ACTION_SPACE_SIZE]);
-        let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
-        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
+        let mut any_model_turn = false;
+        for i in 0..num_games {
+            let model_seat = (i % 2) as u8;
+            let active = !finished[i];
+            let is_model = active && step_out.next_actors[i] == model_seat;
+            any_model_turn |= is_model;
+            opp_need_search[i] = active && !is_model;
+        }
 
-        let opp_acts = if vs_search {
-            env.search_actions_batch(search_depth)
+        let lp_vec: Vec<f32> = if any_model_turn {
+            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+                .reshape([num_games, ACTOR_OBS_DIM]);
+            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+                .reshape([num_games, NUM_ENTITY_TOKENS]);
+            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
+                .reshape([num_games, ACTION_SPACE_SIZE]);
+            let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
+            lp_t.into_data().try_to_vec().unwrap()
         } else {
-            (0..num_games)
-                .map(|i| {
-                    let mrow = &step_out.action_mask_f32
-                        [i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
-                    let valid: Vec<usize> = mrow
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(a, &m)| (m > 0.5).then_some(a))
-                        .collect();
-                    if valid.is_empty() {
-                        57
-                    } else {
-                        valid[rng.next_bound(valid.len())]
-                    }
-                })
-                .collect()
+            Vec::new()
+        };
+
+        let search_acts = if vs_search && opp_need_search.iter().any(|&b| b) {
+            env.search_actions_masked(search_depth, &opp_need_search)
+        } else {
+            Vec::new()
         };
 
         for (i, slot) in chosen.iter_mut().enumerate() {
+            if finished[i] {
+                *slot = 57;
+                continue;
+            }
             let model_seat = (i % 2) as u8;
+            let mrow =
+                &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
             if step_out.next_actors[i] == model_seat {
                 let lrow = &lp_vec[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
-                let mrow =
-                    &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
                 *slot = argmax_masked(lrow, mrow);
+            } else if vs_search {
+                *slot = search_acts[i];
             } else {
-                *slot = opp_acts[i];
+                let mut vlen = 0usize;
+                for (a, &m) in mrow.iter().enumerate() {
+                    if m > 0.5 {
+                        valid_scratch[vlen] = a;
+                        vlen += 1;
+                    }
+                }
+                *slot = if vlen == 0 {
+                    57
+                } else {
+                    valid_scratch[rng.next_bound(vlen)]
+                };
             }
         }
 
@@ -358,13 +384,18 @@ pub fn evaluate_net_with_pool(
         }
     }
 
-    let total_done = finished.iter().filter(|&&f| f).count().max(1);
-    (wins as f32) / (total_done as f32)
+    (wins as f32) / (num_games as f32)
 }
 
 pub fn save_checkpoint(net: &RetaimNet, path: &str) {
-    if let Some(parent) = Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "[warn] failed to create checkpoint dir {}: {e}",
+            parent.display()
+        );
     }
     net.clone()
         .save_file(path)
@@ -374,6 +405,8 @@ pub fn save_checkpoint(net: &RetaimNet, path: &str) {
 fn parse_upstream_field(key: &str) -> String {
     UPSTREAM_TOML
         .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| l.split_once('='))
         .find(|(k, _)| k.trim() == key)
         .map(|(_, v)| v.trim().trim_matches('"').to_string())
@@ -399,9 +432,12 @@ fn save_checkpoint_with_meta(
         "n_layers": cfg.n_layers,
         "rnad_eta": cfg.rnad_eta,
     });
-    let meta_path = format!("{}.meta.json", cfg.save_path);
-    if let Ok(pretty) = serde_json::to_string_pretty(&meta) {
-        let _ = std::fs::write(meta_path, pretty);
+    let stem = cfg.save_path.strip_suffix(".mpk").unwrap_or(&cfg.save_path);
+    let meta_path = format!("{stem}.meta.json");
+    if let Ok(pretty) = serde_json::to_string_pretty(&meta)
+        && let Err(e) = std::fs::write(&meta_path, pretty)
+    {
+        eprintln!("[warn] failed to write checkpoint metadata {meta_path}: {e}");
     }
 }
 
@@ -453,7 +489,8 @@ fn enqueue_rollout_half(
         infer_net.forward_rollout(obs_t.clone(), tok_t.clone(), priv_t, msk_t.clone());
     let (mut act_f_t, mut chosen_lp_t) = sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
 
-    // Sparse PFSP opponent: run `opp_net` ONLY on envs in `0..pfsp_limit_in_half` where `actor == 1`!
+    // Sparse PFSP opponent: alternate learner seat `i % 2` to avoid first-player win-rate bias;
+    // run `opp_net` ONLY on envs in `0..pfsp_limit_in_half` where `actor != learner_seat`!
     if let Some(opp_net) = pfsp_opp_net
         && pfsp_limit_in_half > 0
     {
@@ -463,7 +500,7 @@ fn enqueue_rollout_half(
             out.next_actors[..lim]
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &a)| (a == 1).then_some(i as i32)),
+                .filter_map(|(i, &a)| (a != (i % 2) as u8).then_some(i as i32)),
         );
         if !scratch.opp_indices.is_empty() {
             let idx_t = Tensor::<1, Int>::from_data(scratch.opp_indices.as_slice(), infer_device);
@@ -484,7 +521,7 @@ fn enqueue_rollout_half(
                 gather[ei] = slot_pos as i32;
             }
             let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([b, 1]);
-            let keep_self = Tensor::ones_like(&use_opp) - use_opp.clone();
+            let keep_self = use_opp.clone().neg().add_scalar(1.0f32);
             let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
             let opp_act_full = opp_act_f.select(0, g_idx.clone());
             let opp_lp_full = opp_lp_f.select(0, g_idx);
@@ -564,6 +601,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut rew_buf = vec![0.0f32; batch_total];
     let mut done_buf = vec![false; batch_total];
     let mut actor_id_buf = vec![0u8; batch_total];
+    // 1.0 for on-policy learner transitions, 0.0 for frozen PFSP opponent transitions (prevents off-policy PPO ratio corruption).
+    let mut learner_mask_buf = vec![1.0f32; batch_total];
 
     let mut advantages = vec![0.0f32; batch_total];
     let mut returns = vec![0.0f32; batch_total];
@@ -631,6 +670,11 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             mask_buf[row0 * ACTION_SPACE_SIZE..(row0 + h0) * ACTION_SPACE_SIZE]
                 .copy_from_slice(&out0.action_mask_f32);
             actor_id_buf[row0..row0 + h0].copy_from_slice(&out0.next_actors);
+            for i in 0..h0 {
+                let is_pfsp_opp =
+                    pfsp_net_ref.is_some() && i < pfsp_envs && out0.next_actors[i] != (i % 2) as u8;
+                learner_mask_buf[row0 + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
+            }
 
             let packed0_t = enqueue_rollout_half(
                 &infer_net,
@@ -672,6 +716,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 mask_buf[row1 * ACTION_SPACE_SIZE..(row1 + h1) * ACTION_SPACE_SIZE]
                     .copy_from_slice(&out1.action_mask_f32);
                 actor_id_buf[row1..row1 + h1].copy_from_slice(&out1.next_actors);
+                learner_mask_buf[row1..row1 + h1].fill(1.0);
 
                 let packed1_t = enqueue_rollout_half(
                     &infer_net,
@@ -692,7 +737,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         games_done += 1;
                         if i < pfsp_envs && pfsp_idx.is_some() {
                             pfsp_games += 1.0;
-                            if winner == 0 {
+                            if winner == (i % 2) as u8 {
                                 pfsp_self_wins += 1.0;
                             }
                         }
@@ -745,9 +790,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     .reshape([b, NUM_ENTITY_TOKENS]);
                 let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), infer_device)
                     .reshape([b, PRIVILEGED_DIM]);
-                let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), infer_device)
-                    .reshape([b, ACTION_SPACE_SIZE]);
-                let (_, v) = infer_net.forward_rollout(obs_t, tok_t, priv_t, msk_t);
+                let v = infer_net.forward_value(obs_t, tok_t, priv_t);
                 v.into_data().try_to_vec().unwrap()
             };
             next_vals.extend(eval_boot(&out0));
@@ -780,15 +823,27 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             }
         }
 
-        let adv_mean = advantages.iter().sum::<f32>() / (batch_total as f32);
-        let adv_var = advantages
-            .iter()
-            .map(|&a| (a - adv_mean) * (a - adv_mean))
-            .sum::<f32>()
-            / (batch_total as f32);
-        let adv_std = (adv_var + 1e-8).sqrt();
-        for a in &mut advantages {
-            *a = (*a - adv_mean) / adv_std;
+        // Normalize advantages strictly over on-policy learner transitions
+        let mut lm_sum = 0.0f32;
+        let mut adv_sum = 0.0f32;
+        for (&a, &lm) in advantages.iter().zip(learner_mask_buf.iter()) {
+            adv_sum += a * lm;
+            lm_sum += lm;
+        }
+        let lm_denom = lm_sum.max(1.0);
+        let adv_mean = adv_sum / lm_denom;
+        let mut adv_var_sum = 0.0f32;
+        for (&a, &lm) in advantages.iter().zip(learner_mask_buf.iter()) {
+            let d = a - adv_mean;
+            adv_var_sum += d * d * lm;
+        }
+        let adv_std = (adv_var_sum / lm_denom + 1e-8).sqrt();
+        for (a, &lm) in advantages.iter_mut().zip(learner_mask_buf.iter()) {
+            *a = if lm > 0.5 {
+                (*a - adv_mean) / adv_std
+            } else {
+                0.0
+            };
         }
 
         // ---- 3. Upload Entire Rollout to Metal/CUDA ONCE + Precompute R-NaD ONCE (3x faster!) ----
@@ -806,6 +861,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let all_old_val = Tensor::<1>::from_data(val_buf.as_slice(), &train_device);
         let all_adv = Tensor::<1>::from_data(advantages.as_slice(), &train_device);
         let all_ret = Tensor::<1>::from_data(returns.as_slice(), &train_device);
+        let all_learner_mask = Tensor::<1>::from_data(learner_mask_buf.as_slice(), &train_device);
 
         // Precompute frozen R-NaD reference log-probs ONCE on `infer_device` (no autodiff, FP16 on Metal/CUDA!)
         // instead of re-evaluating `reg_net` across every PPO epoch (3x less R-NaD compute!).
@@ -858,27 +914,34 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 let old_val_t = all_old_val.clone().select(0, idx_t.clone());
                 let adv_t = all_adv.clone().select(0, idx_t.clone());
                 let ret_t = all_ret.clone().select(0, idx_t.clone());
+                let lm_t = all_learner_mask.clone().select(0, idx_t.clone());
 
                 let (log_probs, values, belief_pred) =
                     model.forward_all(obs_t, tok_t, priv_t.clone(), msk_t.clone());
 
                 let new_lp = log_probs.clone().gather(1, act_t).squeeze_dim::<1>(1);
-                let ratio = (new_lp - old_lp_t).exp();
+                let ratio = ((new_lp - old_lp_t) * lm_t.clone()).exp();
                 let surr1 = ratio.clone() * adv_t.clone();
                 let surr2 = ratio.clamp(1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef) * adv_t;
-                let pg_loss = -surr1.min_pair(surr2).mean();
+                let lm_denom = lm_t.clone().sum().clamp_min(1.0);
+                let pg_loss = -(surr1.min_pair(surr2) * lm_t).sum().div(lm_denom);
 
-                let v_unclipped = (values.clone() - ret_t.clone()).powf_scalar(2.0);
+                let v_diff = values.clone() - ret_t.clone();
+                let v_unclipped = v_diff.clone() * v_diff;
                 let v_clipped_pred =
                     old_val_t.clone() + (values - old_val_t).clamp(-cfg.clip_coef, cfg.clip_coef);
-                let v_clipped = (v_clipped_pred - ret_t).powf_scalar(2.0);
+                let vc_diff = v_clipped_pred - ret_t;
+                let v_clipped = vc_diff.clone() * vc_diff;
                 let v_loss = v_unclipped.max_pair(v_clipped).mean();
 
                 let b_diff = belief_pred - priv_t;
                 let belief_loss = (b_diff.clone() * b_diff).mean();
 
-                let probs = log_probs.clone().exp() * msk_t.clone();
-                let entropy = -(probs.clone() * log_probs.clone()).sum_dim(1).mean();
+                // Mask illegal log-probs to 0.0 via `mask_fill` so `0.0 * (-inf)` can never yield NaN.
+                let illegal_bool = msk_t.clone().lower_elem(0.5);
+                let safe_lp = log_probs.mask_fill(illegal_bool.clone(), 0.0f32);
+                let probs = safe_lp.clone().exp() * msk_t.clone();
+                let entropy = -(probs.clone() * safe_lp.clone()).sum_dim(1).mean();
 
                 let mut loss = pg_loss
                     + v_loss.mul_scalar(cfg.vf_coef)
@@ -887,8 +950,11 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
                 // Precomputed R-NaD KL(pi_theta || pi_reg) (zero extra forward pass inside epochs!)
                 if let Some(ref reg_lp_all) = all_reg_lp {
-                    let reg_lp_t = reg_lp_all.clone().select(0, idx_t);
-                    let kl_per_state = (probs * (log_probs - reg_lp_t) * msk_t).sum_dim(1);
+                    let reg_lp_t = reg_lp_all
+                        .clone()
+                        .select(0, idx_t)
+                        .mask_fill(illegal_bool, 0.0f32);
+                    let kl_per_state = (probs * (safe_lp - reg_lp_t) * msk_t).sum_dim(1);
                     loss = loss + kl_per_state.mean().mul_scalar(cfg.rnad_eta);
                 }
 
@@ -908,7 +974,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         }
         let opt_ms = opt_t0.elapsed().as_secs_f64() * 1000.0;
 
-        if cfg.pfsp_snapshot_every > 0 && update % cfg.pfsp_snapshot_every == 0 {
+        if cfg.pfsp_pool_size > 0
+            && cfg.pfsp_snapshot_every > 0
+            && update % cfg.pfsp_snapshot_every == 0
+        {
             if pool.len() >= cfg.pfsp_pool_size {
                 pool.pop_front();
             }

@@ -154,7 +154,8 @@ impl RetaimNet {
             .forward(self.global_ln.forward(self.global_fc.forward(g_feat)))
             .unsqueeze_dim::<3>(1); // [B, 1, D]
 
-        let id_vec = self.id_emb.forward(token_ids.clamp(0, 4499)); // [B, 40, 32]
+        let max_tok_id = (self.id_emb.weight.dims()[0].saturating_sub(1)) as i64;
+        let id_vec = self.id_emb.forward(token_ids.clamp(0, max_tok_id)); // [B, 40, 32]
         let t_in = Tensor::cat(vec![t_feat, id_vec], 2); // [B, 40, 48]
         let e_tok = self
             .gelu
@@ -171,18 +172,25 @@ impl RetaimNet {
             .slice([0..bsz, 0..1, 0..d_model])
             .reshape([bsz, d_model]);
 
-        // Masked mean over board entities (tokens 0..32 -> seq indices 1..33)
-        let board_mask = present.clone().slice([0..bsz, 0..32, 0..1]);
+        // Masked mean over board entities (tokens 0..N_BOARD) & action history (N_BOARD..40)
+        const BOARD_TOKENS: usize = NUM_ENTITY_TOKENS - retaim_core::state::MAX_HISTORY;
+        let board_mask = present.clone().slice([0..bsz, 0..BOARD_TOKENS, 0..1]);
         let board_denom = board_mask.clone().sum_dim(1).clamp_min(1.0); // [B, 1, 1]
-        let board_mean = (out.clone().slice([0..bsz, 1..33, 0..d_model]) * board_mask)
+        let board_mean = (out
+            .clone()
+            .slice([0..bsz, 1..(BOARD_TOKENS + 1), 0..d_model])
+            * board_mask)
             .sum_dim(1)
             .div(board_denom)
             .reshape([bsz, d_model]);
 
-        // Masked mean over action history tokens (tokens 32..40 -> seq indices 33..41)
-        let hist_mask = present.slice([0..bsz, 32..NUM_ENTITY_TOKENS, 0..1]);
+        let hist_mask = present.slice([0..bsz, BOARD_TOKENS..NUM_ENTITY_TOKENS, 0..1]);
         let hist_denom = hist_mask.clone().sum_dim(1).clamp_min(1.0);
-        let hist_mean = (out.slice([0..bsz, 33..(NUM_ENTITY_TOKENS + 1), 0..d_model]) * hist_mask)
+        let hist_mean = (out.slice([
+            0..bsz,
+            (BOARD_TOKENS + 1)..(NUM_ENTITY_TOKENS + 1),
+            0..d_model,
+        ]) * hist_mask)
             .sum_dim(1)
             .div(hist_denom)
             .reshape([bsz, d_model]);
@@ -205,14 +213,19 @@ impl RetaimNet {
         } else {
             action_mask
         };
-        let penalty = (Tensor::ones_like(&action_mask) - action_mask).mul_scalar(-1e9f32);
+        let penalty = action_mask.sub_scalar(1.0f32).mul_scalar(1e9f32);
         log_softmax(logits + penalty, 1)
     }
 
     #[inline]
-    fn belief_from_repr(&self, repr: Tensor<2>) -> Tensor<2> {
+    fn belief_raw_from_repr(&self, repr: Tensor<2>) -> Tensor<2> {
         let h = self.gelu.forward(self.belief_fc1.forward(repr));
-        let out = self.belief_fc2.forward(h);
+        self.belief_fc2.forward(h)
+    }
+
+    #[inline]
+    fn belief_from_repr(&self, repr: Tensor<2>) -> Tensor<2> {
+        let out = self.belief_raw_from_repr(repr);
         if out.dtype() != DType::F32 {
             out.cast(FloatDType::F32)
         } else {
@@ -266,8 +279,19 @@ impl RetaimNet {
         (log_probs, repr)
     }
 
+    /// Value-only forward pass `[B]` for GAE bootstrap (skips unused policy + belief heads).
+    pub fn forward_value(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        critic_priv: Tensor<2>,
+    ) -> Tensor<1> {
+        let repr = self.encode_backbone(actor_obs, token_ids);
+        self.value_from_repr_and_priv(repr, critic_priv)
+    }
+
     /// Public-information Policy + Belief-Conditioned Value `(log_probs [B, A], values [B])`
-    /// for test-time Belief-PUCT search & live server play (feeds predicted belief into Critic).
+    /// for test-time Belief-PUCT search & live server play (keeps belief in weight dtype to avoid F16->F32->F16 bounce).
     pub fn forward_search(
         &self,
         actor_obs: Tensor<2>,
@@ -276,7 +300,7 @@ impl RetaimNet {
     ) -> (Tensor<2>, Tensor<1>) {
         let repr = self.encode_backbone(actor_obs, token_ids);
         let log_probs = self.policy_from_repr(repr.clone(), action_mask);
-        let belief = self.belief_from_repr(repr.clone());
+        let belief = self.belief_raw_from_repr(repr.clone());
         let values = self.value_from_repr_and_priv(repr, belief);
         (log_probs, values)
     }

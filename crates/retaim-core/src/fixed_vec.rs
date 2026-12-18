@@ -72,11 +72,24 @@ impl<T: Copy, const N: usize> FixedVec<T, N> {
         let len = self.len as usize;
         debug_assert!(idx < len);
         let item = self.data[idx];
-        for i in idx..(len - 1) {
-            self.data[i] = self.data[i + 1];
-        }
+        self.data.copy_within((idx + 1)..len, idx);
         self.len -= 1;
         item
+    }
+
+    #[inline]
+    pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
+        let len = self.len as usize;
+        let mut write = 0usize;
+        for read in 0..len {
+            if keep(&self.data[read]) {
+                if write != read {
+                    self.data[write] = self.data[read];
+                }
+                write += 1;
+            }
+        }
+        self.len = write as u8;
     }
 
     #[inline(always)]

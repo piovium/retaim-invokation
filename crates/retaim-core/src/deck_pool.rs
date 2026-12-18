@@ -143,7 +143,7 @@ impl DeckPool {
         };
 
         for raw_line in toml_str.lines() {
-            let line = raw_line.split('#').next().unwrap_or("").trim();
+            let line = strip_toml_comment(raw_line).trim();
             if line.is_empty() {
                 continue;
             }
@@ -220,6 +220,28 @@ const STAPLE_POOL: &[OfficialId] = &[
     312004, // Gambler's Earrings
 ];
 
+/// Strip `# ...` comments outside quoted strings so names like `"Top #1 Deck"` parse intact.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quote = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quote {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quote = !in_quote;
+        } else if ch == '#' && !in_quote {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 /// Official Elemental Resonance cards `(dice_card_id, effect_card_id)` per element.
 fn elemental_resonance_cards(elem: DiceType) -> Option<(OfficialId, OfficialId)> {
     match elem {
@@ -288,9 +310,7 @@ pub fn generate_synergy_deck(
         }
     }
     if c1 == c0 {
-        while c1 == c0 {
-            c1 = pool[rng.next_bound(pool.len())];
-        }
+        c1 = pool.iter().copied().find(|&id| id != c0).unwrap_or(1101);
     }
 
     let mut c2 = c0;
@@ -309,9 +329,11 @@ pub fn generate_synergy_deck(
         }
     }
     if c2 == c0 || c2 == c1 {
-        while c2 == c0 || c2 == c1 {
-            c2 = pool[rng.next_bound(pool.len())];
-        }
+        c2 = pool
+            .iter()
+            .copied()
+            .find(|&id| id != c0 && id != c1)
+            .unwrap_or(1201);
     }
     let characters = [c0, c1, c2];
 
@@ -365,10 +387,15 @@ pub fn generate_synergy_deck(
     }
 
     // (c) Matching Weapons for our characters' weapon tags (up to 4 cards)
+    const PLAYABLE_WEAPON_MASK: u32 = crate::types::char_tag::SWORD
+        | crate::types::char_tag::CLAYMORE
+        | crate::types::char_tag::POLE
+        | crate::types::char_tag::BOW
+        | crate::types::char_tag::CATALYST;
     let mut weapon_mask = 0u32;
     for &cid in &characters {
         if let Some(idx) = reg.find_character_idx(cid) {
-            weapon_mask |= reg.characters[idx as usize].tags & 0x1f;
+            weapon_mask |= reg.characters[idx as usize].tags & PLAYABLE_WEAPON_MASK;
         }
     }
     if weapon_mask != 0 {
@@ -407,9 +434,16 @@ pub fn generate_synergy_deck(
         push_pair(&mut cards, sid, 2);
     }
 
-    // Fallback safety if somehow < 30
-    while cards.len() < 30 {
-        cards.push(332004);
+    // Fallback safety if somehow < 30: add legal non-duplicate general cards from registry
+    if cards.len() < 30 {
+        for cd in reg.cards {
+            if cards.len() >= 30 {
+                break;
+            }
+            if !cd.is_token && !cd.is_legend && cd.talent_char_id == 0 {
+                push_pair(&mut cards, cd.official_id, 2);
+            }
+        }
     }
 
     let mut card_arr = [0u32; 30];

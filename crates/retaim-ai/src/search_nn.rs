@@ -13,7 +13,7 @@ use retaim_core::card_def::Registry;
 use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
 use retaim_core::engine::{determinize_for_observer, legal_action_mask, step};
 use retaim_core::rng::MinStdRng;
-use retaim_core::state::{GameState, WaitingFor};
+use retaim_core::state::GameState;
 
 use crate::model::RetaimNet;
 
@@ -52,7 +52,8 @@ struct Node {
     actor: u8,
     expanded: bool,
     terminal_value: Option<f32>, // from `actor`'s perspective
-    edges: Vec<Edge>,
+    edge_start: u32,
+    edge_len: u16,
 }
 
 impl Node {
@@ -68,7 +69,8 @@ impl Node {
             actor,
             expanded: false,
             terminal_value,
-            edges: Vec::new(),
+            edge_start: 0,
+            edge_len: 0,
         }
     }
 }
@@ -84,15 +86,27 @@ fn terminal_val_for(state: &GameState, actor: u8) -> f32 {
     }
 }
 
+/// Flat arena tree (1 `nodes` Vec + 1 `edges` Vec per world: zero per-node heap allocations).
 struct WorldTree {
     nodes: Vec<Node>,
+    edges: Vec<Edge>,
 }
 
 impl WorldTree {
     fn new(root_state: GameState, capacity: usize) -> Self {
         let mut nodes = Vec::with_capacity(capacity);
         nodes.push(Node::new(root_state));
-        Self { nodes }
+        Self {
+            nodes,
+            edges: Vec::with_capacity(capacity * 12),
+        }
+    }
+
+    #[inline]
+    fn node_edges(&self, node_idx: usize) -> &[Edge] {
+        let n = &self.nodes[node_idx];
+        let s = n.edge_start as usize;
+        &self.edges[s..s + n.edge_len as usize]
     }
 
     /// Walk from root down to an unexpanded or terminal leaf, returning `(path, leaf_node_idx)`.
@@ -105,19 +119,20 @@ impl WorldTree {
         path.clear();
         let mut cur = 0usize;
         loop {
-            if !self.nodes[cur].expanded
-                || self.nodes[cur].terminal_value.is_some()
-                || self.nodes[cur].edges.is_empty()
-            {
+            let n = &self.nodes[cur];
+            if !n.expanded || n.terminal_value.is_some() || n.edge_len == 0 {
                 return cur;
             }
-            let total_visits: u32 = self.nodes[cur].edges.iter().map(|e| e.visits).sum();
+            let e_start = n.edge_start as usize;
+            let e_end = e_start + n.edge_len as usize;
+            let cur_actor = n.actor;
+            let total_visits: u32 = self.edges[e_start..e_end].iter().map(|e| e.visits).sum();
             let sqrt_n = ((total_visits + 1) as f32).sqrt();
-            let cur_actor = self.nodes[cur].actor;
 
-            let mut best_edge = 0usize;
+            let mut best_abs_edge = e_start;
             let mut best_score = f32::NEG_INFINITY;
-            for (ei, edge) in self.nodes[cur].edges.iter().enumerate() {
+            for (rel_ei, edge) in self.edges[e_start..e_end].iter().enumerate() {
+                let abs_ei = e_start + rel_ei;
                 let q = if edge.visits > 0 {
                     edge.value_sum / (edge.visits as f32)
                 } else {
@@ -127,22 +142,19 @@ impl WorldTree {
                 let score = q + u;
                 if score > best_score {
                     best_score = score;
-                    best_edge = ei;
+                    best_abs_edge = abs_ei;
                 }
             }
 
-            path.push((cur, best_edge));
-            let child_id = self.nodes[cur].edges[best_edge].child;
+            path.push((cur, best_abs_edge));
+            let child_id = self.edges[best_abs_edge].child;
             if child_id >= 0 {
                 cur = child_id as usize;
             } else {
                 let mut next_state = self.nodes[cur].state;
-                let a_idx = self.nodes[cur].edges[best_edge].action_idx as usize;
-                let is_choose = matches!(
-                    next_state.waiting,
-                    WaitingFor::InitActive { .. } | WaitingFor::DefeatedSwitch { .. }
-                );
-                if let Some(act) = Action::from_index(a_idx, is_choose) {
+                let a_idx = self.edges[best_abs_edge].action_idx as usize;
+                if let Some(act) = Action::from_index(a_idx, next_state.waiting.is_choose_active())
+                {
                     step(reg, &mut next_state, act);
                 }
                 let mut child_node = Node::new(next_state);
@@ -153,7 +165,7 @@ impl WorldTree {
                 }
                 let new_idx = self.nodes.len();
                 self.nodes.push(child_node);
-                self.nodes[cur].edges[best_edge].child = new_idx as i32;
+                self.edges[best_abs_edge].child = new_idx as i32;
                 return new_idx;
             }
         }
@@ -165,8 +177,7 @@ impl WorldTree {
         log_probs_row: &[f32],
         mask_row: &[bool; ACTION_SPACE_SIZE],
     ) {
-        let node = &mut self.nodes[node_idx];
-        if node.expanded || node.terminal_value.is_some() {
+        if self.nodes[node_idx].expanded || self.nodes[node_idx].terminal_value.is_some() {
             return;
         }
         let mut max_lp = f32::NEG_INFINITY;
@@ -177,7 +188,7 @@ impl WorldTree {
             }
         }
         let mut sum = 0.0f32;
-        node.edges.clear();
+        let edge_start = self.edges.len();
         for (a, &ok) in mask_row.iter().enumerate() {
             if ok {
                 let lp = log_probs_row[a];
@@ -187,7 +198,7 @@ impl WorldTree {
                     0.0
                 };
                 sum += p;
-                node.edges.push(Edge {
+                self.edges.push(Edge {
                     action_idx: a as u8,
                     prior: p,
                     visits: 0,
@@ -196,30 +207,39 @@ impl WorldTree {
                 });
             }
         }
+        let edge_end = self.edges.len();
+        let edge_len = edge_end - edge_start;
         if sum.is_finite() && sum > 0.0 {
             let inv = 1.0 / sum;
-            for e in &mut node.edges {
+            for e in &mut self.edges[edge_start..edge_end] {
                 e.prior *= inv;
             }
-        } else if !node.edges.is_empty() {
-            let uniform = 1.0 / (node.edges.len() as f32);
-            for e in &mut node.edges {
+        } else if edge_len > 0 {
+            let uniform = 1.0 / (edge_len as f32);
+            for e in &mut self.edges[edge_start..edge_end] {
                 e.prior = uniform;
             }
         }
+        let node = &mut self.nodes[node_idx];
+        node.edge_start = edge_start as u32;
+        node.edge_len = edge_len as u16;
         node.expanded = true;
     }
 
     fn backup(&mut self, path: &[(usize, usize)], leaf_actor: u8, leaf_val: f32) {
-        let mut val = leaf_val;
+        let mut val = if leaf_val.is_finite() {
+            leaf_val.clamp(-1.5, 1.5)
+        } else {
+            0.0
+        };
         let mut prev_actor = leaf_actor;
-        for &(node_idx, edge_idx) in path.iter().rev() {
+        for &(node_idx, abs_edge_idx) in path.iter().rev() {
             let node_actor = self.nodes[node_idx].actor;
             if node_actor != prev_actor {
                 val = -val;
                 prev_actor = node_actor;
             }
-            let edge = &mut self.nodes[node_idx].edges[edge_idx];
+            let edge = &mut self.edges[abs_edge_idx];
             edge.visits += 1;
             edge.value_sum += val;
         }
@@ -276,7 +296,8 @@ pub fn belief_puct_search(
     let mut tmp_priv = [0.0f32; PRIVILEGED_DIM];
     let mut tmp_mask = [false; ACTION_SPACE_SIZE];
 
-    for _ in 0..sims {
+    // Round 0 expands the root across all K worlds; rounds 1..=sims execute `sims` real child rollouts.
+    for _ in 0..=sims {
         pending.clear();
         pending_masks.clear();
         batch_obs.clear();
@@ -288,7 +309,7 @@ pub fn belief_puct_search(
             if let Some(tval) = trees[w].nodes[leaf].terminal_value {
                 let l_actor = trees[w].nodes[leaf].actor;
                 trees[w].backup(&paths[w], l_actor, tval);
-            } else {
+            } else if !trees[w].nodes[leaf].expanded {
                 encode_observation(
                     reg,
                     &trees[w].nodes[leaf].state,
@@ -316,33 +337,39 @@ pub fn belief_puct_search(
         let msk_t =
             Tensor::<1>::from_data(batch_mask.as_slice(), device).reshape([bsz, ACTION_SPACE_SIZE]);
 
-        // Single batched forward pass across all K determinized worlds!
+        // Single batched forward pass + single combined GPU->CPU readback across all K determinized worlds!
         let (lp_t, val_t) = net.forward_search(obs_t, tok_t, msk_t);
-        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-        let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
+        let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
+        let packed_vec: Vec<f32> = packed.into_data().try_to_vec().unwrap();
+        let stride = ACTION_SPACE_SIZE + 1;
 
         for (bi, &(w, leaf)) in pending.iter().enumerate() {
-            let lrow = &lp_vec[bi * ACTION_SPACE_SIZE..(bi + 1) * ACTION_SPACE_SIZE];
+            let row = &packed_vec[bi * stride..(bi + 1) * stride];
+            let lrow = &row[..ACTION_SPACE_SIZE];
+            let val = row[ACTION_SPACE_SIZE];
             trees[w].expand_node(leaf, lrow, &pending_masks[bi]);
             let l_actor = trees[w].nodes[leaf].actor;
-            trees[w].backup(&paths[w], l_actor, val_vec[bi].clamp(-1.5, 1.5));
+            trees[w].backup(&paths[w], l_actor, val);
         }
     }
 
-    // Aggregate visit counts & mean Q across all K determinized worlds
+    // Aggregate visit counts, mean Q, and root prior across all K determinized worlds
     let mut total_visits = [0u32; ACTION_SPACE_SIZE];
     let mut total_q_sum = [0.0f32; ACTION_SPACE_SIZE];
+    let mut total_prior = [0.0f32; ACTION_SPACE_SIZE];
     for tree in &trees {
-        for edge in &tree.nodes[0].edges {
+        for edge in tree.node_edges(0) {
             let idx = edge.action_idx as usize;
             total_visits[idx] += edge.visits;
             total_q_sum[idx] += edge.value_sum;
+            total_prior[idx] += edge.prior;
         }
     }
 
     let mut best_action = single_legal.unwrap_or(57);
     let mut best_visits = 0u32;
     let mut best_q = f32::NEG_INFINITY;
+    let mut best_prior = f32::NEG_INFINITY;
     for (idx, &ok) in root_mask.iter().enumerate() {
         if !ok {
             continue;
@@ -353,9 +380,14 @@ pub fn belief_puct_search(
         } else {
             f32::NEG_INFINITY
         };
-        if v > best_visits || (v == best_visits && q > best_q) {
+        let pr = total_prior[idx];
+        if v > best_visits
+            || (v == best_visits && q > best_q)
+            || (v == best_visits && q == best_q && pr > best_prior)
+        {
             best_visits = v;
             best_q = q;
+            best_prior = pr;
             best_action = idx;
         }
     }

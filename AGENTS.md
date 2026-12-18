@@ -17,12 +17,12 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Crate | Responsibility | Key Entry Points |
 | --- | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (~1 KB, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses), native 68-char share-code codec, versioned `decks/meta.toml` (16 latest v7.3.0 decks) + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search | `src/engine.rs`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
+| `crates/retaim-core` | Zero-dep, zero-alloc `Copy` `GameState` (1,016B, incl. 8-step action history ring & type-safe `PileCard`), 11-module `engine/` with unified `emit_legal_actions` & TigerStyle `debug_assert_invariants()`, SWAR `u64` dice, O(1) reactions & pre-resolved 8-byte `EffectOp` registry (157 chars / 612 skills / 640 cards / 112 summons / 502 statuses with baked `listen_mask` + `special_flags`), native 68-char share-code codec, versioned `decks/meta.toml` + Synergy-Aware General Deck Generator (149/149 chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, move-ordered Alpha-Beta search | `src/engine/`, `src/encoder.rs`, `src/share_code.rs`, `src/deck_pool.rs`, `src/generated_registry.rs`, `tests/rules_and_parity.rs`, `tests/battle_scenarios.rs` |
 | `crates/retaim-data-gen` | Parses official `.gts` files + `share_id.json` (`vendor/genius-invokation/packages/data/src` submodule) and regenerates `generated_registry.rs` + `generated_share_ids.rs` | `src/main.rs` |
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (key-padding-masked Transformer + Oracle Critic + Belief Head + FP16 rollout), double-buffered CPU↔GPU ping-pong rollout, precomputed 3× faster DeepNash R-NaD + Clipped-Value PPO + sparse weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
-| `crates/retaim-diff` | Differential Oracle, Lockstep Fuzzer, 149-char & 493-card Certifiers, Adversarial Stress Fuzzer (9 scenarios incl. Nahida Seed of Skandha), and Official v7.3.0 Upstream Edge-Case Suite (`upstream-traces`, 173/173 Vitest traces via `tools/capture_upstream_tests.mjs`), plus 12 `--fail-on-diff` integrated tests in `tests/diff_parity.rs` | `src/main.rs`, `src/upstream.rs`, `tests/diff_parity.rs`, `tools/ts_oracle_worker.mjs`, `tools/capture_upstream_tests.mjs` |
+| `crates/retaim-diff` | Differential Oracle, Lockstep Fuzzer, 149-char & 493-card Certifiers, Adversarial Stress Fuzzer (9 scenarios incl. Nahida Seed of Skandha), and Official v7.3.0 Upstream Edge-Case Suite (`upstream-traces`, 173/173 Vitest traces via `tools/capture_upstream_tests.mjs`), integrated as **13 `--fail-on-diff` tests** in `tests/diff_parity.rs` | `src/main.rs`, `src/upstream.rs`, `tests/diff_parity.rs`, `tools/ts_oracle_worker.mjs`, `tools/capture_upstream_tests.mjs` |
 
 ---
 
@@ -189,11 +189,11 @@ git -C vendor/genius-invokation log --oneline "$OLD"..HEAD -- proto packages/dat
 cp vendor/genius-invokation/proto/*.proto proto/
 cargo run --release -p retaim-data-gen
 
-# 3. Update UPSTREAM.toml to new HEAD, rebuild submodule TS packages, and run integrated fuzz parity tests
+# 3. Update UPSTREAM.toml to new HEAD, rebuild submodule TS packages (incl. transitive @gi-tcg/typings), and run all 13 integrated parity tests
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
-pnpm --dir vendor/genius-invokation --filter @gi-tcg/core --filter @gi-tcg/data build
+pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
 cargo test --workspace
-cargo test --release -p retaim-diff -- --ignored --nocapture
+cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
 ```
 
 ---
