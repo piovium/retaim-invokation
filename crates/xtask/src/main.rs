@@ -353,8 +353,8 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              git -C vendor/genius-invokation checkout {target_rev}\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
-             node tools/export_gts_ir.mjs vendor/genius-invokation target/gts_ir.json\n\
-             node ts/src/compiler/emit_registry.mjs target/gts_ir.json vendor/genius-invokation crates/retaim-core/src/v2/generated\n\
+             node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
+             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation crates/retaim-core/src/v2/generated\n\
              cargo xtask check-upstream\n\
              cargo xtask check-decks"
         );
@@ -431,13 +431,13 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     run_step(
         root,
         "node",
-        &["tools/export_gts_ir.mjs", &sub_str, &ir_str],
+        &["ts/src/compiler/export_gts_ir.ts", &sub_str, &ir_str],
     )?;
     run_step(
         root,
         "node",
         &[
-            "ts/src/compiler/emit_registry.mjs",
+            "ts/src/compiler/emit_registry.ts",
             &ir_str,
             &sub_str,
             "crates/retaim-core/src/v2/generated",

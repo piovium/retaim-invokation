@@ -11,7 +11,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  tools/export_gts_ir.mjs  +  ts/src/compiler/{emit_registry,emit_hooks}.mjs  │
+│  ts/src/compiler/{export_gts_ir,emit_registry,emit_hooks}.ts                 │
 │  Real-AST GamingTS (.gts) -> Rust AOT compiler (0 regex hacks, 0 hand rules) │
 │  157 chars · 1,220 entities · 3,520 skills · 12 extensions · 391 $ queries   │
 └─────────────────────────────────────┬────────────────────────────────────────┘
@@ -37,7 +37,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 | Crate / Dir | Role |
 | --- | --- |
-| `tools/export_gts_ir.mjs` & `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
+| `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
 | `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), verified TOML deck pools (`decks/meta.toml` + `decks/classic.toml`) + Synergy-Aware General Deck Generator, L1d-resident 64-token / 110-action encoder (`VOCAB_SIZE = 5400`, dedicated Technique slot `109`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `LiveHistoryTracker`, single-encoder shadow `GameV2` reconstructor (0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 E2E |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v3.5 `RetaimNet`** (PerceiverIO Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Bilinear Card × Target Entity Pointer + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), **GPU-Resident R-NaD + PPO + Stratified PFSP** (`anchors` + `recent` + Algorithm-R `reservoir`), and **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS** |

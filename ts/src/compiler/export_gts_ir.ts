@@ -7,6 +7,7 @@
 // analysis across all active `.gts` files to produce a complete, deterministic
 // JSON IR for Design C Rust codegen (FastOp tables + AOT NativeHook functions).
 
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +15,7 @@ import { pathToFileURL } from "node:url";
 const SATIATED_STATUS_ID = 303300;
 const DEFAULT_VARIABLE_UPPER_BOUND = 2 ** 31 - 1;
 
-const USAGE_PER_ROUND_NAMES = new Set([
+const USAGE_PER_ROUND_NAMES: ReadonlySet<string> = new Set([
   "usagePerRound",
   "usagePerRound1",
   "usagePerRound2",
@@ -34,7 +35,7 @@ const USAGE_PER_ROUND_NAMES = new Set([
 ]);
 
 // Mirror of packages/core/src/runtime/skill.ts `detailedEventDictionary` -> triggerOn
-const DETAILED_EVENT_TO_TRIGGER_ON = {
+const DETAILED_EVENT_TO_TRIGGER_ON: Readonly<Record<string, string>> = {
   roll: "modifyRoll",
   addDice: "modifyAction0",
   deductElementDice: "modifyAction1",
@@ -106,7 +107,7 @@ const DETAILED_EVENT_TO_TRIGGER_ON = {
   drawCard: "onEntrySettled",
 };
 
-const SIMPLE_EVENT_REF_FIELDS = new Set([
+const SIMPLE_EVENT_REF_FIELDS: ReadonlySet<string> = new Set([
   "target",
   "source",
   "skillCaller",
@@ -119,7 +120,7 @@ const SIMPLE_EVENT_REF_FIELDS = new Set([
   "caller",
 ]);
 
-const NATIVE_ONLY_SHORTCUTS = new Set([
+const NATIVE_ONLY_SHORTCUTS: ReadonlySet<string> = new Set([
   "variables",
   "extensionState",
   "setExtensionState",
@@ -141,8 +142,669 @@ const NATIVE_ONLY_SHORTCUTS = new Set([
   "selectOption",
 ]);
 
-function parseCliArgs(argv) {
-  const opts = {
+// --- AST & Upstream Types ---
+
+interface AstNodeBase {
+  type: string;
+  start?: number;
+  end?: number;
+}
+
+interface IdentifierNode extends AstNodeBase {
+  type: "Identifier";
+  name: string;
+}
+
+interface LiteralNode extends AstNodeBase {
+  type: "Literal";
+  value: unknown;
+}
+
+interface UnaryExpressionNode extends AstNodeBase {
+  type: "UnaryExpression";
+  operator: string;
+  argument: AstNode;
+}
+
+interface WrapperExpressionNode extends AstNodeBase {
+  type:
+    | "TSAsExpression"
+    | "TSTypeAssertion"
+    | "TSSatisfiesExpression"
+    | "TSNonNullExpression"
+    | "ParenthesizedExpression";
+  expression: AstNode;
+}
+
+interface MemberExpressionNode extends AstNodeBase {
+  type: "MemberExpression";
+  computed: boolean;
+  object: AstNode;
+  property: AstNode;
+}
+
+interface CallExpressionNode extends AstNodeBase {
+  type: "CallExpression";
+  callee: AstNode;
+  arguments: AstNode[];
+}
+
+interface ArrayExpressionNode extends AstNodeBase {
+  type: "ArrayExpression";
+  elements: Array<AstNode | null>;
+}
+
+interface SpreadElementNode extends AstNodeBase {
+  type: "SpreadElement";
+  argument: AstNode;
+}
+
+interface PropertyNode extends AstNodeBase {
+  type: "Property";
+  computed: boolean;
+  key: AstNode;
+  value: AstNode;
+}
+
+interface ObjectExpressionNode extends AstNodeBase {
+  type: "ObjectExpression";
+  properties: AstNode[];
+}
+
+interface FunctionLikeNode extends AstNodeBase {
+  type: "ArrowFunctionExpression" | "FunctionExpression";
+  params: AstNode[];
+  body: AstNode;
+}
+
+interface ExpressionStatementNode extends AstNodeBase {
+  type: "ExpressionStatement";
+  expression: AstNode;
+}
+
+interface ImportSpecifierNode extends AstNodeBase {
+  type: "ImportSpecifier";
+  local: IdentifierNode;
+  imported: IdentifierNode;
+}
+
+interface ImportDeclarationNode extends AstNodeBase {
+  type: "ImportDeclaration";
+  source: LiteralNode;
+  specifiers: AstNode[];
+}
+
+interface VariableDeclaratorNode extends AstNodeBase {
+  type: "VariableDeclarator";
+  id: AstNode;
+  init: AstNode | null;
+}
+
+interface VariableDeclarationNode extends AstNodeBase {
+  type: "VariableDeclaration";
+  declarations: VariableDeclaratorNode[];
+}
+
+interface ExportNamedDeclarationNode extends AstNodeBase {
+  type: "ExportNamedDeclaration";
+  declaration: AstNode | null;
+}
+
+interface GTSShortcutArgumentExpressionNode extends AstNodeBase {
+  type: "GTSShortcutArgumentExpression";
+  property: IdentifierNode;
+}
+
+interface GTSDirectFunctionNode extends AstNodeBase {
+  type: "GTSDirectFunction";
+  body: AstNode[];
+}
+
+interface GTSNamedAttributesBlock {
+  attributes?: GTSAttributeNode[];
+  directAction?: { body: AstNode[] } | null;
+}
+
+interface GTSPositionalAttributesBlock {
+  attributes: AstNode[];
+}
+
+interface GTSAttributeNode extends AstNodeBase {
+  name: IdentifierNode | LiteralNode;
+  bindingName?: IdentifierNode | null;
+  bindingAccessModifier?: string | null;
+  body: {
+    positionalAttributes?: GTSPositionalAttributesBlock | null;
+    namedAttributes?: GTSNamedAttributesBlock | null;
+  };
+}
+
+interface GTSDefineStatementNode extends AstNodeBase {
+  type: "GTSDefineStatement";
+  body: GTSAttributeNode;
+}
+
+interface GenericAstNode extends AstNodeBase {
+  type: "__Unknown__";
+}
+
+type AstNode =
+  | IdentifierNode
+  | LiteralNode
+  | UnaryExpressionNode
+  | WrapperExpressionNode
+  | MemberExpressionNode
+  | CallExpressionNode
+  | ArrayExpressionNode
+  | SpreadElementNode
+  | PropertyNode
+  | ObjectExpressionNode
+  | FunctionLikeNode
+  | ExpressionStatementNode
+  | ImportSpecifierNode
+  | ImportDeclarationNode
+  | VariableDeclaratorNode
+  | VariableDeclarationNode
+  | ExportNamedDeclarationNode
+  | GTSShortcutArgumentExpressionNode
+  | GTSDirectFunctionNode
+  | GTSDefineStatementNode
+  | GenericAstNode;
+
+interface ProgramNode {
+  body: AstNode[];
+}
+
+type DollarFn = (...args: unknown[]) => unknown;
+
+interface DollarObject {
+  (...args: unknown[]): DollarObject;
+  readonly my: DollarObject;
+  readonly not: DollarObject;
+  readonly has: DollarObject;
+  readonly any: DollarObject;
+  readonly character: DollarObject;
+  readonly typeStatus: DollarObject;
+  id(id: number): DollarObject;
+  def(id: unknown): DollarObject;
+  tag(t: unknown): DollarObject;
+  var(...args: unknown[]): DollarObject;
+  intersection(other: unknown): DollarObject;
+  union(...args: unknown[]): DollarObject;
+  exclude(other: unknown): DollarObject;
+  readonly [key: string]: unknown;
+}
+
+type SExpr = number | string | boolean | null | SExpr[] | { [key: string]: unknown };
+
+interface LiveVarConfig {
+  initialValue: number;
+  lowerBound: number;
+  upperBound: number;
+  recreateBehavior: unknown;
+}
+
+interface SerializedVarConfig {
+  initialValue: number;
+  lowerBound: number;
+  upperBound: number;
+  recreateBehavior: unknown;
+}
+
+interface LiveInitiativeSkillConfig {
+  requiredCost: Map<number, number>;
+  computed$costSize: number;
+  computed$diceCostSize: number;
+  gainEnergy: number;
+  shouldFast: boolean;
+  alwaysCharged: boolean;
+  alwaysPlunging: boolean;
+  hidden: boolean;
+  omitEvents: boolean;
+}
+
+interface LiveSkill {
+  id: number;
+  ownerType: string;
+  skillType: string;
+  triggerOn: string;
+  usagePerRoundVariableName: string | null;
+  initiativeSkillConfig?: LiveInitiativeSkillConfig | null;
+}
+
+interface LiveCharacter {
+  id: number;
+  version: unknown;
+  tags: Iterable<string>;
+  varConfigs: Record<string, LiveVarConfig>;
+  associatedNightsoulsBlessing?: { id: number } | null;
+  enabledLunarReactions: Iterable<unknown>;
+  specialEnergy: unknown;
+  skills: LiveSkill[];
+}
+
+interface LiveEntityLike {
+  type: string;
+  varConfigs?: Record<string, LiveVarConfig>;
+  disposeOnMasterDefeated?: boolean;
+}
+
+interface LiveEntity extends LiveEntityLike {
+  id: number;
+  version: unknown;
+  obtainable: boolean;
+  disableTuning: boolean;
+  visibleVarName: string | null;
+  hintText: unknown;
+  tags: Iterable<string>;
+  varConfigs: Record<string, LiveVarConfig>;
+  disposeWhenUsageIsZero: boolean;
+  disposeOnMasterDefeated: boolean;
+  conflictWith: unknown;
+  descriptionDictionary: Record<string, unknown>;
+  skills: LiveSkill[];
+}
+
+interface LiveAttachment extends LiveEntityLike {
+  id: number;
+  version: unknown;
+  tags: Iterable<string>;
+  visibleVarName: string | null;
+  varConfigs: Record<string, LiveVarConfig>;
+  descriptionDictionary: Record<string, unknown>;
+  skills: LiveSkill[];
+}
+
+interface LiveExtension {
+  id: number;
+  version: unknown;
+  description: unknown;
+  schema: unknown;
+  initialState: unknown;
+  skills: LiveSkill[];
+}
+
+interface LiveGameData {
+  characters: Map<number, LiveCharacter>;
+  entities: Map<number, LiveEntity>;
+  attachments: Map<number, LiveAttachment>;
+  extensions: Map<number, LiveExtension>;
+}
+
+interface LiveInitSkillEntry {
+  version: unknown;
+  skill: LiveSkill;
+}
+
+interface LivePassiveSkillEntry {
+  version: unknown;
+  varConfigs: Record<string, LiveVarConfig>;
+  skills: LiveSkill[];
+}
+
+interface LiveCharEntry {
+  skillIds: number[];
+}
+
+interface LiveRegistry {
+  dataStore: {
+    initiativeSkills: Map<number, LiveInitSkillEntry[]>;
+    passiveSkills: Map<number, LivePassiveSkillEntry[]>;
+    characters: Map<number, LiveCharEntry[]>;
+  };
+}
+
+interface CoreModule {
+  $: DollarObject;
+  queryToExpression: (q: unknown) => SExpr;
+  DamageType: Record<string, unknown>;
+  DiceType: Record<string, unknown>;
+  Aura: Record<string, unknown>;
+  Reaction: Record<string, unknown>;
+  createOfficialVersionResolver: (version?: string) => <T>(defs: T[]) => T | undefined;
+}
+
+interface CoreDataModule {
+  ListenTo: Record<string, unknown>;
+  EXTENSION_ID_OFFSET: number;
+}
+
+interface DataModule {
+  default: (version?: string) => LiveGameData;
+  registry: LiveRegistry;
+}
+
+interface TranspilerModule {
+  parse: (src: string) => ProgramNode;
+}
+
+// --- Internal IR & Analysis Types ---
+
+interface CliOptions {
+  giRepo: string;
+  out: string | null;
+  stats: boolean;
+  version: string | undefined;
+  pretty: boolean;
+  help: boolean;
+}
+
+interface QueryParam {
+  index: number;
+  kind: "ident" | "where" | "expr";
+  code: string;
+}
+
+interface QueryPoolEntry {
+  queryId: number;
+  sexpr: SExpr;
+  sexprString: string;
+  shape: string;
+  isDynamic: boolean;
+  paramCount: number;
+  useCount: number;
+}
+
+interface QueryRefPending {
+  kind?: string;
+  _entry: QueryPoolEntry;
+  params: QueryParam[];
+}
+
+interface DynMarker {
+  __dyn: number;
+  id: number;
+}
+
+type EvalStaticResult =
+  | { ok: true; value: unknown; symbol?: string; enumRef?: string }
+  | { ok: false; reason: string };
+
+type EvalDollarQueryResult =
+  | { ok: true; entry: QueryPoolEntry; params: QueryParam[] }
+  | { ok: false; reason: string };
+
+type LookupFn = (name: string) => unknown;
+
+interface CustomEventInfo {
+  bindingName: string;
+  name: string;
+  inline: boolean;
+  sourceFile: string;
+}
+
+interface ImportAliasTarget {
+  imported: string;
+  rel: string | null;
+}
+
+interface DefineInfo {
+  kind: string;
+  id: number | null;
+  idHint: number | null;
+  bindingName: string | null;
+  bindingAccess: string | null;
+  reserved: boolean;
+  rel: string;
+  src: string;
+  stmt: GTSDefineStatementNode;
+}
+
+interface IndexedDefineInfo extends DefineInfo {
+  fileInfo: ParsedFileInfo;
+}
+
+interface ParsedFileInfo {
+  rel: string;
+  src: string;
+  ast: ProgramNode;
+  localBindings: Map<string, number>;
+  defines: DefineInfo[];
+  customEvents: CustomEventInfo[];
+  importAliases: Map<string, ImportAliasTarget>;
+}
+
+interface FilterExprIr {
+  kind: string;
+  source: string;
+  ast: unknown;
+  referencedSymbols: Record<string, unknown>;
+  queries: QueryRefPending[];
+}
+
+interface DecodedOpIr {
+  op: string;
+  args: unknown[];
+}
+
+interface FastOpHookIr {
+  classification: "FastOp";
+  ops: DecodedOpIr[];
+  queries: QueryRefPending[];
+  filters?: FilterExprIr[];
+}
+
+interface NativeHookIr {
+  classification: "NativeHook";
+  reasons: string[];
+  source: string;
+  ast: unknown;
+  referencedSymbols: Record<string, unknown>;
+  queries: QueryRefPending[];
+  filters?: FilterExprIr[];
+}
+
+type HookIr = FastOpHookIr | NativeHookIr;
+
+interface DynamicTargetFnIr {
+  kind: "dynamicFn";
+  source: string;
+  ast: unknown;
+  referencedSymbols: Record<string, unknown>;
+  queries: QueryRefPending[];
+}
+
+type TargetQueryIr = QueryRefPending | DynamicTargetFnIr;
+
+interface BuiltinSkillOrigin {
+  kind: "builtin";
+  builtin: string;
+  params: Record<string, unknown>;
+}
+
+interface AstSkillOrigin {
+  kind: "ast";
+  astKind: string;
+  detailedEvent?: string | null;
+  customEvent?: string;
+  customEventInline?: boolean;
+  listenTo?: unknown;
+  enableHandTriggering?: boolean;
+  enablePileTriggering?: boolean;
+  bypassDefeatedFilter?: boolean;
+  asSkillType?: unknown;
+  abortPreview?: boolean;
+  usages?: Record<string, unknown>[];
+  onlySelfHci?: boolean;
+  event?: unknown;
+}
+
+type SkillOriginIr = BuiltinSkillOrigin | AstSkillOrigin;
+
+interface ExpectedSkillSpec {
+  expectedTriggerOn: string | null;
+  targetQueries?: TargetQueryIr[];
+  origin: SkillOriginIr;
+  hook: HookIr | null;
+}
+
+interface InitiativeConfigIr {
+  requiredCost: Array<[number, number]>;
+  costSize: number;
+  diceCostSize: number;
+  gainEnergy: number;
+  shouldFast: boolean;
+  alwaysCharged: boolean;
+  alwaysPlunging: boolean;
+  hidden: boolean;
+  omitEvents: boolean;
+  targetQueries: TargetQueryIr[];
+}
+
+interface SkillIr {
+  id: number;
+  ownerType: string;
+  skillType: string;
+  triggerOn: string;
+  usagePerRoundVariableName: string | null;
+  origin: SkillOriginIr;
+  initiativeConfig?: InitiativeConfigIr;
+  hook?: HookIr;
+}
+
+interface SnippetIr {
+  name: string;
+  hook: HookIr;
+}
+
+interface InitiativeStandaloneSkillIr {
+  id: number;
+  kind: "initiative";
+  name: string | null;
+  sourceFile: string;
+  version: unknown;
+  associatedExtensionId: unknown;
+  skill: SkillIr;
+}
+
+interface PassiveStandaloneSkillIr {
+  id: number;
+  kind: "passive";
+  name: string | null;
+  sourceFile: string;
+  version: unknown;
+  associatedExtensionId: unknown;
+  varConfigs: Record<string, SerializedVarConfig>;
+  snippets?: SnippetIr[];
+  macros?: Record<string, unknown>;
+  skills: SkillIr[];
+}
+
+type StandaloneSkillIr = InitiativeStandaloneSkillIr | PassiveStandaloneSkillIr;
+
+interface CharacterIr {
+  id: number;
+  name: string | null;
+  sourceFile: string | null;
+  version: unknown;
+  tags: string[];
+  maxHealth: number;
+  maxEnergy: number;
+  varConfigs: Record<string, SerializedVarConfig>;
+  associatedNightsoulsBlessingId: number | null;
+  enabledLunarReactions: unknown[];
+  specialEnergy: unknown;
+  declaredSkillIds: number[];
+  skills: SkillIr[];
+}
+
+interface EntityIr {
+  id: number;
+  type: string;
+  name: string | null;
+  sourceFile: string;
+  version: unknown;
+  obtainable: boolean;
+  disableTuning: boolean;
+  visibleVarName: string | null;
+  hintText: unknown;
+  tags: string[];
+  varConfigs: Record<string, SerializedVarConfig>;
+  disposeWhenUsageIsZero: boolean;
+  disposeOnMasterDefeated: boolean;
+  conflictWith: unknown;
+  associatedExtensionId: unknown;
+  descriptionKeys: string[];
+  macros?: Record<string, unknown>;
+  stagedHooks?: HookIr[];
+  snippets?: SnippetIr[];
+  skills: SkillIr[];
+}
+
+interface AttachmentModificationIr {
+  type: string;
+  kind: "static" | "dynamicFn";
+  value?: number;
+  source?: string;
+  ast?: unknown;
+  toType?: unknown;
+  tuningTarget?: unknown;
+}
+
+interface AttachmentIr {
+  id: number;
+  type: string;
+  name: string | null;
+  sourceFile: string;
+  version: unknown;
+  tags: string[];
+  visibleVarName: string | null;
+  varConfigs: Record<string, SerializedVarConfig>;
+  descriptionKeys: string[];
+  associatedExtensionId: unknown;
+  modifications: AttachmentModificationIr[];
+  macros?: Record<string, unknown>;
+  snippets?: SnippetIr[];
+  skills: SkillIr[];
+}
+
+interface ExtensionIr {
+  id: number;
+  idHint: number | null;
+  name: string | null;
+  sourceFile: string;
+  version: unknown;
+  description: unknown;
+  schema: unknown;
+  initialState: unknown;
+  skills: SkillIr[];
+}
+
+interface HookCategoryCount {
+  total: number;
+  FastOp: number;
+  NativeHook: number;
+}
+
+interface AstEvaluator {
+  evalStaticValue: (node: AstNode | undefined, src: string, lookup: LookupFn) => EvalStaticResult;
+  evalDollarQuery: (node: AstNode, src: string, lookup: LookupFn) => EvalDollarQueryResult;
+  collectQueriesAndSymbols: (
+    rootNode: AstNode,
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+  ) => { queries: QueryRefPending[]; referencedSymbols: Record<string, unknown> };
+  classifyHookBody: (
+    stmts: AstNode[],
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+    forceNativeReason?: string | null,
+  ) => HookIr;
+  extractFilterExpr: (
+    exprNode: AstNode,
+    kind: string,
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+  ) => FilterExprIr;
+}
+
+// --- Helpers ---
+
+function parseCliArgs(argv: string[]): CliOptions {
+  const opts: CliOptions = {
     giRepo: "vendor/genius-invokation",
     out: null,
     stats: false,
@@ -150,14 +812,26 @@ function parseCliArgs(argv) {
     pretty: false,
     help: false,
   };
+  let positionalCount = 0;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
     if (arg === "--gi-repo") {
-      opts.giRepo = argv[++i];
+      const next = argv[++i];
+      if (next === undefined) {
+        throw new Error("Missing value for --gi-repo");
+      }
+      opts.giRepo = next;
     } else if (arg.startsWith("--gi-repo=")) {
       opts.giRepo = arg.slice("--gi-repo=".length);
     } else if (arg === "--out" || arg === "-o") {
-      opts.out = argv[++i];
+      const next = argv[++i];
+      if (next === undefined) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      opts.out = next;
     } else if (arg.startsWith("--out=")) {
       opts.out = arg.slice("--out=".length);
     } else if (arg === "--stats") {
@@ -170,6 +844,12 @@ function parseCliArgs(argv) {
       opts.pretty = true;
     } else if (arg === "--help" || arg === "-h") {
       opts.help = true;
+    } else if (!arg.startsWith("-") && positionalCount === 0) {
+      opts.giRepo = arg;
+      positionalCount++;
+    } else if (!arg.startsWith("-") && positionalCount === 1) {
+      opts.out = arg;
+      positionalCount++;
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -177,7 +857,7 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-function collectGtsFiles(dir, includeOldVersions = false, out = []) {
+function collectGtsFiles(dir: string, includeOldVersions = false, out: string[] = []): string[] {
   const entries = fs
     .readdirSync(dir, { withFileTypes: true })
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -195,11 +875,40 @@ function collectGtsFiles(dir, includeOldVersions = false, out = []) {
   return out;
 }
 
-function attrName(attr) {
+function isAstNode(val: unknown): val is AstNode {
+  return typeof val === "object" && val !== null && typeof (val as { type?: unknown }).type === "string";
+}
+
+function isDynMarker(val: unknown): val is DynMarker {
+  return typeof val === "object" && val !== null && "__dyn" in val;
+}
+
+function getIdentName(node: AstNode | undefined): string | undefined {
+  return node?.type === "Identifier" ? node.name : undefined;
+}
+
+function getLiteralValue(node: AstNode | undefined): unknown {
+  return node?.type === "Literal" ? node.value : undefined;
+}
+
+function getIdentOrLiteral(node: AstNode | undefined): unknown {
+  if (!node) {
+    return undefined;
+  }
+  if (node.type === "Identifier") {
+    return node.name;
+  }
+  if (node.type === "Literal") {
+    return node.value;
+  }
+  return undefined;
+}
+
+function attrName(attr: GTSAttributeNode): string {
   return attr.name.type === "Identifier" ? attr.name.name : String(attr.name.value);
 }
 
-function isDollarExpr(node) {
+function isDollarExpr(node: AstNode | null | undefined): boolean {
   if (!node || typeof node !== "object") {
     return false;
   }
@@ -215,21 +924,20 @@ function isDollarExpr(node) {
   return false;
 }
 
-function unwrapTs(node) {
-  let cur = node;
+function unwrapTs(node: AstNode): AstNode {
+  let cur: AstNode = node;
   while (
-    cur &&
-    (cur.type === "TSAsExpression" ||
-      cur.type === "TSSatisfiesExpression" ||
-      cur.type === "TSNonNullExpression" ||
-      cur.type === "ParenthesizedExpression")
+    cur.type === "TSAsExpression" ||
+    cur.type === "TSSatisfiesExpression" ||
+    cur.type === "TSNonNullExpression" ||
+    cur.type === "ParenthesizedExpression"
   ) {
     cur = cur.expression;
   }
   return cur;
 }
 
-function stripAstLocations(node) {
+function stripAstLocations(node: unknown): unknown {
   if (node === null || node === undefined) {
     return node;
   }
@@ -239,8 +947,9 @@ function stripAstLocations(node) {
   if (Array.isArray(node)) {
     return node.map(stripAstLocations);
   }
-  const out = {};
-  for (const key of Object.keys(node).sort()) {
+  const rec = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(rec).sort()) {
     if (
       key === "start" ||
       key === "end" ||
@@ -250,7 +959,7 @@ function stripAstLocations(node) {
     ) {
       continue;
     }
-    const val = node[key];
+    const val = rec[key];
     if (val !== undefined) {
       out[key] = stripAstLocations(val);
     }
@@ -258,21 +967,23 @@ function stripAstLocations(node) {
   return out;
 }
 
-function sortRecord(obj) {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-    return obj;
-  }
-  const out = {};
+function sortRecord<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
   for (const k of Object.keys(obj).sort()) {
     out[k] = obj[k];
   }
-  return out;
+  return out as T;
 }
 
-function serializeVarConfigs(varConfigs) {
-  const out = {};
+function serializeVarConfigs(
+  varConfigs: Record<string, LiveVarConfig>,
+): Record<string, SerializedVarConfig> {
+  const out: Record<string, SerializedVarConfig> = {};
   for (const name of Object.keys(varConfigs).sort()) {
     const cfg = varConfigs[name];
+    if (!cfg) {
+      continue;
+    }
     out[name] = {
       initialValue: cfg.initialValue,
       lowerBound: cfg.lowerBound,
@@ -283,8 +994,8 @@ function serializeVarConfigs(varConfigs) {
   return out;
 }
 
-function serializeCostMap(costMap) {
-  const entries = [];
+function serializeCostMap(costMap: Map<number, number>): Array<[number, number]> {
+  const entries: Array<[number, number]> = [];
   for (const [diceType, amount] of costMap.entries()) {
     entries.push([diceType, amount]);
   }
@@ -292,7 +1003,7 @@ function serializeCostMap(costMap) {
   return entries;
 }
 
-function shapeOfSExpr(expr) {
+function shapeOfSExpr(expr: SExpr): SExpr {
   if (typeof expr === "number") {
     return expr < 0 ? "$PARAM" : "$NUM";
   }
@@ -308,17 +1019,20 @@ function shapeOfSExpr(expr) {
       return [head, typeof rest[0] === "number" && rest[0] < 0 ? "$PARAM" : "$ID"];
     }
     if (head === "tag") {
-      return [head, typeof rest[0] === "string" && rest[0].startsWith("$param:") ? "$PARAM" : "$TAG"];
+      return [
+        head,
+        typeof rest[0] === "string" && rest[0].startsWith("$param:") ? "$PARAM" : "$TAG",
+      ];
     }
     if (head === "fn") {
       return [head, "$FN"];
     }
-    return [head, ...rest.map(shapeOfSExpr)];
+    return [head ?? null, ...rest.map(shapeOfSExpr)];
   }
   return expr;
 }
 
-function canonicalSExprString(expr) {
+function canonicalSExprString(expr: SExpr): string {
   if (typeof expr === "number") {
     return String(expr);
   }
@@ -332,16 +1046,19 @@ function canonicalSExprString(expr) {
 }
 
 class QueryPool {
-  constructor(coreMod) {
+  readonly $: DollarObject;
+  readonly queryToExpression: (q: unknown) => SExpr;
+  readonly bySExprString = new Map<string, QueryPoolEntry>();
+  readonly byShape = new Set<string>();
+  finalized = false;
+  list: QueryPoolEntry[] = [];
+
+  constructor(coreMod: CoreModule) {
     this.$ = coreMod.$;
     this.queryToExpression = coreMod.queryToExpression;
-    this.bySExprString = new Map();
-    this.byShape = new Set();
-    this.finalized = false;
-    this.list = [];
   }
 
-  registerSExpr(sexpr, paramCount = 0) {
+  registerSExpr(sexpr: SExpr, paramCount = 0): QueryPoolEntry {
     const sexprString = canonicalSExprString(sexpr);
     const shapeString = canonicalSExprString(shapeOfSExpr(sexpr));
     this.byShape.add(shapeString);
@@ -362,12 +1079,12 @@ class QueryPool {
     return entry;
   }
 
-  registerQueryObject(queryObj) {
+  registerQueryObject(queryObj: unknown): QueryPoolEntry {
     const sexpr = this.queryToExpression(queryObj);
     return this.registerSExpr(sexpr, 0);
   }
 
-  finalize() {
+  finalize(): void {
     if (this.finalized) {
       return;
     }
@@ -375,17 +1092,40 @@ class QueryPool {
       a.sexprString.localeCompare(b.sexprString),
     );
     for (let i = 0; i < sorted.length; i++) {
-      sorted[i].queryId = i;
+      const item = sorted[i];
+      if (item) {
+        item.queryId = i;
+      }
     }
     this.list = sorted;
     this.finalized = true;
   }
 }
 
-function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBindings, customEventsByBinding, arrayConsts, queryConsts }) {
+interface AstEvaluatorDeps {
+  coreMod: CoreModule;
+  queryPool: QueryPool;
+  enums: Record<string, Record<string, unknown>>;
+  customEventsByBinding: Map<string, CustomEventInfo>;
+  arrayConsts: Map<string, unknown[]>;
+  queryConsts: Map<string, QueryPoolEntry>;
+}
+
+function createAstEvaluator({
+  coreMod,
+  queryPool,
+  enums,
+  customEventsByBinding,
+  arrayConsts,
+  queryConsts,
+}: AstEvaluatorDeps): AstEvaluator {
   const { $ } = coreMod;
 
-  function evalStaticValue(node, src, lookup) {
+  function evalStaticValue(
+    node: AstNode | undefined,
+    src: string,
+    lookup: LookupFn,
+  ): EvalStaticResult {
     if (!node) {
       return { ok: false, reason: "empty" };
     }
@@ -399,7 +1139,11 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       }
       return { ok: false, reason: "UnaryExpression" };
     }
-    if (node.type === "TSAsExpression" || node.type === "TSTypeAssertion" || node.type === "TSNonNullExpression") {
+    if (
+      node.type === "TSAsExpression" ||
+      node.type === "TSTypeAssertion" ||
+      node.type === "TSNonNullExpression"
+    ) {
       return evalStaticValue(node.expression, src, lookup);
     }
     if (node.type === "Identifier") {
@@ -413,32 +1157,36 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       if (bound !== undefined) {
         return { ok: true, value: bound, symbol: node.name };
       }
-      if (customEventsByBinding.has(node.name)) {
+      const ce = customEventsByBinding.get(node.name);
+      if (ce) {
         return {
           ok: true,
-          value: { kind: "customEvent", name: customEventsByBinding.get(node.name).name },
+          value: { kind: "customEvent", name: ce.name },
           symbol: node.name,
         };
       }
-      if (arrayConsts.has(node.name)) {
-        return { ok: true, value: arrayConsts.get(node.name), symbol: node.name };
+      const arr = arrayConsts.get(node.name);
+      if (arr !== undefined) {
+        return { ok: true, value: arr, symbol: node.name };
       }
-      if (queryConsts.has(node.name)) {
-        const entry = queryConsts.get(node.name);
+      const qEntry = queryConsts.get(node.name);
+      if (qEntry) {
         return {
           ok: true,
-          value: { kind: "query", _entry: entry, params: [] },
+          value: { kind: "query", _entry: qEntry, params: [] },
           symbol: node.name,
         };
       }
       return { ok: false, reason: `unresolvedIdent:${node.name}` };
     }
     if (node.type === "MemberExpression" && !node.computed) {
-      if (node.object.type === "Identifier" && enums[node.object.name]) {
+      if (node.object.type === "Identifier" && node.property.type === "Identifier") {
         const enumObj = enums[node.object.name];
-        const prop = node.property.name;
-        if (Object.prototype.hasOwnProperty.call(enumObj, prop)) {
-          return { ok: true, value: enumObj[prop], enumRef: `${node.object.name}.${prop}` };
+        if (enumObj) {
+          const prop = node.property.name;
+          if (Object.prototype.hasOwnProperty.call(enumObj, prop)) {
+            return { ok: true, value: enumObj[prop], enumRef: `${node.object.name}.${prop}` };
+          }
         }
       }
       if (isDollarExpr(node)) {
@@ -452,6 +1200,7 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       if (
         node.object.type === "GTSShortcutArgumentExpression" &&
         node.object.property.name === "e" &&
+        node.property.type === "Identifier" &&
         SIMPLE_EVENT_REF_FIELDS.has(node.property.name)
       ) {
         return {
@@ -468,6 +1217,7 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         !node.object.computed &&
         node.object.object.type === "GTSShortcutArgumentExpression" &&
         node.object.object.property.name === "e" &&
+        node.object.property.type === "Identifier" &&
         node.object.property.name === "targets" &&
         node.property.type === "Literal" &&
         typeof node.property.value === "number"
@@ -487,7 +1237,7 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       return { ok: false, reason: qRes.ok ? "dynamicQuery" : qRes.reason };
     }
     if (node.type === "ArrayExpression") {
-      const out = [];
+      const out: unknown[] = [];
       for (const el of node.elements) {
         if (!el) {
           return { ok: false, reason: "ArrayHole" };
@@ -509,12 +1259,13 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       return { ok: true, value: out };
     }
     if (node.type === "ObjectExpression") {
-      const out = {};
+      const out: Record<string, unknown> = {};
       for (const prop of node.properties) {
         if (prop.type !== "Property" || prop.computed) {
           return { ok: false, reason: "ObjectDynamicProperty" };
         }
-        const key = prop.key.type === "Identifier" ? prop.key.name : String(prop.key.value);
+        const key =
+          prop.key.type === "Identifier" ? prop.key.name : String(getLiteralValue(prop.key));
         const ev = evalStaticValue(prop.value, src, lookup);
         if (!ev.ok) {
           return ev;
@@ -526,7 +1277,12 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     return { ok: false, reason: node.type };
   }
 
-  function evalDollarNode(node, src, lookup, params) {
+  function evalDollarNode(
+    node: AstNode,
+    src: string,
+    lookup: LookupFn,
+    params: QueryParam[],
+  ): unknown {
     if (node.type === "Identifier") {
       if (node.name === "$") {
         return $;
@@ -542,7 +1298,11 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     if (node.type === "Literal") {
       return node.value;
     }
-    if (node.type === "TSAsExpression" || node.type === "TSTypeAssertion" || node.type === "TSNonNullExpression") {
+    if (
+      node.type === "TSAsExpression" ||
+      node.type === "TSTypeAssertion" ||
+      node.type === "TSNonNullExpression"
+    ) {
       return evalDollarNode(node.expression, src, lookup, params);
     }
     if (node.type === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
@@ -550,7 +1310,7 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       return typeof v === "number" ? (node.operator === "-" ? -v : v) : v;
     }
     if (node.type === "MemberExpression" && node.computed && isDollarExpr(node.object)) {
-      const obj = evalDollarNode(node.object, src, lookup, params);
+      const obj = evalDollarNode(node.object, src, lookup, params) as DollarObject;
       const idx = params.length;
       params.push({
         index: idx,
@@ -560,45 +1320,64 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       return obj.my;
     }
     if (node.type === "MemberExpression" && !node.computed) {
-      if (node.object.type === "Identifier" && enums[node.object.name]) {
-        return enums[node.object.name][node.property.name];
+      if (node.object.type === "Identifier" && node.property.type === "Identifier") {
+        const enumObj = enums[node.object.name];
+        if (enumObj) {
+          return enumObj[node.property.name];
+        }
       }
-      if (isDollarExpr(node.object)) {
-        const obj = evalDollarNode(node.object, src, lookup, params);
+      if (isDollarExpr(node.object) && node.property.type === "Identifier") {
+        const obj = evalDollarNode(node.object, src, lookup, params) as DollarObject;
         return obj[node.property.name];
       }
       const idx = params.length;
-      params.push({ index: idx, kind: "expr", code: src.slice(node.start, node.end).replace(/\s+/g, " ") });
+      params.push({
+        index: idx,
+        kind: "expr",
+        code: src.slice(node.start, node.end).replace(/\s+/g, " "),
+      });
       return { __dyn: idx, id: -(idx + 1) };
     }
-    if (node.type === "CallExpression" && isDollarExpr(node.callee)) {
-      const obj = evalDollarNode(node.callee.object, src, lookup, params);
+    if (
+      node.type === "CallExpression" &&
+      isDollarExpr(node.callee) &&
+      node.callee.type === "MemberExpression" &&
+      node.callee.property.type === "Identifier"
+    ) {
+      const obj = evalDollarNode(node.callee.object, src, lookup, params) as DollarObject;
       const method = node.callee.property.name;
-      const evalArgs = [];
+      const evalArgs: unknown[] = [];
       for (const arg of node.arguments) {
         if (arg.type === "SpreadElement") {
           const a = arg.argument;
           if (
             a.type === "CallExpression" &&
             a.callee.type === "MemberExpression" &&
+            a.callee.property.type === "Identifier" &&
             a.callee.property.name === "map" &&
-            a.callee.object.type === "Identifier" &&
-            arrayConsts.has(a.callee.object.name)
+            a.callee.object.type === "Identifier"
           ) {
             const arr = arrayConsts.get(a.callee.object.name);
             const fn = a.arguments[0];
-            const paramName = fn.params[0].name;
-            for (const item of arr) {
-              evalArgs.push(
-                evalDollarNode(
-                  fn.body,
-                  src,
-                  (n) => (n === paramName ? item : lookup(n)),
-                  params,
-                ),
-              );
+            if (
+              arr !== undefined &&
+              fn &&
+              (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression")
+            ) {
+              const p0 = fn.params[0];
+              const paramName = p0?.type === "Identifier" ? p0.name : "";
+              for (const item of arr) {
+                evalArgs.push(
+                  evalDollarNode(
+                    fn.body,
+                    src,
+                    (n) => (n === paramName ? item : lookup(n)),
+                    params,
+                  ),
+                );
+              }
+              continue;
             }
-            continue;
           }
           throw new Error(`Unsupported spread in $ query: ${src.slice(arg.start, arg.end)}`);
         }
@@ -607,13 +1386,13 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
           (method === "var" || method === "orderBy")
         ) {
           const code = src.slice(arg.start, arg.end).replace(/\s+/g, " ");
-          const fn = function () {};
+          const fn = function (): void {};
           fn.toString = () => code;
           evalArgs.push(fn);
           continue;
         }
         const val = evalDollarNode(arg, src, lookup, params);
-        if (val && typeof val === "object" && "__dyn" in val) {
+        if (isDynMarker(val)) {
           if (method === "def" || method === "id" || method === "var") {
             evalArgs.push(val.id);
           } else if (
@@ -638,29 +1417,47 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
           evalArgs.push(val);
         }
       }
-      return obj[method](...evalArgs);
+      const methodFn = obj[method];
+      if (typeof methodFn !== "function") {
+        throw new Error(`Dollar method '${method}' is not a function`);
+      }
+      return (obj as Record<string, DollarFn>)[method]!(...evalArgs);
     }
     const idx = params.length;
-    params.push({ index: idx, kind: "expr", code: src.slice(node.start, node.end).replace(/\s+/g, " ") });
+    params.push({
+      index: idx,
+      kind: "expr",
+      code: src.slice(node.start, node.end).replace(/\s+/g, " "),
+    });
     return { __dyn: idx, id: -(idx + 1) };
   }
 
-  function evalDollarQuery(node, src, lookup) {
-    const params = [];
+  function evalDollarQuery(
+    node: AstNode,
+    src: string,
+    lookup: LookupFn,
+  ): EvalDollarQueryResult {
+    const params: QueryParam[] = [];
     try {
       const q = evalDollarNode(node, src, lookup, params);
       const sexpr = coreMod.queryToExpression(q);
       const entry = queryPool.registerSExpr(sexpr, params.length);
       return { ok: true, entry, params };
     } catch (e) {
-      return { ok: false, reason: `queryEvalError:${e.message}` };
+      const msg = e instanceof Error ? e.message : String(e);
+      return { ok: false, reason: `queryEvalError:${msg}` };
     }
   }
 
-  function collectQueriesAndSymbols(rootNode, src, lookup, errors) {
-    const queries = [];
-    const referencedSymbols = {};
-    function visit(node, parentIsDollar = false) {
+  function collectQueriesAndSymbols(
+    rootNode: AstNode,
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+  ): { queries: QueryRefPending[]; referencedSymbols: Record<string, unknown> } {
+    const queries: QueryRefPending[] = [];
+    const referencedSymbols: Record<string, unknown> = {};
+    function visit(node: AstNode, parentIsDollar = false): void {
       if (!node || typeof node !== "object") {
         return;
       }
@@ -669,17 +1466,23 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         const isBareDollar = node.type === "Identifier" && node.name === "$";
         const isKeysAccess =
           node.type === "MemberExpression" &&
-          ((node.object.type === "Identifier" && node.object.name === "$" && node.property.name === "keys") ||
+          ((node.object.type === "Identifier" &&
+            node.object.name === "$" &&
+            node.property.type === "Identifier" &&
+            node.property.name === "keys") ||
             (node.object.type === "MemberExpression" &&
               node.object.object.type === "Identifier" &&
               node.object.object.name === "$" &&
+              node.object.property.type === "Identifier" &&
               node.object.property.name === "keys"));
         if (!isBareDollar && !isKeysAccess) {
           const res = evalDollarQuery(node, src, lookup);
           if (res.ok) {
             queries.push({ _entry: res.entry, params: res.params });
           } else {
-            errors.push(`Failed to evaluate $ query \`${src.slice(node.start, node.end).replace(/\s+/g, " ")}\`: ${res.reason}`);
+            errors.push(
+              `Failed to evaluate $ query \`${src.slice(node.start, node.end).replace(/\s+/g, " ")}\`: ${res.reason}`,
+            );
           }
         }
       }
@@ -687,8 +1490,11 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         const bound = lookup(node.name);
         if (bound !== undefined) {
           referencedSymbols[node.name] = bound;
-        } else if (customEventsByBinding.has(node.name)) {
-          referencedSymbols[node.name] = `customEvent:${customEventsByBinding.get(node.name).name}`;
+        } else {
+          const ce = customEventsByBinding.get(node.name);
+          if (ce) {
+            referencedSymbols[node.name] = `customEvent:${ce.name}`;
+          }
         }
       }
       for (const [k, v] of Object.entries(node)) {
@@ -697,9 +1503,11 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         }
         if (Array.isArray(v)) {
           for (const item of v) {
-            visit(item, isD);
+            if (isAstNode(item)) {
+              visit(item, isD);
+            }
           }
-        } else if (v && typeof v === "object" && typeof v.type === "string") {
+        } else if (isAstNode(v)) {
           visit(v, isD);
         }
       }
@@ -708,17 +1516,24 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     return { queries, referencedSymbols: sortRecord(referencedSymbols) };
   }
 
-  function classifyHookBody(stmts, src, lookup, errors, forceNativeReason = null) {
-    const reasons = [];
+  function classifyHookBody(
+    stmts: AstNode[],
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+    forceNativeReason: string | null = null,
+  ): HookIr {
+    const reasons: string[] = [];
     if (forceNativeReason) {
       reasons.push(forceNativeReason);
     }
 
-    function scanComplex(node) {
+    function scanComplex(node: AstNode): void {
       if (!node || typeof node !== "object") {
         return;
       }
-      switch (node.type) {
+      const nodeType: string = node.type;
+      switch (nodeType) {
         case "IfStatement":
         case "ForStatement":
         case "ForOfStatement":
@@ -739,10 +1554,13 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         case "ReturnStatement":
         case "BinaryExpression":
         case "TemplateLiteral":
-          reasons.push(node.type);
+          reasons.push(nodeType);
           break;
         case "GTSShortcutArgumentExpression":
-          if (NATIVE_ONLY_SHORTCUTS.has(node.property.name)) {
+          if (
+            node.type === "GTSShortcutArgumentExpression" &&
+            NATIVE_ONLY_SHORTCUTS.has(node.property.name)
+          ) {
             reasons.push(`shortcut:${node.property.name}`);
           }
           break;
@@ -753,15 +1571,17 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
         }
         if (Array.isArray(v)) {
           for (const item of v) {
-            scanComplex(item);
+            if (isAstNode(item)) {
+              scanComplex(item);
+            }
           }
-        } else if (v && typeof v === "object" && typeof v.type === "string") {
+        } else if (isAstNode(v)) {
           scanComplex(v);
         }
       }
     }
 
-    const decodedOps = [];
+    const decodedOps: DecodedOpIr[] = [];
     if (reasons.length === 0) {
       for (const s of stmts) {
         if (s.type !== "ExpressionStatement") {
@@ -777,21 +1597,22 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
           reasons.push(`nonCallStmt:${expr.type}`);
           continue;
         }
-        let opName = null;
+        let opName: string | null = null;
         if (expr.callee.type === "GTSShortcutArgumentExpression") {
           opName = `:${expr.callee.property.name}`;
         } else if (
           expr.callee.type === "MemberExpression" &&
           !expr.callee.computed &&
           expr.callee.object.type === "GTSShortcutArgumentExpression" &&
-          expr.callee.object.property.name === "e"
+          expr.callee.object.property.name === "e" &&
+          expr.callee.property.type === "Identifier"
         ) {
           opName = `:e.${expr.callee.property.name}`;
         } else {
           reasons.push("nonShortcutCallee");
           continue;
         }
-        const args = [];
+        const args: unknown[] = [];
         for (const arg of expr.arguments) {
           const ev = evalStaticValue(arg, src, lookup);
           if (!ev.ok) {
@@ -807,7 +1628,7 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     }
 
     // Collect all queries & symbols inside the hook body regardless of classification
-    const bodyNode = { type: "GTSDirectFunction", body: stmts };
+    const bodyNode: GTSDirectFunctionNode = { type: "GTSDirectFunction", body: stmts };
     const { queries, referencedSymbols } = collectQueriesAndSymbols(bodyNode, src, lookup, errors);
 
     if (reasons.length === 0) {
@@ -818,8 +1639,10 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
       };
     }
 
-    const bodyStart = stmts.length > 0 ? stmts[0].start : 0;
-    const bodyEnd = stmts.length > 0 ? stmts[stmts.length - 1].end : 0;
+    const firstStmt = stmts[0];
+    const lastStmt = stmts[stmts.length - 1];
+    const bodyStart = firstStmt?.start ?? 0;
+    const bodyEnd = lastStmt?.end ?? 0;
     return {
       classification: "NativeHook",
       reasons: [...new Set(reasons)].sort(),
@@ -830,7 +1653,13 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     };
   }
 
-  function extractFilterExpr(exprNode, kind, src, lookup, errors) {
+  function extractFilterExpr(
+    exprNode: AstNode,
+    kind: string,
+    src: string,
+    lookup: LookupFn,
+    errors: string[],
+  ): FilterExprIr {
     const { queries, referencedSymbols } = collectQueriesAndSymbols(exprNode, src, lookup, errors);
     return {
       kind,
@@ -841,42 +1670,62 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     };
   }
 
-  return { evalStaticValue, evalDollarQuery, collectQueriesAndSymbols, classifyHookBody, extractFilterExpr };
+  return {
+    evalStaticValue,
+    evalDollarQuery,
+    collectQueriesAndSymbols,
+    classifyHookBody,
+    extractFilterExpr,
+  };
 }
 
-function resolveQueryIds(obj) {
+function resolveQueryIdsValue(obj: unknown): unknown {
   if (obj === null || obj === undefined || typeof obj !== "object") {
     return obj;
   }
   if (Array.isArray(obj)) {
-    return obj.map(resolveQueryIds);
+    return obj.map(resolveQueryIdsValue);
   }
-  if (obj._entry && typeof obj._entry.queryId === "number") {
-    const out = {
-      kind: obj.kind ?? "query",
-      queryId: obj._entry.queryId,
+  const rec = obj as Record<string, unknown>;
+  const entry = rec._entry;
+  if (
+    entry &&
+    typeof entry === "object" &&
+    typeof (entry as { queryId?: unknown }).queryId === "number"
+  ) {
+    const out: Record<string, unknown> = {
+      kind: rec.kind ?? "query",
+      queryId: (entry as { queryId: number }).queryId,
     };
-    if (obj.params && obj.params.length > 0) {
-      out.params = obj.params;
+    if (Array.isArray(rec.params) && rec.params.length > 0) {
+      out.params = rec.params;
     }
     return out;
   }
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    out[k] = resolveQueryIds(v);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    out[k] = resolveQueryIdsValue(v);
   }
   return out;
 }
 
-function buildLookupForFile(fileInfo, fileBindings, globalBindings, srcDir) {
-  const localMap = fileBindings.get(fileInfo.rel) ?? new Map();
+function resolveQueryIds<T>(obj: T): T {
+  return resolveQueryIdsValue(obj) as T;
+}
+
+function buildLookupForFile(
+  fileInfo: ParsedFileInfo,
+  fileBindings: Map<string, Map<string, number>>,
+  globalBindings: Map<string, number>,
+): LookupFn {
+  const localMap = fileBindings.get(fileInfo.rel) ?? new Map<string, number>();
   const importAliasMap = fileInfo.importAliases;
-  return (name) => {
+  return (name: string): unknown => {
     if (localMap.has(name)) {
       return localMap.get(name);
     }
-    if (importAliasMap.has(name)) {
-      const target = importAliasMap.get(name);
+    const target = importAliasMap.get(name);
+    if (target) {
       const targetMap = target.rel ? fileBindings.get(target.rel) : null;
       if (targetMap && targetMap.has(target.imported)) {
         return targetMap.get(target.imported);
@@ -892,14 +1741,18 @@ function buildLookupForFile(fileInfo, fileBindings, globalBindings, srcDir) {
   };
 }
 
-function parseImportAliases(ast, rel, srcDir) {
-  const aliases = new Map();
+function parseImportAliases(
+  ast: ProgramNode,
+  rel: string,
+  srcDir: string,
+): Map<string, ImportAliasTarget> {
+  const aliases = new Map<string, ImportAliasTarget>();
   for (const stmt of ast.body) {
     if (stmt.type !== "ImportDeclaration") {
       continue;
     }
-    const source = stmt.source.value;
-    let targetRel = null;
+    const source = String(stmt.source.value);
+    let targetRel: string | null = null;
     if (source.startsWith(".")) {
       const resolved = path.resolve(srcDir, path.dirname(rel), source);
       const withExt = resolved.endsWith(".gts") ? resolved : `${resolved}.gts`;
@@ -914,49 +1767,66 @@ function parseImportAliases(ast, rel, srcDir) {
   return aliases;
 }
 
-function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
+function parseGtsFile(
+  fullPath: string,
+  srcDir: string,
+  parseFn: (src: string) => ProgramNode,
+  extensionIdOffset: number,
+  errors: string[],
+): ParsedFileInfo | null {
   const rel = path.relative(srcDir, fullPath);
   const src = fs.readFileSync(fullPath, "utf8");
-  let ast;
+  let ast: ProgramNode;
   try {
     ast = parseFn(src);
   } catch (e) {
-    errors.push(`Parse error in ${rel}: ${e.message}`);
+    const msg = e instanceof Error ? e.message : String(e);
+    errors.push(`Parse error in ${rel}: ${msg}`);
     return null;
   }
-  const localBindings = new Map();
-  const defines = [];
-  const customEvents = [];
+  const localBindings = new Map<string, number>();
+  const defines: DefineInfo[] = [];
+  const customEvents: CustomEventInfo[] = [];
   const importAliases = parseImportAliases(ast, rel, srcDir);
 
   for (const stmt of ast.body) {
     if (stmt.type === "GTSDefineStatement") {
       const kind = attrName(stmt.body);
       const attrs = stmt.body.body.namedAttributes?.attributes ?? [];
-      let id = null;
-      let idHint = null;
-      let bindingName = null;
-      let bindingAccess = null;
+      let id: number | null = null;
+      let idHint: number | null = null;
+      let bindingName: string | null = null;
+      let bindingAccess: string | null = null;
       let reserved = false;
 
       for (const a of attrs) {
         const an = attrName(a);
         if (an === "id") {
-          const val = a.body.positionalAttributes.attributes[0]?.value;
-          id = val;
+          const val = getLiteralValue(a.body.positionalAttributes?.attributes[0]);
+          if (typeof val === "number") {
+            id = val;
+          }
           if (a.bindingName) {
-            bindingName = a.bindingName.name;
+            const bName = a.bindingName.name;
+            bindingName = bName;
             bindingAccess = a.bindingAccessModifier ?? "public";
-            localBindings.set(bindingName, id);
+            if (id !== null) {
+              localBindings.set(bName, id);
+            }
           }
         } else if (an === "idHint") {
-          const val = a.body.positionalAttributes.attributes[0]?.value;
-          idHint = val;
-          id = extensionIdOffset + val;
+          const val = getLiteralValue(a.body.positionalAttributes?.attributes[0]);
+          if (typeof val === "number") {
+            idHint = val;
+            id = extensionIdOffset + val;
+          }
           if (a.bindingName) {
-            bindingName = a.bindingName.name;
+            const bName = a.bindingName.name;
+            bindingName = bName;
             bindingAccess = a.bindingAccessModifier ?? "public";
-            localBindings.set(bindingName, id);
+            if (id !== null) {
+              localBindings.set(bName, id);
+            }
           }
         } else if (an === "technique") {
           const techAttrs = a.body.namedAttributes?.attributes ?? [];
@@ -965,7 +1835,7 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
               const skAttrs = ta.body.namedAttributes?.attributes ?? [];
               for (const ska of skAttrs) {
                 if (attrName(ska) === "id" && ska.bindingName) {
-                  const skId = ska.body.positionalAttributes.attributes[0]?.value;
+                  const skId = getLiteralValue(ska.body.positionalAttributes?.attributes[0]);
                   if (typeof skId === "number") {
                     localBindings.set(ska.bindingName.name, skId);
                   }
@@ -976,7 +1846,7 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
         } else if (an === "reserved") {
           reserved = true;
         } else if (an === "skillType") {
-          const stArg = a.body.positionalAttributes.attributes[0];
+          const stArg = a.body.positionalAttributes?.attributes[0];
           if (stArg?.type === "Identifier" && stArg.name === "passive") {
             const subAttrs = a.body.namedAttributes?.attributes ?? [];
             if (subAttrs.some((sa) => attrName(sa) === "reserved")) {
@@ -1014,7 +1884,7 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
               for (const p of optArg.properties) {
                 if (
                   p.type === "Property" &&
-                  (p.key.name === "inline" || p.key.value === "inline") &&
+                  getIdentOrLiteral(p.key) === "inline" &&
                   p.value.type === "Literal" &&
                   p.value.value === true
                 ) {
@@ -1022,9 +1892,10 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
                 }
               }
             }
+            const nameVal = getLiteralValue(nameArg);
             customEvents.push({
               bindingName: d.id.name,
-              name: nameArg?.value ?? d.id.name,
+              name: typeof nameVal === "string" ? nameVal : d.id.name,
               inline,
               sourceFile: rel,
             });
@@ -1037,9 +1908,14 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
   return { rel, src, ast, localBindings, defines, customEvents, importAliases };
 }
 
-function extractSimpleOptions(attr, src, lookup, evalStaticValue) {
+function extractSimpleOptions(
+  attr: GTSAttributeNode,
+  src: string,
+  lookup: LookupFn,
+  evalStaticValue: AstEvaluator["evalStaticValue"],
+): Record<string, unknown> {
   const subAttrs = attr.body.namedAttributes?.attributes ?? [];
-  const opts = {};
+  const opts: Record<string, unknown> = {};
   for (const sa of subAttrs) {
     const name = attrName(sa);
     const pos = sa.body.positionalAttributes?.attributes ?? [];
@@ -1050,8 +1926,11 @@ function extractSimpleOptions(attr, src, lookup, evalStaticValue) {
         opts[name] = true;
       }
     } else if (pos.length === 1) {
-      const ev = evalStaticValue(pos[0], src, lookup);
-      opts[name] = ev.ok ? ev.value : src.slice(pos[0].start, pos[0].end);
+      const p0 = pos[0];
+      if (p0) {
+        const ev = evalStaticValue(p0, src, lookup);
+        opts[name] = ev.ok ? ev.value : src.slice(p0.start, p0.end);
+      }
     } else {
       opts[name] = pos.map((p) => {
         const ev = evalStaticValue(p, src, lookup);
@@ -1062,32 +1941,39 @@ function extractSimpleOptions(attr, src, lookup, evalStaticValue) {
   return sortRecord(opts);
 }
 
-function buildTargetQueriesForInitiative(defInfo, entityType, attrs, src, lookup, evaluator, queryPool, coreMod, errors) {
+function buildTargetQueriesForInitiative(
+  defInfo: DefineInfo,
+  entityType: string,
+  attrs: GTSAttributeNode[],
+  src: string,
+  lookup: LookupFn,
+  evaluator: AstEvaluator,
+  queryPool: QueryPool,
+  coreMod: CoreModule,
+  errors: string[],
+): TargetQueryIr[] {
   const { $ } = coreMod;
-  const targets = [];
+  const targets: TargetQueryIr[] = [];
 
   // Default equipment target (may be overridden by weapon, talent, or technique.target)
-  let hasEquipmentDefault = entityType === "equipment";
-  let overrideEquipmentTargets = null;
+  const hasEquipmentDefault = entityType === "equipment";
+  let overrideEquipmentTargets: TargetQueryIr[] | null = null;
 
   for (const a of attrs) {
     const an = attrName(a);
     const pos = a.body.positionalAttributes?.attributes ?? [];
 
     if (an === "weapon" && entityType === "equipment") {
-      const wType = pos[0]?.type === "Identifier" ? pos[0].name : pos[0]?.value;
+      const wType = getIdentOrLiteral(pos[0]);
       const entry = queryPool.registerQueryObject($.my.character.tag(wType));
       overrideEquipmentTargets = [{ kind: "query", _entry: entry, params: [] }];
     } else if (an === "talent") {
       const whoEv = evaluator.evalStaticValue(pos[0], src, lookup);
       const reqArg = pos[1];
       const defaultReq = entityType === "equipment" ? "actionSkill" : "action";
-      const req = reqArg
-        ? reqArg.type === "Identifier"
-          ? reqArg.name
-          : reqArg.value
-        : defaultReq;
-      const chs = Array.isArray(whoEv.value) ? whoEv.value : [whoEv.value];
+      const req = reqArg ? getIdentOrLiteral(reqArg) : defaultReq;
+      const whoVal = whoEv.ok ? whoEv.value : undefined;
+      const chs = Array.isArray(whoVal) ? whoVal : [whoVal];
       const extraCond =
         req === "actionSkill" ? $.not.has($.typeStatus.tag("disableSkill")) : $.any;
       const q = $.union(...chs.map((c) => $.my.character.def(c).intersection(extraCond)));
@@ -1109,6 +1995,9 @@ function buildTargetQueriesForInitiative(defInfo, entityType, attrs, src, lookup
       }
     } else if (an === "addTarget") {
       const tArg = pos[0];
+      if (!tArg) {
+        continue;
+      }
       if (isDollarExpr(tArg)) {
         const res = evaluator.evalDollarQuery(tArg, src, lookup);
         if (res.ok) {
@@ -1135,12 +2024,14 @@ function buildTargetQueriesForInitiative(defInfo, entityType, attrs, src, lookup
       for (const ta of a.body.namedAttributes?.attributes ?? []) {
         if (attrName(ta) === "target") {
           const tArg = ta.body.positionalAttributes?.attributes?.[0];
-          if (isDollarExpr(tArg)) {
+          if (tArg && isDollarExpr(tArg)) {
             const res = evaluator.evalDollarQuery(tArg, src, lookup);
             if (res.ok) {
               overrideEquipmentTargets = [{ kind: "query", _entry: res.entry, params: res.params }];
             } else {
-              errors.push(`technique.target query failed in ${defInfo.rel} (${defInfo.id}): ${res.reason}`);
+              errors.push(
+                `technique.target query failed in ${defInfo.rel} (${defInfo.id}): ${res.reason}`,
+              );
             }
           } else if (tArg) {
             const { queries, referencedSymbols } = evaluator.collectQueriesAndSymbols(
@@ -1176,24 +2067,36 @@ function buildTargetQueriesForInitiative(defInfo, entityType, attrs, src, lookup
   return targets;
 }
 
-function extractTriggeredSkillSpec(attr, isOnce, defInfo, src, lookup, evaluator, customEventsByBinding, errors) {
+function extractTriggeredSkillSpec(
+  attr: GTSAttributeNode,
+  isOnce: boolean,
+  defInfo: DefineInfo,
+  src: string,
+  lookup: LookupFn,
+  evaluator: AstEvaluator,
+  customEventsByBinding: Map<string, CustomEventInfo>,
+  errors: string[],
+): { expectedTriggerOn: string | null; origin: AstSkillOrigin; hook: HookIr } {
   const pos = attr.body.positionalAttributes?.attributes ?? [];
   const evNode = pos[0];
-  let detailedEvent = null;
-  let customEventInfo = null;
-  let expectedTriggerOn = null;
+  let detailedEvent: string | null = null;
+  let customEventInfo: CustomEventInfo | null = null;
+  let expectedTriggerOn: string | null = null;
 
   if (evNode?.type === "Identifier") {
     const name = evNode.name;
     if (Object.prototype.hasOwnProperty.call(DETAILED_EVENT_TO_TRIGGER_ON, name)) {
       detailedEvent = name;
-      expectedTriggerOn = DETAILED_EVENT_TO_TRIGGER_ON[name];
-    } else if (customEventsByBinding.has(name)) {
-      customEventInfo = customEventsByBinding.get(name);
-      detailedEvent = `customEvent:${customEventInfo.name}`;
-      expectedTriggerOn = customEventInfo.inline ? "onCustomEventInline" : "onCustomEvent";
+      expectedTriggerOn = DETAILED_EVENT_TO_TRIGGER_ON[name] ?? null;
     } else {
-      errors.push(`Unknown event '${name}' in ${defInfo.rel} (${defInfo.id})`);
+      const ce = customEventsByBinding.get(name);
+      if (ce) {
+        customEventInfo = ce;
+        detailedEvent = `customEvent:${ce.name}`;
+        expectedTriggerOn = ce.inline ? "onCustomEventInline" : "onCustomEvent";
+      } else {
+        errors.push(`Unknown event '${name}' in ${defInfo.rel} (${defInfo.id})`);
+      }
     }
   } else if (evNode?.type === "Literal") {
     detailedEvent = String(evNode.value);
@@ -1202,21 +2105,21 @@ function extractTriggeredSkillSpec(attr, isOnce, defInfo, src, lookup, evaluator
 
   const subBlock = attr.body.namedAttributes;
   const subAttrs = subBlock?.attributes ?? [];
-  let listenTo = "sameArea";
+  let listenTo: unknown = "sameArea";
   let enableHandTriggering = defInfo.kind === "attachment" || defInfo.kind === "eventCard";
   let enablePileTriggering = defInfo.kind === "attachment";
   let bypassDefeatedFilter = false;
-  let asSkillType = null;
+  let asSkillType: unknown = null;
   let abortPreview = false;
-  const usages = [];
-  const filters = [];
+  const usages: Record<string, unknown>[] = [];
+  const filters: FilterExprIr[] = [];
 
   for (const sa of subAttrs) {
     const san = attrName(sa);
     const spos = sa.body.positionalAttributes?.attributes ?? [];
     if (san === "listenTo") {
       const ev = evaluator.evalStaticValue(spos[0], src, lookup);
-      listenTo = ev.ok ? ev.value : (spos[0]?.name ?? spos[0]?.value ?? "sameArea");
+      listenTo = ev.ok ? ev.value : (getIdentOrLiteral(spos[0]) ?? "sameArea");
     } else if (san === "enableHandTriggering") {
       enableHandTriggering = true;
     } else if (san === "enablePileTriggering") {
@@ -1224,7 +2127,7 @@ function extractTriggeredSkillSpec(attr, isOnce, defInfo, src, lookup, evaluator
     } else if (san === "bypassDefeatedFilter") {
       bypassDefeatedFilter = true;
     } else if (san === "asSkillType") {
-      asSkillType = spos[0]?.name ?? spos[0]?.value ?? null;
+      asSkillType = getIdentOrLiteral(spos[0]) ?? null;
     } else if (san === "abortPreview") {
       abortPreview = true;
     } else if (san === "when") {
@@ -1234,11 +2137,11 @@ function extractTriggeredSkillSpec(attr, isOnce, defInfo, src, lookup, evaluator
     } else if (san === "usage") {
       const opts = extractSimpleOptions(sa, src, lookup, evaluator.evalStaticValue);
       if (spos[0]?.type === "Identifier" && spos[0].name === "perRound") {
-        usages.push({ perRound: true, count: spos[1]?.value ?? 1, ...opts });
+        usages.push({ perRound: true, count: getLiteralValue(spos[1]) ?? 1, ...opts });
       } else if (spos[0]?.type === "Literal" && spos[0].value === "perRound") {
-        usages.push({ perRound: true, count: spos[1]?.value ?? 1, ...opts });
+        usages.push({ perRound: true, count: getLiteralValue(spos[1]) ?? 1, ...opts });
       } else {
-        usages.push({ perRound: false, count: spos[0]?.value ?? 1, ...opts });
+        usages.push({ perRound: false, count: getLiteralValue(spos[0]) ?? 1, ...opts });
       }
     }
   }
@@ -1253,23 +2156,42 @@ function extractTriggeredSkillSpec(attr, isOnce, defInfo, src, lookup, evaluator
     hook.filters = filters;
   }
 
+  const origin: AstSkillOrigin = {
+    kind: "ast",
+    astKind: isOnce ? "once" : "on",
+    detailedEvent,
+    ...(customEventInfo
+      ? { customEvent: customEventInfo.name, customEventInline: customEventInfo.inline }
+      : {}),
+    listenTo,
+    enableHandTriggering,
+    enablePileTriggering,
+    bypassDefeatedFilter,
+    ...(asSkillType ? { asSkillType } : {}),
+    ...(abortPreview ? { abortPreview: true } : {}),
+    ...(usages.length > 0 ? { usages } : {}),
+  };
+
   return {
     expectedTriggerOn,
-    origin: {
-      kind: "ast",
-      astKind: isOnce ? "once" : "on",
-      detailedEvent,
-      ...(customEventInfo ? { customEvent: customEventInfo.name, customEventInline: customEventInfo.inline } : {}),
-      listenTo,
-      enableHandTriggering,
-      enablePileTriggering,
-      bypassDefeatedFilter,
-      ...(asSkillType ? { asSkillType } : {}),
-      ...(abortPreview ? { abortPreview: true } : {}),
-      ...(usages.length > 0 ? { usages } : {}),
-    },
+    origin,
     hook,
   };
+}
+
+interface BuildEntitySkillsArgs {
+  defInfo: DefineInfo;
+  liveEntity: LiveEntityLike;
+  attrs: GTSAttributeNode[];
+  directActionStmts: AstNode[] | null;
+  src: string;
+  lookup: LookupFn;
+  evaluator: AstEvaluator;
+  queryPool: QueryPool;
+  coreMod: CoreModule;
+  customEventsByBinding: Map<string, CustomEventInfo>;
+  errors: string[];
+  isCard: boolean;
 }
 
 function buildExpectedEntitySkillsAndMeta({
@@ -1285,16 +2207,22 @@ function buildExpectedEntitySkillsAndMeta({
   customEventsByBinding,
   errors,
   isCard,
-}) {
-  const expectedSkillList = [];
-  const handSkills = [];
-  let doSameWhenDisposedSpec = null;
+}: BuildEntitySkillsArgs): {
+  expectedSkills: ExpectedSkillSpec[];
+  associatedExtensionId: unknown;
+  snippets: SnippetIr[];
+  stagedHooks: HookIr[];
+  macros: Record<string, unknown>;
+} {
+  const expectedSkillList: ExpectedSkillSpec[] = [];
+  const handSkills: ExpectedSkillSpec[] = [];
+  let doSameWhenDisposedSpec: ExpectedSkillSpec | null = null;
   let onlySelfHci = false;
-  const stagedHooks = [];
-  const snippets = [];
-  const macros = {};
-  const cardFilters = [];
-  let associatedExtensionId = null;
+  const stagedHooks: HookIr[] = [];
+  const snippets: SnippetIr[] = [];
+  const macros: Record<string, unknown> = {};
+  const cardFilters: FilterExprIr[] = [];
+  let associatedExtensionId: unknown = null;
 
   for (const a of attrs) {
     const an = attrName(a);
@@ -1311,23 +2239,23 @@ function buildExpectedEntitySkillsAndMeta({
       }
     } else if (an === "defineSnippet") {
       let name = "default";
-      if (pos.length >= 1 && pos[0].type === "Literal" && typeof pos[0].value === "string") {
+      if (pos[0]?.type === "Literal" && typeof pos[0].value === "string") {
         name = pos[0].value;
-      } else if (pos.length >= 1 && pos[0].type === "Identifier" && pos.length === 2) {
+      } else if (pos[0]?.type === "Identifier" && pos.length === 2) {
         name = pos[0].name;
       }
       const stmts = a.body.namedAttributes?.directAction?.body ?? [];
       const hook = evaluator.classifyHookBody(stmts, src, lookup, errors, "snippet");
       snippets.push({ name, hook });
     } else if (an === "shield") {
-      const count = pos[0]?.value ?? 0;
+      const count = getLiteralValue(pos[0]) ?? 0;
       const maxArg = pos[1];
       const max =
         maxArg === undefined
           ? count
           : maxArg.type === "Literal" && maxArg.value === "open"
             ? "open"
-            : maxArg.value;
+            : getLiteralValue(maxArg);
       macros.shield = { count, max };
       expectedSkillList.push({
         expectedTriggerOn: "modifyDamage3",
@@ -1345,7 +2273,7 @@ function buildExpectedEntitySkillsAndMeta({
           ? "normal"
           : skEv.ok
             ? skEv.value
-            : pos[0]?.name;
+            : getIdentName(pos[0]);
       const prepOpts = extractSimpleOptions(a, src, lookup, evaluator.evalStaticValue);
       macros.prepare = { skill: skillTarget, ...prepOpts };
       expectedSkillList.push({
@@ -1367,7 +2295,7 @@ function buildExpectedEntitySkillsAndMeta({
         hook: null,
       });
     } else if (an === "nightsoulsBlessing") {
-      const count = pos[0]?.value ?? 0;
+      const count = getLiteralValue(pos[0]) ?? 0;
       const nsOpts = extractSimpleOptions(a, src, lookup, evaluator.evalStaticValue);
       macros.nightsoulsBlessing = { count, ...nsOpts };
       if (nsOpts.autoDispose) {
@@ -1382,7 +2310,7 @@ function buildExpectedEntitySkillsAndMeta({
         });
       }
     } else if (an === "duration") {
-      const val = pos[0]?.value ?? 1;
+      const val = getLiteralValue(pos[0]) ?? 1;
       const opts = extractSimpleOptions(a, src, lookup, evaluator.evalStaticValue);
       macros.duration = { value: val, ...opts };
     } else if (an === "oneDuration") {
@@ -1429,17 +2357,14 @@ function buildExpectedEntitySkillsAndMeta({
     } else if (an === "talent") {
       const whoEv = evaluator.evalStaticValue(pos[0], src, lookup);
       const defaultReq = liveEntity.type === "equipment" ? "actionSkill" : "action";
-      const req = pos[1]
-        ? pos[1].type === "Identifier"
-          ? pos[1].name
-          : pos[1].value
-        : defaultReq;
+      const req = pos[1] ? getIdentOrLiteral(pos[1]) : defaultReq;
+      const whoVal = whoEv.ok ? whoEv.value : undefined;
       macros.talent = {
-        characters: Array.isArray(whoEv.value) ? whoEv.value : [whoEv.value],
+        characters: Array.isArray(whoVal) ? whoVal : [whoVal],
         requires: req,
       };
     } else if (an === "weapon") {
-      macros.weapon = pos[0]?.name ?? pos[0]?.value ?? null;
+      macros.weapon = getIdentOrLiteral(pos[0]) ?? null;
     } else if (an === "artifact") {
       macros.artifact = true;
     } else if (an === "adventureSpot") {
@@ -1447,22 +2372,23 @@ function buildExpectedEntitySkillsAndMeta({
     } else if (an === "elementalBlessing") {
       const t1 = evaluator.evalStaticValue(pos[0], src, lookup);
       const t2 = evaluator.evalStaticValue(pos[1], src, lookup);
-      macros.elementalBlessing = {
+      const blessingParams: Record<string, unknown> = {
         diceType1: t1.ok ? t1.value : null,
         diceType2: t2.ok ? t2.value : null,
       };
+      macros.elementalBlessing = blessingParams;
       expectedSkillList.push({
         expectedTriggerOn: "onActionPhase",
         origin: {
           kind: "builtin",
           builtin: "elementalBlessingAutoPlay",
-          params: macros.elementalBlessing,
+          params: blessingParams,
         },
         hook: null,
       });
     } else if (an === "technique") {
       const techAttrs = a.body.namedAttributes?.attributes ?? [];
-      const techMeta = {};
+      const techMeta: Record<string, unknown> = {};
       for (const ta of techAttrs) {
         const tan = attrName(ta);
         if (tan === "nightsoul") {
@@ -1493,8 +2419,8 @@ function buildExpectedEntitySkillsAndMeta({
           const skBlock = ta.body.namedAttributes;
           const skAttrs = skBlock?.attributes ?? [];
           const skStmts = skBlock?.directAction?.body ?? [];
-          const skFilters = [];
-          const skUsages = [];
+          const skFilters: FilterExprIr[] = [];
+          const skUsages: Record<string, unknown>[] = [];
           for (const sa of skAttrs) {
             const san = attrName(sa);
             const spos = sa.body.positionalAttributes?.attributes ?? [];
@@ -1502,10 +2428,10 @@ function buildExpectedEntitySkillsAndMeta({
               skFilters.push(evaluator.extractFilterExpr(spos[0], "filter", src, lookup, errors));
             } else if (san === "usage") {
               const opts = extractSimpleOptions(sa, src, lookup, evaluator.evalStaticValue);
-              if (spos[0]?.name === "perRound" || spos[0]?.value === "perRound") {
-                skUsages.push({ perRound: true, count: spos[1]?.value ?? 1, ...opts });
+              if (getIdentOrLiteral(spos[0]) === "perRound") {
+                skUsages.push({ perRound: true, count: getLiteralValue(spos[1]) ?? 1, ...opts });
               } else {
-                skUsages.push({ perRound: false, count: spos[0]?.value ?? 1, ...opts });
+                skUsages.push({ perRound: false, count: getLiteralValue(spos[0]) ?? 1, ...opts });
               }
             }
           }
@@ -1540,7 +2466,7 @@ function buildExpectedEntitySkillsAndMeta({
     } else if (an === "on" || an === "once") {
       const evNode = pos[0];
       const markNode = pos[1];
-      const evName = evNode?.type === "Identifier" ? evNode.name : evNode?.value;
+      const evName = getIdentOrLiteral(evNode);
 
       if (an === "on" && evName === "staged") {
         const stmts = a.body.namedAttributes?.directAction?.body ?? [];
@@ -1553,20 +2479,13 @@ function buildExpectedEntitySkillsAndMeta({
         markNode.value === "=play"
       ) {
         const subAttrs = a.body.namedAttributes?.attributes ?? [];
-        const filters = [];
+        const filters: FilterExprIr[] = [];
         let abortPreview = false;
         for (const sa of subAttrs) {
           const san = attrName(sa);
-          if (san === "when" && sa.body.positionalAttributes?.attributes?.[0]) {
-            filters.push(
-              evaluator.extractFilterExpr(
-                sa.body.positionalAttributes.attributes[0],
-                "when",
-                src,
-                lookup,
-                errors,
-              ),
-            );
+          const firstPos = sa.body.positionalAttributes?.attributes?.[0];
+          if (san === "when" && firstPos) {
+            filters.push(evaluator.extractFilterExpr(firstPos, "when", src, lookup, errors));
           } else if (san === "abortPreview") {
             abortPreview = true;
           }
@@ -1578,7 +2497,10 @@ function buildExpectedEntitySkillsAndMeta({
             builtin: "selfDiscardEqualsPlay",
             params: { abortPreview },
           },
-          hook: filters.length > 0 ? { classification: "FastOp", ops: [], queries: [], filters } : null,
+          hook:
+            filters.length > 0
+              ? { classification: "FastOp", ops: [], queries: [], filters }
+              : null,
         };
       } else {
         const spec = extractTriggeredSkillSpec(
@@ -1654,7 +2576,7 @@ function buildExpectedEntitySkillsAndMeta({
       coreMod,
       errors,
     );
-    let playSpec;
+    let playSpec: ExpectedSkillSpec;
     if (liveEntity.type === "eventCard") {
       const playHook = evaluator.classifyHookBody(directActionStmts ?? [], src, lookup, errors);
       if (cardFilters.length > 0) {
@@ -1682,7 +2604,10 @@ function buildExpectedEntitySkillsAndMeta({
             ...(macros.adventureSpot ? { emitsOnAdventure: true } : {}),
           },
         },
-        hook: cardFilters.length > 0 ? { classification: "FastOp", ops: [], queries: [], filters: cardFilters } : null,
+        hook:
+          cardFilters.length > 0
+            ? { classification: "FastOp", ops: [], queries: [], filters: cardFilters }
+            : null,
       };
     }
 
@@ -1702,23 +2627,31 @@ function buildExpectedEntitySkillsAndMeta({
   };
 }
 
-function alignSkillsWithLive(ownerLabel, liveSkills, expectedSkills, errors) {
+function alignSkillsWithLive(
+  ownerLabel: string,
+  liveSkills: LiveSkill[],
+  expectedSkills: ExpectedSkillSpec[],
+  errors: string[],
+): SkillIr[] {
   if (liveSkills.length !== expectedSkills.length) {
     errors.push(
       `Skill count mismatch for ${ownerLabel}: live GameData has ${liveSkills.length}, AST+vm_impl produced ${expectedSkills.length} (live=[${liveSkills.map((s) => s.triggerOn).join(",")}], expected=[${expectedSkills.map((s) => s.expectedTriggerOn).join(",")}])`,
     );
   }
-  const out = [];
+  const out: SkillIr[] = [];
   const count = Math.min(liveSkills.length, expectedSkills.length);
   for (let i = 0; i < count; i++) {
     const live = liveSkills[i];
     const exp = expectedSkills[i];
+    if (!live || !exp) {
+      continue;
+    }
     if (exp.expectedTriggerOn !== live.triggerOn) {
       errors.push(
         `Skill triggerOn mismatch for ${ownerLabel}[${i}] (id=${live.id}): live=${live.triggerOn}, expected=${exp.expectedTriggerOn}`,
       );
     }
-    const entry = {
+    const entry: SkillIr = {
       id: live.id,
       ownerType: live.ownerType,
       skillType: live.skillType,
@@ -1749,13 +2682,26 @@ function alignSkillsWithLive(ownerLabel, liveSkills, expectedSkills, errors) {
   return out;
 }
 
-async function main() {
+interface SkillContainer {
+  skills: SkillIr[];
+  stagedHooks?: HookIr[];
+  snippets?: SnippetIr[];
+}
+
+interface VarContainer {
+  id: number;
+  type: string;
+  name: string | null;
+  varConfigs: Record<string, SerializedVarConfig>;
+}
+
+async function main(): Promise<void> {
   const tStart = performance.now();
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
       [
-        "Usage: node tools/export_gts_ir.mjs [options]",
+        "Usage: node ts/src/compiler/export_gts_ir.ts [options]",
         "",
         "Options:",
         "  --gi-repo <path>   Path to genius-invokation repo (default: ../genius-invokation)",
@@ -1772,10 +2718,10 @@ async function main() {
   const giRepo = path.resolve(opts.giRepo);
   const dataPkgJson = JSON.parse(
     fs.readFileSync(path.join(giRepo, "packages/data/package.json"), "utf8"),
-  );
+  ) as { version: string };
 
   // 1. Load live upstream @gi-tcg/core, @gi-tcg/data, and @gi-tcg/gts-transpiler
-  const [coreMod, coreDataMod, dataMod, transpilerMod] = await Promise.all([
+  const [coreMod, coreDataMod, dataMod, transpilerMod] = (await Promise.all([
     import(pathToFileURL(path.join(giRepo, "packages/core/dist/index.js")).href),
     import(pathToFileURL(path.join(giRepo, "packages/core/dist/data.js")).href),
     import(pathToFileURL(path.join(giRepo, "packages/data/dist/index.js")).href),
@@ -1787,31 +2733,37 @@ async function main() {
         ),
       ).href
     ),
-  ]);
+  ])) as [CoreModule, CoreDataModule, DataModule, TranspilerModule];
 
   const gameData = dataMod.default(opts.version);
   const registry = dataMod.registry;
   const { DamageType, DiceType, Aura, Reaction } = coreMod;
   const { ListenTo, EXTENSION_ID_OFFSET } = coreDataMod;
-  const enums = { DamageType, DiceType, Aura, Reaction, ListenTo };
+  const enums: Record<string, Record<string, unknown>> = {
+    DamageType,
+    DiceType,
+    Aura,
+    Reaction,
+    ListenTo,
+  };
 
-  const parseErrors = [];
-  const extractionErrors = [];
+  const parseErrors: string[] = [];
+  const extractionErrors: string[] = [];
 
   // 2. Parse all 166 active .gts files
   const srcDir = path.join(giRepo, "packages/data/src");
   const activeFiles = collectGtsFiles(srcDir, false);
-  const parsedFiles = [];
-  const fileBindings = new Map();
-  const globalBindings = new Map();
-  const customEventsByBinding = new Map();
-  const definesByKey = new Map(); // `${category}:${id}` -> defInfo
+  const parsedFiles: ParsedFileInfo[] = [];
+  const fileBindings = new Map<string, Map<string, number>>();
+  const globalBindings = new Map<string, number>();
+  const customEventsByBinding = new Map<string, CustomEventInfo>();
+  const definesByKey = new Map<string, IndexedDefineInfo>(); // `${category}:${id}` -> defInfo
 
-  function indexParsedFile(info) {
+  function indexParsedFile(info: ParsedFileInfo): void {
     parsedFiles.push(info);
     fileBindings.set(info.rel, info.localBindings);
     for (const def of info.defines) {
-      if (def.bindingName && def.bindingAccess !== "private") {
+      if (def.bindingName && def.bindingAccess !== "private" && def.id !== null) {
         globalBindings.set(def.bindingName, def.id);
       }
       if (!def.reserved && def.id !== null) {
@@ -1827,7 +2779,13 @@ async function main() {
   }
 
   for (const fullPath of activeFiles) {
-    const info = parseGtsFile(fullPath, srcDir, transpilerMod.parse, EXTENSION_ID_OFFSET, parseErrors);
+    const info = parseGtsFile(
+      fullPath,
+      srcDir,
+      transpilerMod.parse,
+      EXTENSION_ID_OFFSET,
+      parseErrors,
+    );
     if (info) {
       indexParsedFile(info);
     }
@@ -1835,13 +2793,13 @@ async function main() {
 
   // Fallback: resolve any live GameData entities whose definition lives in old_versions/
   // (e.g., 303172 and 303228 manually pinned as `since` without `until` in upstream)
-  const missingEntityIds = new Set();
+  const missingEntityIds = new Set<number>();
   for (const [id, ent] of gameData.entities) {
     if (!definesByKey.has(`${ent.type}:${id}`)) {
       missingEntityIds.add(id);
     }
   }
-  const fallbackOldVersionFiles = [];
+  const fallbackOldVersionFiles: string[] = [];
   if (missingEntityIds.size > 0) {
     const oldDir = path.join(srcDir, "old_versions");
     if (fs.existsSync(oldDir)) {
@@ -1857,7 +2815,13 @@ async function main() {
         if (!needed) {
           continue;
         }
-        const info = parseGtsFile(fullPath, srcDir, transpilerMod.parse, EXTENSION_ID_OFFSET, parseErrors);
+        const info = parseGtsFile(
+          fullPath,
+          srcDir,
+          transpilerMod.parse,
+          EXTENSION_ID_OFFSET,
+          parseErrors,
+        );
         if (!info) {
           continue;
         }
@@ -1879,12 +2843,12 @@ async function main() {
 
   // 3. Resolve static top-level array/query constants (e.g., SIMULANKA_SUMMONS, SIMULANKA_QUERY)
   const queryPool = new QueryPool(coreMod);
-  const arrayConsts = new Map();
-  const queryConsts = new Map();
-  const exportedConstants = {};
+  const arrayConsts = new Map<string, unknown[]>();
+  const queryConsts = new Map<string, QueryPoolEntry>();
+  const exportedConstants: Record<string, unknown> = {};
 
   for (const info of parsedFiles) {
-    const lookup = buildLookupForFile(info, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(info, fileBindings, globalBindings);
     for (const stmt of info.ast.body) {
       const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
       if (decl?.type !== "VariableDeclaration") {
@@ -1895,11 +2859,11 @@ async function main() {
           continue;
         }
         let initNode = unwrapTs(d.init);
-        if (initNode?.type === "ArrowFunctionExpression" && initNode.params.length === 0) {
+        if (initNode.type === "ArrowFunctionExpression" && initNode.params.length === 0) {
           initNode = unwrapTs(initNode.body);
         }
-        if (initNode?.type === "ArrayExpression") {
-          const vals = [];
+        if (initNode.type === "ArrayExpression") {
+          const vals: unknown[] = [];
           let ok = true;
           for (const el of initNode.elements) {
             if (!el) {
@@ -1907,8 +2871,14 @@ async function main() {
               break;
             }
             const uel = unwrapTs(el);
-            if (uel.type === "SpreadElement" && uel.argument.type === "Identifier" && arrayConsts.has(uel.argument.name)) {
-              vals.push(...arrayConsts.get(uel.argument.name));
+            if (uel.type === "SpreadElement" && uel.argument.type === "Identifier") {
+              const spreadArr = arrayConsts.get(uel.argument.name);
+              if (spreadArr !== undefined) {
+                vals.push(...spreadArr);
+              } else {
+                ok = false;
+                break;
+              }
             } else if (uel.type === "Identifier" && lookup(uel.name) !== undefined) {
               vals.push(lookup(uel.name));
             } else if (uel.type === "Literal") {
@@ -1929,10 +2899,8 @@ async function main() {
 
   const evaluator = createAstEvaluator({
     coreMod,
-    coreDataMod,
     queryPool,
     enums,
-    globalBindings,
     customEventsByBinding,
     arrayConsts,
     queryConsts,
@@ -1940,7 +2908,7 @@ async function main() {
 
   // Second pass for top-level query constants (SIMULANKA_QUERY) and static maps (sampleMap, dmgBonusMap)
   for (const info of parsedFiles) {
-    const lookup = buildLookupForFile(info, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(info, fileBindings, globalBindings);
     for (const stmt of info.ast.body) {
       const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
       if (decl?.type !== "VariableDeclaration") {
@@ -1961,15 +2929,15 @@ async function main() {
               sourceFile: info.rel,
             };
           }
-        } else if (initNode?.type === "ObjectExpression") {
-          const entries = {};
+        } else if (initNode.type === "ObjectExpression") {
+          const entries: Record<string, unknown> = {};
           let ok = true;
           for (const prop of initNode.properties) {
             if (prop.type !== "Property") {
               ok = false;
               break;
             }
-            let key;
+            let key: string;
             if (prop.computed) {
               const kev = evaluator.evalStaticValue(prop.key, info.src, lookup);
               if (!kev.ok) {
@@ -1978,7 +2946,10 @@ async function main() {
               }
               key = String(kev.value);
             } else {
-              key = prop.key.type === "Identifier" ? prop.key.name : String(prop.key.value);
+              key =
+                prop.key.type === "Identifier"
+                  ? prop.key.name
+                  : String(getLiteralValue(prop.key));
             }
             const vev = evaluator.evalStaticValue(prop.value, info.src, lookup);
             if (!vev.ok) {
@@ -2001,8 +2972,8 @@ async function main() {
 
   // 4. Resolve standalone character initiativeSkills & passiveSkills from upstream registry
   const resolver = coreMod.createOfficialVersionResolver(opts.version);
-  function resolveStoreMap(storeMap) {
-    const out = new Map();
+  function resolveStoreMap<T>(storeMap: Map<number, T[]>): Map<number, T> {
+    const out = new Map<number, T>();
     for (const [id, defs] of storeMap) {
       const chosen = resolver(defs);
       if (chosen) {
@@ -2017,25 +2988,28 @@ async function main() {
   const resolvedCharEntries = resolveStoreMap(registry.dataStore.characters);
 
   // Build standalone skills IR (indexed by skill id for reuse in characters + top-level skills array)
-  const standaloneSkills = [];
-  const initSkillIrById = new Map();
-  const passiveSkillIrById = new Map();
+  const standaloneSkills: StandaloneSkillIr[] = [];
+  const initSkillIrById = new Map<number, SkillIr>();
+  const passiveSkillIrById = new Map<number, PassiveStandaloneSkillIr>();
 
   for (const id of [...resolvedInitSkills.keys()].sort((a, b) => a - b)) {
     const entry = resolvedInitSkills.get(id);
+    if (!entry) {
+      continue;
+    }
     const liveSkill = entry.skill;
     const defInfo = definesByKey.get(`skill:${id}`);
     if (!defInfo) {
       extractionErrors.push(`Missing .gts AST for initiativeSkill ${id}`);
       continue;
     }
-    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings);
     const block = defInfo.stmt.body.body.namedAttributes;
     const attrs = block?.attributes ?? [];
     const stmts = block?.directAction?.body ?? [];
 
-    let associatedExtensionId = null;
-    const filters = [];
+    let associatedExtensionId: unknown = null;
+    const filters: FilterExprIr[] = [];
     for (const a of attrs) {
       const an = attrName(a);
       const pos = a.body.positionalAttributes?.attributes ?? [];
@@ -2045,7 +3019,9 @@ async function main() {
           associatedExtensionId = ev.value;
         }
       } else if (an === "filter" && pos[0]) {
-        filters.push(evaluator.extractFilterExpr(pos[0], "filter", defInfo.src, lookup, extractionErrors));
+        filters.push(
+          evaluator.extractFilterExpr(pos[0], "filter", defInfo.src, lookup, extractionErrors),
+        );
       }
     }
 
@@ -2066,7 +3042,11 @@ async function main() {
     );
 
     const ic = liveSkill.initiativeSkillConfig;
-    const skillIr = {
+    if (!ic) {
+      extractionErrors.push(`Missing initiativeSkillConfig for initiativeSkill ${id}`);
+      continue;
+    }
+    const skillIr: SkillIr = {
       id: liveSkill.id,
       ownerType: liveSkill.ownerType,
       skillType: liveSkill.skillType,
@@ -2105,17 +3085,20 @@ async function main() {
 
   for (const id of [...resolvedPassiveSkills.keys()].sort((a, b) => a - b)) {
     const entry = resolvedPassiveSkills.get(id);
+    if (!entry) {
+      continue;
+    }
     const defInfo = definesByKey.get(`skill:${id}`);
     if (!defInfo) {
       extractionErrors.push(`Missing .gts AST for passiveSkill ${id}`);
       continue;
     }
-    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings);
     const outerAttrs = defInfo.stmt.body.body.namedAttributes?.attributes ?? [];
     const skillTypeAttr = outerAttrs.find((a) => attrName(a) === "skillType");
     const passiveAttrs = skillTypeAttr?.body.namedAttributes?.attributes ?? [];
 
-    let outerExtId = null;
+    let outerExtId: unknown = null;
     for (const a of outerAttrs) {
       if (attrName(a) === "associateExtension") {
         const ev = evaluator.evalStaticValue(
@@ -2156,7 +3139,7 @@ async function main() {
       extractionErrors,
     );
 
-    const passiveIr = {
+    const passiveIr: PassiveStandaloneSkillIr = {
       id,
       kind: "passive",
       name: defInfo.bindingName,
@@ -2175,9 +3158,12 @@ async function main() {
   standaloneSkills.sort((a, b) => a.id - b.id);
 
   // 5. Extract Characters
-  const characters = [];
+  const characters: CharacterIr[] = [];
   for (const id of [...gameData.characters.keys()].sort((a, b) => a - b)) {
     const ch = gameData.characters.get(id);
+    if (!ch) {
+      continue;
+    }
     const chEntry = resolvedCharEntries.get(id);
     const defInfo = definesByKey.get(`character:${id}`);
     if (!defInfo) {
@@ -2185,12 +3171,16 @@ async function main() {
     }
 
     // Reconstruct exact expanded skills list matching registry.ts resolve()
-    const expandedSkills = [];
+    const expandedSkills: SkillIr[] = [];
     for (const sid of chEntry?.skillIds ?? []) {
-      if (initSkillIrById.has(sid)) {
-        expandedSkills.push(initSkillIrById.get(sid));
-      } else if (passiveSkillIrById.has(sid)) {
-        expandedSkills.push(...passiveSkillIrById.get(sid).skills);
+      const initSk = initSkillIrById.get(sid);
+      if (initSk) {
+        expandedSkills.push(initSk);
+      } else {
+        const passiveSk = passiveSkillIrById.get(sid);
+        if (passiveSk) {
+          expandedSkills.push(...passiveSk.skills);
+        }
       }
     }
     if (expandedSkills.length !== ch.skills.length) {
@@ -2199,12 +3189,11 @@ async function main() {
       );
     } else {
       for (let i = 0; i < ch.skills.length; i++) {
-        if (
-          expandedSkills[i].id !== ch.skills[i].id ||
-          expandedSkills[i].triggerOn !== ch.skills[i].triggerOn
-        ) {
+        const expSk = expandedSkills[i];
+        const liveSk = ch.skills[i];
+        if (expSk && liveSk && (expSk.id !== liveSk.id || expSk.triggerOn !== liveSk.triggerOn)) {
           extractionErrors.push(
-            `Character ${id} skill[${i}] mismatch: live=(${ch.skills[i].id},${ch.skills[i].triggerOn}), built=(${expandedSkills[i].id},${expandedSkills[i].triggerOn})`,
+            `Character ${id} skill[${i}] mismatch: live=(${liveSk.id},${liveSk.triggerOn}), built=(${expSk.id},${expSk.triggerOn})`,
           );
         }
       }
@@ -2216,8 +3205,8 @@ async function main() {
       sourceFile: defInfo?.rel ?? null,
       version: ch.version,
       tags: [...ch.tags],
-      maxHealth: ch.varConfigs.maxHealth.initialValue,
-      maxEnergy: ch.varConfigs.maxEnergy.initialValue,
+      maxHealth: ch.varConfigs.maxHealth?.initialValue ?? 0,
+      maxEnergy: ch.varConfigs.maxEnergy?.initialValue ?? 0,
       varConfigs: serializeVarConfigs(ch.varConfigs),
       associatedNightsoulsBlessingId: ch.associatedNightsoulsBlessing?.id ?? null,
       enabledLunarReactions: [...ch.enabledLunarReactions],
@@ -2228,19 +3217,22 @@ async function main() {
   }
 
   // 6. Extract Entities (cards: eventCard/equipment/support, summons, statuses, combatStatuses)
-  const cards = [];
-  const summons = [];
-  const statuses = [];
-  const combatStatuses = [];
+  const cards: EntityIr[] = [];
+  const summons: EntityIr[] = [];
+  const statuses: EntityIr[] = [];
+  const combatStatuses: EntityIr[] = [];
 
   for (const id of [...gameData.entities.keys()].sort((a, b) => a - b)) {
     const ent = gameData.entities.get(id);
+    if (!ent) {
+      continue;
+    }
     const defInfo = definesByKey.get(`${ent.type}:${id}`);
     if (!defInfo) {
       extractionErrors.push(`Missing .gts AST for ${ent.type}:${id}`);
       continue;
     }
-    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings);
     const block = defInfo.stmt.body.body.namedAttributes;
     const attrs = block?.attributes ?? [];
     const directActionStmts = block?.directAction?.body ?? null;
@@ -2270,7 +3262,7 @@ async function main() {
       extractionErrors,
     );
 
-    const entityIr = {
+    const entityIr: EntityIr = {
       id: ent.id,
       type: ent.type,
       name: defInfo.bindingName,
@@ -2307,44 +3299,52 @@ async function main() {
   }
 
   // 7. Extract Attachments
-  const attachments = [];
+  const attachments: AttachmentIr[] = [];
   for (const id of [...gameData.attachments.keys()].sort((a, b) => a - b)) {
     const att = gameData.attachments.get(id);
+    if (!att) {
+      continue;
+    }
     const defInfo = definesByKey.get(`attachment:${id}`);
     if (!defInfo) {
       extractionErrors.push(`Missing .gts AST for attachment:${id}`);
       continue;
     }
-    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings);
     const block = defInfo.stmt.body.body.namedAttributes;
     const attrs = block?.attributes ?? [];
 
-    const modifications = [];
+    const modifications: AttachmentModificationIr[] = [];
     for (const a of attrs) {
       const an = attrName(a);
       const pos = a.body.positionalAttributes?.attributes ?? [];
       if (an === "addCost" || an === "deductCost") {
         const modType = an === "addCost" ? "increaseCardCost" : "decreaseCardCost";
-        const ev = evaluator.evalStaticValue(pos[0], defInfo.src, lookup);
+        const p0 = pos[0];
+        const ev = evaluator.evalStaticValue(p0, defInfo.src, lookup);
         if (ev.ok && typeof ev.value === "number") {
           modifications.push({ type: modType, kind: "static", value: ev.value });
-        } else {
+        } else if (p0) {
           modifications.push({
             type: modType,
             kind: "dynamicFn",
-            source: defInfo.src.slice(pos[0].start, pos[0].end),
-            ast: stripAstLocations(pos[0]),
+            source: defInfo.src.slice(p0.start, p0.end),
+            ast: stripAstLocations(p0),
           });
         }
       } else if (an === "changeCostType") {
         const ev = evaluator.evalStaticValue(pos[0], defInfo.src, lookup);
-        modifications.push({ type: "changeCardCostType", kind: "static", toType: ev.value });
+        modifications.push({
+          type: "changeCardCostType",
+          kind: "static",
+          toType: ev.ok ? ev.value : undefined,
+        });
       } else if (an === "changeTuningTarget") {
         const ev = evaluator.evalStaticValue(pos[0], defInfo.src, lookup);
         modifications.push({
           type: "changeCardTuningTarget",
           kind: "static",
-          tuningTarget: ev.value,
+          tuningTarget: ev.ok ? ev.value : undefined,
         });
       } else if (an === "makeEffectless") {
         modifications.push({ type: "makeEffectless", kind: "static" });
@@ -2395,24 +3395,30 @@ async function main() {
   }
 
   // 8. Extract Extensions
-  const extensions = [];
+  const extensions: ExtensionIr[] = [];
   for (const id of [...gameData.extensions.keys()].sort((a, b) => a - b)) {
     const ext = gameData.extensions.get(id);
+    if (!ext) {
+      continue;
+    }
     const defInfo = definesByKey.get(`extension:${id}`);
     if (!defInfo) {
       extractionErrors.push(`Missing .gts AST for extension:${id}`);
       continue;
     }
-    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings, srcDir);
+    const lookup = buildLookupForFile(defInfo.fileInfo, fileBindings, globalBindings);
     const attrs = defInfo.stmt.body.body.namedAttributes?.attributes ?? [];
-    const expectedSkills = [];
+    const expectedSkills: ExpectedSkillSpec[] = [];
     for (const a of attrs) {
       if (attrName(a) !== "mutateWhen") {
         continue;
       }
       const pos = a.body.positionalAttributes?.attributes ?? [];
-      const evName = pos[0]?.type === "Literal" ? pos[0].value : pos[0]?.name;
+      const evName = getIdentOrLiteral(pos[0]);
       const fnNode = pos[1];
+      if (!fnNode) {
+        continue;
+      }
       const { queries, referencedSymbols } = evaluator.collectQueriesAndSymbols(
         fnNode,
         defInfo.src,
@@ -2420,7 +3426,7 @@ async function main() {
         extractionErrors,
       );
       expectedSkills.push({
-        expectedTriggerOn: evName,
+        expectedTriggerOn: typeof evName === "string" ? evName : null,
         origin: {
           kind: "ast",
           astKind: "extensionMutate",
@@ -2488,27 +3494,38 @@ async function main() {
   let astSkillCount = 0;
   let fastOpHooks = 0;
   let nativeHooks = 0;
-  const hooksByCategory = {};
+  const hooksByCategory: Record<string, HookCategoryCount> = {};
 
-  function countHook(category, hook) {
-    if (!hooksByCategory[category]) {
-      hooksByCategory[category] = { total: 0, FastOp: 0, NativeHook: 0 };
+  function countHook(category: string, hook: HookIr): void {
+    let bucket = hooksByCategory[category];
+    if (!bucket) {
+      bucket = { total: 0, FastOp: 0, NativeHook: 0 };
+      hooksByCategory[category] = bucket;
     }
-    hooksByCategory[category].total++;
+    bucket.total++;
     if (hook.classification === "FastOp") {
       fastOpHooks++;
-      hooksByCategory[category].FastOp++;
+      bucket.FastOp++;
     } else {
       nativeHooks++;
-      hooksByCategory[category].NativeHook++;
+      bucket.NativeHook++;
     }
   }
+
+  const allSkillContainers: readonly (readonly SkillContainer[])[] = [
+    resolvedCards,
+    resolvedSummons,
+    resolvedStatuses,
+    resolvedCombatStatuses,
+    resolvedAttachments,
+    resolvedExtensions,
+  ];
 
   // Count total expanded SkillDefinitions across GameData (matches GameData directly)
   for (const ch of resolvedCharacters) {
     totalExpandedSkills += ch.skills.length;
   }
-  for (const arr of [resolvedCards, resolvedSummons, resolvedStatuses, resolvedCombatStatuses, resolvedAttachments, resolvedExtensions]) {
+  for (const arr of allSkillContainers) {
     for (const ent of arr) {
       totalExpandedSkills += ent.skills.length;
     }
@@ -2518,7 +3535,9 @@ async function main() {
   for (const sk of resolvedStandaloneSkills) {
     if (sk.kind === "initiative") {
       astSkillCount++;
-      countHook("characterSkill", sk.skill.hook);
+      if (sk.skill.hook) {
+        countHook("characterSkill", sk.skill.hook);
+      }
     } else {
       for (const sub of sk.skills) {
         if (sub.origin.kind === "builtin") {
@@ -2536,7 +3555,7 @@ async function main() {
     }
   }
 
-  for (const arr of [resolvedCards, resolvedSummons, resolvedStatuses, resolvedCombatStatuses, resolvedAttachments, resolvedExtensions]) {
+  for (const arr of allSkillContainers) {
     for (const ent of arr) {
       for (const sk of ent.skills) {
         if (sk.origin.kind === "builtin") {
@@ -2558,9 +3577,9 @@ async function main() {
   }
 
   let maxVarsPerEntity = 0;
-  let maxVarsOwner = null;
+  let maxVarsOwner: string | null = null;
   let maxVarsNonChar = 0;
-  let maxVarsNonCharOwner = null;
+  let maxVarsNonCharOwner: string | null = null;
 
   for (const ch of resolvedCharacters) {
     const n = Object.keys(ch.varConfigs).length;
@@ -2569,7 +3588,14 @@ async function main() {
       maxVarsOwner = `character:${ch.id} (${ch.name})`;
     }
   }
-  for (const arr of [resolvedCards, resolvedSummons, resolvedStatuses, resolvedCombatStatuses, resolvedAttachments]) {
+  const nonCharVarContainers: readonly (readonly VarContainer[])[] = [
+    resolvedCards,
+    resolvedSummons,
+    resolvedStatuses,
+    resolvedCombatStatuses,
+    resolvedAttachments,
+  ];
+  for (const arr of nonCharVarContainers) {
     for (const ent of arr) {
       const n = Object.keys(ent.varConfigs).length;
       if (n > maxVarsPerEntity) {
@@ -2695,7 +3721,9 @@ async function main() {
     console.log(`  attachments:    ${stats.entitiesByKind.attachments}`);
     console.log(`  extensions:     ${stats.entitiesByKind.extensions}`);
     console.log("");
-    console.log(`Total Expanded SkillDefinitions (live GameData): ${stats.totalExpandedSkillDefinitions}`);
+    console.log(
+      `Total Expanded SkillDefinitions (live GameData): ${stats.totalExpandedSkillDefinitions}`,
+    );
     console.log(
       `  Unique Skill Origins: ${stats.uniqueSkillOrigins.astAuthored} AST-authored + ${stats.uniqueSkillOrigins.upstreamBuiltin} upstream-builtin`,
     );
@@ -2704,7 +3732,9 @@ async function main() {
       `Executable Hooks (${stats.hooks.total} total): ${stats.hooks.FastOp} FastOp (${((100 * stats.hooks.FastOp) / stats.hooks.total).toFixed(1)}%) | ${stats.hooks.NativeHook} NativeHook (${((100 * stats.hooks.NativeHook) / stats.hooks.total).toFixed(1)}%)`,
     );
     for (const [cat, c] of Object.entries(stats.hooks.byCategory)) {
-      console.log(`  ${cat.padEnd(18)} total=${String(c.total).padStart(4)}  FastOp=${String(c.FastOp).padStart(4)}  NativeHook=${String(c.NativeHook).padStart(4)}`);
+      console.log(
+        `  ${cat.padEnd(18)} total=${String(c.total).padStart(4)}  FastOp=${String(c.FastOp).padStart(4)}  NativeHook=${String(c.NativeHook).padStart(4)}`,
+      );
     }
     console.log("");
     console.log(

@@ -4,9 +4,9 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 ## 1. Repository Overview
 
-- **Stack**: Pure Rust (`edition = 2024`, Rust 1.100+) runtime & RL engine, plus TypeScript AOT compiler & TS-oracle verification harness (`ts/`, `tools/`). Zero Python runtime.
+- **Stack**: Pure Rust (`edition = 2024`, Rust 1.100+) runtime & RL engine, plus TypeScript AOT compiler & TS-oracle verification harness (`ts/`). Zero Python runtime.
 - **RL & Deep Learning**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `amx` Apple AMX / `cuda` NVIDIA / `wgpu`).
-- **License**: **AGPL-3.0-or-later**. Every `.rs`, `.ts`, and `.mjs` file MUST start with:
+- **License**: **AGPL-3.0-or-later**. Every `.rs` and `.ts` file MUST start with:
   ```rust
   // Copyright (C) 2026 Piovium Labs
   // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -17,7 +17,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Crate / Dir | Responsibility | Key Entry Points |
 | --- | --- | --- |
-| `tools/` & `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.mjs` → `emit_registry.mjs` + `emit_hooks.mjs`) generating `crates/retaim-core/src/v2/generated/` (157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks) | `tools/export_gts_ir.mjs`, `ts/src/compiler/emit_registry.mjs`, `ts/src/compiler/emit_hooks.mjs` |
+| `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) generating `crates/retaim-core/src/v2/generated/` (157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks) | `ts/src/compiler/export_gts_ir.ts`, `ts/src/compiler/emit_registry.ts`, `ts/src/compiler/emit_hooks.ts` |
 | `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), 110-action bijection (`IDX_TECHNIQUE = 109`), L1d-resident 27.2 KiB LUT 64-token / 24-equip-slot encoder (`VOCAB_SIZE = 5400`), 68-char share-code codec, `decks/{meta,classic}.toml` + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, single-encoder shadow `GameV2` reconstructor (0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 E2E | `src/bridge.rs`, `src/client.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 **SOTA v3.5 `RetaimNet`** (PerceiverIO Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Card × Target Pointer routed by hand feature `[14]` `EF2_OPP_TARGET` + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), GPU-resident **R-NaD + PPO + Stratified PFSP** (`anchors` + `recent` + `reservoir`), and **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS** | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
@@ -87,7 +87,7 @@ node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_
 # Dry-run diff check
 cargo xtask sync
 
-# Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.mjs -> emit_registry.mjs,
+# Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.ts -> emit_registry.ts,
 # and verifies UPSTREAM.toml + all 24 TOML decks
 cargo xtask sync --apply
 ```
@@ -96,10 +96,10 @@ cargo xtask sync --apply
 
 ## 5. Non-Negotiable Core Invariants
 
-1. **Zero per-card special-case hacks in `v2/`**: Never add per-card `official_id == ...` branches in `crates/retaim-core/src/v2/`. Only the 17 universal `commons.gts` mechanic IDs (`common_id`) and the 12 official `Extension` IDs belong in runtime code; all card semantics MUST be compiled from `.gts` via `tools/export_gts_ir.mjs` + `ts/src/compiler/`.
+1. **Zero per-card special-case hacks in `v2/`**: Never add per-card `official_id == ...` branches in `crates/retaim-core/src/v2/`. Only the 17 universal `commons.gts` mechanic IDs (`common_id`) and the 12 official `Extension` IDs belong in runtime code; all card semantics MUST be compiled from `.gts` via `ts/src/compiler/`.
 2. **100.000% zero-ignored-fields parity**: `v2-upstream` (`188/188` official Vitest traces) and `v2-fuzz` (`--real-dice` and `--always-omni`) must pass with `0 failed` and **zero ignored canonical fields**.
 3. **Zero heap allocations in RL hot paths & L1d LUT budget**: `legal_actions_into` / `legal_action_bits` / `step_rl` never allocate on the heap; `GameV2::clone_into` copies only active `ContStack` prefixes; `encoder::TOTAL_LUT_BYTES` is compile-time guarded `<= 28 KiB`.
 4. **Action-space & encoder train-serve parity**: `ACTION_SPACE_SIZE = 110` (`0..3` switch/choose, `3..7` visible innate skills 0..3, `7..47` play card × target, `47..57` tuning, `57` declare end, `58..90` mulligan, `90..104` reroll presets, `104..109` select card/option, `109` dedicated Technique). Hand feature `[14]` MUST carry `EF2_OPP_TARGET` (`ent_flag::OPP_TARGET`) for `model.rs`'s dual-bank card pointer. `retaim-proto` MUST delegate observation encoding directly to `retaim_core::encoder::encode_actor_features`.
 5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile.
 6. **100% legal live Protobuf responses**: `ts/src/e2e_proto/run_e2e.ts` must complete across all 24 v7.3.0 meta & classic decks with `0 GiTcgIoError`.
-7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs`, `.ts`, and `.mjs` file.
+7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs` and `.ts` file.
