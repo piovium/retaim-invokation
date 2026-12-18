@@ -66,6 +66,12 @@ pub enum CardPlayFilter {
     NeedAnyInjured = 21,
     NeedSameAttrPair = 22,
     NeedTargetNoNightsoul = 23,
+    NeedHandCost3 = 24,
+    NeedAllNotSatiated = 25,
+    NeedActiveNeferNotDisabled = 26,
+    NeedNoLumiSummon = 27,
+    NeedActiveTarget = 28,
+    NeedPankration = 29,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +90,11 @@ pub enum DrawFilter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectOp {
     DamageActive {
+        dmg_type: DamageType,
+        value: i8,
+    },
+    /// Deal damage to opponent's next alive character (`$.opp.next`, e.g. Kachina `TurboTwirlyLetItRip`).
+    DamageOppNext {
         dmg_type: DamageType,
         value: i8,
     },
@@ -125,6 +136,9 @@ pub enum EffectOp {
         value: i8,
     },
     HealStandby {
+        value: i8,
+    },
+    HealMostInjured {
         value: i8,
     },
     HealSelfIfHpLe {
@@ -184,6 +198,9 @@ pub enum EffectOp {
     GainOneStandbyEnergy {
         value: u8,
     },
+    GainFirstNotFullEnergy {
+        value: u8,
+    },
     GainEnergyIfZero {
         value: u8,
     },
@@ -201,6 +218,13 @@ pub enum EffectOp {
     },
     AddCombatStatus {
         status_idx: DefIdx,
+    },
+    AddOppCombatStatus {
+        status_idx: DefIdx,
+    },
+    DamageSelfActive {
+        dmg_type: DamageType,
+        value: i8,
     },
     AddCharStatus {
         status_idx: DefIdx,
@@ -290,6 +314,9 @@ pub struct SkillDef {
     pub uses_special_energy: bool,
     /// True if skill has a once-per-round `canE` limit (e.g. Skirk `HavocWarp`).
     pub once_per_round: bool,
+    /// True if skill is a `prepared` / `hidden` skill (cannot be cast manually from action menu,
+    /// while retaining its real `skill_type` when auto-executed).
+    pub is_prepared: bool,
     pub ops: &'static [EffectOp],
 }
 
@@ -326,6 +353,7 @@ pub enum TriggerKind {
         ops: &'static [EffectOp],
     },
     OnSwitchActiveOps {
+        per_round_limit: u8,
         ops: &'static [EffectOp],
     },
     OnDamagedOps {
@@ -344,6 +372,7 @@ pub enum TriggerKind {
         per_round_limit: u8,
         min_hp: u8,
         require_shield: bool,
+        skill_only: bool,
     },
     DoubleDamage {
         consume_usage: bool,
@@ -352,6 +381,12 @@ pub enum TriggerKind {
         delta: i8,
         min_trigger_dmg: i8,
         is_shield: bool,
+        consume_usage: bool,
+    },
+    /// Enemy/self takes increased damage (`on increaseDamaged`, e.g. Xilonen `216113..216117`, Dvalin `125021`).
+    IncreaseDamaged {
+        delta: i8,
+        elem_mask: u16,
         consume_usage: bool,
     },
     InfuseNormal {
@@ -365,6 +400,7 @@ pub enum TriggerKind {
         skill_filter: Option<SkillType>,
         per_round_limit: u8,
         trigger_on_creating_skill: bool,
+        charged_only: bool,
         ops: &'static [EffectOp],
     },
     DisableSkill,
@@ -378,6 +414,7 @@ pub enum TriggerKind {
         for_skill: bool,
         for_card: bool,
         for_talent: bool,
+        charged_only: bool,
         elem_filter: DiceType,
         cost_reduction: u8,
         per_round_limit: u8,
@@ -404,7 +441,8 @@ pub struct StatusDef {
     pub initial_usage: u8,
     pub max_usage: u8,
     pub append_usage: bool,
-    pub one_duration: bool,
+    /// Round duration (`0` = no round expiry, `1` = `oneDuration`/`duration 1`, `2+` = `duration N`).
+    pub duration: u8,
     pub is_combat: bool,
     pub is_nightsoul: bool,
     /// If not `INVALID_DEF`, active character automatically casts this prepared skill on their next turn.
@@ -424,6 +462,8 @@ pub struct CardDef {
     pub is_food: bool,
     pub is_legend: bool,
     pub is_place: bool,
+    /// `true` for `undiscoverable` / generated token cards (not in initial pile, e.g. blessings/shells/brews).
+    pub is_token: bool,
     /// Non-zero for `elementalBlessing A, B` support cards: exact 2-element team bitmask for auto-deploy at Round 1 action phase.
     pub blessing_elem_mask: u8,
     pub target_kind: CardTargetKind,

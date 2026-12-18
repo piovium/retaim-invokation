@@ -110,8 +110,9 @@ class OracleSession {
         if (request.$case === "selectCard") {
           this.hadSubprompt = true;
           const cands = request.value.candidateDefinitionIds;
+          const chosen = cands.includes(321032) ? 321032 : (cands[0] ?? 0);
           return createRpcResponse("selectCard", {
-            selectedDefinitionId: cands[0] ?? 0,
+            selectedDefinitionId: chosen,
           });
         }
         if (
@@ -285,6 +286,7 @@ class OracleSession {
         legend_used: Boolean(p.legendUsed),
         dice: p.dice.slice(),
         hands: p.hands.map((h) => h.definition.id),
+        pile: p.pile.map((c) => c.definition.id),
         hand_cost_deltas: p.hands.map((h) => {
           let delta = 0;
           for (const e of h.attachments ?? []) {
@@ -299,6 +301,13 @@ class OracleSession {
             if (e.definition?.id === 204) layers += e.variables?.layer ?? 1;
           }
           return layers;
+        }),
+        hand_no_tuning: p.hands.map((h) => {
+          if (h.definition?.disableTuning) return true;
+          for (const e of h.attachments ?? []) {
+            if (e.definition?.id === 207) return true;
+          }
+          return false;
         }),
         supports: p.supports.map((s) => ({
           id: s.definition.id,

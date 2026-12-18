@@ -49,9 +49,13 @@ struct TsPlayer {
     dice: Vec<u8>,
     hands: Vec<OfficialId>,
     #[serde(default)]
+    pile: Vec<OfficialId>,
+    #[serde(default)]
     hand_cost_deltas: Vec<i8>,
     #[serde(default)]
     hand_conductive: Vec<u8>,
+    #[serde(default)]
+    hand_no_tuning: Vec<bool>,
     supports: Vec<TsEntity>,
     summons: Vec<TsEntity>,
     #[allow(dead_code)]
@@ -206,13 +210,13 @@ fn aura_from_ts(a: u8) -> Aura {
         3 => Aura::Pyro,
         4 => Aura::Electro,
         7 => Aura::Dendro,
-        8 => Aura::CryoDendro,
+        0x71 => Aura::CryoDendro,
         _ => Aura::None,
     }
 }
 
 /// Canonical action key for comparing legal sets across TS and Rust.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CanonAction {
     ChooseActive(u8),
     UseSkill(u8),
@@ -223,8 +227,8 @@ enum CanonAction {
 }
 
 impl CanonAction {
-    fn to_rust(&self) -> Action {
-        match *self {
+    fn to_rust(self) -> Action {
+        match self {
             CanonAction::ChooseActive(s) => Action::ChooseActive(s),
             CanonAction::UseSkill(s) => Action::UseSkill(s),
             CanonAction::SwitchActive(s) => Action::SwitchActive(s),
@@ -243,8 +247,8 @@ impl CanonAction {
         }
     }
 
-    fn to_wire(&self) -> WireAction {
-        match *self {
+    fn to_wire(self) -> WireAction {
+        match self {
             CanonAction::ChooseActive(s) => WireAction {
                 kind: "chooseActive",
                 slot: Some(s),
@@ -434,15 +438,27 @@ fn sync_stochastic_from_ts(rs: &mut GameState, ts: &TsSnapshot) {
     for p_idx in 0..2 {
         let tp = &ts.players[p_idx];
         let rp = &mut rs.players[p_idx];
+        let old_hands = rp.hands;
         rp.hands.clear();
         for (i, &cid) in tp.hands.iter().enumerate() {
             if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
                 let cost_delta = tp.hand_cost_deltas.get(i).copied().unwrap_or(0);
-                let conductive = tp.hand_conductive.get(i).copied().unwrap_or(0);
+                let mut conductive = tp.hand_conductive.get(i).copied().unwrap_or(0)
+                    & retaim_core::state::CONDUCTIVE_MASK;
+                if tp.hand_no_tuning.get(i).copied().unwrap_or(false) {
+                    conductive |= retaim_core::state::NO_TUNING_BIT;
+                }
+                if i < old_hands.len()
+                    && (old_hands.as_slice()[i].conductive
+                        & retaim_core::state::NOT_IN_INITIAL_PILE_BIT)
+                        != 0
+                {
+                    conductive |= retaim_core::state::NOT_IN_INITIAL_PILE_BIT;
+                }
                 if cid == 111161 {
                     rp.special_flags |= retaim_core::state::special_flag::HAS_MUTUAL_MENTORSHIP;
                 }
-                if conductive > 0 {
+                if (conductive & retaim_core::state::CONDUCTIVE_MASK) > 0 {
                     rp.special_flags |= retaim_core::state::special_flag::HAS_HAND_CONDUCTIVE;
                 }
                 rp.hands.push(HandCard {
@@ -452,7 +468,113 @@ fn sync_stochastic_from_ts(rs: &mut GameState, ts: &TsSnapshot) {
                 });
             }
         }
+        if !tp.pile.is_empty() {
+            rp.pile.clear();
+            for &cid in tp.pile.iter().rev() {
+                if let Some(idx) = CORE_REGISTRY.find_card_idx(cid)
+                    && rp.pile.len() < retaim_core::state::MAX_PILE
+                {
+                    rp.pile.push(idx);
+                }
+            }
+        }
         rp.dice = dice_from_ts(&tp.dice);
+    }
+}
+
+/// Keep stochastic hand card IDs, rolled/generated dice colors, and stochastic per-slot
+/// attachments (`cost_delta` / `conductive`) aligned intra-round ONLY when totals already match.
+fn sync_intraround_stochastic(rs: &mut GameState, ts: &TsSnapshot) {
+    if ts.rng != 0 {
+        rs.rng = MinStdRng::new(ts.rng);
+    }
+    for p_idx in 0..2 {
+        let tp = &ts.players[p_idx];
+        let rp = &mut rs.players[p_idx];
+        if rp.hands.len() == tp.hands.len() {
+            let old_hands = rp.hands;
+            let rs_cost_sum: i32 = old_hands.iter().map(|h| i32::from(h.cost_delta)).sum();
+            let ts_cost_sum: i32 = tp.hand_cost_deltas.iter().map(|&d| i32::from(d)).sum();
+            let rs_cond_sum: u32 = old_hands
+                .iter()
+                .map(|h| u32::from(h.conductive & retaim_core::state::CONDUCTIVE_MASK))
+                .sum();
+            let ts_cond_sum: u32 = tp.hand_conductive.iter().map(|&c| u32::from(c)).sum();
+            let rs_nt_sum: usize = old_hands
+                .iter()
+                .filter(|h| (h.conductive & retaim_core::state::NO_TUNING_BIT) != 0)
+                .count();
+            let ts_nt_sum: usize = tp.hand_no_tuning.iter().filter(|&&b| b).count();
+            let sync_cost = rs_cost_sum == ts_cost_sum;
+            let sync_cond = rs_cond_sum == ts_cond_sum;
+            let sync_nt = rs_nt_sum == ts_nt_sum || (sync_cond && rs_nt_sum > 0 && ts_nt_sum > 0);
+            rp.hands.clear();
+            for (i, &cid) in tp.hands.iter().enumerate() {
+                if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
+                    let prev_same = i < old_hands.len() && old_hands.as_slice()[i].def_idx == idx;
+                    let cost_delta = if sync_cost {
+                        tp.hand_cost_deltas.get(i).copied().unwrap_or(0)
+                    } else if prev_same {
+                        old_hands.as_slice()[i].cost_delta
+                    } else {
+                        0
+                    };
+                    let layers = if sync_cond {
+                        tp.hand_conductive.get(i).copied().unwrap_or(0)
+                            & retaim_core::state::CONDUCTIVE_MASK
+                    } else if prev_same {
+                        old_hands.as_slice()[i].conductive & retaim_core::state::CONDUCTIVE_MASK
+                    } else {
+                        0
+                    };
+                    let nt = if sync_nt {
+                        tp.hand_no_tuning.get(i).copied().unwrap_or(false)
+                    } else if prev_same {
+                        (old_hands.as_slice()[i].conductive & retaim_core::state::NO_TUNING_BIT)
+                            != 0
+                    } else {
+                        false
+                    };
+                    let created_bit = if i < old_hands.len() {
+                        old_hands.as_slice()[i].conductive
+                            & retaim_core::state::NOT_IN_INITIAL_PILE_BIT
+                    } else {
+                        0
+                    };
+                    let conductive = layers
+                        | created_bit
+                        | if nt {
+                            retaim_core::state::NO_TUNING_BIT
+                        } else {
+                            0
+                        };
+                    if cid == 111161 {
+                        rp.special_flags |= retaim_core::state::special_flag::HAS_MUTUAL_MENTORSHIP;
+                    }
+                    if layers > 0 {
+                        rp.special_flags |= retaim_core::state::special_flag::HAS_HAND_CONDUCTIVE;
+                    }
+                    rp.hands.push(HandCard {
+                        def_idx: idx,
+                        cost_delta,
+                        conductive,
+                    });
+                }
+            }
+        }
+        if !tp.pile.is_empty() && rp.pile.len() == tp.pile.len() {
+            rp.pile.clear();
+            for &cid in tp.pile.iter().rev() {
+                if let Some(idx) = CORE_REGISTRY.find_card_idx(cid)
+                    && rp.pile.len() < retaim_core::state::MAX_PILE
+                {
+                    rp.pile.push(idx);
+                }
+            }
+        }
+        if rp.dice.total() as usize == tp.dice.len() {
+            rp.dice = dice_from_ts(&tp.dice);
+        }
     }
 }
 
@@ -522,15 +644,27 @@ fn compare_states(rs: &GameState, ts: &TsSnapshot) -> Vec<String> {
             ));
         }
         if rp.hands.len() != tp.hands.len() {
+            let rs_h: Vec<OfficialId> = rp
+                .hands
+                .iter()
+                .map(|h| CORE_REGISTRY.cards[h.def_idx as usize].official_id)
+                .collect();
             diffs.push(format!(
-                "p{p_idx}.hand_len: rs={} ts={}",
+                "p{p_idx}.hand_len: rs={}({rs_h:?}) ts={}({:?})",
                 rp.hands.len(),
-                tp.hands.len()
+                tp.hands.len(),
+                tp.hands
             ));
         }
         if rp.supports.len() != tp.supports.len() {
+            let rs_sp: Vec<OfficialId> = rp
+                .supports
+                .iter()
+                .map(|s| CORE_REGISTRY.cards[s.def_idx as usize].official_id)
+                .collect();
+            let ts_sp: Vec<OfficialId> = tp.supports.iter().map(|s| s.id).collect();
             diffs.push(format!(
-                "p{p_idx}.supports_len: rs={} ts={}",
+                "p{p_idx}.supports_len: rs={}({rs_sp:?}) ts={}({ts_sp:?})",
                 rp.supports.len(),
                 tp.supports.len()
             ));
@@ -881,10 +1015,10 @@ fn pick_biased_action(actions: &[CanonAction], rng: &mut MinStdRng) -> CanonActi
     for (i, &w) in weights.iter().enumerate() {
         pick -= w as i64;
         if pick < 0 {
-            return actions[i].clone();
+            return actions[i];
         }
     }
-    actions[0].clone()
+    actions[0]
 }
 
 fn run_lockstep_fuzz(
@@ -1006,9 +1140,17 @@ fn run_lockstep_fuzz(
                 let key = describe_legal_diff(&only_rs, &only_ts, &ts_snap.players[actor]);
                 *leaderboard.entry(key.clone()).or_insert(0) += 1;
                 if sample_repros.len() < 15 {
+                    let rs_hc: Vec<u8> = rs.players[actor]
+                        .hands
+                        .iter()
+                        .map(|h| h.conductive)
+                        .collect();
                     sample_repros.push(format!(
-                        "Game #{g} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) LEGAL DIFF [{key}]: only_rs={only_rs:?} only_ts={only_ts:?} rs_dice={:?} ts_dice={:?} trace={trace:?}",
-                        rs.players[actor].dice, ts_snap.players[actor].dice
+                        "Game #{g} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) LEGAL DIFF [{key}]: only_rs={only_rs:?} only_ts={only_ts:?} rs_hc={rs_hc:?} ts_cond={:?} ts_nt={:?} rs_dice={:?} ts_dice={:?} trace={trace:?}",
+                        ts_snap.players[actor].hand_conductive,
+                        ts_snap.players[actor].hand_no_tuning,
+                        rs.players[actor].dice,
+                        ts_snap.players[actor].dice
                     ));
                 }
                 break;
@@ -1039,6 +1181,16 @@ fn run_lockstep_fuzz(
 
             let diffs = compare_states(&rs, &next_ts);
             if !diffs.is_empty() {
+                if std::env::var("RETAIM_DEBUG_STATE").is_ok() {
+                    eprintln!(
+                        "=== DEBUG Game #{g} step {step_idx} PRE ===\n  RS p0={:?}\n  RS p1={:?}\n  TS_PRE={:?}",
+                        rs.players[0].characters, rs.players[1].characters, ts_snap.players
+                    );
+                    eprintln!(
+                        "=== DEBUG Game #{g} step {step_idx} POST ===\n  TS_POST={:?}",
+                        next_ts.players
+                    );
+                }
                 state_mismatches += 1;
                 game_clean = false;
                 let key = format!(
@@ -1060,37 +1212,7 @@ fn run_lockstep_fuzz(
             if next_ts.round != prev_round || next_ts.had_subprompt {
                 sync_stochastic_from_ts(&mut rs, &next_ts);
             } else {
-                // Keep hand card identities identical when cards were drawn (e.g. Strategize / Liben)
-                for p_idx in 0..2 {
-                    let tp = &next_ts.players[p_idx];
-                    let rp = &mut rs.players[p_idx];
-                    if rp.hands.len() == tp.hands.len() {
-                        let old_hands = rp.hands;
-                        rp.hands.clear();
-                        for (i, &cid) in tp.hands.iter().enumerate() {
-                            if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
-                                let (cost_delta, conductive) = if i < old_hands.len()
-                                    && old_hands.as_slice()[i].def_idx == idx
-                                {
-                                    (
-                                        old_hands.as_slice()[i].cost_delta,
-                                        old_hands.as_slice()[i].conductive,
-                                    )
-                                } else {
-                                    (0, 0)
-                                };
-                                rp.hands.push(HandCard {
-                                    def_idx: idx,
-                                    cost_delta,
-                                    conductive,
-                                });
-                            }
-                        }
-                    }
-                    if rp.dice.total() as usize == tp.dice.len() {
-                        rp.dice = dice_from_ts(&tp.dice);
-                    }
-                }
+                sync_intraround_stochastic(&mut rs, &next_ts);
             }
 
             exact_steps += 1;
@@ -1297,36 +1419,7 @@ fn run_certify_chars(
                 if next_ts.round != prev_round || next_ts.had_subprompt {
                     sync_stochastic_from_ts(&mut rs, &next_ts);
                 } else {
-                    for p_idx in 0..2 {
-                        let tp = &next_ts.players[p_idx];
-                        let rp = &mut rs.players[p_idx];
-                        if rp.hands.len() == tp.hands.len() {
-                            let old_hands = rp.hands;
-                            rp.hands.clear();
-                            for (i, &cid) in tp.hands.iter().enumerate() {
-                                if let Some(idx) = CORE_REGISTRY.find_card_idx(cid) {
-                                    let (cost_delta, conductive) = if i < old_hands.len()
-                                        && old_hands.as_slice()[i].def_idx == idx
-                                    {
-                                        (
-                                            old_hands.as_slice()[i].cost_delta,
-                                            old_hands.as_slice()[i].conductive,
-                                        )
-                                    } else {
-                                        (0, 0)
-                                    };
-                                    rp.hands.push(HandCard {
-                                        def_idx: idx,
-                                        cost_delta,
-                                        conductive,
-                                    });
-                                }
-                            }
-                        }
-                        if rp.dice.total() as usize == tp.dice.len() {
-                            rp.dice = dice_from_ts(&tp.dice);
-                        }
-                    }
+                    sync_intraround_stochastic(&mut rs, &next_ts);
                 }
                 ts_snap = next_ts;
             }
@@ -1365,6 +1458,749 @@ fn run_certify_chars(
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         println!("\n--- Top Multi-Turn Divergences Across All 149 Characters ---");
         for (k, v) in ranked.iter().take(15) {
+            println!("  {:4}x  {k}", v);
+        }
+        println!("\n--- Sample Minimal Reproducers ---");
+        for r in &sample_repros {
+            println!("  {r}");
+        }
+    }
+    legal_mismatches + state_mismatches
+}
+
+fn pick_card_stress_action(
+    actions: &[CanonAction],
+    hands: &[OfficialId],
+    rng: &mut MinStdRng,
+) -> CanonAction {
+    let mut target_cards = Vec::new();
+    let mut staple_cards = Vec::new();
+    let mut skills = Vec::new();
+    let mut switches = Vec::new();
+    let mut tunes = Vec::new();
+    let mut other = Vec::new();
+    for &a in actions {
+        match a {
+            CanonAction::PlayCard { hand_idx, .. } => {
+                let cid = hands.get(hand_idx as usize).copied().unwrap_or(0);
+                if matches!(cid, 332004 | 332001) {
+                    staple_cards.push(a);
+                } else {
+                    target_cards.push(a);
+                }
+            }
+            CanonAction::UseSkill(_) => skills.push(a),
+            CanonAction::SwitchActive(_) => switches.push(a),
+            CanonAction::ElementalTuning(_) => tunes.push(a),
+            _ => other.push(a),
+        }
+    }
+    if !target_cards.is_empty() && rng.next_bound(100) < 75 {
+        return target_cards[rng.next_bound(target_cards.len())];
+    }
+    if !staple_cards.is_empty() && rng.next_bound(100) < 55 {
+        return staple_cards[rng.next_bound(staple_cards.len())];
+    }
+    if !skills.is_empty() && rng.next_bound(100) < 65 {
+        return skills[rng.next_bound(skills.len())];
+    }
+    if !switches.is_empty() && rng.next_bound(100) < 40 {
+        return switches[rng.next_bound(switches.len())];
+    }
+    if !tunes.is_empty() && rng.next_bound(100) < 30 {
+        return tunes[rng.next_bound(tunes.len())];
+    }
+    actions[rng.next_bound(actions.len())]
+}
+
+type CardCertDeck = ([OfficialId; 3], Vec<OfficialId>);
+
+fn build_certify_card_decks() -> (Vec<CardCertDeck>, usize) {
+    let all_playable: Vec<OfficialId> = CORE_REGISTRY
+        .cards
+        .iter()
+        .map(|c| c.official_id)
+        .filter(|&id| retaim_core::generated_share_ids::official_to_share_id(id).is_some())
+        .collect();
+    let total_unique = all_playable.len();
+
+    let mut talents: Vec<(OfficialId, OfficialId)> = Vec::new();
+    let mut weapons: Vec<(OfficialId, u32)> = Vec::new();
+    let mut legends: Vec<OfficialId> = Vec::new();
+    let mut elem_res: BTreeMap<u32, Vec<OfficialId>> = BTreeMap::new();
+    let mut general: Vec<OfficialId> = Vec::new();
+
+    for &cid in &all_playable {
+        let Some(cidx) = CORE_REGISTRY.find_card_idx(cid) else {
+            continue;
+        };
+        let cdef = &CORE_REGISTRY.cards[cidx as usize];
+        if cdef.talent_char_id != 0
+            && CORE_REGISTRY
+                .find_character_idx(cdef.talent_char_id)
+                .is_some()
+        {
+            talents.push((cid, cdef.talent_char_id));
+        } else if cdef.is_legend {
+            legends.push(cid);
+        } else if cdef.weapon_tag != 0 {
+            weapons.push((cid, cdef.weapon_tag));
+        } else if (331101..=331702).contains(&cid) {
+            elem_res.entry((cid - 331000) / 100).or_default().push(cid);
+        } else {
+            general.push(cid);
+        }
+    }
+
+    let mut decks: Vec<([OfficialId; 3], Vec<OfficialId>)> = Vec::new();
+
+    // 1. Talent-backed decks: group 3 distinct talent owner chars per deck so every talent is legal & playable
+    let mut t_idx = 0usize;
+    while t_idx < talents.len() {
+        let mut chars: Vec<OfficialId> = Vec::new();
+        let mut cards: Vec<OfficialId> = Vec::new();
+        while t_idx < talents.len() && chars.len() < 3 {
+            let (tid, owner) = talents[t_idx];
+            if !chars.contains(&owner) {
+                chars.push(owner);
+                cards.push(tid);
+                cards.push(tid);
+                t_idx += 1;
+            } else {
+                break;
+            }
+        }
+        // Handle duplicate-owner talents (e.g., char with 2 talent cards)
+        if chars.is_empty() && t_idx < talents.len() {
+            let (tid, owner) = talents[t_idx];
+            chars.push(owner);
+            cards.push(tid);
+            cards.push(tid);
+            t_idx += 1;
+        }
+        for fallback in [1301u32, 1202, 1401, 1603, 1203] {
+            if chars.len() >= 3 {
+                break;
+            }
+            if !chars.contains(&fallback) {
+                chars.push(fallback);
+            }
+        }
+        decks.push(([chars[0], chars[1], chars[2]], cards));
+    }
+
+    // 2. Elemental resonance decks (2 matching element chars each)
+    let elem_squads: [(u32, [OfficialId; 3]); 7] = [
+        (1, [1101, 1104, 1202]), // Cryo
+        (2, [1202, 1203, 1301]), // Hydro
+        (3, [1301, 1303, 1202]), // Pyro
+        (4, [1401, 1403, 1203]), // Electro
+        (5, [1501, 1503, 1303]), // Anemo
+        (6, [1602, 1603, 1303]), // Geo
+        (7, [1701, 1703, 1401]), // Dendro
+    ];
+    for (elem_code, squad) in elem_squads {
+        if let Some(rcards) = elem_res.remove(&elem_code) {
+            let mut cards = Vec::new();
+            for rc in rcards {
+                cards.push(rc);
+                cards.push(rc);
+            }
+            decks.push((squad, cards));
+        }
+    }
+
+    // 3. Distribute weapons into decks whose squad contains a matching weapon_tag character
+    let mut leftover_weapons: Vec<(OfficialId, u32)> = Vec::new();
+    for (wid, wtag) in weapons {
+        let mut placed = false;
+        for (squad, cards) in &mut decks {
+            if cards.len() + 2 <= 24 {
+                let has_tag = squad.iter().any(|&cid| {
+                    CORE_REGISTRY
+                        .find_character_idx(cid)
+                        .is_some_and(|ci| (CORE_REGISTRY.characters[ci as usize].tags & wtag) != 0)
+                });
+                if has_tag {
+                    cards.push(wid);
+                    cards.push(wid);
+                    placed = true;
+                    break;
+                }
+            }
+        }
+        if !placed {
+            leftover_weapons.push((wid, wtag));
+        }
+    }
+    if !leftover_weapons.is_empty() {
+        let weapon_squads: [(u32, [OfficialId; 3]); 5] = [
+            (1, [1202, 1303, 1505]),  // sword
+            (2, [1301, 1602, 1405]),  // claymore
+            (4, [1603, 1302, 1407]),  // pole
+            (8, [1401, 1101, 1503]),  // bow
+            (16, [1203, 1409, 1703]), // catalyst
+        ];
+        for (wtag, squad) in weapon_squads {
+            let matching: Vec<OfficialId> = leftover_weapons
+                .iter()
+                .filter(|&&(_, t)| t == wtag)
+                .map(|&(id, _)| id)
+                .collect();
+            for chunk in matching.chunks(10) {
+                let mut cards = Vec::new();
+                for &wid in chunk {
+                    cards.push(wid);
+                    cards.push(wid);
+                }
+                decks.push((squad, cards));
+            }
+        }
+    }
+
+    // 4. Place at most 1 Arcane Legend card per deck (1 copy -> top of pile in official rules)
+    let mut l_idx = 0usize;
+    for (_, cards) in &mut decks {
+        if l_idx < legends.len() && cards.len() < 26 {
+            cards.push(legends[l_idx]);
+            l_idx += 1;
+        }
+    }
+    while l_idx < legends.len() {
+        decks.push(([1301, 1202, 1401], vec![legends[l_idx]]));
+        l_idx += 1;
+    }
+
+    // 5. Distribute all general cards (supports, artifacts, events, foods) 2 copies each across decks
+    let mut g_idx = 0usize;
+    for (_, cards) in &mut decks {
+        while g_idx < general.len() && cards.len() + 2 <= 26 {
+            cards.push(general[g_idx]);
+            cards.push(general[g_idx]);
+            g_idx += 1;
+        }
+    }
+    while g_idx < general.len() {
+        let mut cards = Vec::new();
+        while g_idx < general.len() && cards.len() + 2 <= 26 {
+            cards.push(general[g_idx]);
+            cards.push(general[g_idx]);
+            g_idx += 1;
+        }
+        decks.push(([1202, 1301, 1401], cards));
+    }
+
+    // 6. Pad every deck to exactly 30 cards with draw/ramp staples (`332004`, `332001`)
+    for (_, cards) in &mut decks {
+        let mut toggle = false;
+        while cards.len() < 30 {
+            cards.push(if toggle { 332001 } else { 332004 });
+            toggle = !toggle;
+        }
+        cards.truncate(30);
+    }
+    if decks.len() % 2 == 1 {
+        decks.push(decks[0].clone());
+    }
+
+    (decks, total_unique)
+}
+
+fn run_certify_cards(
+    oracle: &mut TsOracle,
+    rounds: usize,
+    seed: u32,
+    max_steps: usize,
+    always_omni: bool,
+) -> usize {
+    let (decks, total_unique) = build_certify_card_decks();
+    let mut covered_cards: BTreeSet<OfficialId> = BTreeSet::new();
+    for (_, cards) in &decks {
+        for &cid in cards {
+            if retaim_core::generated_share_ids::official_to_share_id(cid).is_some() {
+                covered_cards.insert(cid);
+            }
+        }
+    }
+
+    let mut rng = MinStdRng::new(seed.wrapping_mul(31337).max(1));
+    let mut total_games = 0usize;
+    let mut clean_games = 0usize;
+    let mut total_steps = 0usize;
+    let mut exact_steps = 0usize;
+    let mut legal_mismatches = 0usize;
+    let mut state_mismatches = 0usize;
+    let mut played_cards: BTreeSet<OfficialId> = BTreeSet::new();
+    let mut leaderboard: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sample_repros: Vec<String> = Vec::new();
+
+    for rep in 0..rounds.max(1) {
+        for pair in decks.as_chunks::<2>().0 {
+            let (p0_chars, p0_cards) = &pair[0];
+            let (p1_chars, p1_cards) = &pair[1];
+            let game_seed = seed
+                .wrapping_add((total_games as u32) * 1013)
+                .wrapping_add((rep as u32) * 7927)
+                .max(1);
+            total_games += 1;
+
+            let mut ts_snap = oracle.call(&StartReq {
+                cmd: "start",
+                p0_chars,
+                p0_cards,
+                p1_chars,
+                p1_cards,
+                always_omni,
+                seed: game_seed,
+                p0_energy: None,
+                p1_energy: None,
+                p1_aura: None,
+                p0_hp: None,
+                p1_hp: None,
+            });
+            if !ts_snap.ok {
+                state_mismatches += 1;
+                if sample_repros.len() < 15 {
+                    sample_repros.push(format!(
+                        "CardCert #{total_games} TS start error: {:?}",
+                        ts_snap.error
+                    ));
+                }
+                continue;
+            }
+            let mut rs = init_rust_synced(
+                p0_chars,
+                p0_cards,
+                p1_chars,
+                p1_cards,
+                always_omni,
+                game_seed,
+                &ts_snap,
+            );
+            let mut game_clean = true;
+            let mut trace: Vec<String> = Vec::new();
+
+            for step_idx in 0..max_steps {
+                if ts_snap.waiting == "game_over" || rs.is_terminal() {
+                    break;
+                }
+                total_steps += 1;
+                let ts_set = ts_legal_set(&ts_snap);
+                let rs_set = rs_legal_set(&rs);
+                if ts_set != rs_set {
+                    legal_mismatches += 1;
+                    game_clean = false;
+                    let only_rs: Vec<_> = rs_set.difference(&ts_set).collect();
+                    let only_ts: Vec<_> = ts_set.difference(&rs_set).collect();
+                    let actor = ts_snap.actor.unwrap_or(0) as usize;
+                    let key = describe_legal_diff(&only_rs, &only_ts, &ts_snap.players[actor]);
+                    *leaderboard.entry(key.clone()).or_insert(0) += 1;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "CardCert #{total_games} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) LEGAL [{key}] trace={trace:?}"
+                        ));
+                    }
+                    break;
+                }
+                let common: Vec<CanonAction> = ts_set.into_iter().collect();
+                if common.is_empty() {
+                    break;
+                }
+                let actor = ts_snap.actor.unwrap_or(0) as usize;
+                let act = pick_card_stress_action(&common, &ts_snap.players[actor].hands, &mut rng);
+                if let CanonAction::PlayCard { hand_idx, .. } = act
+                    && let Some(&cid) = ts_snap.players[actor].hands.get(hand_idx as usize)
+                {
+                    played_cards.insert(cid);
+                }
+                let action_label = describe_action(&act, &ts_snap.players[actor]);
+                trace.push(format!("p{actor}:{action_label}"));
+                let prev_round = ts_snap.round;
+                let next_ts = oracle.call(&StepReq {
+                    cmd: "step",
+                    action: act.to_wire(),
+                });
+                step(CORE_REGISTRY, &mut rs, act.to_rust());
+                advance_rust_rerolls(&mut rs);
+                if !next_ts.ok {
+                    break;
+                }
+                let diffs = compare_states(&rs, &next_ts);
+                if !diffs.is_empty() {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    let key = format!(
+                        "state@{} -> {}",
+                        action_label,
+                        diffs[0].split(':').next().unwrap_or("diff")
+                    );
+                    *leaderboard.entry(key).or_insert(0) += 1;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "CardCert #{total_games} step {step_idx} ({p0_chars:?} vs {p1_chars:?}) STATE after p{actor}:{action_label}: {} | trace={trace:?}",
+                            diffs.join(" | ")
+                        ));
+                    }
+                    break;
+                }
+                exact_steps += 1;
+                if next_ts.round != prev_round || next_ts.had_subprompt {
+                    sync_stochastic_from_ts(&mut rs, &next_ts);
+                } else {
+                    sync_intraround_stochastic(&mut rs, &next_ts);
+                }
+                ts_snap = next_ts;
+            }
+            if game_clean {
+                clean_games += 1;
+            }
+        }
+    }
+
+    println!(
+        "=== CERTIFY-CARDS ({}/{} playable cards packed, {} played, {} games, always_omni={always_omni}) ===",
+        covered_cards.len(),
+        total_unique,
+        played_cards.len(),
+        total_games,
+    );
+    println!(
+        "Clean games: {clean_games}/{total_games} ({:.1}%)",
+        100.0 * (clean_games as f64) / (total_games.max(1) as f64),
+    );
+    println!(
+        "Exact steps: {exact_steps}/{total_steps} ({:.1}%) | Legal mismatches: {legal_mismatches} ({:.2}%) | State mismatches: {state_mismatches}",
+        100.0 * (exact_steps as f64) / (total_steps.max(1) as f64),
+        100.0 * (legal_mismatches as f64) / (total_steps.max(1) as f64),
+    );
+    if !leaderboard.is_empty() {
+        let mut ranked: Vec<(String, usize)> = leaderboard.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!("\n--- Top Multi-Turn Divergences Across All 492 Action Cards ---");
+        for (k, v) in ranked.iter().take(20) {
+            println!("  {:4}x  {k}", v);
+        }
+        println!("\n--- Sample Minimal Reproducers ---");
+        for r in &sample_repros {
+            println!("  {r}");
+        }
+    }
+    legal_mismatches + state_mismatches
+}
+
+fn pick_adversarial_action(
+    actions: &[CanonAction],
+    scenario_idx: usize,
+    rng: &mut MinStdRng,
+) -> CanonAction {
+    let mut skills = Vec::new();
+    let mut cards = Vec::new();
+    let mut switches = Vec::new();
+    let mut tunes = Vec::new();
+    for &a in actions {
+        match a {
+            CanonAction::UseSkill(_) => skills.push(a),
+            CanonAction::PlayCard { .. } => cards.push(a),
+            CanonAction::SwitchActive(_) => switches.push(a),
+            CanonAction::ElementalTuning(_) => tunes.push(a),
+            _ => {}
+        }
+    }
+    match scenario_idx % 4 {
+        // 0: Rapid switch / fast-switch pressure
+        0 => {
+            if !cards.is_empty() && rng.next_bound(100) < 45 {
+                return cards[rng.next_bound(cards.len())];
+            }
+            if !switches.is_empty() && rng.next_bound(100) < 55 {
+                return switches[rng.next_bound(switches.len())];
+            }
+            if !skills.is_empty() && rng.next_bound(100) < 70 {
+                return skills[rng.next_bound(skills.len())];
+            }
+        }
+        // 1: Skill & reaction storm
+        1 => {
+            if !skills.is_empty() && rng.next_bound(100) < 75 {
+                return skills[rng.next_bound(skills.len())];
+            }
+            if !cards.is_empty() && rng.next_bound(100) < 60 {
+                return cards[rng.next_bound(cards.len())];
+            }
+        }
+        // 2: Card / support / hand overflow stress
+        2 => {
+            if !cards.is_empty() && rng.next_bound(100) < 75 {
+                return cards[rng.next_bound(cards.len())];
+            }
+            if !skills.is_empty() && rng.next_bound(100) < 65 {
+                return skills[rng.next_bound(skills.len())];
+            }
+        }
+        // 3: Tuning + mixed stress
+        _ => {
+            if !tunes.is_empty() && rng.next_bound(100) < 35 {
+                return tunes[rng.next_bound(tunes.len())];
+            }
+            if !skills.is_empty() && rng.next_bound(100) < 60 {
+                return skills[rng.next_bound(skills.len())];
+            }
+            if !cards.is_empty() && rng.next_bound(100) < 50 {
+                return cards[rng.next_bound(cards.len())];
+            }
+        }
+    }
+    actions[rng.next_bound(actions.len())]
+}
+
+fn run_adversarial(
+    oracle: &mut TsOracle,
+    rounds: usize,
+    seed: u32,
+    max_steps: usize,
+    always_omni: bool,
+) -> usize {
+    struct AdvScenario {
+        name: &'static str,
+        p0_chars: [OfficialId; 3],
+        p0_cards: [OfficialId; 30],
+        p1_chars: [OfficialId; 3],
+        p1_cards: [OfficialId; 30],
+    }
+
+    const SWITCH_DECK: [OfficialId; 30] = [
+        332002, 332002, 332006, 332006, 322002, 322002, 321004, 321004, 332001, 332001, 332004,
+        332004, 332008, 332008, 332009, 332009, 322001, 322001, 322008, 322008, 332005, 332005,
+        332007, 332007, 333002, 333002, 333003, 333003, 321001, 321001,
+    ];
+    const REACTION_DECK: [OfficialId; 30] = [
+        332004, 332004, 332001, 332001, 332002, 332002, 332006, 332006, 332008, 332008, 332009,
+        332009, 321001, 321001, 321006, 321006, 322001, 322001, 322007, 322007, 322008, 322008,
+        333001, 333001, 333002, 333002, 333003, 333003, 333004, 333004,
+    ];
+    const OVERFLOW_DECK: [OfficialId; 30] = [
+        332004, 332004, 321014, 321014, 323004, 323004, 322001, 322001, 322008, 322008, 321001,
+        321001, 321004, 321004, 321006, 321006, 332001, 332001, 332002, 332002, 332006, 332006,
+        332008, 332008, 332009, 332009, 333002, 333002, 333003, 333003,
+    ];
+    const SUMMON_DECK: [OfficialId; 30] = [
+        332012, 332012, 332013, 332013, 332014, 332014, 332004, 332004, 332001, 332001, 332002,
+        332002, 332006, 332006, 332008, 332008, 332009, 332009, 322001, 322001, 322002, 322002,
+        322008, 322008, 321001, 321001, 333002, 333002, 333003, 333003,
+    ];
+    const FOOD_HEAL_DECK: [OfficialId; 30] = [
+        333001, 333001, 333002, 333002, 333003, 333003, 333004, 333004, 333005, 333005, 333006,
+        333006, 333007, 333007, 333008, 333008, 332004, 332004, 332001, 332001, 332002, 332002,
+        332006, 332006, 332008, 332008, 332009, 332009, 330001, 322001,
+    ];
+    const GEO_EQUIP_DECK: [OfficialId; 30] = [
+        331601, 331601, 331602, 331602, 311303, 311303, 311403, 311403, 312010, 312010, 312029,
+        312029, 332004, 332004, 332001, 332001, 332002, 332002, 332006, 332006, 332008, 332008,
+        332009, 332009, 322001, 322001, 322008, 322008, 330002, 333003,
+    ];
+
+    let scenarios = [
+        AdvScenario {
+            name: "fast-switch-chains",
+            p0_chars: [1203, 1505, 1510], // Mona, Kazuha, Xianyun
+            p0_cards: SWITCH_DECK,
+            p1_chars: [1411, 1707, 1414], // Kuki, Kirara, Iansan
+            p1_cards: SWITCH_DECK,
+        },
+        AdvScenario {
+            name: "lunar-reaction-storm",
+            p0_chars: [1217, 1417, 1418], // Columbina, Ineffa, Flins
+            p0_cards: REACTION_DECK,
+            p1_chars: [1711, 1712, 1614], // Lauma, Nefer, Linnea
+            p1_cards: REACTION_DECK,
+        },
+        AdvScenario {
+            name: "freeze-transform-immune-ko",
+            p0_chars: [1115, 1116, 1114], // Escoffier, Skirk, Citlali
+            p0_cards: REACTION_DECK,
+            p1_chars: [2103, 2102, 2203], // CryoHypostasis, LaSignora, AbyssHerald
+            p1_cards: REACTION_DECK,
+        },
+        AdvScenario {
+            name: "summon-endphase-ko-chains",
+            p0_chars: [1401, 2201, 1408], // Fischl, Rhodeia, Yae Miko
+            p0_cards: SUMMON_DECK,
+            p1_chars: [1503, 1211, 2206], // Venti, Furina, Hydro Tulpa
+            p1_cards: SUMMON_DECK,
+        },
+        AdvScenario {
+            name: "overflow-discard-bol-stress",
+            p0_chars: [2204, 1314, 1213], // Narwhal, Arlecchino, Sigewinne
+            p0_cards: OVERFLOW_DECK,
+            p1_chars: [2305, 2405, 2503], // PrimalFire, ConsecratedScorpion, FlyingSerpent
+            p1_cards: OVERFLOW_DECK,
+        },
+        AdvScenario {
+            name: "prepared-shield-nextstatus",
+            p0_chars: [1405, 1207, 2401], // Beidou, Candace, ElectroHypostasis
+            p0_cards: SWITCH_DECK,
+            p1_chars: [2604, 2605, 2601], // RockbreakerAx, ExpFieldGen, StonehideLawachurl
+            p1_cards: SWITCH_DECK,
+        },
+        AdvScenario {
+            name: "heal-food-corrosion-satiated",
+            p0_chars: [1705, 1205, 1303], // Baizhu, Kokomi, Bennett
+            p0_cards: FOOD_HEAL_DECK,
+            p1_chars: [2603, 2104, 2704], // GoldenWolflord, FrostOperative, Yumkasaur
+            p1_cards: FOOD_HEAL_DECK,
+        },
+        AdvScenario {
+            name: "geo-construct-charged-equip",
+            p0_chars: [1605, 1608, 1609], // Itto, Navia, Chiori
+            p0_cards: GEO_EQUIP_DECK,
+            p1_chars: [1602, 1606, 1603], // Noelle, Gorou, Zhongli
+            p1_cards: GEO_EQUIP_DECK,
+        },
+    ];
+
+    let mut rng = MinStdRng::new(seed.wrapping_mul(54321).max(1));
+    let mut total_games = 0usize;
+    let mut clean_games = 0usize;
+    let mut total_steps = 0usize;
+    let mut exact_steps = 0usize;
+    let mut legal_mismatches = 0usize;
+    let mut state_mismatches = 0usize;
+    let mut leaderboard: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sample_repros: Vec<String> = Vec::new();
+
+    for rep in 0..rounds.max(1) {
+        for (s_idx, sc) in scenarios.iter().enumerate() {
+            let game_seed = seed
+                .wrapping_add((total_games as u32) * 1021)
+                .wrapping_add((rep as u32) * 7933)
+                .max(1);
+            total_games += 1;
+
+            let mut ts_snap = oracle.call(&StartReq {
+                cmd: "start",
+                p0_chars: &sc.p0_chars,
+                p0_cards: &sc.p0_cards,
+                p1_chars: &sc.p1_chars,
+                p1_cards: &sc.p1_cards,
+                always_omni,
+                seed: game_seed,
+                p0_energy: None,
+                p1_energy: None,
+                p1_aura: None,
+                p0_hp: None,
+                p1_hp: None,
+            });
+            if !ts_snap.ok {
+                state_mismatches += 1;
+                continue;
+            }
+            let mut rs = init_rust_synced(
+                &sc.p0_chars,
+                &sc.p0_cards,
+                &sc.p1_chars,
+                &sc.p1_cards,
+                always_omni,
+                game_seed,
+                &ts_snap,
+            );
+            let mut game_clean = true;
+            let mut trace: Vec<String> = Vec::new();
+
+            for step_idx in 0..max_steps {
+                if ts_snap.waiting == "game_over" || rs.is_terminal() {
+                    break;
+                }
+                total_steps += 1;
+                let ts_set = ts_legal_set(&ts_snap);
+                let rs_set = rs_legal_set(&rs);
+                if ts_set != rs_set {
+                    legal_mismatches += 1;
+                    game_clean = false;
+                    let only_rs: Vec<_> = rs_set.difference(&ts_set).collect();
+                    let only_ts: Vec<_> = ts_set.difference(&rs_set).collect();
+                    let actor = ts_snap.actor.unwrap_or(0) as usize;
+                    let key = describe_legal_diff(&only_rs, &only_ts, &ts_snap.players[actor]);
+                    *leaderboard.entry(key.clone()).or_insert(0) += 1;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "Adv[{}]#{} step {step_idx} LEGAL [{key}] trace={trace:?}",
+                            sc.name, total_games
+                        ));
+                    }
+                    break;
+                }
+                let common: Vec<CanonAction> = ts_set.into_iter().collect();
+                if common.is_empty() {
+                    break;
+                }
+                let act = pick_adversarial_action(&common, s_idx + rep, &mut rng);
+                let actor = ts_snap.actor.unwrap_or(0) as usize;
+                let action_label = describe_action(&act, &ts_snap.players[actor]);
+                trace.push(format!("p{actor}:{action_label}"));
+                let prev_round = ts_snap.round;
+                let next_ts = oracle.call(&StepReq {
+                    cmd: "step",
+                    action: act.to_wire(),
+                });
+                step(CORE_REGISTRY, &mut rs, act.to_rust());
+                advance_rust_rerolls(&mut rs);
+                if !next_ts.ok {
+                    break;
+                }
+                let diffs = compare_states(&rs, &next_ts);
+                if !diffs.is_empty() {
+                    state_mismatches += 1;
+                    game_clean = false;
+                    let key = format!(
+                        "state@{} -> {}",
+                        action_label,
+                        diffs[0].split(':').next().unwrap_or("diff")
+                    );
+                    *leaderboard.entry(key).or_insert(0) += 1;
+                    if sample_repros.len() < 15 {
+                        sample_repros.push(format!(
+                            "Adv[{}]#{} step {step_idx} STATE after p{actor}:{action_label}: {} | trace={trace:?}",
+                            sc.name,
+                            total_games,
+                            diffs.join(" | ")
+                        ));
+                    }
+                    break;
+                }
+                exact_steps += 1;
+                if next_ts.round != prev_round || next_ts.had_subprompt {
+                    sync_stochastic_from_ts(&mut rs, &next_ts);
+                } else {
+                    sync_intraround_stochastic(&mut rs, &next_ts);
+                }
+                ts_snap = next_ts;
+            }
+            if game_clean {
+                clean_games += 1;
+            }
+        }
+    }
+
+    println!(
+        "=== ADVERSARIAL STRESS FUZZ ({} scenarios x {} rounds = {} games, always_omni={always_omni}) ===",
+        scenarios.len(),
+        rounds.max(1),
+        total_games,
+    );
+    println!(
+        "Clean games: {clean_games}/{total_games} ({:.1}%)",
+        100.0 * (clean_games as f64) / (total_games.max(1) as f64),
+    );
+    println!(
+        "Exact steps: {exact_steps}/{total_steps} ({:.1}%) | Legal mismatches: {legal_mismatches} ({:.2}%) | State mismatches: {state_mismatches}",
+        100.0 * (exact_steps as f64) / (total_steps.max(1) as f64),
+        100.0 * (legal_mismatches as f64) / (total_steps.max(1) as f64),
+    );
+    if !leaderboard.is_empty() {
+        let mut ranked: Vec<(String, usize)> = leaderboard.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!("\n--- Top Adversarial Divergences ---");
+        for (k, v) in ranked.iter().take(20) {
             println!("  {:4}x  {k}", v);
         }
         println!("\n--- Sample Minimal Reproducers ---");
@@ -1467,9 +2303,13 @@ fn main() {
         "certify-chars" => {
             run_certify_chars(&mut oracle, games.min(5), seed, max_steps, always_omni)
         }
+        "certify-cards" => {
+            run_certify_cards(&mut oracle, games.min(5), seed, max_steps, always_omni)
+        }
+        "adversarial" => run_adversarial(&mut oracle, games.min(10), seed, max_steps, always_omni),
         other => {
             eprintln!(
-                "Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz | certify-chars"
+                "Unknown subcommand `{other}`. Use: micro-skills | micro-cards | fuzz | certify-chars | certify-cards | adversarial"
             );
             std::process::exit(2);
         }
@@ -1506,7 +2346,7 @@ mod tests {
         assert_eq!(aura_from_ts(3), Aura::Pyro);
         assert_eq!(aura_from_ts(4), Aura::Electro);
         assert_eq!(aura_from_ts(7), Aura::Dendro);
-        assert_eq!(aura_from_ts(8), Aura::CryoDendro);
+        assert_eq!(aura_from_ts(0x71), Aura::CryoDendro);
         assert_eq!(aura_from_ts(255), Aura::None);
     }
 

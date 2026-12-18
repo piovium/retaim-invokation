@@ -12,7 +12,7 @@ use crate::types::{Aura, DefIdx, INVALID_DEF, LunarFlags, Phase, PlungingStatus,
 
 pub const MAX_CHARS: usize = 3;
 pub const MAX_HANDS: usize = 10;
-pub const MAX_PILE: usize = 40;
+pub const MAX_PILE: usize = 34;
 pub const MAX_SUMMONS: usize = 4;
 pub const MAX_SUPPORTS: usize = 4;
 pub const MAX_CHAR_STATUSES: usize = 8;
@@ -82,12 +82,19 @@ pub struct SupportInst {
     pub counter: u8,
 }
 
+/// High bit of `HandCard::conductive` indicates `NoTuningAllowed` (attachment 207 / `disableTuning`).
+pub const NO_TUNING_BIT: u8 = 0x80;
+/// Bit 6 of `HandCard::conductive` indicates the card was created/generated (not in initial pile).
+pub const NOT_IN_INITIAL_PILE_BIT: u8 = 0x40;
+/// Lower 6 bits of `HandCard::conductive` store Conductive (204) piercing layer count.
+pub const CONDUCTIVE_MASK: u8 = 0x3F;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct HandCard {
     pub def_idx: DefIdx,
     /// Temporary cost modifier from attachments (signed: -1 means 1 less dice).
     pub cost_delta: i8,
-    /// Conductive attachment layers (deals piercing dmg to highest-HP char at end phase).
+    /// Conductive attachment layers (`& CONDUCTIVE_MASK`) + `NO_TUNING_BIT` flag.
     pub conductive: u8,
 }
 
@@ -104,6 +111,7 @@ pub struct CharacterState {
     pub weapon_idx: DefIdx,
     pub artifact_idx: DefIdx,
     pub talent_idx: DefIdx,
+    pub technique_idx: DefIdx,
     pub weapon_round_used: u8,
     pub artifact_round_used: u8,
     pub artifact_match_used: u8,
@@ -144,6 +152,16 @@ pub mod special_flag {
     pub const HAS_PREPARED_SKILL: u32 = 1 << 19;
     pub const HAS_GOLDEN_TROUPE: u32 = 1 << 20;
     pub const HAS_CITLALI_ITZPAPA: u32 = 1 << 21;
+    pub const HAS_GILDED_DREAMS: u32 = 1 << 22;
+    pub const HAS_CONDUCTORS_TOP_HAT: u32 = 1 << 23;
+    pub const HAS_NEFER: u32 = 1 << 24;
+    pub const HAS_SKIRK: u32 = 1 << 25;
+    pub const HAS_MAVUIKA: u32 = 1 << 26;
+    pub const HAS_FLAMES_OF_WAR: u32 = 1 << 27;
+    pub const HAS_MAMERE: u32 = 1 << 28;
+    pub const HAS_ESCOFFIER_MEK: u32 = 1 << 29;
+    pub const HAS_INEFFA: u32 = 1 << 30;
+    pub const HAS_SEIRAI_ISLAND: u32 = 1 << 31;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -164,12 +182,14 @@ pub struct PlayerState {
     pub skills_used_this_round: u8,
     pub mona_passive_used: bool,
     pub has_defeated_this_round: bool,
-    pub has_two_talents_in_deck: bool,
+    pub initial_talent_kinds: u8,
     pub lunar_flags: LunarFlags,
     /// Cached bitmask of special board/hand effects for 1-cycle fast-path short-circuiting.
     pub special_flags: u32,
     /// Cached bitmask of all events subscribed by this player's active board entities.
     pub listen_mask: u64,
+    /// Stored `def_idx + 1` (0 = empty) of up to 3 hand cards discarded by `TheReturn` (`300012`).
+    pub the_return_cards: [DefIdx; 3],
 }
 
 impl PlayerState {
@@ -246,6 +266,8 @@ pub struct PendingPostSkill {
     pub caster_char_idx: u8,
     pub skill_type: SkillType,
     pub gain_energy: bool,
+    pub was_charged: bool,
+    pub was_plunging: bool,
     pub pre_combat_len: u8,
     pub skill_idx: DefIdx,
 }
@@ -267,10 +289,14 @@ pub struct GameState {
     pub end_phase_order_idx: u8,
     pub end_phase_summon_idx: u8,
     pub end_phase_summon_limit: u8,
+    /// Snapshot of hand slots holding `Conductive` before End Phase begins (newly attached ones wait until next round).
+    pub end_phase_cond_mask: [u16; 2],
     pub players: [PlayerState; 2],
     pub history: [HistoryEntry; MAX_HISTORY],
     pub history_head: u8,
     pub history_len: u8,
+    /// Bitmask of elements involved in reactions during the current skill resolution (`1 << DamageType::*`).
+    pub phase_reaction_mask: u8,
     pub step_count: u16,
 }
 
@@ -340,6 +366,7 @@ pub fn default_char(def_idx: DefIdx, max_hp: i8, max_energy: u8) -> CharacterSta
         weapon_idx: INVALID_DEF,
         artifact_idx: INVALID_DEF,
         talent_idx: INVALID_DEF,
+        technique_idx: INVALID_DEF,
         weapon_round_used: 0,
         artifact_round_used: 0,
         artifact_match_used: 0,

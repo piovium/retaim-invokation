@@ -117,12 +117,12 @@ pub const fn reaction_bonus_damage(r: Reaction) -> i8 {
         | Reaction::Burning
         | Reaction::Bloom
         | Reaction::Quicken
-        | Reaction::LunarElectroCharged
         | Reaction::LunarBloom
         | Reaction::LunarCrystallizeHydro => 1,
         Reaction::SwirlCryo
         | Reaction::SwirlHydro
         | Reaction::SwirlPyro
-        | Reaction::SwirlElectro => 0,
+        | Reaction::SwirlElectro
+        | Reaction::LunarElectroCharged => 0,
     }
 }

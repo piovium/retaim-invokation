@@ -482,31 +482,36 @@ impl DiceCost {
         self
     }
 
-    /// Reduce dice cost by `amount` (aligned/elem first or void first depending on `any_dice`).
+    /// Reduce dice cost by `amount`:
+    /// - `reduce_void_only == true` (`deductVoidCost`): deducts `void` only.
+    /// - `reduce_void_only == false` (`deductOmniCost`): deducts `aligned` -> `elem_count` -> `void`
+    ///   matching official GI-TCG priority.
     #[inline]
     pub const fn reduce(mut self, amount: u8, reduce_void_only: bool) -> Self {
         let mut left = amount;
-        if self.void > 0 {
+        if !reduce_void_only {
+            if self.aligned > 0 {
+                let d = if self.aligned < left {
+                    self.aligned
+                } else {
+                    left
+                };
+                self.aligned -= d;
+                left -= d;
+            }
+            if left > 0 && self.elem_count > 0 {
+                let d = if self.elem_count < left {
+                    self.elem_count
+                } else {
+                    left
+                };
+                self.elem_count -= d;
+                left -= d;
+            }
+        }
+        if left > 0 && self.void > 0 {
             let d = if self.void < left { self.void } else { left };
             self.void -= d;
-            left -= d;
-        }
-        if !reduce_void_only && left > 0 && self.aligned > 0 {
-            let d = if self.aligned < left {
-                self.aligned
-            } else {
-                left
-            };
-            self.aligned -= d;
-            left -= d;
-        }
-        if !reduce_void_only && left > 0 && self.elem_count > 0 {
-            let d = if self.elem_count < left {
-                self.elem_count
-            } else {
-                left
-            };
-            self.elem_count -= d;
         }
         self
     }

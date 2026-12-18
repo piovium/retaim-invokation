@@ -663,22 +663,61 @@ fn extract_ops(
                         None
                     }
                 });
-                if let (Some(dt), Some(val)) = (parse_damage_type(&args[0]), resolved_val) {
+                if args[0].trim() == "DamageType.Heal"
+                    && let Some(val) = resolved_val
+                {
+                    let v = val.clamp(1, 20) as i8;
+                    let is_standby = args.get(2).is_some_and(|t| t.contains("standby"));
+                    let is_most_injured = args.get(2).is_some_and(|t| t.contains("myMostInjured"));
+                    let is_all = args
+                        .get(2)
+                        .is_some_and(|t| t.contains(".all") || t.contains("character"));
+                    if is_standby {
+                        ops.push(format!("EffectOp::HealStandby {{ value: {v} }}"));
+                    } else if is_most_injured {
+                        ops.push(format!("EffectOp::HealMostInjured {{ value: {v} }}"));
+                    } else if is_all {
+                        ops.push(format!("EffectOp::HealAllMy {{ value: {v} }}"));
+                    } else {
+                        ops.push(format!("EffectOp::HealTarget {{ value: {v} }}"));
+                    }
+                } else if let (Some(dt), Some(val)) = (parse_damage_type(&args[0]), resolved_val) {
                     let v = val.clamp(0, 30) as i8;
                     let is_self = args.get(2).is_some_and(|t| {
-                        (t.contains(":self") || t.contains("$.my.active")) && !t.contains("$.opp")
+                        (t.contains(":self") || t.contains("$.my.active"))
+                            && !t.contains("$.opp")
+                            && !t.contains("recentOppFrom")
                     });
                     let is_standby = args.get(2).is_some_and(|t| t.contains("standby"));
+                    let is_opp_next = args.get(2).is_some_and(|t| t.contains("$.opp.next"));
+                    let is_opp_all = args.get(2).is_some_and(|t| t.contains("$.opp.character"));
                     if is_self {
-                        let min_hp = raw_code
-                            .find("health >=")
-                            .and_then(|p| parse_first_int(&raw_code[p + 9..]))
-                            .unwrap_or(0)
-                            .clamp(0, 20) as i8;
-                        ops.push(format!(
-                            "EffectOp::SelfDamage {{ value: {v}, min_hp: {min_hp} }}"
-                        ));
+                        if dt == "DamageType::Piercing" {
+                            let min_hp = raw_code
+                                .find("health >=")
+                                .and_then(|p| parse_first_int(&raw_code[p + 9..]))
+                                .unwrap_or(0)
+                                .clamp(0, 20) as i8;
+                            ops.push(format!(
+                                "EffectOp::SelfDamage {{ value: {v}, min_hp: {min_hp} }}"
+                            ));
+                        } else {
+                            ops.push(format!(
+                                "EffectOp::DamageSelfActive {{ dmg_type: {dt}, value: {v} }}"
+                            ));
+                        }
                     } else if is_standby {
+                        ops.push(format!(
+                            "EffectOp::DamageOppStandby {{ dmg_type: {dt}, value: {v} }}"
+                        ));
+                    } else if is_opp_next {
+                        ops.push(format!(
+                            "EffectOp::DamageOppNext {{ dmg_type: {dt}, value: {v} }}"
+                        ));
+                    } else if is_opp_all {
+                        ops.push(format!(
+                            "EffectOp::DamageActive {{ dmg_type: {dt}, value: {v} }}"
+                        ));
                         ops.push(format!(
                             "EffectOp::DamageOppStandby {{ dmg_type: {dt}, value: {v} }}"
                         ));
@@ -693,11 +732,14 @@ fn extract_ops(
                 if let Some(val) = parse_first_int(&args[0]) {
                     let v = val.clamp(1, 20) as i8;
                     let is_standby = args.get(1).is_some_and(|t| t.contains("standby"));
+                    let is_most_injured = args.get(1).is_some_and(|t| t.contains("myMostInjured"));
                     let is_all = args
                         .get(1)
                         .is_some_and(|t| t.contains(".all") || t.contains("character"));
                     if is_standby {
                         ops.push(format!("EffectOp::HealStandby {{ value: {v} }}"));
+                    } else if is_most_injured {
+                        ops.push(format!("EffectOp::HealMostInjured {{ value: {v} }}"));
                     } else if is_all {
                         ops.push(format!("EffectOp::HealAllMy {{ value: {v} }}"));
                     } else {
@@ -770,13 +812,18 @@ fn extract_ops(
             "gainEnergy" if !args.is_empty() => {
                 if let Some(val) = parse_first_int(&args[0]) {
                     let v = val.clamp(1, 4) as u8;
+                    let is_first_not_full = args
+                        .get(1)
+                        .is_some_and(|t| t.contains("myFirstEnergyNotFull"));
                     let is_one_standby = args
                         .get(1)
                         .is_some_and(|t| t.contains("standby") && t.contains("limit(1)"));
                     let is_standby = args
                         .get(1)
                         .is_some_and(|t| t.contains("exclude(:self)") || t.contains("standby"));
-                    if is_one_standby {
+                    if is_first_not_full {
+                        ops.push(format!("EffectOp::GainFirstNotFullEnergy {{ value: {v} }}"));
+                    } else if is_one_standby {
                         ops.push(format!("EffectOp::GainOneStandbyEnergy {{ value: {v} }}"));
                     } else if is_standby {
                         ops.push(format!("EffectOp::GainStandbyEnergy {{ value: {v} }}"));
@@ -808,8 +855,26 @@ fn extract_ops(
                             "EffectOp::GainShield {{ value: {} }}",
                             v.clamp(1, 8)
                         ));
+                    } else if args.get(1).is_some_and(|t| t.contains("opp")) {
+                        ops.push(format!(
+                            "EffectOp::AddOppCombatStatus {{ status_idx: {idx} }}"
+                        ));
                     } else {
-                        ops.push(format!("EffectOp::AddCombatStatus {{ status_idx: {idx} }}"));
+                        let repeat = args
+                            .get(2)
+                            .and_then(|opt| {
+                                opt.find("shield:")
+                                    .and_then(|sp| parse_first_int(&opt[sp + 7..]))
+                                    .or_else(|| {
+                                        opt.find("usage:")
+                                            .and_then(|sp| parse_first_int(&opt[sp + 6..]))
+                                    })
+                            })
+                            .unwrap_or(1)
+                            .clamp(1, 6);
+                        for _ in 0..repeat {
+                            ops.push(format!("EffectOp::AddCombatStatus {{ status_idx: {idx} }}"));
+                        }
                     }
                 }
             }
@@ -818,9 +883,23 @@ fn extract_ops(
                     && let Some(&idx) = dense.statuses.get(&sid)
                 {
                     let on_opp = args.get(1).is_some_and(|t| t.contains("$.opp"));
-                    ops.push(format!(
-                        "EffectOp::AddCharStatus {{ status_idx: {idx}, on_opp: {on_opp} }}"
-                    ));
+                    let repeat = args
+                        .get(2)
+                        .and_then(|opt| {
+                            opt.find("shield:")
+                                .and_then(|sp| parse_first_int(&opt[sp + 7..]))
+                                .or_else(|| {
+                                    opt.find("usage:")
+                                        .and_then(|sp| parse_first_int(&opt[sp + 6..]))
+                                })
+                        })
+                        .unwrap_or(1)
+                        .clamp(1, 8);
+                    for _ in 0..repeat {
+                        ops.push(format!(
+                            "EffectOp::AddCharStatus {{ status_idx: {idx}, on_opp: {on_opp} }}"
+                        ));
+                    }
                 }
             }
             "createHandCard" if !args.is_empty() => {
@@ -935,7 +1014,10 @@ fn extract_ops(
         }
     }
     // Also detect method-chained ops such as `:query($.my.active)?.gainEnergy(1)` or `?.addVariable("shield", 1)`
-    if code.contains(".loseEnergy(") && code.contains(".gainEnergy(") {
+    if code.contains(".loseEnergy(")
+        && code.contains(".gainEnergy(")
+        && !code.contains("$.opp.active")
+    {
         ops.push("EffectOp::TransferStandbyEnergy".into());
     } else if let Some(pos) = code.find("?.gainEnergy(")
         && let Some(val) = parse_first_int(&code[pos + 13..])
@@ -973,6 +1055,25 @@ fn parse_usage(code: &str) -> (u8, u8) {
         }
     }
     (usage, per_round)
+}
+
+fn parse_damage_elem_mask(code: &str) -> u16 {
+    let mut emask = 0u16;
+    for (pat, bit) in [
+        ("DamageType.Physical", 1u16 << 0),
+        ("DamageType.Cryo", 1u16 << 1),
+        ("DamageType.Hydro", 1u16 << 2),
+        ("DamageType.Pyro", 1u16 << 3),
+        ("DamageType.Electro", 1u16 << 4),
+        ("DamageType.Anemo", 1u16 << 5),
+        ("DamageType.Geo", 1u16 << 6),
+        ("DamageType.Dendro", 1u16 << 7),
+    ] {
+        if code.contains(pat) {
+            emask |= bit;
+        }
+    }
+    emask
 }
 
 fn parse_skill_filter(code: &str) -> &'static str {
@@ -1077,7 +1178,14 @@ fn main() {
     for b in raw_blocks {
         local_syms.insert((b.file_idx, b.name.clone()), b.official_id);
         global_syms.insert(b.name.clone(), b.official_id);
-        by_id.insert(b.official_id, b);
+        let is_reserved = b.body.contains("reserved;");
+        let should_insert = match by_id.get(&b.official_id) {
+            None => true,
+            Some(existing) => existing.body.contains("reserved;") && !is_reserved,
+        };
+        if should_insert {
+            by_id.insert(b.official_id, b);
+        }
     }
 
     // Pass 1.5: precompute sorted dense DefIdx tables so all cross-references are O(1)
@@ -1168,8 +1276,18 @@ fn main() {
                         && let Some(target_sid) =
                             resolve_sym(b.file_idx, &sym, &local_syms, &global_syms)
                     {
-                        let xops =
+                        let mut xops =
                             extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
+                        if target_sid == 22062 {
+                            // Hydro Tulpa StormSurge (22062) gains energy in a separate `on useSkill`
+                            // handler that runs AFTER `DefeatedSwitch`; handled in `finish_post_skill`.
+                            xops.retain(|op| !op.starts_with("EffectOp::GainEnergy"));
+                        }
+                        if target_sid == 14152 {
+                            // Varesa RidingTheNightrainbowPassive (14156) switches in `on useSkill`
+                            // AFTER `DefeatedSwitch`; handled in `finish_post_skill`.
+                            xops.retain(|op| op != "EffectOp::SwitchNextMyChar");
+                        }
                         if !xops.is_empty() {
                             passive_skill_extra_ops
                                 .entry(target_sid)
@@ -1269,13 +1387,13 @@ fn main() {
                         };
                     }
                 }
-                if has_standalone_directive(&b.body, "prepared")
-                    || has_standalone_directive(&b.body, "hidden")
-                {
-                    sk_type = "SkillType::Passive";
-                }
-                let gain_energy = sk_type != "SkillType::Burst"
-                    && sk_type != "SkillType::Passive"
+                let is_prepared = has_standalone_directive(&b.body, "prepared");
+                let is_hidden = has_standalone_directive(&b.body, "hidden");
+                let raw_sk_type = sk_type;
+                let non_castable = is_prepared || is_hidden;
+                let gain_energy = !is_prepared
+                    && raw_sk_type != "SkillType::Burst"
+                    && raw_sk_type != "SkillType::Passive"
                     && cost.energy == 0
                     && !has_standalone_directive(&b.body, "noEnergy");
                 let only_char_id = if let Some(pos) = b.body.find(":self.definition.id ===") {
@@ -1380,7 +1498,7 @@ fn main() {
                 skill_entries.insert(
                     b.official_id,
                     format!(
-                        "    SkillDef {{ official_id: {}, name: \"{}\", skill_type: {}, cost: {}, gain_energy: {}, only_char_id: {}, forbid_status_idx: {}, uses_special_energy: {}, once_per_round: {}, ops: {} }},",
+                        "    SkillDef {{ official_id: {}, name: \"{}\", skill_type: {}, cost: {}, gain_energy: {}, only_char_id: {}, forbid_status_idx: {}, uses_special_energy: {}, once_per_round: {}, is_prepared: {}, ops: {} }},",
                         b.official_id,
                         clean_name,
                         sk_type,
@@ -1390,6 +1508,7 @@ fn main() {
                         forbid_status_idx,
                         uses_special_energy,
                         once_per_round,
+                        non_castable,
                         emit_ops_slice(&ops)
                     ),
                 );
@@ -1398,6 +1517,7 @@ fn main() {
                 let hooks = extract_hooks(&b.body);
                 let mut usage = 2u8;
                 let mut end_ops = Vec::new();
+                let mut has_usage_end_phase = false;
                 let mut lmask_parts: Vec<&str> = Vec::new();
                 for (_, ev, hbody) in &hooks {
                     let (u, _) = parse_usage(hbody);
@@ -1405,6 +1525,9 @@ fn main() {
                         usage = u;
                     }
                     if ev == "endPhase" {
+                        if u > 0 {
+                            has_usage_end_phase = true;
+                        }
                         if b.official_id == 205 {
                             end_ops = vec![
                                 "EffectOp::DamageActive { dmg_type: DamageType::Electro, value: 2 }".into(),
@@ -1439,6 +1562,8 @@ fn main() {
                     && let Some(mv) = parse_first_int(&b.body[pos + 7..])
                 {
                     (true, (mv.clamp(1, 10) as u8).max(usage))
+                } else if b.body.contains("append;") {
+                    (true, 99)
                 } else {
                     (false, usage.max(2))
                 };
@@ -1451,11 +1576,31 @@ fn main() {
                     "TriggerKind::EndPhaseOps { ops: &[EffectOp::FurinaSalonTick] }".to_string()
                 } else if b.official_id == 112112 {
                     "TriggerKind::EndPhaseOps { ops: &[EffectOp::FurinaSingerTick] }".to_string()
+                } else if b.official_id == 301028 {
+                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Physical, value: 1 }] }".to_string()
+                } else if b.official_id == 301029 {
+                    if let Some(&es_idx) = dense.statuses.get(&169) {
+                        format!(
+                            "TriggerKind::EndPhaseOps {{ ops: &[EffectOp::AddCombatStatus {{ status_idx: {es_idx} }}] }}"
+                        )
+                    } else {
+                        "TriggerKind::None".to_string()
+                    }
+                } else if b.official_id == 301030 {
+                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::DrawCards { count: 1 }] }"
+                        .to_string()
+                } else if b.official_id == 301031 {
+                    "TriggerKind::EndPhaseOps { ops: &[EffectOp::HealMostInjured { value: 2 }] }"
+                        .to_string()
+                } else if b.official_id == 116148 {
+                    "TriggerKind::EndPhaseOps { ops: &[] }".to_string()
                 } else if !end_ops.is_empty() {
                     format!(
                         "TriggerKind::EndPhaseOps {{ ops: {} }}",
                         emit_ops_slice(&end_ops)
                     )
+                } else if has_usage_end_phase {
+                    "TriggerKind::EndPhaseOps { ops: &[] }".to_string()
                 } else {
                     "TriggerKind::None".to_string()
                 };
@@ -1469,7 +1614,11 @@ fn main() {
             }
             "status" | "combatStatus" => {
                 let is_combat = b.kind == "combatStatus";
-                let one_dur = b.body.contains("oneDuration;");
+                let mut duration_val = if b.body.contains("oneDuration;") {
+                    1u8
+                } else {
+                    0u8
+                };
                 let disable_skill = b.body.contains("disableSkill");
                 let hooks = extract_hooks(&b.body);
                 let mut usage = 1u8;
@@ -1484,16 +1633,30 @@ fn main() {
                     if let Some(rest) = line.strip_prefix("duration ")
                         && let Some(d) = parse_first_int(rest)
                     {
-                        usage = d.clamp(1, 10) as u8;
+                        let dc = d.clamp(1, 10) as u8;
+                        duration_val = dc;
+                        usage = dc;
                     }
                 }
                 let mut shield_val = 0u8;
+                let mut shield_append = false;
+                let mut shield_max = 0u8;
                 for raw_line in b.body.lines() {
                     let line = raw_line.trim();
                     if let Some(rest) = line.strip_prefix("shield ")
                         && let Some(v) = parse_first_int(rest)
                     {
                         shield_val = v.clamp(1, 10) as u8;
+                        if let Some(comma) = rest.find(',') {
+                            let arg2 = rest[comma + 1..].trim().trim_end_matches(';').trim();
+                            if arg2 == "open" {
+                                shield_append = true;
+                                shield_max = 99;
+                            } else if let Some(mv) = parse_first_int(arg2) {
+                                shield_append = true;
+                                shield_max = (mv.clamp(1, 15) as u8).max(shield_val);
+                            }
+                        }
                     }
                 }
 
@@ -1553,9 +1716,14 @@ fn main() {
                         if ev == "increaseSkillDamage" || ev == "increaseDamage" {
                             if hbody.contains("getReaction()")
                                 || hbody.contains("isUsingPlunging")
-                                || hbody.contains("isUsingChargedSkill")
-                                || hbody.contains("variables.")
+                                || (hbody.contains("isUsingChargedSkill")
+                                    && b.official_id != 113071)
+                                || (hbody.contains("variables.") && b.official_id != 300007)
                                 || hbody.contains("hasStatus(")
+                                || hbody.contains("isReactionRelatedTo")
+                                || hbody.contains("fromReaction")
+                                || hbody.contains(".includes(:e.source.definition.id)")
+                                || matches!(b.official_id, 112116 | 114063 | 116011 | 126041)
                             {
                                 continue;
                             }
@@ -1565,28 +1733,58 @@ fn main() {
                                 .and_then(|p| parse_first_int(&hdefault[p + 15..]))
                                 .unwrap_or(1)
                                 .clamp(1, 5) as i8;
-                            let sf = parse_skill_filter(hbody);
-                            let consume = *is_once || hu > 0 || hbody.contains("consumeUsage(");
+                            let sf = if b.official_id == 111061 {
+                                "Some(SkillType::Elemental)"
+                            } else {
+                                parse_skill_filter(hbody)
+                            };
+                            let consume = *is_once
+                                || hu > 0
+                                || hbody.contains("consumeUsage(")
+                                || hbody.contains(":dispose()");
                             let min_hp = hbody
                                 .find("health >=")
                                 .and_then(|p| parse_first_int(&hbody[p + 9..]))
                                 .unwrap_or(0)
                                 .clamp(0, 20) as u8;
                             let require_shield = hbody.contains(".tag(\"shield\")");
+                            let emask = parse_damage_elem_mask(hbody);
+                            let skill_only = ev == "increaseSkillDamage"
+                                || hbody.contains(".caller.definition.type === \"character\"");
                             masks.push("event_mask::ON_INCREASE_DAMAGE");
                             trigs.push(format!(
-                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: {consume}, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield} }}"
+                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: {emask}, consume_usage: {consume}, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield}, skill_only: {skill_only} }}"
                             ));
-                        } else if ev == "decreaseDamaged" {
+                        } else if ev == "decreaseDamaged" && b.official_id != 222062 {
                             let delta = hbody
                                 .find("decreaseDamage(")
                                 .and_then(|p| parse_first_int(&hbody[p + 15..]))
                                 .unwrap_or(1)
                                 .clamp(1, 5) as i8;
+                            let min_trigger = hbody
+                                .find("value >=")
+                                .and_then(|p| parse_first_int(&hbody[p + 8..]))
+                                .unwrap_or(1)
+                                .clamp(1, 10) as i8;
                             let consume = *is_once || hu > 0 || hbody.contains("consumeUsage(");
                             masks.push("event_mask::ON_REDUCE_DAMAGE");
                             trigs.push(format!(
-                                "TriggerKind::ReduceDamage {{ delta: {delta}, min_trigger_dmg: 1, is_shield: false, consume_usage: {consume} }}"
+                                "TriggerKind::ReduceDamage {{ delta: {delta}, min_trigger_dmg: {min_trigger}, is_shield: false, consume_usage: {consume} }}"
+                            ));
+                        } else if ev == "increaseDamaged" {
+                            if matches!(b.official_id, 106 | 114091 | 124022 | 112143) {
+                                continue;
+                            }
+                            let delta = hbody
+                                .find("increaseDamage(")
+                                .and_then(|p| parse_first_int(&hbody[p + 15..]))
+                                .unwrap_or(1)
+                                .clamp(1, 5) as i8;
+                            let emask = parse_damage_elem_mask(hbody);
+                            let consume = *is_once || hu > 0 || hbody.contains("consumeUsage(");
+                            masks.push("event_mask::ON_REDUCE_DAMAGE");
+                            trigs.push(format!(
+                                "TriggerKind::IncreaseDamaged {{ delta: {delta}, elem_mask: {emask}, consume_usage: {consume} }}"
                             ));
                         } else if ev == "modifySkillDamageType" {
                             if hbody.contains("isUsingChargedSkill")
@@ -1617,15 +1815,26 @@ fn main() {
                             ));
                         } else if ev == "deductVoidDiceSkill"
                             || ev == "deductOmniDiceSkill"
+                            || ev == "deductOmniDice"
                             || ev == "deductElementDice"
+                            || ev == "deductElementDiceSkill"
                         {
                             if b.official_id == 312029
+                                || b.official_id == 312025
+                                || b.official_id == 312026
                                 || b.official_id == 111162
+                                || b.official_id == 321010
+                                || b.official_id == 312045
                                 || hbody.contains("isUsingPlunging")
-                                || hbody.contains("isUsingChargedSkill")
+                                || hbody.contains("variables.")
+                                || hbody.contains("isInInitialPile")
+                                || (ev == "deductOmniDice"
+                                    && !hbody.contains("isSkillOrTalentOf")
+                                    && !hbody.contains("isUseSkill"))
                             {
                                 continue;
                             }
+                            let charged_only = hbody.contains("isUsingChargedSkill");
                             let consume = *is_once || hu > 0;
                             let elem_filter = [
                                 ("DiceType.Cryo", "DiceType::Cryo"),
@@ -1641,18 +1850,41 @@ fn main() {
                             .map(|(_, v)| v)
                             .unwrap_or("DiceType::Unspecified");
                             let for_talent = hbody.contains("isSkillOrTalentOf");
+                            let cost_red = hbody
+                                .find("deductOmniCost(")
+                                .and_then(|p| parse_first_int(&hbody[p + 15..]))
+                                .or_else(|| {
+                                    hbody
+                                        .find("deductVoidCost(")
+                                        .and_then(|p| parse_first_int(&hbody[p + 15..]))
+                                })
+                                .unwrap_or(1)
+                                .clamp(1, 3) as u8;
                             masks.push("event_mask::MODIFY_ACTION_COST");
                             trigs.push(format!(
-                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, elem_filter: {elem_filter}, cost_reduction: 1, per_round_limit: {hpr}, consume_usage: {consume} }}"
+                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, charged_only: {charged_only}, elem_filter: {elem_filter}, cost_reduction: {cost_red}, per_round_limit: {hpr}, consume_usage: {consume} }}"
                             ));
-                        } else if ev == "damaged" {
+                        } else if ev == "damaged"
+                            && !hbody.contains("!:e.target.isMine()")
+                            && b.official_id != 111143
+                            && b.official_id != 113141
+                        {
                             let mut d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if hbody.contains(":generateDice(:self.master.element(), 1)") {
+                                d_ops.retain(|op| {
+                                    op != "EffectOp::GenerateDice { dice_type: DiceType::Unspecified, count: 1 }"
+                                });
                                 d_ops.push("EffectOp::GenerateSelfElementDice { count: 1 }".into());
                             }
                             if !d_ops.is_empty() {
-                                let pr = if hpr > 0 { hpr } else { 1 };
+                                let pr = if hpr > 0 {
+                                    hpr
+                                } else if hu > 0 {
+                                    0
+                                } else {
+                                    1
+                                };
                                 masks.push("event_mask::ON_AFTER_DAMAGE");
                                 trigs.push(format!(
                                     "TriggerKind::OnDamagedOps {{ per_round_limit: {pr}, ops: {} }}",
@@ -1707,7 +1939,12 @@ fn main() {
                                     }
                                 }
                             }
-                        } else if ev == "useSkill" {
+                        } else if ev == "useSkill"
+                            && !matches!(
+                                b.official_id,
+                                111092 | 111121 | 111131 | 117012 | 213171 | 214121 | 216021
+                            )
+                        {
                             if b.official_id == 113031 {
                                 // Bennett Inspiration Field hp<=6 heal is handled directly in engine.rs
                                 continue;
@@ -1716,19 +1953,38 @@ fn main() {
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !u_ops.is_empty() {
                                 masks.push("event_mask::ON_USE_SKILL");
-                                if hbody.contains("\"normal\"") {
+                                let charged_only = hbody.contains("isUsedChargedSkill");
+                                if hbody.contains("\"normal\"") && !charged_only {
                                     trigs.push(format!(
                                         "TriggerKind::AfterNormalAttack {{ ops: {} }}",
                                         emit_ops_slice(&u_ops)
                                     ));
                                 } else {
-                                    let sf = parse_skill_filter(hbody);
+                                    let sf = if charged_only {
+                                        "Some(SkillType::Normal)"
+                                    } else {
+                                        parse_skill_filter(hbody)
+                                    };
                                     let trig_on_create = *is_once;
                                     trigs.push(format!(
-                                        "TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {hpr}, trigger_on_creating_skill: {trig_on_create}, ops: {} }}",
+                                        "TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {hpr}, trigger_on_creating_skill: {trig_on_create}, charged_only: {charged_only}, ops: {} }}",
                                         emit_ops_slice(&u_ops)
                                     ));
                                 }
+                            }
+                        } else if ev == "beforeAction" {
+                            let ba_ops =
+                                extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
+                            if !ba_ops.is_empty() || hbody.contains(":switchActive(:self.master)") {
+                                masks.push("event_mask::ON_BEFORE_ACTION");
+                                let ops_str = if hbody.contains(":switchActive(:self.master)") {
+                                    "&[]".to_string()
+                                } else {
+                                    emit_ops_slice(&ba_ops)
+                                };
+                                trigs.push(format!(
+                                    "TriggerKind::BeforeActionOps {{ per_round_limit: {hpr}, ops: {ops_str} }}"
+                                ));
                             }
                         } else if ev == "endPhase" {
                             if b.official_id == 117111 {
@@ -1757,13 +2013,13 @@ fn main() {
                                     ));
                                 }
                             }
-                        } else if ev == "switchActive" && is_combat {
+                        } else if ev == "switchActive" && is_combat && b.official_id != 112152 {
                             let s_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !s_ops.is_empty() {
                                 masks.push("event_mask::ON_SWITCH_ACTIVE");
                                 trigs.push(format!(
-                                    "TriggerKind::OnSwitchActiveOps {{ ops: {} }}",
+                                    "TriggerKind::OnSwitchActiveOps {{ per_round_limit: {hpr}, ops: {} }}",
                                     emit_ops_slice(&s_ops)
                                 ));
                             }
@@ -1793,9 +2049,12 @@ fn main() {
                                 "TriggerKind::ModifySwitch {{ cost_reduction: 1, make_fast: false, per_round_limit: {hpr}, consume_usage: {consume} }}"
                             ));
                         } else if ev == "declareEnd" {
-                            let d_ops =
+                            let mut d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             let switch_to_owner = hbody.contains(":switchActive(:self.master)");
+                            if switch_to_owner {
+                                d_ops.retain(|op| op != "EffectOp::SwitchNextMyChar");
+                            }
                             if !d_ops.is_empty() || switch_to_owner {
                                 masks.push("event_mask::ON_DECLARE_END");
                                 trigs.push(format!(
@@ -1849,10 +2108,25 @@ fn main() {
                         .and_then(|sid| dense.skills.get(&sid).copied())
                         .map(|idx| idx.to_string())
                         .unwrap_or_else(|| "crate::types::INVALID_DEF".to_string())
+                } else if let Some(rpos) = b.body.find("replaceActionBySkill")
+                    && let Some(upos) = b.body[rpos..].find(":useSkill(")
+                {
+                    let after = &b.body[rpos + upos + ":useSkill(".len()..];
+                    let sym: String = after
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    resolve_sym(b.file_idx, &sym, &local_syms, &global_syms)
+                        .and_then(|sid| dense.skills.get(&sid).copied())
+                        .map(|idx| idx.to_string())
+                        .unwrap_or_else(|| "crate::types::INVALID_DEF".to_string())
                 } else {
                     "crate::types::INVALID_DEF".to_string()
                 };
-                let (append_usage, max_usage) = if let Some(pos) = b.body.find("append ")
+                let (append_usage, max_usage) = if shield_append {
+                    (true, shield_max)
+                } else if let Some(pos) = b.body.find("append ")
                     && let Some(mv) = parse_first_int(&b.body[pos + 7..])
                 {
                     (true, (mv.clamp(1, 15) as u8).max(usage))
@@ -1864,13 +2138,13 @@ fn main() {
                 status_entries.insert(
                     b.official_id,
                     format!(
-                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, one_duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
+                        "    StatusDef {{ official_id: {}, name: \"{}\", initial_usage: {}, max_usage: {}, append_usage: {}, duration: {}, is_combat: {}, is_nightsoul: {}, prepare_skill_idx: {}, listen_mask: {}, enter_ops: {}, triggers: {} }},",
                         b.official_id,
                         clean_name,
                         usage,
                         max_usage,
                         append_usage,
-                        one_dur,
+                        duration_val,
                         is_combat,
                         is_nightsoul,
                         prepare_skill_idx,
@@ -1886,14 +2160,17 @@ fn main() {
                     "support" => "CardKind::Support",
                     _ => "CardKind::Equipment",
                 };
+                let is_food_combat = b.body.contains("food combat");
                 let is_food = b.body.contains("food;")
                     || b.body.contains("food {")
                     || b.body.contains("food{")
+                    || is_food_combat
                     || has_tag(&b.body, "food");
                 let is_legend = cost.legend > 0
                     || has_standalone_directive(&b.body, "legend")
                     || has_tag(&b.body, "legend");
                 let is_place = has_tag(&b.body, "place");
+                let is_token = b.body.contains("undiscoverable;");
                 let mut blessing_elem_mask: u8 = 0;
                 if let Some(rest) = extract_directive(&b.body, "elementalBlessing") {
                     for part in rest.split(',') {
@@ -1920,12 +2197,17 @@ fn main() {
                     && !has_standalone_directive(&b.body, "combatAction")
                     && b.official_id != 114031;
 
+                let mut talent_requires_active = false;
                 if let Some(rest) = extract_directive(&b.body, "talent") {
-                    // `talent Zhongli;` / `talent [FurinaPneuma, FurinaOusia];` / `talent Razor, action;` -> Combat Action
-                    // `talent Fischl, none;` / `talent Illuga, active;` -> Fast Action
+                    // `talent Zhongli;` / `talent [FurinaPneuma, FurinaOusia];` / `talent Razor, action;` -> Combat Action (active)
+                    // `talent Illuga, active;` -> Fast Action (active)
+                    // `talent Fischl, none;` -> Fast Action (any alive matching char)
                     let parts = split_args(rest);
                     if parts.len() == 1 || parts.get(1).map(String::as_str) == Some("action") {
                         is_fast = false;
+                        talent_requires_active = true;
+                    } else if parts.get(1).map(String::as_str) == Some("active") {
+                        talent_requires_active = true;
                     }
                     if let Some(first) = parts.first() {
                         let sym = first
@@ -1956,6 +2238,9 @@ fn main() {
                 if b.official_id == 114031 {
                     // Lightning Stiletto targets Keqing (active or standby)
                     talent_char_id = 1403;
+                } else if b.official_id == 117121 {
+                    // Seeds of Deceit targets active Nefer
+                    talent_char_id = 1712;
                 }
                 if talent_char_id == 0 {
                     let target_pat = b
@@ -1991,8 +2276,8 @@ fn main() {
                     } else {
                         "CardTargetKind::MyAliveChar"
                     }
-                } else if is_food {
-                    // GI v6.1.0+ `versionBehavior.foodOmitInjuredOnly = true`: all food targets any alive non-satiated ally
+                } else if is_food && !is_food_combat {
+                    // GI v6.1.0+ `versionBehavior.foodOmitInjuredOnly = true`: all single-target food targets any alive non-satiated ally
                     "CardTargetKind::MyAliveChar"
                 } else if b.body.contains("target $.opp")
                     || b.body.contains("addTarget $.opp.character")
@@ -2030,11 +2315,19 @@ fn main() {
                     331402 => "CardPlayFilter::NeedAnyEnergyNotFull",
                     331805 => "CardPlayFilter::NeedAnyInjured",
                     332040 | 332057 => "CardPlayFilter::NeedSameAttrPair",
+                    111163 => "CardPlayFilter::NeedHandCost3",
+                    117121 => "CardPlayFilter::NeedActiveNeferNotDisabled",
+                    332023 => "CardPlayFilter::NeedPankration",
+                    116143 | 116144 => "CardPlayFilter::NeedNoLumiSummon",
+                    _ if b.body.contains("satiatedFilter \"allNot\"") => {
+                        "CardPlayFilter::NeedAllNotSatiated"
+                    }
                     _ if b.body.contains("!ch.hasNightsoulsBlessing()")
                         || b.body.contains("!:self.hasNightsoulsBlessing()") =>
                     {
                         "CardPlayFilter::NeedTargetNoNightsoul"
                     }
+                    _ if talent_requires_active => "CardPlayFilter::NeedActiveTarget",
                     _ => "CardPlayFilter::None",
                 };
 
@@ -2074,11 +2367,7 @@ fn main() {
                         play_ops = vec!["EffectOp::FurinaTalentSkill".into()];
                     }
                     216042 => {
-                        // Albedo Book of Blinding Light: summon SolarIsotoma + entityEnter triggers +1 random die
-                        play_ops.push(
-                            "EffectOp::GenerateDice { dice_type: DiceType::Unspecified, count: 1 }"
-                                .into(),
-                        );
+                        // Albedo Book of Blinding Light: entityEnter(SolarIsotoma) handled in engine.rs
                     }
                     226022 => {
                         // Azhdaha Lunar Cycles Unending: status + generate 1 die per distinct team element
@@ -2096,8 +2385,17 @@ fn main() {
                         // Gilded Dreams: generate 2 dice if >=3 distinct elements else 1
                         play_ops = vec!["EffectOp::GenerateDiceByTeamElements".into()];
                     }
-                    330013 => {
-                        // The Other Side of the Frostmoon: -1 cost to 1 random non-free hand card
+                    213062 | 214022 | 223021 => {
+                        // Handled dynamically in engine.rs (conditional status on staged)
+                        play_ops.clear();
+                    }
+                    222031 => {
+                        // Abyss Herald SurgingUndercurrent: only add 122034 unconditionally;
+                        // 122033 (CurseOfTheUndercurrent) is conditional on wateryRebirthTriggered in engine.rs
+                        play_ops.retain(|op| !op.starts_with("EffectOp::AddOppCombatStatus"));
+                    }
+                    330013 | 331721 => {
+                        // The Other Side of the Frostmoon / Moonsign: Ascendant Gleam: -1 cost to 1 random non-free hand card
                         play_ops.push("EffectOp::AttachCostReductionRandomHand".into());
                     }
                     311405 => {
@@ -2198,7 +2496,7 @@ fn main() {
                         if hu > 0 && b.kind == "support" {
                             init_usage = hu;
                         }
-                        if ev == "endPhase" {
+                        if ev == "endPhase" && b.official_id != 311110 {
                             let e_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !e_ops.is_empty() {
@@ -2208,7 +2506,7 @@ fn main() {
                                     emit_ops_slice(&e_ops)
                                 ));
                             }
-                        } else if ev == "actionPhase" && b.official_id != 321003 {
+                        } else if ev == "actionPhase" && !matches!(b.official_id, 321003 | 323008) {
                             let r_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !r_ops.is_empty() {
@@ -2218,7 +2516,7 @@ fn main() {
                                     emit_ops_slice(&r_ops)
                                 ));
                             }
-                        } else if ev == "beforeAction" {
+                        } else if ev == "beforeAction" && b.official_id != 311110 {
                             if hbody.contains("CryoDendro") {
                                 continue;
                             }
@@ -2239,8 +2537,14 @@ fn main() {
                                 || hbody.contains("aura ===")
                                 || hbody.contains("hands.length <=")
                                 || hbody.contains("via.definition.id ===")
+                                || hbody.contains("isReactionRelatedTo")
+                                || hbody.contains("source.definition.id")
+                                || hbody.contains("queryAll($.my.character).length")
                                 || hbody.contains("DamageType.Cryo")
                                 || hbody.contains("getReaction()")
+                                || hbody.contains("AdventureCompleted")
+                                || (hbody.contains("health <=") && b.official_id != 311303)
+                                || b.official_id == 215012
                             {
                                 continue;
                             }
@@ -2257,21 +2561,35 @@ fn main() {
                                 .unwrap_or(0)
                                 .clamp(0, 20) as u8;
                             let require_shield = hbody.contains(".tag(\"shield\")");
+                            let emask = parse_damage_elem_mask(hbody);
+                            let skill_only = ev == "increaseSkillDamage"
+                                || hbody.contains(".caller.definition.type === \"character\"");
                             masks.push("event_mask::ON_INCREASE_DAMAGE");
                             trigs.push(format!(
-                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: 0, consume_usage: false, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield} }}"
+                                "TriggerKind::IncreaseDamage {{ delta: {delta}, skill_filter: {sf}, elem_mask: {emask}, consume_usage: false, per_round_limit: {hpr}, min_hp: {min_hp}, require_shield: {require_shield}, skill_only: {skill_only} }}"
                             ));
                         } else if ev == "deductVoidDiceSkill"
                             || ev == "deductOmniDiceSkill"
+                            || ev == "deductOmniDice"
                             || ev == "deductElementDice"
+                            || ev == "deductElementDiceSkill"
                         {
                             if b.official_id == 312029
+                                || b.official_id == 312025
+                                || b.official_id == 312026
                                 || b.official_id == 111162
+                                || b.official_id == 321010
+                                || b.official_id == 312045
                                 || hbody.contains("isUsingPlunging")
-                                || hbody.contains("isUsingChargedSkill")
+                                || hbody.contains("variables.")
+                                || hbody.contains("isInInitialPile")
+                                || (ev == "deductOmniDice"
+                                    && !hbody.contains("isSkillOrTalentOf")
+                                    && !hbody.contains("isUseSkill"))
                             {
                                 continue;
                             }
+                            let charged_only = hbody.contains("isUsingChargedSkill");
                             let pr = if hpr > 0 { hpr } else { 1 };
                             let elem_filter = [
                                 ("DiceType.Cryo", "DiceType::Cryo"),
@@ -2289,16 +2607,29 @@ fn main() {
                             let for_talent = hbody.contains("isSkillOrTalentOf");
                             masks.push("event_mask::MODIFY_ACTION_COST");
                             trigs.push(format!(
-                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, elem_filter: {elem_filter}, cost_reduction: 1, per_round_limit: {pr}, consume_usage: false }}"
+                                "TriggerKind::ModifyCardOrSkillCost {{ for_skill: true, for_card: false, for_talent: {for_talent}, charged_only: {charged_only}, elem_filter: {elem_filter}, cost_reduction: 1, per_round_limit: {pr}, consume_usage: false }}"
                             ));
-                        } else if ev == "damaged" {
+                        } else if ev == "damaged"
+                            && !hbody.contains("!:e.target.isMine()")
+                            && b.official_id != 111143
+                            && b.official_id != 113141
+                        {
                             let mut d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if hbody.contains(":generateDice(:self.master.element(), 1)") {
+                                d_ops.retain(|op| {
+                                    op != "EffectOp::GenerateDice { dice_type: DiceType::Unspecified, count: 1 }"
+                                });
                                 d_ops.push("EffectOp::GenerateSelfElementDice { count: 1 }".into());
                             }
                             if !d_ops.is_empty() {
-                                let pr = if hpr > 0 { hpr } else { 1 };
+                                let pr = if hpr > 0 {
+                                    hpr
+                                } else if hu > 0 {
+                                    0
+                                } else {
+                                    1
+                                };
                                 masks.push("event_mask::ON_AFTER_DAMAGE");
                                 trigs.push(format!(
                                     "TriggerKind::OnDamagedOps {{ per_round_limit: {pr}, ops: {} }}",
@@ -2353,7 +2684,12 @@ fn main() {
                                     }
                                 }
                             }
-                        } else if ev == "useSkill" {
+                        } else if ev == "useSkill"
+                            && !matches!(
+                                b.official_id,
+                                111092 | 111121 | 111131 | 117012 | 213171 | 214121 | 216021
+                            )
+                        {
                             if b.official_id == 113031 {
                                 // Bennett Inspiration Field hp<=6 heal is handled directly in engine.rs
                                 continue;
@@ -2361,11 +2697,16 @@ fn main() {
                             let u_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
                             if !u_ops.is_empty() {
-                                let sf = parse_skill_filter(hbody);
+                                let charged_only = hbody.contains("isUsedChargedSkill");
+                                let sf = if charged_only {
+                                    "Some(SkillType::Normal)"
+                                } else {
+                                    parse_skill_filter(hbody)
+                                };
                                 let pr = if hpr > 0 { hpr } else { 1 };
                                 masks.push("event_mask::ON_USE_SKILL");
                                 trigs.push(format!(
-                                    "TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {pr}, trigger_on_creating_skill: false, ops: {} }}",
+                                    "TriggerKind::AfterSkillOps {{ skill_filter: {sf}, per_round_limit: {pr}, trigger_on_creating_skill: false, charged_only: {charged_only}, ops: {} }}",
                                     emit_ops_slice(&u_ops)
                                 ));
                             }
@@ -2389,7 +2730,7 @@ fn main() {
                 card_entries.insert(
                     b.official_id,
                     format!(
-                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, is_place: {}, blessing_elem_mask: {}, target_kind: {}, play_filter: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, ongoing_triggers: {} }},",
+                        "    CardDef {{ official_id: {}, name: \"{}\", kind: {}, cost: {}, is_fast: {}, is_food: {}, is_legend: {}, is_place: {}, is_token: {}, blessing_elem_mask: {}, target_kind: {}, play_filter: {}, equipment_slot: {}, weapon_tag: {}, talent_char_id: {}, play_ops: {}, initial_usage: {}, listen_mask: {}, ongoing_triggers: {} }},",
                         b.official_id,
                         clean_name,
                         kind_rust,
@@ -2398,6 +2739,7 @@ fn main() {
                         is_food,
                         is_legend,
                         is_place,
+                        is_token,
                         blessing_elem_mask,
                         target_kind,
                         play_filter,
@@ -2431,23 +2773,23 @@ fn main() {
     );
     status_entries.insert(
         112083,
-        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: false, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
+        "    StatusDef { official_id: 112083, name: \"LingeringAeon\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_END_PHASE, enter_ops: &[], triggers: &[TriggerKind::EndPhaseOps { ops: &[EffectOp::DamageActive { dmg_type: DamageType::Hydro, value: 2 }] }] },".into(),
     );
     status_entries.insert(
         106,
-        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: true, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
+        "    StatusDef { official_id: 106, name: \"Frozen\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 1, is_combat: false, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::NONE, enter_ops: &[], triggers: &[TriggerKind::DisableSkill] },".into(),
     );
     status_entries.insert(
         111,
-        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, append_usage: true, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
+        "    StatusDef { official_id: 111, name: \"CrystallizeShield\", initial_usage: 1, max_usage: 2, append_usage: true, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_REDUCE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::ReduceDamage { delta: 1, min_trigger_dmg: 1, is_shield: true, consume_usage: true }] },".into(),
     );
     status_entries.insert(
         116,
-        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, append_usage: false, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 116, name: \"DendroCore\", initial_usage: 1, max_usage: 1, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 2, skill_filter: None, elem_mask: (1 << 3) | (1 << 4), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
     );
     status_entries.insert(
         117,
-        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, append_usage: false, one_duration: false, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false }] },".into(),
+        "    StatusDef { official_id: 117, name: \"CatalyzingField\", initial_usage: 2, max_usage: 2, append_usage: false, duration: 0, is_combat: true, is_nightsoul: false, prepare_skill_idx: crate::types::INVALID_DEF, listen_mask: event_mask::ON_INCREASE_DAMAGE, enter_ops: &[], triggers: &[TriggerKind::IncreaseDamage { delta: 1, skill_filter: None, elem_mask: (1 << 4) | (1 << 7), consume_usage: true, per_round_limit: 0, min_hp: 0, require_shield: false, skill_only: false }] },".into(),
     );
 
     let upstream_commit = std::process::Command::new("git")

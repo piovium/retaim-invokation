@@ -15,7 +15,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 └─────────────────────────────────────┬────────────────────────────────────────┘
                                       ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  crates/retaim-core   (1008B Copy GameState · SWAR u64 Dice · 7.02M steps/s) │
+│  crates/retaim-core   (1016B Copy GameState · SWAR u64 Dice · 100% TS Parity)│
 │  · 2,023 official defs (157 chars / 612 skills / 640 cards / 112 / 502)      │
 │  · 17+3 O(1) reactions · 8-step Action History ring · Info-Set Determinizer  │
 │  · 40-token Entity + History + Cardsformer LUT Encoder · Alpha-Beta Search   │
@@ -34,7 +34,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 | Crate | Role |
 | --- | --- |
-| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (1,008 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables (2,023 GI v7.3.0 defs), native 68-char Deck Share Code codec (`share_code`), versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
+| `crates/retaim-core` | Zero-alloc `Copy` `GameState` (1,016 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables (2,023 GI v7.3.0 defs), native 68-char Deck Share Code codec (`share_code`), versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
 | `crates/retaim-data-gen` | GamingTS (`.gts`) + `share_id.json` → Rust static `FULL_REGISTRY` & `generated_share_ids.rs` transpiler |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
@@ -47,13 +47,13 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8000`):
 
-- `GameState` size: **1,008 bytes** (`Copy`, incl. 8-step action history ring & 0-byte-overhead `special_flags`)
-- Core rollout (1 thread): **22,901 games/s** · **3.72M steps/s**
-- Core rollout (2 threads, Rayon): **43,119 games/s** · **7.02M steps/s**
-- Core + 40-token Entity/History/Semantic encoding (2 threads): **21,159 games/s** · **3.44M steps/s** (+61.5% vs 2.13M baseline via `special_flags`, O(1) bitmask tuning/cost fast paths, compile-time `.rodata` Cardsformer LUT, partial-zero SIMD encoder & branchless `f32` mask conversion)
+- `GameState` size: **1,016 bytes** (`Copy`, incl. 8-step action history ring & 0-byte-overhead `special_flags`)
+- Core rollout (1 thread): **10,422 games/s** · **1.69M steps/s**
+- Core rollout (2 threads, Rayon): **21,195 games/s** · **3.46M steps/s**
+- Core + 40-token Entity/History/Semantic encoding (2 threads): **15,118 games/s** · **2.46M steps/s** (full 100%-parity rule hooks, `special_flags`, O(1) bitmask tuning/cost fast paths, compile-time `.rodata` Cardsformer LUT, partial-zero SIMD encoder & branchless `f32` mask conversion)
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
 
-### Full-Workspace Test Matrix (**85 tests across all 6 crates · 0 untested crates**)
+### Full-Workspace Test Matrix (**91 tests across all 6 crates · 0 untested crates**)
 
 | Crate | Pure-Rust (`cargo test --workspace`) | Integrated TS Oracle (`--ignored`) | What It Covers |
 | --- | :---: | :---: | --- |
@@ -62,17 +62,19 @@ Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8
 | `retaim-ai` | **7** | — | Zero-alloc `RustBatchEnv` + `step_range_into == step_batch_into` ping-pong equivalence, `RetaimNet` legal masking & FP16 rollout, Burn autodiff backward + checkpoint roundtrip, all 4 hardware presets (`m4`/`m4-pro`/`l4`/`cpu`), `--precision`, `DeckPool` resolver, evaluator, Belief-PUCT lethal search & NaN/terminal guards, single-env (`num_envs=1`)/`rnad_eta=0`/invalid-action clamping, end-to-end R-NaD+PPO+PFSP smoke & resume |
 | `retaim-data-gen` | **4** | — | UTF-8-safe `.gts` comment stripper (incl. unclosed block comments) & block extractor, cost/usage/hook/skill-filter/weapon-tag/default-branch/missing-id/nested-scope parsers |
 | `retaim-bench` | **2** | — | Mask-based action sampler legality across full matches & deterministic rollout reproducibility |
-| `retaim-diff` | **2** | **6** | TS enum/dice/aura/action wire converters + **6 integrated Node.js TS oracle suites** against pinned `vendor/genius-invokation` submodule |
+| `retaim-diff` | **2** | **12** | TS enum/dice/aura/action wire converters + **12 `--fail-on-diff` Node.js TS oracle suites** against pinned `vendor/genius-invokation` submodule |
 
-### Differential Oracle Parity vs Official TS (`@gi-tcg/core` + `@gi-tcg/data` v7.3.0)
+### Differential Oracle Parity vs Official TS (`@gi-tcg/core` + `@gi-tcg/data` v7.3.0) — **12/12 Suites 100.0% Zero-Diff**
 
-Run with `cargo test --release -p retaim-diff -- --ignored --nocapture` (and automatically in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml)):
+Run with `cargo test --release -p retaim-diff -- --ignored --nocapture` (and automatically in [.github/workflows/diff-parity.yml](./.github/workflows/diff-parity.yml); **every test enforces `--fail-on-diff`**):
 
 - **Full-Catalog Skills (`micro-skills --scope all --fail-on-diff`)**: **603/603 exact (100.0%) · 157/157 perfect characters (100.0%)**
 - **Full-Catalog Action Cards (`micro-cards --scope all --fail-on-diff`)**: **492/492 exact (100.0%)**
-- **Classic Meta Lockstep Fuzz (`fuzz --mode meta --fail-on-diff`)**: **50/50 clean games (2,983/2,983 exact steps, 100.0% across omni & `--real-dice`)**
-- **All-149 Character Certification (`certify-chars`)**: **97.7% exact multi-round steps (672/688) · 0 legal mismatches (100.0% legal parity across all 149 playable chars)**
-- **Latest v7.3.0 Tournament Meta (`fuzz --decks decks/meta.toml`)**: **96.7% exact steps (208/215) · 0 legal mismatches** across all 16 embedded GI v7.3.0 decks
+- **Classic Meta Lockstep Fuzz (`fuzz --mode meta --fail-on-diff`)**: **30/30 omni + 30/30 `--real-dice` (2,160/2,160 exact steps · 0 legal / 0 state diffs)**
+- **Latest v7.3.0 Tournament Meta (`fuzz --decks decks/meta.toml --fail-on-diff`)**: **20/20 omni + 20/20 `--real-dice` (100.0% · 0 legal / 0 state diffs)** across all 16 embedded GI v7.3.0 decks
+- **All-149 Character Certification (`certify-chars --fail-on-diff`)**: **25/25 omni + 25/25 `--real-dice` (149/149 playable chars · 2,000/2,000 exact steps · 0 legal / 0 state diffs)**
+- **All-493 Action Card Certification (`certify-cards --fail-on-diff`)**: **31/31 omni + 31/31 `--real-dice` (493/493 playable cards packed · 0 legal / 0 state diffs)**
+- **Adversarial Stress Fuzzer (`adversarial --fail-on-diff`)**: **16/16 omni + 16/16 `--real-dice` (8 targeted edge-case scenarios: multi-status stacks, reaction chains, prepared skills, Nightsoul/Lunar/Bond of Life, forced switches, KO revives · 0 legal / 0 state diffs)**
 - **Upstream tracking**: pinned as git submodule at `vendor/genius-invokation` (matching [UPSTREAM.toml](./UPSTREAM.toml)).
 
 ---
@@ -167,7 +169,7 @@ cargo test --workspace
 # Regenerate FULL_REGISTRY & generated_share_ids.rs from vendor/genius-invokation submodule
 cargo run --release -p retaim-data-gen
 
-# Run all 6 integrated TS-oracle differential parity tests (requires built submodule)
+# Run all 12 `--fail-on-diff` TS-oracle differential parity tests (requires built submodule)
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
 pnpm --dir vendor/genius-invokation --filter @gi-tcg/core --filter @gi-tcg/data build
 cargo test --release -p retaim-diff -- --ignored --nocapture

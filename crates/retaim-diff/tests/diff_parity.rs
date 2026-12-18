@@ -57,7 +57,16 @@ fn diff_parity_all_492_cards_zero_diff() {
 #[test]
 #[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
 fn diff_parity_classic_meta_lockstep_fuzz_omni() {
-    run_retaim_diff(&["fuzz", "--mode", "meta", "--games", "30", "--fail-on-diff"]);
+    run_retaim_diff(&[
+        "fuzz",
+        "--mode",
+        "meta",
+        "--games",
+        "30",
+        "--max-steps",
+        "36",
+        "--fail-on-diff",
+    ]);
 }
 
 #[test]
@@ -68,7 +77,9 @@ fn diff_parity_classic_meta_lockstep_fuzz_real_dice() {
         "--mode",
         "meta",
         "--games",
-        "20",
+        "30",
+        "--max-steps",
+        "36",
         "--real-dice",
         "--fail-on-diff",
     ]);
@@ -76,21 +87,114 @@ fn diff_parity_classic_meta_lockstep_fuzz_real_dice() {
 
 #[test]
 #[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_certify_all_149_playable_chars() {
-    run_retaim_diff(&["certify-chars", "--games", "1", "--max-steps", "40"]);
+fn diff_parity_certify_all_149_playable_chars_omni() {
+    run_retaim_diff(&[
+        "certify-chars",
+        "--games",
+        "1",
+        "--max-steps",
+        "40",
+        "--fail-on-diff",
+    ]);
 }
 
 #[test]
 #[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_v73_meta_toml_decks() {
+fn diff_parity_certify_all_149_playable_chars_real_dice() {
+    run_retaim_diff(&[
+        "certify-chars",
+        "--games",
+        "1",
+        "--max-steps",
+        "40",
+        "--real-dice",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_certify_all_493_playable_cards_omni() {
+    run_retaim_diff(&[
+        "certify-cards",
+        "--games",
+        "1",
+        "--max-steps",
+        "36",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_certify_all_493_playable_cards_real_dice() {
+    run_retaim_diff(&[
+        "certify-cards",
+        "--games",
+        "1",
+        "--max-steps",
+        "36",
+        "--real-dice",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_v73_meta_toml_decks_omni() {
     let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/meta.toml");
     run_retaim_diff(&[
         "fuzz",
         "--decks",
         decks.to_str().unwrap(),
         "--games",
-        "10",
+        "20",
         "--max-steps",
-        "30",
+        "40",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_v73_meta_toml_decks_real_dice() {
+    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/meta.toml");
+    run_retaim_diff(&[
+        "fuzz",
+        "--decks",
+        decks.to_str().unwrap(),
+        "--games",
+        "20",
+        "--max-steps",
+        "40",
+        "--real-dice",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_adversarial_stress_omni() {
+    run_retaim_diff(&[
+        "adversarial",
+        "--games",
+        "2",
+        "--max-steps",
+        "45",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn diff_parity_adversarial_stress_real_dice() {
+    run_retaim_diff(&[
+        "adversarial",
+        "--games",
+        "2",
+        "--max-steps",
+        "45",
+        "--real-dice",
+        "--fail-on-diff",
     ]);
 }

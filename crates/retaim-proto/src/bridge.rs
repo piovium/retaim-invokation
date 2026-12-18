@@ -704,8 +704,8 @@ pub fn reconstruct_shadow_game_state(
                     match cd.equipment_slot {
                         retaim_core::types::EquipmentSlot::Weapon => ch.weapon_idx = c_def,
                         retaim_core::types::EquipmentSlot::Artifact => ch.artifact_idx = c_def,
-                        retaim_core::types::EquipmentSlot::Talent
-                        | retaim_core::types::EquipmentSlot::Technique => ch.talent_idx = c_def,
+                        retaim_core::types::EquipmentSlot::Talent => ch.talent_idx = c_def,
+                        retaim_core::types::EquipmentSlot::Technique => ch.technique_idx = c_def,
                     }
                 } else if let Some(st_idx) = reg.find_status_idx(did) {
                     let sdef = &reg.statuses[st_idx as usize];
@@ -716,7 +716,7 @@ pub fn reconstruct_shadow_game_state(
                             .unwrap_or(sdef.initial_usage as i32)
                             .clamp(1, 20) as u8,
                         round_used: 0,
-                        duration: if sdef.one_duration { 1 } else { 0 },
+                        duration: sdef.duration,
                         counter: 0,
                     });
                 }
@@ -796,7 +796,7 @@ pub fn reconstruct_shadow_game_state(
                         .unwrap_or(sdef.initial_usage as i32)
                         .clamp(1, 20) as u8,
                     round_used: 0,
-                    duration: if sdef.one_duration { 1 } else { 0 },
+                    duration: sdef.duration,
                     counter: 0,
                 });
             }
@@ -857,9 +857,11 @@ pub fn reconstruct_shadow_game_state(
         winner: 255,
         waiting,
         pending_post_skill: None,
+        phase_reaction_mask: 0,
         end_phase_order_idx: 0,
         end_phase_summon_idx: 0,
         end_phase_summon_limit: 0,
+        end_phase_cond_mask: [0; 2],
         players,
         history: [HistoryEntry::default(); MAX_HISTORY],
         history_head: 0,

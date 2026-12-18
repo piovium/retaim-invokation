@@ -316,10 +316,14 @@ const fn compute_card_semantics_const(cdef: &CardDef) -> [f32; 7] {
     let mut i = 0;
     while i < cdef.play_ops.len() {
         match cdef.play_ops[i] {
-            EffectOp::DamageActive { value, .. } | EffectOp::DamageOppStandby { value, .. } => {
+            EffectOp::DamageActive { value, .. }
+            | EffectOp::DamageOppNext { value, .. }
+            | EffectOp::DamageOppStandby { value, .. } => {
                 dmg = dmg.saturating_add(value);
             }
-            EffectOp::HealTarget { value } | EffectOp::HealAllMy { value } => {
+            EffectOp::HealTarget { value }
+            | EffectOp::HealAllMy { value }
+            | EffectOp::HealMostInjured { value } => {
                 heal = heal.saturating_add(value);
             }
             EffectOp::DrawCards { count } => draw = draw.saturating_add(count),
@@ -334,6 +338,8 @@ const fn compute_card_semantics_const(cdef: &CardDef) -> [f32; 7] {
             }
             EffectOp::CreateSummon { .. }
             | EffectOp::AddCombatStatus { .. }
+            | EffectOp::AddOppCombatStatus { .. }
+            | EffectOp::DamageSelfActive { .. }
             | EffectOp::AddCharStatus { .. }
             | EffectOp::TriggerSkill { .. }
             | EffectOp::SwitchNextMyChar
