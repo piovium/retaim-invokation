@@ -1183,3 +1183,83 @@ fn scenario_edge_cases_max_rounds_stormzone_yunjin_and_citlali() {
         "Citlali Itzpapa must deal 1 Cryo damage when selectCard reaches 2 Nightsoul"
     );
 }
+
+#[test]
+fn scenario_nahida_seed_of_skandha_reactions_and_talent() {
+    // 1. Seed of Skandha (117031) common chain + Pyro/Electro/Hydro Shrine of Maya + Talent (217031)
+    let mut b = Battle::builder()
+        .my_team([1703, 1302, 1401]) // Nahida, Xiangling (Pyro), Fischl (Electro)
+        .opp_team([1301, 1202, 1602]) // Diluc, Xingqiu, Noelle
+        .my_hand(&[217031]) // The Seed of Stored Knowledge
+        .start();
+    b.state.players[0].characters[0].energy = 2;
+    let opp0_max = b.opp_hp(0);
+    // AllSchemesToKnowTathata (5-cost E -> slot 2): attaches SeedOfSkandha to ALL 3 enemies & deals 3 Dendro to active
+    b.me_skill(2);
+    assert_eq!(b.opp_hp(0), opp0_max - 3);
+    assert_eq!(b.opp_aura(0), Aura::Dendro);
+    for (ci, ch) in b.state.players[1].characters.iter().enumerate() {
+        assert!(
+            ch.statuses
+                .iter()
+                .any(|s| CORE_REGISTRY.statuses[s.def_idx as usize].official_id == 117031),
+            "AllSchemesToKnowTathata must attach SeedOfSkandha (117031) to enemy char {ci}"
+        );
+    }
+    b.opp_declare_end();
+    // Play Nahida Talent (217031) -> casts IllusoryHeart (17034): 4 Dendro, creates ShrineOfMaya (117032),
+    // Electro teammate boosts SeedOfSkandha usage 2 -> 3 on all 3 enemies!
+    b.me_play(0, 1);
+    assert_eq!(b.opp_hp(0), opp0_max - 7);
+    assert!(
+        b.state.players[0]
+            .combat_statuses
+            .iter()
+            .any(|s| CORE_REGISTRY.statuses[s.def_idx as usize].official_id == 117032),
+        "IllusoryHeart must create ShrineOfMaya (117032)"
+    );
+    for ch in &b.state.players[1].characters {
+        let seed = ch
+            .statuses
+            .iter()
+            .find(|s| CORE_REGISTRY.statuses[s.def_idx as usize].official_id == 117031)
+            .expect("SeedOfSkandha present");
+        assert_eq!(
+            seed.usage, 3,
+            "Talent + Electro teammate must increase SeedOfSkandha usage to 3"
+        );
+    }
+
+    // 2. Reaction KO on Seed holder still chains TriggerOtherSeed (1 Piercing) to surviving Seed teammates!
+    let mut k = Battle::builder()
+        .my_team([1401, 1703, 1301]) // Fischl active, Nahida, Diluc
+        .opp_team([1301, 1202, 1602])
+        .start();
+    k.state.players[1].characters[0].hp = 1;
+    k.state.players[1].characters[0].aura = Aura::Dendro;
+    let hp1_before = k.opp_hp(1);
+    let hp2_before = k.opp_hp(2);
+    let seed_idx = CORE_REGISTRY.find_status_idx(117031).unwrap();
+    for ch in &mut k.state.players[1].characters {
+        ch.statuses.push(retaim_core::state::StatusInst {
+            def_idx: seed_idx,
+            usage: 2,
+            round_used: 0,
+            duration: 0,
+            counter: 0,
+        });
+    }
+    retaim_core::engine::refresh_listen_masks(CORE_REGISTRY, &mut k.state);
+    k.me_skill(1); // Fischl Nightrider (1 Electro + Quicken -> KOs opp active at 1 HP!)
+    assert!(!k.state.players[1].characters[0].is_alive());
+    assert_eq!(
+        k.opp_hp(1),
+        hp1_before - 1,
+        "Defeated SeedOfSkandha holder must still chain 1 Piercing to surviving Seed teammates"
+    );
+    assert_eq!(
+        k.opp_hp(2),
+        hp2_before - 1,
+        "Defeated SeedOfSkandha holder must still chain 1 Piercing to surviving Seed teammates"
+    );
+}

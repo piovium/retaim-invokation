@@ -43485,15 +43485,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::ON_AFTER_DAMAGE,
+        listen_mask: event_mask::NONE,
         enter_ops: &[],
-        triggers: &[TriggerKind::OnDamagedOps {
-            per_round_limit: 1,
-            ops: &[EffectOp::SelfDamage {
-                value: 1,
-                min_hp: 0,
-            }],
-        }],
+        triggers: &[],
     },
     StatusDef {
         official_id: 117032,

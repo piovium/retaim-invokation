@@ -88,6 +88,7 @@ pub fn new_game_from_ids(
         history_head: 0,
         history_len: 0,
         phase_reaction_mask: 0,
+        skip_next_turn_mask: 0,
         step_count: 0,
     };
 
@@ -185,7 +186,7 @@ fn init_player(
             p.pile.push(def_idx);
         }
     }
-    p.initial_talent_kinds = n_talents as u8;
+    p.set_initial_talent_kinds(n_talents as u8);
     recompute_listen_mask(reg, &mut p);
     rng.shuffle(p.pile.as_mut_slice());
 
@@ -208,14 +209,45 @@ fn init_player(
 }
 
 #[inline]
+fn pop_pile_card(reg: &Registry, p: &mut PlayerState) -> Option<(DefIdx, i8, bool)> {
+    let idx = p.pile.len().checked_sub(1)?;
+    let def_idx = p.pile.pop()?;
+    let cost_delta = p.pile_top_cost_delta();
+    p.set_pile_top_cost_delta(0);
+    let flag_not_init = if idx < 16 {
+        let bit = 1u16 << idx;
+        let was = (p.pile_not_initial_mask & bit) != 0;
+        p.pile_not_initial_mask &= !bit;
+        was
+    } else {
+        false
+    };
+    let not_initial = flag_not_init || reg.cards[def_idx as usize].is_token;
+    Some((def_idx, cost_delta, not_initial))
+}
+
+#[inline]
 fn draw_cards(p: &mut PlayerState, count: usize) {
     for _ in 0..count {
+        let Some(idx) = p.pile.len().checked_sub(1) else {
+            break;
+        };
         if let Some(def_idx) = p.pile.pop() {
+            let cost_delta = p.pile_top_cost_delta();
+            p.set_pile_top_cost_delta(0);
+            let not_init = if idx < 16 {
+                let bit = 1u16 << idx;
+                let was = (p.pile_not_initial_mask & bit) != 0;
+                p.pile_not_initial_mask &= !bit;
+                was
+            } else {
+                false
+            };
             if p.hands.len() < MAX_HANDS {
                 p.hands.push(HandCard {
                     def_idx,
-                    cost_delta: 0,
-                    conductive: 0,
+                    cost_delta,
+                    conductive: if not_init { NOT_IN_INITIAL_PILE_BIT } else { 0 },
                 });
             }
         } else {
@@ -224,63 +256,79 @@ fn draw_cards(p: &mut PlayerState, count: usize) {
     }
 }
 
-/// Draw `count` cards while firing `selfHandCardInserted, only` triggers (e.g. Mizuki `115142`
-/// `YumemiStyleSpecialSnacks`: if active HP > 5 deal 1 Anemo else heal 2, then draw 1 & discard).
-fn draw_cards_with_triggers(reg: &Registry, state: &mut GameState, who: u8, count: usize) {
-    let mut remaining = count;
-    let mut guard = 0u8;
-    // Defer `on selfHandCardInserted` triggers (`115142`, `112131..=112133`) until after the batch
-    // finishes so intermediate cards occupy a hand slot during multi-card draws (matches TS `settleEntry`).
-    while remaining > 0 && guard < 16 {
-        let batch = remaining.min(16);
-        remaining = 0;
-        let mut pending_hci = [(0u32, false); 16];
-        let mut pending_len = 0usize;
-        for _ in 0..batch {
-            guard += 1;
-            let Some(def_idx) = state.players[who as usize].pile.pop() else {
-                break;
-            };
-            let drawn_id = reg.cards[def_idx as usize].official_id;
-            let p = &mut state.players[who as usize];
-            let entered_hand = if p.hands.len() < MAX_HANDS {
-                p.hands.push(HandCard {
-                    def_idx,
-                    cost_delta: 0,
-                    conductive: 0,
-                });
-                true
-            } else {
-                false
-            };
-            if matches!(drawn_id, 115142 | 112131 | 112132 | 112133) {
-                pending_hci[pending_len] = (drawn_id, entered_hand);
-                pending_len += 1;
-            }
-            // Freminet PersTimer (111121) & SubnauticalHunterMode (111122): on drawCard
-            for c in 0..MAX_CHARS {
-                if !p.characters[c].is_alive() {
-                    continue;
-                }
-                let mut grant_sub_shield = false;
-                for st in p.characters[c].statuses.iter_mut() {
-                    let sid = reg.statuses[st.def_idx as usize].official_id;
-                    if sid == 111121 {
-                        st.counter = st.counter.saturating_add(1);
-                    } else if sid == 111122 {
-                        st.counter = st.counter.saturating_add(1);
-                        if st.counter >= 3 {
-                            st.counter = 0;
-                            grant_sub_shield = true;
-                        }
+fn trigger_puff_pops_with_state(reg: &Registry, state: &mut GameState, who: u8) {
+    for c in 0..MAX_CHARS {
+        if !state.players[who as usize].characters[c].is_alive() {
+            continue;
+        }
+        let ppos = state.players[who as usize].characters[c]
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303315);
+        if let Some(ppos) = ppos {
+            let prev_hands = state.players[who as usize].hands.len();
+            {
+                let p = &mut state.players[who as usize];
+                let mut rem = false;
+                if let Some(st_mut) = p.characters[c].statuses.get_mut(ppos) {
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        rem = true;
                     }
                 }
-                if grant_sub_shield && let Some(sidx) = reg.find_status_idx(111123) {
-                    add_char_status(reg, p, c, sidx);
+                if rem {
+                    p.characters[c].statuses.remove(ppos);
+                    recompute_listen_mask(reg, p);
                 }
+                heal_char(reg, p, c, 1);
+            }
+            // If VeteransVisage (312023) drew a card inside heal_char, immediately run nested HCI!
+            let new_hands = state.players[who as usize].hands.len();
+            if new_hands > prev_hands {
+                let mut nested = [(0u32, false, false); 4];
+                let mut nlen = 0usize;
+                for hi in prev_hands..new_hands {
+                    if nlen < nested.len() {
+                        let hc = state.players[who as usize].hands.as_slice()[hi];
+                        let cid = reg.cards[hc.def_idx as usize].official_id;
+                        let not_init = (hc.conductive & NOT_IN_INITIAL_PILE_BIT) != 0
+                            || reg.cards[hc.def_idx as usize].is_token;
+                        nested[nlen] = (cid, true, not_init);
+                        nlen += 1;
+                    }
+                }
+                let _ = run_hci_for_drawn_cards(reg, state, who, &nested[..nlen]);
             }
         }
-        for &(drawn_id, entered_hand) in &pending_hci[..pending_len] {
+    }
+}
+
+fn run_hci_for_drawn_cards(
+    reg: &Registry,
+    state: &mut GameState,
+    who: u8,
+    items: &[(u32, bool, bool)],
+) -> usize {
+    // Snapshot which Bubblebalm cards are STILL in hand when this HCI batch starts:
+    // - If disposed BEFORE this HCI batch starts (e.g. SweepingFervor or SeamlessShield+Saw), skip Bubblebalm.
+    // - If disposed INSIDE this HCI batch (e.g. nested PuffPops -> VeteransVisage -> MediumBubble -> Saw), STILL trigger!
+    let mut still_in_hand = [false; 16];
+    let n = items.len().min(16);
+    for i in 0..n {
+        let (drawn_id, entered_hand, _) = items[i];
+        still_in_hand[i] = entered_hand
+            && state.players[who as usize]
+                .hands
+                .iter()
+                .any(|h| reg.cards[h.def_idx as usize].official_id == drawn_id);
+    }
+    let mut extra_draws = 0usize;
+    for i in 0..n {
+        let (drawn_id, entered_hand, not_init) = items[i];
+        if entered_hand && not_init {
+            trigger_puff_pops_with_state(reg, state, who);
+        }
+        if drawn_id == 115142 {
             if entered_hand
                 && let Some(pos) = state.players[who as usize]
                     .hands
@@ -289,28 +337,35 @@ fn draw_cards_with_triggers(reg: &Registry, state: &mut GameState, who: u8, coun
             {
                 state.players[who as usize].hands.remove(pos);
             }
-            if drawn_id == 115142 {
-                let opp = who ^ 1;
-                let act_hp = state.players[who as usize].active().hp;
-                if act_hp > 5 {
-                    let def_c = state.players[opp as usize].active_idx as usize;
-                    apply_damage(
-                        reg,
-                        state,
-                        who,
-                        opp,
-                        def_c,
-                        DamageType::Anemo,
-                        1,
-                        SkillType::Passive,
-                    );
-                } else {
-                    let p = &mut state.players[who as usize];
-                    let a = p.active_idx as usize;
-                    heal_char(reg, p, a, 2);
-                }
-                remaining += 1;
-            } else if drawn_id == 112131 {
+            let opp = who ^ 1;
+            let act_hp = state.players[who as usize].active().hp;
+            if act_hp > 5 {
+                let def_c = state.players[opp as usize].active_idx as usize;
+                apply_damage(
+                    reg,
+                    state,
+                    who,
+                    opp,
+                    def_c,
+                    DamageType::Anemo,
+                    1,
+                    SkillType::Passive,
+                );
+            } else {
+                let p = &mut state.players[who as usize];
+                let a = p.active_idx as usize;
+                heal_char(reg, p, a, 2);
+            }
+            extra_draws += 1;
+        } else if matches!(drawn_id, 112131..=112133) && still_in_hand[i] {
+            if let Some(pos) = state.players[who as usize]
+                .hands
+                .iter()
+                .position(|h| reg.cards[h.def_idx as usize].official_id == drawn_id)
+            {
+                state.players[who as usize].hands.remove(pos);
+            }
+            if drawn_id == 112131 {
                 {
                     let p = &mut state.players[who as usize];
                     let a = p.active_idx as usize;
@@ -353,6 +408,107 @@ fn draw_cards_with_triggers(reg: &Registry, state: &mut GameState, who: u8, coun
             }
         }
     }
+    extra_draws
+}
+
+/// Draw `count` cards while firing `selfHandCardInserted, only` & `PuffPops` triggers.
+fn draw_cards_with_triggers(reg: &Registry, state: &mut GameState, who: u8, count: usize) {
+    let mut remaining = count;
+    let mut guard = 0u8;
+    while remaining > 0 && guard < 16 {
+        let batch = remaining.min(16);
+        remaining = 0;
+        let mut pending_hci = [(0u32, false, false); 16];
+        let mut pending_len = 0usize;
+        for _ in 0..batch {
+            guard += 1;
+            let Some((def_idx, cost_delta, not_init)) =
+                pop_pile_card(reg, &mut state.players[who as usize])
+            else {
+                break;
+            };
+            let drawn_id = reg.cards[def_idx as usize].official_id;
+            let p = &mut state.players[who as usize];
+            let entered_hand = if p.hands.len() < MAX_HANDS {
+                p.hands.push(HandCard {
+                    def_idx,
+                    cost_delta,
+                    conductive: if not_init { NOT_IN_INITIAL_PILE_BIT } else { 0 },
+                });
+                true
+            } else {
+                false
+            };
+            if matches!(drawn_id, 115142 | 112131 | 112132 | 112133) || (entered_hand && not_init) {
+                pending_hci[pending_len] = (drawn_id, entered_hand, not_init);
+                pending_len += 1;
+            }
+            // The Eye of Ibnibelum (321043): on draw -> heal myMostInjured by 1 (always triggers heal event even at full HP)
+            if drawn_id == 321043 && entered_hand {
+                let act = p.active_idx as usize;
+                let mut best_c = act;
+                let mut best_missing = i8::MIN;
+                for off in 0..MAX_CHARS {
+                    let c = (act + off) % MAX_CHARS;
+                    let ch = &p.characters[c];
+                    if ch.is_alive() {
+                        let missing = ch.max_hp - ch.hp;
+                        if missing > best_missing {
+                            best_missing = missing;
+                            best_c = c;
+                        }
+                    }
+                }
+                if p.characters[best_c].is_alive() {
+                    p.characters[best_c].hp =
+                        (p.characters[best_c].hp + 1).min(p.characters[best_c].max_hp);
+                    trigger_on_damaged_or_healed_equip(reg, p, best_c);
+                }
+            }
+            // Freminet PersTimer (111121) & SubnauticalHunterMode (111122): on drawCard
+            for c in 0..MAX_CHARS {
+                if !p.characters[c].is_alive() {
+                    continue;
+                }
+                let mut grant_sub_shield = false;
+                for st in p.characters[c].statuses.iter_mut() {
+                    let sid = reg.statuses[st.def_idx as usize].official_id;
+                    if sid == 111121 {
+                        st.counter = st.counter.saturating_add(1);
+                    } else if sid == 111122 {
+                        st.counter = st.counter.saturating_add(1);
+                        if st.counter >= 3 {
+                            st.counter = 0;
+                            grant_sub_shield = true;
+                        }
+                    }
+                }
+                if grant_sub_shield && let Some(sidx) = reg.find_status_idx(111123) {
+                    add_char_status(reg, p, c, sidx);
+                }
+            }
+        }
+        if pending_len > 0 {
+            let defer_hci = DEFERRED_SEEDS.with(|c| {
+                let mut b = c.get();
+                if b.depth > 0 {
+                    for &(did, ent, ni) in &pending_hci[..pending_len] {
+                        if (b.hci_len as usize) < b.hci_entries.len() {
+                            b.hci_entries[b.hci_len as usize] = (who, did, ent, ni);
+                            b.hci_len += 1;
+                        }
+                    }
+                    c.set(b);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !defer_hci {
+                remaining += run_hci_for_drawn_cards(reg, state, who, &pending_hci[..pending_len]);
+            }
+        }
+    }
 }
 
 /// Recompute a player's `listen_mask` and `special_flags` from all active board entities.
@@ -389,6 +545,8 @@ fn recompute_listen_mask(reg: &Registry, p: &mut PlayerState) {
                     sflags |= special_flag::HAS_VETERANS_VISAGE;
                 } else if wc.official_id == 311110 {
                     mask |= event_mask::ON_END_PHASE | event_mask::ON_BEFORE_ACTION;
+                } else if wc.official_id == 311508 {
+                    mask |= event_mask::MODIFY_ACTION_COST;
                 }
             }
             if ch.artifact_idx != INVALID_DEF {
@@ -464,7 +622,9 @@ fn recompute_listen_mask(reg: &Registry, p: &mut PlayerState) {
                 {
                     sflags |= special_flag::HAS_FROZEN_OR_DISABLE;
                 }
-                if sd.prepare_skill_idx != INVALID_DEF {
+                if sd.prepare_skill_idx != INVALID_DEF
+                    || matches!(sd.official_id, 122053 | 301303 | 301305)
+                {
                     sflags |= special_flag::HAS_PREPARED_SKILL;
                 }
             }
@@ -503,16 +663,28 @@ fn recompute_listen_mask(reg: &Registry, p: &mut PlayerState) {
             300001 => sflags |= special_flag::HAS_ANCIENT_COURTYARD,
             111143 => sflags |= special_flag::HAS_CITLALI_ITZPAPA,
             112114 => sflags |= special_flag::HAS_VETERANS_VISAGE,
-            111072 | 111133 | 113174 => mask |= event_mask::ON_INCREASE_DAMAGE,
+            111072 | 111133 | 113174 | 117032 | 117033 => mask |= event_mask::ON_INCREASE_DAMAGE,
             111131 => mask |= event_mask::ON_USE_SKILL,
             117122 => mask |= event_mask::ON_BEFORE_ACTION,
-            122033 | 303239 => mask |= event_mask::MODIFY_ACTION_COST,
+            122033 | 303239 | 303224 | 303232 => mask |= event_mask::MODIFY_ACTION_COST,
             122041 => mask |= event_mask::ON_END_PHASE,
             _ => {}
         }
     }
+    if p.hands
+        .iter()
+        .any(|h| (h.conductive & CONDUCTIVE_MASK) != 0)
+    {
+        sflags |= special_flag::HAS_HAND_CONDUCTIVE;
+    }
     p.listen_mask = mask;
     p.special_flags = sflags;
+}
+
+/// Recompute cached `listen_mask` and `special_flags` for both players after external state hydration.
+pub fn refresh_listen_masks(reg: &Registry, state: &mut GameState) {
+    recompute_listen_mask(reg, &mut state.players[0]);
+    recompute_listen_mask(reg, &mut state.players[1]);
 }
 
 #[inline]
@@ -738,7 +910,7 @@ fn card_passes_filter(
             c.is_alive() && (c.weapon_idx != INVALID_DEF || c.artifact_idx != INVALID_DEF)
         }),
         CardPlayFilter::NeedZeroDice => p.dice.total() == 0,
-        CardPlayFilter::NeedTwoTalentsR1 => state.round > 1 || p.initial_talent_kinds >= 2,
+        CardPlayFilter::NeedTwoTalentsR1 => state.round > 1 || p.initial_talent_kinds() >= 2,
         CardPlayFilter::NeedThreeElements => team_elem_mask(reg, p).count_ones() >= 3,
         CardPlayFilter::NeedPyroElectroOnly => {
             let m = team_elem_mask(reg, p);
@@ -753,7 +925,7 @@ fn card_passes_filter(
                     s.def_idx == reg.bountiful_core_idx || s.def_idx == reg.burning_flame_summon_idx
                 })
         }
-        CardPlayFilter::NeedAllyDefeated => p.has_defeated_this_round,
+        CardPlayFilter::NeedAllyDefeated => p.has_defeated_this_round(),
         CardPlayFilter::NeedEquippedWeapon => p
             .characters
             .iter()
@@ -905,6 +1077,16 @@ fn compute_card_cost_for_target(
         )
     {
         cost = cost.reduce(2, false);
+    }
+    // LyresongInEffect2 (303224, -2 Omni) / LyresongInEffect1 (303232, -1 Omni) on next artifact
+    if cdef.kind == CardKind::Equipment && cdef.equipment_slot == EquipmentSlot::Artifact {
+        for st in p.combat_statuses.iter() {
+            match reg.statuses[st.def_idx as usize].official_id {
+                303224 => cost = cost.reduce(2, false),
+                303232 => cost = cost.reduce(1, false),
+                _ => {}
+            }
+        }
     }
     // Dunyarzad (322016): -1 Omni on ally support card (1/round)
     if (p.special_flags & special_flag::HAS_MAMERE) != 0
@@ -1129,6 +1311,18 @@ fn consume_card_cost_modifiers(
     {
         p.combat_statuses.remove(pos);
         recompute_listen_mask(reg, p);
+    }
+    if cdef.kind == CardKind::Equipment && cdef.equipment_slot == EquipmentSlot::Artifact {
+        let mut ci = 0;
+        while ci < p.combat_statuses.len() {
+            let sid = reg.statuses[p.combat_statuses.as_slice()[ci].def_idx as usize].official_id;
+            if matches!(sid, 303224 | 303232) {
+                p.combat_statuses.remove(ci);
+                recompute_listen_mask(reg, p);
+            } else {
+                ci += 1;
+            }
+        }
     }
     if (cdef.talent_char_id != 0 || cdef.official_id == CARD_LIGHTNING_STILETTO)
         && target_slot >= 1
@@ -1593,6 +1787,16 @@ fn compute_skill_cost(
         cost = cost.reduce(2, true);
     }
 
+    // Splendor of Tranquil Waters (311508): Normal Attack costs -2 Void when lake >= 12 (1/round)
+    if sdef.skill_type == SkillType::Normal
+        && active.weapon_idx != INVALID_DEF
+        && reg.cards[active.weapon_idx as usize].official_id == 311508
+        && (active.weapon_round_used >> 1) >= 12
+        && (active.weapon_round_used & 1) == 0
+    {
+        cost = cost.reduce(2, true);
+    }
+
     // Freminet PersTimer (111121): PressurizedFloe (11122) costs -1 Omni when level >= 2
     if sdef.official_id == 11122
         && active
@@ -1733,24 +1937,34 @@ fn compute_skill_cost(
     // Artifact skill cost reduction (e.g. Witch's Scorching Hat / Thundering Fury, once per round).
     // Official GI-TCG `canDeductCostOfType(E)`: matches `elem_type == E` OR `void > 0`!
     if active.artifact_idx != INVALID_DEF {
-        for tr in reg.cards[active.artifact_idx as usize].ongoing_triggers {
-            if let TriggerKind::ModifyCardOrSkillCost {
-                for_skill: true,
-                charged_only,
-                elem_filter,
-                cost_reduction,
-                per_round_limit,
-                ..
-            } = *tr
-                && (!charged_only || is_charged)
-                && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
-            {
-                if elem_filter == DiceType::Unspecified {
-                    cost = cost.reduce(cost_reduction, false);
-                    break;
-                } else if (cost.elem_type == elem_filter && cost.elem_count > 0) || cost.void > 0 {
-                    cost = cost.reduce_elem(elem_filter, cost_reduction);
-                    break;
+        let art_id = reg.cards[active.artifact_idx as usize].official_id;
+        let art_skill_ok = match art_id {
+            312012 => sdef.skill_type == SkillType::Normal,
+            312013 => sdef.skill_type == SkillType::Elemental,
+            _ => true,
+        };
+        if art_skill_ok {
+            for tr in reg.cards[active.artifact_idx as usize].ongoing_triggers {
+                if let TriggerKind::ModifyCardOrSkillCost {
+                    for_skill: true,
+                    charged_only,
+                    elem_filter,
+                    cost_reduction,
+                    per_round_limit,
+                    ..
+                } = *tr
+                    && (!charged_only || is_charged)
+                    && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
+                {
+                    if elem_filter == DiceType::Unspecified {
+                        cost = cost.reduce(cost_reduction, false);
+                        break;
+                    } else if (cost.elem_type == elem_filter && cost.elem_count > 0)
+                        || cost.void > 0
+                    {
+                        cost = cost.reduce_elem(elem_filter, cost_reduction);
+                        break;
+                    }
                 }
             }
         }
@@ -2028,22 +2242,30 @@ fn consume_skill_cost_modifiers(
         }
     }
     if active.artifact_idx != INVALID_DEF {
-        for tr in reg.cards[active.artifact_idx as usize].ongoing_triggers {
-            if let TriggerKind::ModifyCardOrSkillCost {
-                for_skill: true,
-                charged_only,
-                elem_filter,
-                per_round_limit,
-                ..
-            } = *tr
-                && (!charged_only || pre_dice_even)
-                && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
-                && (elem_filter == DiceType::Unspecified
-                    || (base_cost.elem_type == elem_filter && base_cost.elem_count > 0)
-                    || base_cost.void > 0)
-            {
-                active.artifact_round_used += 1;
-                break;
+        let art_id = reg.cards[active.artifact_idx as usize].official_id;
+        let art_skill_ok = match art_id {
+            312012 => skill_type == SkillType::Normal,
+            312013 => skill_type == SkillType::Elemental,
+            _ => true,
+        };
+        if art_skill_ok {
+            for tr in reg.cards[active.artifact_idx as usize].ongoing_triggers {
+                if let TriggerKind::ModifyCardOrSkillCost {
+                    for_skill: true,
+                    charged_only,
+                    elem_filter,
+                    per_round_limit,
+                    ..
+                } = *tr
+                    && (!charged_only || pre_dice_even)
+                    && (per_round_limit == 0 || active.artifact_round_used < per_round_limit)
+                    && (elem_filter == DiceType::Unspecified
+                        || (base_cost.elem_type == elem_filter && base_cost.elem_count > 0)
+                        || base_cost.void > 0)
+                {
+                    active.artifact_round_used += 1;
+                    break;
+                }
             }
         }
     }
@@ -2879,503 +3101,7 @@ pub fn step(reg: &Registry, state: &mut GameState, action: Action) -> StepOutcom
                         remaining: 1,
                     };
                 } else {
-                    // Auto-deploy `elementalBlessing` cards from hands/pile when team elements match exactly
-                    for w in [first, first ^ 1] {
-                        let tmask = team_elem_mask(reg, &state.players[w as usize]);
-                        let p = &mut state.players[w as usize];
-                        let blessing_idx = p
-                            .hands
-                            .iter()
-                            .map(|h| h.def_idx)
-                            .chain(p.pile.iter().copied())
-                            .find(|&cidx| {
-                                let bm = reg.cards[cidx as usize].blessing_elem_mask;
-                                bm != 0
-                                    && bm == tmask
-                                    && !p.supports.iter().any(|sp| sp.def_idx == cidx)
-                            });
-                        if let Some(bidx) = blessing_idx {
-                            let in_hand = p.hands.iter().any(|h| h.def_idx == bidx);
-                            if in_hand || p.hands.len() < MAX_HANDS {
-                                // Discard all copies from hands & pile and deploy into supports
-                                let mut hi = 0;
-                                while hi < p.hands.len() {
-                                    if p.hands.as_slice()[hi].def_idx == bidx {
-                                        p.hands.remove(hi);
-                                    } else {
-                                        hi += 1;
-                                    }
-                                }
-                                let mut pi = 0;
-                                while pi < p.pile.len() {
-                                    if p.pile.as_slice()[pi] == bidx {
-                                        p.pile.remove(pi);
-                                    } else {
-                                        pi += 1;
-                                    }
-                                }
-                                if p.supports.len() < MAX_SUPPORTS {
-                                    let cdef = &reg.cards[bidx as usize];
-                                    p.supports.push(SupportInst {
-                                        def_idx: bidx,
-                                        usage: cdef.initial_usage,
-                                        round_used: 0,
-                                        counter: 0,
-                                    });
-                                    p.listen_mask |= cdef.listen_mask;
-                                }
-                            }
-                        }
-                        trigger_mutual_weapons_mentorship(reg, p);
-                    }
-                    // Trigger `on actionPhase` combat statuses (e.g. TheOtherSideOfTheFrostmoonInEffect 300010),
-                    // equipped artifacts (e.g. Tenacity of the Millelith 312010 / General's Ancient Helm 312009),
-                    // and Jade Chamber (321003) when hands <= 3
-                    for w in [first, first ^ 1] {
-                        if (state.players[w as usize].special_flags
-                            & special_flag::HAS_ARTIFACT_ROUND_START)
-                            != 0
-                        {
-                            for c_idx in 0..MAX_CHARS {
-                                if !state.players[w as usize].characters[c_idx].is_alive() {
-                                    continue;
-                                }
-                                let art = state.players[w as usize].characters[c_idx].artifact_idx;
-                                if art != INVALID_DEF {
-                                    for tr in reg.cards[art as usize].ongoing_triggers {
-                                        if let TriggerKind::RoundStartOps { ops } = *tr {
-                                            execute_ops(
-                                                reg,
-                                                state,
-                                                w,
-                                                (c_idx + 1) as u8,
-                                                ops,
-                                                SkillType::Passive,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (state.players[w as usize].special_flags
-                            & special_flag::HAS_JADE_CHAMBER)
-                            != 0
-                            && state.players[w as usize].hands.len() <= 3
-                        {
-                            let mut si = 0;
-                            while si < state.players[w as usize].supports.len() {
-                                let sp = state.players[w as usize].supports.as_slice()[si];
-                                if reg.cards[sp.def_idx as usize].official_id == 321003 {
-                                    state.players[w as usize].supports.remove(si);
-                                    state.players[w as usize].dice.add(DiceType::Omni, 1);
-                                    recompute_listen_mask(reg, &mut state.players[w as usize]);
-                                } else {
-                                    si += 1;
-                                }
-                            }
-                        }
-                        if (state.players[w as usize].special_flags
-                            & special_flag::HAS_FLAMES_OF_WAR)
-                            != 0
-                        {
-                            let opp_w = w ^ 1;
-                            let my_pos = state.players[w as usize].supports.iter().position(|sp| {
-                                reg.cards[sp.def_idx as usize].official_id == 300006
-                            });
-                            if let Some(mp) = my_pos
-                                && state.players[w as usize].supports.as_slice()[mp].round_used == 0
-                            {
-                                let my_sp =
-                                    state.players[w as usize].supports.as_slice()[mp].counter;
-                                let opp_pos = state.players[opp_w as usize]
-                                    .supports
-                                    .iter()
-                                    .position(|sp| {
-                                        reg.cards[sp.def_idx as usize].official_id == 300006
-                                    });
-                                let opp_sp = opp_pos.map_or(0, |op| {
-                                    state.players[opp_w as usize].supports.as_slice()[op].counter
-                                });
-                                if my_sp > opp_sp {
-                                    state.players[w as usize]
-                                        .supports
-                                        .get_mut(mp)
-                                        .unwrap()
-                                        .counter = 0;
-                                    state.players[w as usize]
-                                        .supports
-                                        .get_mut(mp)
-                                        .unwrap()
-                                        .round_used = 1;
-                                    if let Some(op) = opp_pos {
-                                        state.players[opp_w as usize]
-                                            .supports
-                                            .get_mut(op)
-                                            .unwrap()
-                                            .round_used = 1;
-                                    }
-                                    if let Some(sidx) = reg.find_status_idx(300007) {
-                                        let act_i = state.players[w as usize].active_idx as usize;
-                                        add_char_status(
-                                            reg,
-                                            &mut state.players[w as usize],
-                                            act_i,
-                                            sidx,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        // Vanarana (321011) actionPhase: return up to 2 absorbed dice
-                        for sp in state.players[w as usize].supports.iter_mut() {
-                            if reg.cards[sp.def_idx as usize].official_id == 321011
-                                && sp.counter > 0
-                            {
-                                let d1 = DiceType::from_u8(sp.round_used & 0x0F);
-                                if d1 != DiceType::Unspecified {
-                                    state.players[w as usize].dice.add(d1, 1);
-                                }
-                                if sp.counter >= 2 {
-                                    let d2 = DiceType::from_u8((sp.round_used >> 4) & 0x0F);
-                                    if d2 != DiceType::Unspecified {
-                                        state.players[w as usize].dice.add(d2, 1);
-                                    }
-                                }
-                                sp.counter = 0;
-                                sp.round_used = 0;
-                            }
-                        }
-                        // Xilonen (1611) SourceSample actionPhase: if Nightsoul >= 2, apply team-element
-                        // DMGBonus debuffs (216113..216117) to opp, then consume 2 & end 116111 + 116112
-                        let mut xilonen_triggered = false;
-                        for ch in &mut state.players[w as usize].characters {
-                            if ch.is_alive()
-                                && reg.characters[ch.def_idx as usize].official_id == 1611
-                                && let Some(npos) = ch.statuses.iter().position(|st| {
-                                    reg.statuses[st.def_idx as usize].official_id == 116111
-                                        && st.counter >= 2
-                                })
-                            {
-                                ch.statuses.remove(npos);
-                                if ch.technique_idx != INVALID_DEF
-                                    && reg.cards[ch.technique_idx as usize].official_id == 116112
-                                {
-                                    ch.technique_idx = INVALID_DEF;
-                                }
-                                xilonen_triggered = true;
-                            }
-                        }
-                        if xilonen_triggered {
-                            let mut elem_ids = [0u32; MAX_CHARS];
-                            for (i, ch) in state.players[w as usize].characters.iter().enumerate() {
-                                elem_ids[i] = match reg.characters[ch.def_idx as usize].element {
-                                    DiceType::Geo => 216113,
-                                    DiceType::Hydro => 216114,
-                                    DiceType::Pyro => 216115,
-                                    DiceType::Cryo => 216116,
-                                    DiceType::Electro => 216117,
-                                    _ => 0,
-                                };
-                            }
-                            let opp_i = (w ^ 1) as usize;
-                            for eid in elem_ids {
-                                if eid != 0
-                                    && let Some(sidx) = reg.find_status_idx(eid)
-                                {
-                                    add_combat_status(reg, &mut state.players[opp_i], sidx);
-                                }
-                            }
-                        }
-                        // Lynette BogglecatBox (115082) on actionPhase: add BogglecatBoxsTaunt (115083)
-                        if state.players[w as usize]
-                            .summons
-                            .iter()
-                            .any(|sm| reg.summons[sm.def_idx as usize].official_id == 115082)
-                            && let Some(t_idx) = reg.find_status_idx(115083)
-                        {
-                            add_combat_status(reg, &mut state.players[w as usize], t_idx);
-                        }
-                        // Dehya FierySanctumField (113093) on actionPhase: add FierySanctumsProtection (113094)
-                        if state.players[w as usize]
-                            .summons
-                            .iter()
-                            .any(|sm| reg.summons[sm.def_idx as usize].official_id == 113093)
-                            && let Some(p_idx) = reg.find_status_idx(113094)
-                        {
-                            add_combat_status(reg, &mut state.players[w as usize], p_idx);
-                        }
-                        // Black Serpent Knight: Windcutter talent (225041) on actionPhase:
-                        // if opp.hands >= 7 attach RES (210) to opp.active; if my.hands >= 7 attach 2x RES to my.active
-                        if state.players[w as usize].characters.iter().any(|ch| {
-                            ch.is_alive()
-                                && ch.talent_idx != INVALID_DEF
-                                && reg.cards[ch.talent_idx as usize].official_id == 225041
-                        }) && let Some(res_idx) = reg.find_status_idx(210)
-                        {
-                            let opp_i = (w ^ 1) as usize;
-                            if state.players[opp_i].hands.len() >= 7 {
-                                let oa = state.players[opp_i].active_idx as usize;
-                                add_char_status(reg, &mut state.players[opp_i], oa, res_idx);
-                            }
-                            if state.players[w as usize].hands.len() >= 7 {
-                                let ma = state.players[w as usize].active_idx as usize;
-                                add_char_status(reg, &mut state.players[w as usize], ma, res_idx);
-                                add_char_status(reg, &mut state.players[w as usize], ma, res_idx);
-                            }
-                        }
-                        // Black Serpent Knight: Rockbreaker Ax talent (226041) on actionPhase: apply Geo to holder
-                        for ch in &mut state.players[w as usize].characters {
-                            if ch.is_alive()
-                                && ch.talent_idx != INVALID_DEF
-                                && reg.cards[ch.talent_idx as usize].official_id == 226041
-                            {
-                                let (new_aura, _) =
-                                    resolve_reaction(ch.aura, DamageType::Geo, LunarFlags(0));
-                                ch.aura = new_aura;
-                            }
-                        }
-                        // Goldflame Qucusaur Tyrant (2306) passive 23064: on even round actionPhase -> attach GoldflameState (123061)
-                        if state.round.is_multiple_of(2)
-                            && let Some(gf_idx) = reg.find_status_idx(123061)
-                        {
-                            for c in 0..MAX_CHARS {
-                                if state.players[w as usize].characters[c].is_alive()
-                                    && reg.characters
-                                        [state.players[w as usize].characters[c].def_idx as usize]
-                                        .official_id
-                                        == 2306
-                                {
-                                    add_char_status(reg, &mut state.players[w as usize], c, gf_idx);
-                                }
-                            }
-                        }
-                        // Varka FourWindsAscensionInEffect (115175) / AzureDevourInEffect (115176):
-                        // once actionPhase -> absorb 1 die (seq), switch to Varka, attach prepared status
-                        for c_idx in 0..MAX_CHARS {
-                            if !state.players[w as usize].characters[c_idx].is_alive() {
-                                continue;
-                            }
-                            if let Some(pos) = state.players[w as usize].characters[c_idx]
-                                .statuses
-                                .iter()
-                                .position(|st| {
-                                    matches!(
-                                        reg.statuses[st.def_idx as usize].official_id,
-                                        115175 | 115176
-                                    )
-                                })
-                            {
-                                let st = state.players[w as usize].characters[c_idx]
-                                    .statuses
-                                    .remove(pos);
-                                let sid = reg.statuses[st.def_idx as usize].official_id;
-                                // Absorb 1 die using official seq priority (non-Omni, highest count, lowest index)
-                                {
-                                    let p = &mut state.players[w as usize];
-                                    let mut best_dt: Option<DiceType> = None;
-                                    let mut best_key = (2u8, 0i16, 99u8);
-                                    for idx in 0..8usize {
-                                        let cnt = p.dice.count_idx(idx);
-                                        if cnt > 0 {
-                                            let dt = DiceType::from_idx(idx);
-                                            let key = (
-                                                u8::from(dt == DiceType::Omni),
-                                                -(cnt as i16),
-                                                idx as u8,
-                                            );
-                                            if key < best_key {
-                                                best_key = key;
-                                                best_dt = Some(dt);
-                                            }
-                                        }
-                                    }
-                                    if let Some(dt) = best_dt {
-                                        p.dice.remove(dt, 1);
-                                    }
-                                }
-                                let prev = state.players[w as usize].active_idx as usize;
-                                if prev != c_idx {
-                                    let p = &mut state.players[w as usize];
-                                    p.active_idx = c_idx as u8;
-                                    on_char_become_active(reg, p, c_idx);
-                                    fire_on_switch_active_hooks(reg, state, w, prev, c_idx);
-                                }
-                                let p = &mut state.players[w as usize];
-                                if sid == 115176 {
-                                    let mut elem_mask = 0u8;
-                                    for ch in &p.characters {
-                                        elem_mask |= 1u8
-                                            << reg.characters[ch.def_idx as usize].element.idx();
-                                    }
-                                    let inf_id = if (elem_mask & (1 << DiceType::Pyro.idx())) != 0 {
-                                        Some(175u32)
-                                    } else if (elem_mask & (1 << DiceType::Hydro.idx())) != 0 {
-                                        Some(174u32)
-                                    } else if (elem_mask & (1 << DiceType::Electro.idx())) != 0 {
-                                        Some(176u32)
-                                    } else if (elem_mask & (1 << DiceType::Cryo.idx())) != 0 {
-                                        Some(173u32)
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(iid) = inf_id
-                                        && let Some(i_idx) = reg.find_status_idx(iid)
-                                    {
-                                        add_char_status(reg, p, c_idx, i_idx);
-                                    }
-                                }
-                                let prep_id = if sid == 115175 { 115177 } else { 115178 };
-                                if let Some(pidx) = reg.find_status_idx(prep_id) {
-                                    add_char_status(reg, p, c_idx, pidx);
-                                }
-                                recompute_listen_mask(reg, p);
-                            }
-                        }
-                        // Kusava (323008): actionPhase -> discard up to (2 - memory) max-cost hand cards -> memory += count; cardPlayed = 0
-                        for sp_i in 0..state.players[w as usize].supports.len() {
-                            let sp = state.players[w as usize].supports.as_slice()[sp_i];
-                            if reg.cards[sp.def_idx as usize].official_id == 323008 {
-                                let need = 2u8.saturating_sub(sp.counter);
-                                let mut discarded = 0u8;
-                                for _ in 0..need {
-                                    let p = &mut state.players[w as usize];
-                                    if p.hands.is_empty() {
-                                        break;
-                                    }
-                                    let mut best_i = 0usize;
-                                    let mut best_c = i32::MIN;
-                                    for (hi, h) in p.hands.iter().enumerate() {
-                                        let c = i32::from(
-                                            reg.cards[h.def_idx as usize].cost.total_dice(),
-                                        ) + i32::from(h.cost_delta);
-                                        if c > best_c {
-                                            best_c = c;
-                                            best_i = hi;
-                                        }
-                                    }
-                                    let rem = p.hands.remove(best_i);
-                                    on_card_discarded(reg, state, w, rem);
-                                    discarded += 1;
-                                }
-                                if let Some(sp_mut) =
-                                    state.players[w as usize].supports.get_mut(sp_i)
-                                {
-                                    sp_mut.counter = (sp_mut.counter + discarded).min(2);
-                                    sp_mut.round_used = 0;
-                                }
-                            }
-                        }
-                        // Lepine-Pauline (322033) MedicalEquipmentInvestment plan: actionPhase progress += 1;
-                        // when progress (counter) >= target (usage: 1/2/3) -> heal myMostInjured by usage*2 & dispose
-                        let mut lp_i = 0;
-                        while lp_i < state.players[w as usize].supports.len() {
-                            let sp = state.players[w as usize].supports.as_slice()[lp_i];
-                            if reg.cards[sp.def_idx as usize].official_id == 322033 {
-                                let target = sp.usage.clamp(1, 3);
-                                let next_prog = sp.counter.saturating_add(1);
-                                if next_prog >= target {
-                                    state.players[w as usize].supports.remove(lp_i);
-                                    recompute_listen_mask(reg, &mut state.players[w as usize]);
-                                    execute_ops(
-                                        reg,
-                                        state,
-                                        w,
-                                        0,
-                                        &[EffectOp::HealMostInjured {
-                                            value: (target * 2) as i8,
-                                        }],
-                                        SkillType::Passive,
-                                    );
-                                    continue;
-                                } else if let Some(sp_mut) =
-                                    state.players[w as usize].supports.get_mut(lp_i)
-                                {
-                                    sp_mut.counter = next_prog;
-                                }
-                            }
-                            lp_i += 1;
-                        }
-                        // Faruzan DazzlingPolyhedron01 (115096): actionPhase -> generate 1 Anemo die
-                        for sm in state.players[w as usize].summons.as_slice() {
-                            if reg.summons[sm.def_idx as usize].official_id == 115096 {
-                                state.players[w as usize].dice.add(DiceType::Anemo, 1);
-                            }
-                        }
-                        // ReturnOfTheThreeMoons TheReturn (300012): actionPhase countdown (2 -> 1 -> 0 -> recreate 3 cards with -3 cost)
-                        if let Some(tr_pos) = state.players[w as usize]
-                            .combat_statuses
-                            .iter()
-                            .position(|st| reg.statuses[st.def_idx as usize].official_id == 300012)
-                        {
-                            let mut trigger_return = false;
-                            if let Some(st_mut) =
-                                state.players[w as usize].combat_statuses.get_mut(tr_pos)
-                            {
-                                st_mut.usage = st_mut.usage.saturating_sub(1);
-                                if st_mut.usage == 0 {
-                                    trigger_return = true;
-                                }
-                            }
-                            if trigger_return {
-                                state.players[w as usize].combat_statuses.remove(tr_pos);
-                                let saved = state.players[w as usize].the_return_cards;
-                                state.players[w as usize].the_return_cards = [0; 3];
-                                let p = &mut state.players[w as usize];
-                                for cid_plus1 in saved {
-                                    if cid_plus1 != 0 && p.hands.len() < MAX_HANDS {
-                                        p.hands.push(HandCard {
-                                            def_idx: cid_plus1 - 1,
-                                            cost_delta: -3,
-                                            conductive: NOT_IN_INITIAL_PILE_BIT,
-                                        });
-                                    }
-                                }
-                                recompute_listen_mask(reg, &mut state.players[w as usize]);
-                            }
-                        }
-                        // Columbina (1217) passive 12174: actionPhase -> gain GravityInterference (112174)
-                        if state.players[w as usize].characters.iter().any(|ch| {
-                            ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1217
-                        }) && let Some(gi_idx) = reg.find_status_idx(112174)
-                        {
-                            add_combat_status(reg, &mut state.players[w as usize], gi_idx);
-                        }
-                        if (state.players[w as usize].listen_mask & event_mask::ON_ROUND_START) != 0
-                        {
-                            let mut ci = 0;
-                            while ci < state.players[w as usize].combat_statuses.len() {
-                                let st = state.players[w as usize].combat_statuses.as_slice()[ci];
-                                let mut fired_ops: Option<&'static [EffectOp]> = None;
-                                let mut remove = false;
-                                for tr in reg.statuses[st.def_idx as usize].triggers {
-                                    if let TriggerKind::RoundStartOps { ops } = *tr {
-                                        fired_ops = Some(ops);
-                                        if let Some(st_mut) =
-                                            state.players[w as usize].combat_statuses.get_mut(ci)
-                                        {
-                                            st_mut.usage = st_mut.usage.saturating_sub(1);
-                                            if st_mut.usage == 0 {
-                                                remove = true;
-                                            }
-                                        }
-                                        break;
-                                    }
-                                }
-                                if remove {
-                                    state.players[w as usize].combat_statuses.remove(ci);
-                                    recompute_listen_mask(reg, &mut state.players[w as usize]);
-                                }
-                                if let Some(ops) = fired_ops {
-                                    execute_ops(reg, state, w, 0, ops, SkillType::Passive);
-                                }
-                                if !remove {
-                                    ci += 1;
-                                }
-                            }
-                        }
-                    }
-                    state.phase = Phase::Action;
-                    enter_action_turn(reg, state, first);
+                    enter_action_phase_from_roll(reg, state, first, false);
                 }
             }
         }
@@ -3389,11 +3115,27 @@ pub fn step(reg: &Registry, state: &mut GameState, action: Action) -> StepOutcom
             {
                 let prev_act = state.players[who as usize].active_idx as usize;
                 state.players[who as usize].active_idx = c;
+                state.players[who as usize].plunging = PlungingStatus::Eligible;
                 on_char_become_active(reg, &mut state.players[who as usize], c as usize);
+                IN_DEFEATED_SWITCH.with(|f| f.set(true));
                 fire_on_switch_active_hooks(reg, state, who, prev_act, c as usize);
+                IN_DEFEATED_SWITCH.with(|f| f.set(false));
+            }
+            if check_winner(state) {
+                return StepOutcome {
+                    terminal: true,
+                    winner: state.winner,
+                };
             }
             let other = who ^ 1;
-            if !state.players[other as usize].active().is_alive()
+            if !state.players[who as usize].active().is_alive()
+                && state.players[who as usize].alive_count() > 0
+            {
+                state.waiting = WaitingFor::DefeatedSwitch {
+                    who,
+                    next_turn_after,
+                };
+            } else if !state.players[other as usize].active().is_alive()
                 && state.players[other as usize].alive_count() > 0
             {
                 state.waiting = WaitingFor::DefeatedSwitch {
@@ -3474,15 +3216,26 @@ fn start_new_round(reg: &Registry, state: &mut GameState) {
 
     for p in &mut state.players {
         p.declared_end = false;
-        p.has_defeated_this_round = false;
+        p.set_has_defeated_this_round(false);
         if state.round > 1 {
             p.plunging = PlungingStatus::None;
         }
-        p.skills_used_this_round = 0;
         p.mona_passive_used = false;
         for ch in &mut p.characters {
             ch.satiated = false;
-            ch.weapon_round_used = 0;
+            if ch.weapon_idx != INVALID_DEF
+                && reg.cards[ch.weapon_idx as usize].official_id == 311309
+            {
+                // PortablePowerSaw (311309): preserve stoic counter in high nibble, reset per-round bit in low nibble
+                ch.weapon_round_used &= 0xF0;
+            } else if ch.weapon_idx != INVALID_DEF
+                && reg.cards[ch.weapon_idx as usize].official_id == 311508
+            {
+                // SplendorOfTranquilWaters (311508): preserve lake counter in bits 1..7, reset per-round bit 0
+                ch.weapon_round_used &= !1;
+            } else {
+                ch.weapon_round_used = 0;
+            }
             ch.artifact_round_used = 0;
             ch.talent_round_used = 0;
             ch.elem_skill_used_round = 0;
@@ -3516,6 +3269,7 @@ fn start_new_round(reg: &Registry, state: &mut GameState) {
                     | 115052
                     | 115082
                     | 205
+                    | 212
                     | 114081
                     | 116140
                     | 121052
@@ -3541,6 +3295,495 @@ fn start_new_round(reg: &Registry, state: &mut GameState) {
     };
 }
 
+fn enter_action_phase_from_roll(
+    reg: &Registry,
+    state: &mut GameState,
+    first: u8,
+    include_round_start_supports: bool,
+) {
+    if include_round_start_supports {
+        for w in [first, first ^ 1] {
+            trigger_round_start_supports(reg, state, w);
+        }
+    }
+    // Flower of Paradise Lost (312028): `on actionPhase` when crystal == 5 (shares perRound 2 with `on reaction`) -> +1 Omni & draw 1
+    for w in [first, first ^ 1] {
+        let mut fires = 0u8;
+        for ch in &mut state.players[w as usize].characters {
+            if ch.is_alive()
+                && ch.artifact_idx != INVALID_DEF
+                && reg.cards[ch.artifact_idx as usize].official_id == 312028
+                && (ch.artifact_match_used >> 4) >= 5
+                && ch.artifact_round_used < 2
+            {
+                ch.artifact_round_used += 1;
+                fires += 1;
+            }
+        }
+        for _ in 0..fires {
+            state.players[w as usize].dice.add(DiceType::Omni, 1);
+            draw_cards_with_triggers(reg, state, w, 1);
+        }
+    }
+    for w in [first, first ^ 1] {
+        let tmask = team_elem_mask(reg, &state.players[w as usize]);
+        let p = &mut state.players[w as usize];
+        let blessing_idx = p
+            .hands
+            .iter()
+            .map(|h| h.def_idx)
+            .chain(p.pile.iter().copied())
+            .find(|&cidx| {
+                let bm = reg.cards[cidx as usize].blessing_elem_mask;
+                bm != 0 && bm == tmask && !p.supports.iter().any(|sp| sp.def_idx == cidx)
+            });
+        if let Some(bidx) = blessing_idx {
+            let in_hand = p.hands.iter().any(|h| h.def_idx == bidx);
+            if in_hand || p.hands.len() < MAX_HANDS {
+                let mut hi = 0;
+                while hi < p.hands.len() {
+                    if p.hands.as_slice()[hi].def_idx == bidx {
+                        p.hands.remove(hi);
+                    } else {
+                        hi += 1;
+                    }
+                }
+                let mut pi = 0;
+                while pi < p.pile.len() {
+                    if p.pile.as_slice()[pi] == bidx {
+                        p.pile.remove(pi);
+                    } else {
+                        pi += 1;
+                    }
+                }
+                if p.supports.len() < MAX_SUPPORTS {
+                    let cdef = &reg.cards[bidx as usize];
+                    p.supports.push(SupportInst {
+                        def_idx: bidx,
+                        usage: cdef.initial_usage,
+                        round_used: 0,
+                        counter: 0,
+                    });
+                    p.listen_mask |= cdef.listen_mask;
+                }
+            }
+        }
+        trigger_mutual_weapons_mentorship(reg, p);
+    }
+    for w in [first, first ^ 1] {
+        if (state.players[w as usize].special_flags & special_flag::HAS_ARTIFACT_ROUND_START) != 0 {
+            for c_idx in 0..MAX_CHARS {
+                if !state.players[w as usize].characters[c_idx].is_alive() {
+                    continue;
+                }
+                let art = state.players[w as usize].characters[c_idx].artifact_idx;
+                if art != INVALID_DEF && reg.cards[art as usize].official_id != 312028 {
+                    for tr in reg.cards[art as usize].ongoing_triggers {
+                        if let TriggerKind::RoundStartOps { ops } = *tr {
+                            execute_ops(reg, state, w, (c_idx + 1) as u8, ops, SkillType::Passive);
+                        }
+                    }
+                }
+            }
+        }
+        if (state.players[w as usize].special_flags & special_flag::HAS_JADE_CHAMBER) != 0
+            && state.players[w as usize].hands.len() <= 3
+        {
+            let mut si = 0;
+            while si < state.players[w as usize].supports.len() {
+                let sp = state.players[w as usize].supports.as_slice()[si];
+                if reg.cards[sp.def_idx as usize].official_id == 321003 {
+                    state.players[w as usize].supports.remove(si);
+                    state.players[w as usize].dice.add(DiceType::Omni, 1);
+                    recompute_listen_mask(reg, &mut state.players[w as usize]);
+                } else {
+                    si += 1;
+                }
+            }
+        }
+        if (state.players[w as usize].special_flags & special_flag::HAS_FLAMES_OF_WAR) != 0 {
+            let opp_w = w ^ 1;
+            let my_pos = state.players[w as usize]
+                .supports
+                .iter()
+                .position(|sp| reg.cards[sp.def_idx as usize].official_id == 300006);
+            if let Some(mp) = my_pos
+                && state.players[w as usize].supports.as_slice()[mp].round_used == 0
+            {
+                let my_sp = state.players[w as usize].supports.as_slice()[mp].counter;
+                let opp_pos = state.players[opp_w as usize]
+                    .supports
+                    .iter()
+                    .position(|sp| reg.cards[sp.def_idx as usize].official_id == 300006);
+                let opp_sp = opp_pos.map_or(0, |op| {
+                    state.players[opp_w as usize].supports.as_slice()[op].counter
+                });
+                if my_sp > opp_sp {
+                    state.players[w as usize]
+                        .supports
+                        .get_mut(mp)
+                        .unwrap()
+                        .counter = 0;
+                    state.players[w as usize]
+                        .supports
+                        .get_mut(mp)
+                        .unwrap()
+                        .round_used = 1;
+                    if let Some(op) = opp_pos {
+                        state.players[opp_w as usize]
+                            .supports
+                            .get_mut(op)
+                            .unwrap()
+                            .round_used = 1;
+                    }
+                    if let Some(sidx) = reg.find_status_idx(300007) {
+                        let act_i = state.players[w as usize].active_idx as usize;
+                        add_char_status(reg, &mut state.players[w as usize], act_i, sidx);
+                    }
+                }
+            }
+        }
+        for sp in state.players[w as usize].supports.iter_mut() {
+            if reg.cards[sp.def_idx as usize].official_id == 321011 && sp.counter > 0 {
+                let d1 = DiceType::from_u8(sp.round_used & 0x0F);
+                if d1 != DiceType::Unspecified {
+                    state.players[w as usize].dice.add(d1, 1);
+                }
+                if sp.counter >= 2 {
+                    let d2 = DiceType::from_u8((sp.round_used >> 4) & 0x0F);
+                    if d2 != DiceType::Unspecified {
+                        state.players[w as usize].dice.add(d2, 1);
+                    }
+                }
+                sp.counter = 0;
+                sp.round_used = 0;
+            }
+        }
+        let mut xilonen_triggered = false;
+        for ch in &mut state.players[w as usize].characters {
+            if ch.is_alive()
+                && reg.characters[ch.def_idx as usize].official_id == 1611
+                && let Some(npos) = ch.statuses.iter().position(|st| {
+                    reg.statuses[st.def_idx as usize].official_id == 116111 && st.counter >= 2
+                })
+            {
+                ch.statuses.remove(npos);
+                if ch.technique_idx != INVALID_DEF
+                    && reg.cards[ch.technique_idx as usize].official_id == 116112
+                {
+                    ch.technique_idx = INVALID_DEF;
+                }
+                xilonen_triggered = true;
+            }
+        }
+        if xilonen_triggered {
+            let mut elem_ids = [0u32; MAX_CHARS];
+            for (i, ch) in state.players[w as usize].characters.iter().enumerate() {
+                elem_ids[i] = match reg.characters[ch.def_idx as usize].element {
+                    DiceType::Geo => 216113,
+                    DiceType::Hydro => 216114,
+                    DiceType::Pyro => 216115,
+                    DiceType::Cryo => 216116,
+                    DiceType::Electro => 216117,
+                    _ => 0,
+                };
+            }
+            let opp_i = (w ^ 1) as usize;
+            for eid in elem_ids {
+                if eid != 0
+                    && let Some(sidx) = reg.find_status_idx(eid)
+                {
+                    add_combat_status(reg, &mut state.players[opp_i], sidx);
+                }
+            }
+        }
+        if state.players[w as usize]
+            .summons
+            .iter()
+            .any(|sm| reg.summons[sm.def_idx as usize].official_id == 115082)
+            && let Some(t_idx) = reg.find_status_idx(115083)
+        {
+            add_combat_status(reg, &mut state.players[w as usize], t_idx);
+        }
+        if state.players[w as usize]
+            .summons
+            .iter()
+            .any(|sm| reg.summons[sm.def_idx as usize].official_id == 113093)
+            && let Some(p_idx) = reg.find_status_idx(113094)
+        {
+            add_combat_status(reg, &mut state.players[w as usize], p_idx);
+        }
+        if state.players[w as usize].characters.iter().any(|ch| {
+            ch.is_alive()
+                && ch.talent_idx != INVALID_DEF
+                && reg.cards[ch.talent_idx as usize].official_id == 225041
+        }) && let Some(res_idx) = reg.find_status_idx(210)
+        {
+            let opp_i = (w ^ 1) as usize;
+            if state.players[opp_i].hands.len() >= 7 {
+                let oa = state.players[opp_i].active_idx as usize;
+                add_char_status(reg, &mut state.players[opp_i], oa, res_idx);
+            }
+            if state.players[w as usize].hands.len() >= 7 {
+                let ma = state.players[w as usize].active_idx as usize;
+                add_char_status(reg, &mut state.players[w as usize], ma, res_idx);
+                add_char_status(reg, &mut state.players[w as usize], ma, res_idx);
+            }
+        }
+        for ch in &mut state.players[w as usize].characters {
+            if ch.is_alive()
+                && ch.talent_idx != INVALID_DEF
+                && reg.cards[ch.talent_idx as usize].official_id == 226041
+            {
+                let (new_aura, _) = resolve_reaction(ch.aura, DamageType::Geo, LunarFlags(0));
+                ch.aura = new_aura;
+            }
+        }
+        if state.round.is_multiple_of(2)
+            && let Some(gf_idx) = reg.find_status_idx(123061)
+        {
+            for c in 0..MAX_CHARS {
+                if state.players[w as usize].characters[c].is_alive()
+                    && reg.characters[state.players[w as usize].characters[c].def_idx as usize]
+                        .official_id
+                        == 2306
+                {
+                    add_char_status(reg, &mut state.players[w as usize], c, gf_idx);
+                }
+            }
+        }
+        for c_idx in 0..MAX_CHARS {
+            if !state.players[w as usize].characters[c_idx].is_alive() {
+                continue;
+            }
+            if let Some(pos) = state.players[w as usize].characters[c_idx]
+                .statuses
+                .iter()
+                .position(|st| {
+                    matches!(
+                        reg.statuses[st.def_idx as usize].official_id,
+                        115175 | 115176
+                    )
+                })
+            {
+                let st = state.players[w as usize].characters[c_idx]
+                    .statuses
+                    .remove(pos);
+                let sid = reg.statuses[st.def_idx as usize].official_id;
+                {
+                    let p = &mut state.players[w as usize];
+                    let mut best_dt: Option<DiceType> = None;
+                    let mut best_key = (2u8, 0i16, 99u8);
+                    for idx in 0..8usize {
+                        let cnt = p.dice.count_idx(idx);
+                        if cnt > 0 {
+                            let dt = DiceType::from_idx(idx);
+                            let key = (u8::from(dt == DiceType::Omni), -(cnt as i16), idx as u8);
+                            if key < best_key {
+                                best_key = key;
+                                best_dt = Some(dt);
+                            }
+                        }
+                    }
+                    if let Some(dt) = best_dt {
+                        p.dice.remove(dt, 1);
+                    }
+                }
+                let prev = state.players[w as usize].active_idx as usize;
+                if prev != c_idx {
+                    let p = &mut state.players[w as usize];
+                    p.active_idx = c_idx as u8;
+                    p.plunging = PlungingStatus::Eligible;
+                    on_char_become_active(reg, p, c_idx);
+                    fire_on_switch_active_hooks(reg, state, w, prev, c_idx);
+                }
+                let p = &mut state.players[w as usize];
+                if sid == 115176 {
+                    let mut elem_mask = 0u8;
+                    for ch in &p.characters {
+                        elem_mask |= 1u8 << reg.characters[ch.def_idx as usize].element.idx();
+                    }
+                    let inf_id = if (elem_mask & (1 << DiceType::Pyro.idx())) != 0 {
+                        Some(175u32)
+                    } else if (elem_mask & (1 << DiceType::Hydro.idx())) != 0 {
+                        Some(174u32)
+                    } else if (elem_mask & (1 << DiceType::Electro.idx())) != 0 {
+                        Some(176u32)
+                    } else if (elem_mask & (1 << DiceType::Cryo.idx())) != 0 {
+                        Some(173u32)
+                    } else {
+                        None
+                    };
+                    if let Some(iid) = inf_id
+                        && let Some(i_idx) = reg.find_status_idx(iid)
+                    {
+                        add_char_status(reg, p, c_idx, i_idx);
+                    }
+                }
+                let prep_id = if sid == 115175 { 115177 } else { 115178 };
+                if let Some(pidx) = reg.find_status_idx(prep_id) {
+                    add_char_status(reg, p, c_idx, pidx);
+                }
+                recompute_listen_mask(reg, p);
+            }
+        }
+        for sp_i in 0..state.players[w as usize].supports.len() {
+            let sp = state.players[w as usize].supports.as_slice()[sp_i];
+            if reg.cards[sp.def_idx as usize].official_id == 323008 {
+                let need = 2u8.saturating_sub(sp.counter);
+                let mut discarded = 0u8;
+                for _ in 0..need {
+                    let p = &mut state.players[w as usize];
+                    if p.hands.is_empty() {
+                        break;
+                    }
+                    let mut best_i = 0usize;
+                    let mut best_c = i32::MIN;
+                    for (hi, h) in p.hands.iter().enumerate() {
+                        let c = i32::from(reg.cards[h.def_idx as usize].cost.total_dice())
+                            + i32::from(h.cost_delta);
+                        if c > best_c {
+                            best_c = c;
+                            best_i = hi;
+                        }
+                    }
+                    let rem = p.hands.remove(best_i);
+                    on_card_discarded(reg, state, w, rem);
+                    discarded += 1;
+                }
+                if let Some(sp_mut) = state.players[w as usize].supports.get_mut(sp_i) {
+                    sp_mut.counter = (sp_mut.counter + discarded).min(2);
+                    sp_mut.round_used = 0;
+                }
+            }
+        }
+        let mut lp_i = 0;
+        while lp_i < state.players[w as usize].supports.len() {
+            let sp = state.players[w as usize].supports.as_slice()[lp_i];
+            if reg.cards[sp.def_idx as usize].official_id == 322033 {
+                let target = sp.usage.clamp(1, 3);
+                let next_prog = sp.counter.saturating_add(1);
+                if next_prog >= target {
+                    state.players[w as usize].supports.remove(lp_i);
+                    recompute_listen_mask(reg, &mut state.players[w as usize]);
+                    execute_ops(
+                        reg,
+                        state,
+                        w,
+                        0,
+                        &[EffectOp::HealMostInjured {
+                            value: (target * 2) as i8,
+                        }],
+                        SkillType::Passive,
+                    );
+                    continue;
+                } else if let Some(sp_mut) = state.players[w as usize].supports.get_mut(lp_i) {
+                    sp_mut.counter = next_prog;
+                }
+            }
+            lp_i += 1;
+        }
+        for sm in state.players[w as usize].summons.as_slice() {
+            if reg.summons[sm.def_idx as usize].official_id == 115096 {
+                state.players[w as usize].dice.add(DiceType::Anemo, 1);
+            }
+        }
+        if let Some(tr_pos) = state.players[w as usize]
+            .combat_statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 300012)
+        {
+            let mut trigger_return = false;
+            if let Some(st_mut) = state.players[w as usize].combat_statuses.get_mut(tr_pos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    trigger_return = true;
+                }
+            }
+            if trigger_return {
+                state.players[w as usize].combat_statuses.remove(tr_pos);
+                let saved = state.players[w as usize].the_return_cards;
+                state.players[w as usize].the_return_cards = [0; 3];
+                let p = &mut state.players[w as usize];
+                for cid_plus1 in saved {
+                    if cid_plus1 != 0 && p.hands.len() < MAX_HANDS {
+                        p.hands.push(HandCard {
+                            def_idx: cid_plus1 - 1,
+                            cost_delta: -3,
+                            conductive: NOT_IN_INITIAL_PILE_BIT,
+                        });
+                    }
+                }
+                recompute_listen_mask(reg, &mut state.players[w as usize]);
+            }
+        }
+        if state.players[w as usize]
+            .characters
+            .iter()
+            .any(|ch| ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1217)
+            && let Some(gi_idx) = reg.find_status_idx(112174)
+        {
+            add_combat_status(reg, &mut state.players[w as usize], gi_idx);
+        }
+        if (state.players[w as usize].listen_mask & event_mask::ON_ROUND_START) != 0 {
+            let mut ci = 0;
+            while ci < state.players[w as usize].combat_statuses.len() {
+                let st = state.players[w as usize].combat_statuses.as_slice()[ci];
+                let mut fired_ops: Option<&'static [EffectOp]> = None;
+                let mut remove = false;
+                for tr in reg.statuses[st.def_idx as usize].triggers {
+                    if let TriggerKind::RoundStartOps { ops } = *tr {
+                        fired_ops = Some(ops);
+                        if let Some(st_mut) = state.players[w as usize].combat_statuses.get_mut(ci)
+                        {
+                            st_mut.usage = st_mut.usage.saturating_sub(1);
+                            if st_mut.usage == 0 {
+                                remove = true;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if remove {
+                    state.players[w as usize].combat_statuses.remove(ci);
+                    recompute_listen_mask(reg, &mut state.players[w as usize]);
+                }
+                if let Some(ops) = fired_ops {
+                    execute_ops(reg, state, w, 0, ops, SkillType::Passive);
+                }
+                if !remove {
+                    ci += 1;
+                }
+            }
+        }
+        if check_winner(state) {
+            return;
+        }
+    }
+    state.phase = Phase::Action;
+    enter_action_turn(reg, state, first);
+}
+
+/// Trigger `onActionPhase` startup hooks + first turn entry (for hydrated test states).
+pub fn run_action_phase_start(reg: &Registry, state: &mut GameState) {
+    let first = state.current_turn;
+    enter_action_phase_from_roll(reg, state, first, true);
+}
+
+/// Trigger `onBeforeAction` turn entry without `onActionPhase` (for hydrated `phase="action", prevPhase=null` tests).
+pub fn enter_action_turn_pub(reg: &Registry, state: &mut GameState) {
+    let first = state.current_turn;
+    enter_action_turn(reg, state, first);
+}
+
+/// Advance a hydrated state starting in `Phase::End` through End Phase -> next round Action Phase.
+pub fn advance_from_end_phase(reg: &Registry, state: &mut GameState) {
+    run_end_phase(reg, state);
+    while matches!(state.waiting, WaitingFor::Reroll { .. }) {
+        step(reg, state, Action::RerollPreset(0));
+    }
+}
+
 fn trigger_round_start_supports(reg: &Registry, state: &mut GameState, who: u8) {
     if (state.players[who as usize].listen_mask & event_mask::ON_ROUND_START) == 0 {
         return;
@@ -3559,6 +3802,27 @@ fn trigger_round_start_supports(reg: &Registry, state: &mut GameState, who: u8) 
                         if sp_mut.counter >= 3 {
                             remove = true;
                             execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                        }
+                    } else if cdef.official_id == 322014 {
+                        // Kid Kujirai (322014): generate 1 Omni die (1/round), then move to opponent support area if room
+                        // without counting as dispose (no usage consumed).
+                        if sp.round_used == 0 {
+                            execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                            let opp = who ^ 1;
+                            if state.players[opp as usize].supports.len() < MAX_SUPPORTS
+                                && i < state.players[who as usize].supports.len()
+                            {
+                                let mut moved = state.players[who as usize].supports.remove(i);
+                                moved.round_used = 1;
+                                recompute_listen_mask(reg, &mut state.players[who as usize]);
+                                state.players[opp as usize].supports.push(moved);
+                                recompute_listen_mask(reg, &mut state.players[opp as usize]);
+                                continue;
+                            } else if let Some(sp_mut) =
+                                state.players[who as usize].supports.get_mut(i)
+                            {
+                                sp_mut.round_used = 1;
+                            }
                         }
                     } else {
                         if sp_mut.usage != 255 {
@@ -3604,6 +3868,9 @@ fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) {
         return;
     }
     let actor = if state.players[who as usize].declared_end {
+        who ^ 1
+    } else if (state.skip_next_turn_mask & (1 << who)) != 0 {
+        state.skip_next_turn_mask &= !(1 << who);
         who ^ 1
     } else {
         who
@@ -3653,6 +3920,79 @@ fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) {
     {
         state.players[actor as usize].characters[ch_pos].talent_round_used = 1;
         trigger_single_summon_end_phase(reg, state, actor, ec_pos);
+    }
+    // Kaveh BurstScan (117082): `on beforeAction` (`listenTo all`):
+    // if DendroCore or BountifulCore exists and pile is non-empty, discard pile[0] (triggering on selfDiscard);
+    // if that defeats opp active, pause for DefeatedSwitch before resolving BurstScan's `on discard` Dendro damage.
+    for side in [actor, actor ^ 1] {
+        let should_scan = state.players[side as usize]
+            .combat_statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 117082)
+            && !state.players[side as usize].pile.is_empty()
+            && (state.players[side as usize]
+                .combat_statuses
+                .iter()
+                .any(|st| st.def_idx == reg.dendro_core_idx)
+                || state.players[side as usize]
+                    .summons
+                    .iter()
+                    .any(|sm| sm.def_idx == reg.bountiful_core_idx));
+        if should_scan {
+            let discarded_def = state.players[side as usize].pile.pop().unwrap();
+            let disc_id = reg.cards[discarded_def as usize].official_id;
+            let disc_cost = reg.cards[discarded_def as usize].cost.total_dice().min(15);
+            let opp_s = side ^ 1;
+            // `on selfDiscard` triggers for discarded pile card (e.g. FlamestriderSoaringAscent 113154)
+            if matches!(disc_id, 113154 | 113131) {
+                let def_idx = state.players[opp_s as usize].active_idx as usize;
+                apply_damage(
+                    reg,
+                    state,
+                    side,
+                    opp_s,
+                    def_idx,
+                    DamageType::Pyro,
+                    1,
+                    SkillType::Passive,
+                );
+            }
+            if check_winner(state) {
+                return;
+            }
+            if !state.players[opp_s as usize].active().is_alive()
+                && state.players[opp_s as usize].alive_count() > 0
+            {
+                state.pending_post_skill = Some(PendingPostSkill {
+                    caster: side,
+                    caster_char_idx: 0,
+                    skill_type: SkillType::Passive,
+                    gain_energy: false,
+                    was_charged: false,
+                    was_plunging: false,
+                    pre_combat_len: 0x80 | disc_cost,
+                    skill_idx: INVALID_DEF,
+                });
+                state.waiting = WaitingFor::DefeatedSwitch {
+                    who: opp_s,
+                    next_turn_after: actor,
+                };
+                return;
+            }
+            finish_burst_scan(reg, state, side, disc_cost as i8);
+            if check_winner(state) {
+                return;
+            }
+            if !state.players[opp_s as usize].active().is_alive()
+                && state.players[opp_s as usize].alive_count() > 0
+            {
+                state.waiting = WaitingFor::DefeatedSwitch {
+                    who: opp_s,
+                    next_turn_after: actor,
+                };
+                return;
+            }
+        }
     }
     // 1. Trigger `on beforeAction` support & character status effects (e.g. Opera Epiclese, Varesa `SuddenOnrush` 114154)
     //    BEFORE checking prepared skills so SuddenOnrush -> ApexDrive -> VolcanoKablam fires on the same turn!
@@ -3904,22 +4244,187 @@ fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) {
             && let Some(pos) = state.players[actor as usize].characters[act_idx]
                 .statuses
                 .iter()
-                .position(|st| reg.statuses[st.def_idx as usize].prepare_skill_idx != INVALID_DEF)
+                .position(|st| {
+                    let sd = &reg.statuses[st.def_idx as usize];
+                    sd.prepare_skill_idx != INVALID_DEF
+                        || matches!(sd.official_id, 122053 | 301303 | 301305)
+                })
         {
-            let st_def_idx = state.players[actor as usize].characters[act_idx]
+            let st_snapshot = state.players[actor as usize].characters[act_idx]
                 .statuses
-                .as_slice()[pos]
-                .def_idx;
+                .as_slice()[pos];
+            let st_def_idx = st_snapshot.def_idx;
             let st_official_id = reg.statuses[st_def_idx as usize].official_id;
-            let sidx = reg.statuses[st_def_idx as usize].prepare_skill_idx;
-            let is_midare = matches!(st_official_id, 115051 | 115053 | 115054 | 115055 | 115056);
-            if !is_midare {
+            if st_official_id == 122053 {
+                // MistBubbleLockdownPreparing (122053) -> MistBubbleLockdown (1220512):
+                // deal 1 Hydro to opp active, attach MistBubblePrison (122052), dispose MistBubbleSlime (122051) if usage == 0.
                 state.players[actor as usize].characters[act_idx]
                     .statuses
                     .remove(pos);
                 recompute_listen_mask(reg, &mut state.players[actor as usize]);
+                let opp_a = actor ^ 1;
+                let def_idx = state.players[opp_a as usize].active_idx as usize;
+                apply_damage(
+                    reg,
+                    state,
+                    actor,
+                    opp_a,
+                    def_idx,
+                    DamageType::Hydro,
+                    1,
+                    SkillType::Passive,
+                );
+                if state.players[opp_a as usize].characters[def_idx].is_alive()
+                    && let Some(mp_idx) = reg.find_status_idx(122052)
+                {
+                    add_char_status(reg, &mut state.players[opp_a as usize], def_idx, mp_idx);
+                }
+                {
+                    let p = &mut state.players[actor as usize];
+                    let ch = &mut p.characters[act_idx];
+                    if ch.technique_idx != INVALID_DEF
+                        && reg.cards[ch.technique_idx as usize].official_id == 122051
+                        && ch.technique_usage == 0
+                    {
+                        ch.technique_idx = INVALID_DEF;
+                        recompute_listen_mask(reg, p);
+                    }
+                }
+                if check_winner(state) {
+                    return;
+                }
+                let next_after = if state.players[opp_a as usize].declared_end {
+                    actor
+                } else {
+                    opp_a
+                };
+                if !state.players[opp_a as usize].active().is_alive()
+                    && state.players[opp_a as usize].alive_count() > 0
+                {
+                    state.waiting = WaitingFor::DefeatedSwitch {
+                        who: opp_a,
+                        next_turn_after: next_after,
+                    };
+                    return;
+                }
+                enter_action_turn(reg, state, next_after);
+                return;
+            }
+            if matches!(st_official_id, 301303 | 301305) {
+                // TatankasaurusStatus01 (301303 -> 301305) / TatankasaurusStatus02 (301305):
+                // Official order: replace 301303 with 301305 FIRST (triggering CollectiveOfPlenty -> Exercise 5!),
+                // then execute active character's Normal Attack (slot 0, gain_energy = true).
+                state.players[actor as usize].characters[act_idx]
+                    .statuses
+                    .remove(pos);
+                if st_official_id == 301303
+                    && let Some(t2_idx) = reg.find_status_idx(301305)
+                {
+                    add_char_status(reg, &mut state.players[actor as usize], act_idx, t2_idx);
+                    if state.players[actor as usize]
+                        .supports
+                        .iter()
+                        .any(|sp| reg.cards[sp.def_idx as usize].official_id == 321028)
+                    {
+                        add_exercise(reg, &mut state.players[actor as usize], act_idx, 3);
+                    }
+                    trigger_fruits_of_training(
+                        reg,
+                        &mut state.players[actor as usize],
+                        Some(act_idx),
+                    );
+                }
+                recompute_listen_mask(reg, &mut state.players[actor as usize]);
+                let ch_def = &reg.characters
+                    [state.players[actor as usize].characters[act_idx].def_idx as usize];
+                let nsidx = ch_def.skill_idxs[0];
+                let nsdef = &reg.skills[nsidx as usize];
+                execute_skill_body(reg, state, actor, 0, nsdef);
+                if check_winner(state) {
+                    return;
+                }
+                if nsdef.gain_energy {
+                    let ch = &mut state.players[actor as usize].characters[act_idx];
+                    if ch.is_alive() && ch.energy < ch.max_energy {
+                        ch.energy += 1;
+                    }
+                }
+                let opp_a = actor ^ 1;
+                let next_after = if state.players[opp_a as usize].declared_end {
+                    actor
+                } else {
+                    opp_a
+                };
+                if !state.players[opp_a as usize].active().is_alive()
+                    && state.players[opp_a as usize].alive_count() > 0
+                {
+                    state.waiting = WaitingFor::DefeatedSwitch {
+                        who: opp_a,
+                        next_turn_after: next_after,
+                    };
+                    return;
+                }
+                enter_action_turn(reg, state, next_after);
+                return;
+            }
+            let sidx = reg.statuses[st_def_idx as usize].prepare_skill_idx;
+            let is_midare = matches!(st_official_id, 115051 | 115053 | 115054 | 115055 | 115056);
+            if !is_midare {
+                if st_official_id == 115178 {
+                    let mut rem_v = false;
+                    if let Some(st_mut) = state.players[actor as usize].characters[act_idx]
+                        .statuses
+                        .get_mut(pos)
+                    {
+                        st_mut.usage = st_mut.usage.saturating_sub(1);
+                        if st_mut.usage == 0 {
+                            rem_v = true;
+                        }
+                    }
+                    if rem_v {
+                        state.players[actor as usize].characters[act_idx]
+                            .statuses
+                            .remove(pos);
+                        recompute_listen_mask(reg, &mut state.players[actor as usize]);
+                    }
+                } else {
+                    state.players[actor as usize].characters[act_idx]
+                        .statuses
+                        .remove(pos);
+                    recompute_listen_mask(reg, &mut state.players[actor as usize]);
+                }
             }
             let sdef = &reg.skills[sidx as usize];
+            if sdef.official_id == 15135 {
+                // Shikanoin Heizou HeartstopperStrikeCharge (15135): 4 + increaseDmg Anemo (stored in PreexistingGuilt.counter)
+                let opp_a = actor ^ 1;
+                let def_idx = state.players[opp_a as usize].active_idx as usize;
+                let dmg_val = 4 + st_snapshot.counter;
+                apply_damage(
+                    reg,
+                    state,
+                    actor,
+                    opp_a,
+                    def_idx,
+                    DamageType::Anemo,
+                    dmg_val,
+                    sdef.skill_type,
+                );
+                if check_winner(state) {
+                    return;
+                }
+                if !state.players[opp_a as usize].active().is_alive()
+                    && state.players[opp_a as usize].alive_count() > 0
+                {
+                    state.waiting = WaitingFor::DefeatedSwitch {
+                        who: opp_a,
+                        next_turn_after: actor ^ 1,
+                    };
+                    return;
+                }
+                enter_action_turn(reg, state, actor ^ 1);
+                return;
+            }
             if matches!(sdef.official_id, 14155 | 13164) || is_midare {
                 // Varesa `14155`, Gaming `13164`, Kazuha `MidareRanzan` count as plunging attacks
                 state.players[actor as usize].plunging = PlungingStatus::Consumed;
@@ -4456,23 +4961,6 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             }
                         }
                     }
-                    // Mualani talent NightRealmsGiftCrestsAndTroughs (212141): on switchActive to Mualani with summons (1/round),
-                    // trigger 1 random friendly summon's End Phase effect
-                    {
-                        let t_ch = state.players[who as usize].characters[target_idx as usize];
-                        if t_ch.talent_idx != INVALID_DEF
-                            && reg.cards[t_ch.talent_idx as usize].official_id == 212141
-                            && t_ch.talent_round_used == 0
-                            && !state.players[who as usize].summons.is_empty()
-                        {
-                            state.players[who as usize].characters[target_idx as usize]
-                                .talent_round_used += 1;
-                            let pick = state
-                                .rng
-                                .next_bound(state.players[who as usize].summons.len());
-                            trigger_single_summon_end_phase(reg, state, who, pick);
-                        }
-                    }
                     // Kinich talent NightRealmsGiftRepaidInFull (217091): on switchActive to Kinich
                     // when my.hands.len() <= opp.hands.len() && opp.hands.len() > 0 (1/round):
                     // steal opp max-cost hand card and opp draws 1
@@ -4513,12 +5001,53 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
             } else {
                 let hc = p.hands.as_slice()[hand_idx as usize];
                 let cdef = &reg.cards[hc.def_idx as usize];
-                let cost = compute_card_cost_for_target(reg, p, hc, target_slot);
+                let mut cost = compute_card_cost_for_target(reg, p, hc, target_slot);
+                // MementoLens (323006): -2 Omni (1/round, 2 total uses) when playing a weapon/artifact/place/ally
+                // card whose definition was already played earlier by `who`.
+                let memento_match = ((cdef.kind == CardKind::Equipment
+                    && matches!(
+                        cdef.equipment_slot,
+                        EquipmentSlot::Weapon | EquipmentSlot::Artifact
+                    ))
+                    || (cdef.kind == CardKind::Support
+                        && (cdef.is_place || cdef.official_id / 1000 == 322)))
+                    && (0..state.history_len as usize).any(|i| {
+                        state.history_newest(i).is_some_and(|e| {
+                            e.who == who
+                                && e.kind == history_kind::PLAY_CARD
+                                && e.def_idx == hc.def_idx
+                        })
+                    });
+                let memento_pos = if memento_match {
+                    state.players[who as usize].supports.iter().position(|sp| {
+                        reg.cards[sp.def_idx as usize].official_id == 323006 && sp.round_used == 0
+                    })
+                } else {
+                    None
+                };
+                if memento_pos.is_some() {
+                    cost = cost.reduce(2, false);
+                }
+                let p = &mut state.players[who as usize];
                 let active_elem = reg.characters[p.active().def_idx as usize].element;
                 let tmask = team_elem_mask(reg, p);
                 if let Some(used) = p.dice.canonical_payment(cost, active_elem, tmask) {
                     let pre_dice_total = p.dice.total();
                     p.dice.subtract_pool(used);
+                    if let Some(mpos) = memento_pos {
+                        let mut rem_m = false;
+                        if let Some(sp_mut) = p.supports.get_mut(mpos) {
+                            sp_mut.round_used = 1;
+                            sp_mut.usage = sp_mut.usage.saturating_sub(1);
+                            if sp_mut.usage == 0 {
+                                rem_m = true;
+                            }
+                        }
+                        if rem_m {
+                            p.supports.remove(mpos);
+                            recompute_listen_mask(reg, p);
+                        }
+                    }
                     if cost.energy > 0 {
                         let act = p.active_mut();
                         act.energy = act.energy.saturating_sub(cost.energy);
@@ -4541,8 +5070,18 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
 
                     match cdef.kind {
                         CardKind::Support => {
+                            let mut disposed_support_id: Option<OfficialId> = None;
                             if p.supports.len() >= MAX_SUPPORTS {
-                                p.supports.remove(0);
+                                let rem_i = if target_slot >= 1
+                                    && (target_slot as usize) <= p.supports.len()
+                                {
+                                    (target_slot - 1) as usize
+                                } else {
+                                    0
+                                };
+                                let rem = p.supports.remove(rem_i);
+                                disposed_support_id =
+                                    Some(reg.cards[rem.def_idx as usize].official_id);
                             }
                             p.supports.push(SupportInst {
                                 def_idx: hc.def_idx,
@@ -4564,6 +5103,15 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                 state.players[1].special_flags |= special_flag::HAS_SEIRAI_ISLAND;
                             }
                             recompute_listen_mask(reg, &mut state.players[who as usize]);
+                            // Trigger on-dispose of replaced support AFTER new support stages (e.g. Kuuvahki 321039 -> draw 2 + BattlePlan 172)
+                            if disposed_support_id == Some(321039) {
+                                draw_cards_with_triggers(reg, state, who, 2);
+                                if let Some(bp_idx) = reg.find_status_idx(172) {
+                                    let p = &mut state.players[who as usize];
+                                    let act_i = p.active_idx as usize;
+                                    add_char_status(reg, p, act_i, bp_idx);
+                                }
+                            }
                             if !cdef.play_ops.is_empty() {
                                 execute_ops(
                                     reg,
@@ -4581,6 +5129,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             } else {
                                 p.active_idx as usize
                             };
+                            let mut clc_steal_energy = false;
                             let ch = &mut p.characters[c_idx];
                             match cdef.equipment_slot {
                                 EquipmentSlot::Weapon => {
@@ -4590,15 +5139,36 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                 EquipmentSlot::Artifact => {
                                     ch.artifact_idx = hc.def_idx;
                                     ch.artifact_round_used = 0;
-                                    ch.artifact_match_used = 0;
+                                    ch.artifact_match_used =
+                                        if (hc.conductive & NOT_IN_INITIAL_PILE_BIT) != 0
+                                            || cdef.is_token
+                                        {
+                                            0x80
+                                        } else {
+                                            0
+                                        };
                                 }
                                 EquipmentSlot::Talent => {
                                     ch.talent_idx = hc.def_idx;
                                     ch.talent_round_used = 0;
+                                    // Abyss Lector ChainLightningCascade (224061): on staged create 124065;
+                                    // if ElectricRebirth (124061) already consumed, immediately -1 opp active energy.
+                                    if cdef.official_id == 224061 {
+                                        let has_er = ch.statuses.iter().any(|st| {
+                                            reg.statuses[st.def_idx as usize].official_id == 124061
+                                        });
+                                        if let Some(cs_idx) = reg.find_status_idx(124065) {
+                                            add_combat_status(reg, p, cs_idx);
+                                        }
+                                        if !has_er {
+                                            clc_steal_energy = true;
+                                        }
+                                    }
                                 }
                                 EquipmentSlot::Technique => {
                                     let prev_tech = ch.technique_idx;
                                     ch.technique_idx = hc.def_idx;
+                                    ch.technique_usage = cdef.initial_usage.max(2);
                                     if prev_tech != INVALID_DEF
                                         && matches!(
                                             reg.cards[prev_tech as usize].official_id,
@@ -4613,6 +5183,12 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                 }
                             }
                             recompute_listen_mask(reg, p);
+                            if clc_steal_energy {
+                                let opp_p = &mut state.players[(who ^ 1) as usize];
+                                let oa = opp_p.active_idx as usize;
+                                opp_p.characters[oa].energy =
+                                    opp_p.characters[oa].energy.saturating_sub(1);
+                            }
                             // Mavuika Flamestrider: Blazing Trail (113155): on play, trigger 1 random friendly summon's End Phase effect
                             if cdef.official_id == 113155
                                 && !state.players[who as usize].summons.is_empty()
@@ -4723,7 +5299,33 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                     );
                                 }
                             }
-                            if !cdef.play_ops.is_empty() {
+                            if cdef.official_id == 227041 {
+                                // Gluttonous Yumkasaur TheAlldevourer (227041):
+                                // draw 1 for opp (WITHOUT triggering opp's HCI!), then steal opp's highest hand into my hand (triggering my PuffPops if notInitial!).
+                                let opp_y = who ^ 1;
+                                if let Some((def_idx, cost_delta, not_init)) =
+                                    pop_pile_card(reg, &mut state.players[opp_y as usize])
+                                    && state.players[opp_y as usize].hands.len() < MAX_HANDS
+                                {
+                                    state.players[opp_y as usize].hands.push(HandCard {
+                                        def_idx,
+                                        cost_delta,
+                                        conductive: if not_init {
+                                            NOT_IN_INITIAL_PILE_BIT
+                                        } else {
+                                            0
+                                        },
+                                    });
+                                }
+                                execute_ops(
+                                    reg,
+                                    state,
+                                    who,
+                                    0,
+                                    &[EffectOp::StealOppHighestHand],
+                                    SkillType::Passive,
+                                );
+                            } else if !cdef.play_ops.is_empty() {
                                 execute_ops(
                                     reg,
                                     state,
@@ -4869,6 +5471,184 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                         heal_char(reg, p, t_idx, 1);
                                     }
                                     _ => {}
+                                }
+                            } else if matches!(cdef.official_id, 332032..=332034) {
+                                // CountdownToTheShow3/2/1 (332032..=332034): convert all dice to Omni & draw 4
+                                // (next Countdown card is ONLY created `on selfDiscard`, NOT on play!).
+                                let tot = state.players[who as usize].dice.total();
+                                state.players[who as usize].dice = DicePool::empty();
+                                state.players[who as usize].dice.add(DiceType::Omni, tot);
+                                draw_cards_with_triggers(reg, state, who, 4);
+                            } else if cdef.official_id == 332011 {
+                                // BlessingOfTheDivineRelicsInstallation (332011): move equipped artifact from one ally
+                                // to another; if destination already had an artifact, its disposal triggers TheBoarPrincess (303225).
+                                let p = &mut state.players[who as usize];
+                                let from_idx = if target_slot >= 1
+                                    && (target_slot as usize) <= MAX_CHARS
+                                    && p.characters[(target_slot - 1) as usize].artifact_idx
+                                        != INVALID_DEF
+                                {
+                                    (target_slot - 1) as usize
+                                } else {
+                                    p.characters
+                                        .iter()
+                                        .position(|c| c.is_alive() && c.artifact_idx != INVALID_DEF)
+                                        .unwrap_or(0)
+                                };
+                                let art_idx = p.characters[from_idx].artifact_idx;
+                                if art_idx != INVALID_DEF {
+                                    let act_i = p.active_idx as usize;
+                                    let to_idx = if act_i != from_idx
+                                        && p.characters[act_i].is_alive()
+                                    {
+                                        Some(act_i)
+                                    } else {
+                                        (0..MAX_CHARS)
+                                            .find(|&c| c != from_idx && p.characters[c].is_alive())
+                                    };
+                                    if let Some(ti) = to_idx {
+                                        let displaced =
+                                            p.characters[ti].artifact_idx != INVALID_DEF;
+                                        p.characters[from_idx].artifact_idx = INVALID_DEF;
+                                        p.characters[from_idx].artifact_round_used = 0;
+                                        p.characters[ti].artifact_idx = art_idx;
+                                        p.characters[ti].artifact_round_used = 0;
+                                        if displaced
+                                            && let Some(bp_pos) =
+                                                p.combat_statuses.iter().position(|st| {
+                                                    reg.statuses[st.def_idx as usize].official_id
+                                                        == 303225
+                                                })
+                                        {
+                                            p.dice.add(DiceType::Omni, 1);
+                                            let mut rem = false;
+                                            if let Some(st_mut) = p.combat_statuses.get_mut(bp_pos)
+                                            {
+                                                st_mut.usage = st_mut.usage.saturating_sub(1);
+                                                if st_mut.usage == 0 {
+                                                    rem = true;
+                                                }
+                                            }
+                                            if rem {
+                                                p.combat_statuses.remove(bp_pos);
+                                            }
+                                        }
+                                        recompute_listen_mask(reg, p);
+                                    }
+                                }
+                            } else if cdef.official_id == 333009 {
+                                // TeyvatFriedEgg (333009): revive defeated ally with 1 HP + ReviveOnCooldown (303307)
+                                let t_idx =
+                                    if target_slot >= 1 && (target_slot as usize) <= MAX_CHARS {
+                                        (target_slot - 1) as usize
+                                    } else {
+                                        state.players[who as usize]
+                                            .characters
+                                            .iter()
+                                            .position(|c| !c.is_alive())
+                                            .unwrap_or(0)
+                                    };
+                                let p = &mut state.players[who as usize];
+                                if !p.characters[t_idx].is_alive() {
+                                    p.characters[t_idx].alive = true;
+                                    p.characters[t_idx].hp = 1;
+                                    p.characters[t_idx].satiated = true;
+                                    // Tartaglia (1204): reviving restores RangedStance (112042)
+                                    if reg.characters[p.characters[t_idx].def_idx as usize]
+                                        .official_id
+                                        == 1204
+                                        && let Some(rs_idx) = reg.find_status_idx(112042)
+                                    {
+                                        add_char_status(reg, p, t_idx, rs_idx);
+                                    }
+                                    if let Some(cd_idx) = reg.find_status_idx(303307) {
+                                        add_combat_status(reg, p, cd_idx);
+                                    }
+                                    recompute_listen_mask(reg, p);
+                                }
+                            } else if cdef.official_id == 332024 {
+                                // Lyresong (332024): return target char's equipped artifact to hand (no attachments),
+                                // then add LyresongInEffect2 (303224, -2 Omni) if first card played this round else 303232 (-1 Omni).
+                                let t_idx = if target_slot >= 1
+                                    && (target_slot as usize) <= MAX_CHARS
+                                {
+                                    (target_slot - 1) as usize
+                                } else {
+                                    state.players[who as usize]
+                                        .characters
+                                        .iter()
+                                        .position(|c| c.is_alive() && c.artifact_idx != INVALID_DEF)
+                                        .unwrap_or(0)
+                                };
+                                let first_card_this_round =
+                                    !(0..state.history_len as usize).any(|i| {
+                                        state.history_newest(i).is_some_and(|e| {
+                                            e.who == who
+                                                && e.round == state.round
+                                                && e.kind == history_kind::PLAY_CARD
+                                        })
+                                    });
+                                let p = &mut state.players[who as usize];
+                                let art_idx = p.characters[t_idx].artifact_idx;
+                                let was_not_initial =
+                                    (p.characters[t_idx].artifact_match_used & 0x80) != 0;
+                                if art_idx != INVALID_DEF {
+                                    p.characters[t_idx].artifact_idx = INVALID_DEF;
+                                    p.characters[t_idx].artifact_round_used = 0;
+                                    p.characters[t_idx].artifact_match_used = 0;
+                                    if p.hands.len() < MAX_HANDS {
+                                        p.hands.push(HandCard {
+                                            def_idx: art_idx,
+                                            cost_delta: 0,
+                                            conductive: if was_not_initial {
+                                                NOT_IN_INITIAL_PILE_BIT
+                                            } else {
+                                                0
+                                            },
+                                        });
+                                        if was_not_initial {
+                                            trigger_puff_pops(reg, p);
+                                        }
+                                    }
+                                    recompute_listen_mask(reg, p);
+                                }
+                                let eff_id = if first_card_this_round {
+                                    303224
+                                } else {
+                                    303232
+                                };
+                                if let Some(sidx) = reg.find_status_idx(eff_id) {
+                                    add_combat_status(reg, p, sidx);
+                                }
+                            } else if cdef.official_id == 332053 {
+                                // BrokenSea (332053): dispose targeted friendly support (sets usage=0 -> NashaTown triggers 2 Physical!)
+                                let sp_idx = if target_slot >= 1
+                                    && (target_slot as usize)
+                                        <= state.players[who as usize].supports.len()
+                                {
+                                    (target_slot - 1) as usize
+                                } else {
+                                    0
+                                };
+                                if sp_idx < state.players[who as usize].supports.len() {
+                                    let disposed =
+                                        state.players[who as usize].supports.remove(sp_idx);
+                                    recompute_listen_mask(reg, &mut state.players[who as usize]);
+                                    if reg.cards[disposed.def_idx as usize].official_id == 321038 {
+                                        let opp = who ^ 1;
+                                        let def_idx =
+                                            state.players[opp as usize].active_idx as usize;
+                                        apply_damage(
+                                            reg,
+                                            state,
+                                            who,
+                                            opp,
+                                            def_idx,
+                                            DamageType::Physical,
+                                            2,
+                                            SkillType::Passive,
+                                        );
+                                    }
                                 }
                             } else if cdef.official_id == 332014 {
                                 // Guardian's Oath (332014): dispose ALL summons on both sides
@@ -5166,6 +5946,122 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                             hc.cost_delta.saturating_sub(cost_red_cnt as i8);
                                     }
                                 }
+                            } else if matches!(cdef.official_id, 115161..=115165) {
+                                // Jahoda PurrloinedTreasureFlask* (115161..=115165):
+                                // deal 2 then 1 of element to oppActivePrioritized (active if alive, else next_alive_idx).
+                                let flask_elem = match cdef.official_id {
+                                    115162 => DamageType::Pyro,
+                                    115163 => DamageType::Hydro,
+                                    115164 => DamageType::Electro,
+                                    115165 => DamageType::Cryo,
+                                    _ => DamageType::Anemo,
+                                };
+                                let opp_f = who ^ 1;
+                                for dmg_v in [2i8, 1i8] {
+                                    if check_winner(state) {
+                                        break;
+                                    }
+                                    let opp_p = &state.players[opp_f as usize];
+                                    let tgt = if opp_p.active().is_alive() {
+                                        opp_p.active_idx as usize
+                                    } else if let Some(nx) = opp_p.next_alive_idx(opp_p.active_idx)
+                                    {
+                                        nx as usize
+                                    } else {
+                                        break;
+                                    };
+                                    apply_damage(
+                                        reg,
+                                        state,
+                                        who,
+                                        opp_f,
+                                        tgt,
+                                        flask_elem,
+                                        dmg_v,
+                                        SkillType::Passive,
+                                    );
+                                }
+                            } else if cdef.official_id == 331804 {
+                                // Nature and Wisdom (331804): draw 1 (deferring PuffPops until after switchCards!)
+                                if let Some((def_idx, cost_delta, not_init)) =
+                                    pop_pile_card(reg, &mut state.players[who as usize])
+                                    && state.players[who as usize].hands.len() < MAX_HANDS
+                                {
+                                    state.players[who as usize].hands.push(HandCard {
+                                        def_idx,
+                                        cost_delta,
+                                        conductive: if not_init {
+                                            NOT_IN_INITIAL_PILE_BIT
+                                        } else {
+                                            0
+                                        },
+                                    });
+                                    if not_init {
+                                        state.skip_next_turn_mask |= 1u8 << (4 + who);
+                                    }
+                                }
+                            } else if cdef.official_id == 116081 {
+                                // Navia CrystalShrapnel (116081): deal 1 Physical & draw 1;
+                                // in official EventBatch, drawn card enters hand BEFORE opp SeamlessShield's
+                                // on-dispose Dendro counter-attack (which can make PortablePowerSaw discard it before HCI!).
+                                let opp_c = who ^ 1;
+                                let opp_has_seamless = state.players[opp_c as usize]
+                                    .combat_statuses
+                                    .iter()
+                                    .any(|st| {
+                                        reg.statuses[st.def_idx as usize].official_id == 117053
+                                    });
+                                if opp_has_seamless {
+                                    let drawn =
+                                        pop_pile_card(reg, &mut state.players[who as usize]).map(
+                                            |(def_idx, cost_delta, not_init)| {
+                                                let did = reg.cards[def_idx as usize].official_id;
+                                                let p = &mut state.players[who as usize];
+                                                let entered = if p.hands.len() < MAX_HANDS {
+                                                    p.hands.push(HandCard {
+                                                        def_idx,
+                                                        cost_delta,
+                                                        conductive: if not_init {
+                                                            NOT_IN_INITIAL_PILE_BIT
+                                                        } else {
+                                                            0
+                                                        },
+                                                    });
+                                                    true
+                                                } else {
+                                                    false
+                                                };
+                                                (did, entered, not_init)
+                                            },
+                                        );
+                                    let def_idx = state.players[opp_c as usize].active_idx as usize;
+                                    apply_damage(
+                                        reg,
+                                        state,
+                                        who,
+                                        opp_c,
+                                        def_idx,
+                                        DamageType::Physical,
+                                        1,
+                                        SkillType::Passive,
+                                    );
+                                    if let Some(item) = drawn {
+                                        let _ = run_hci_for_drawn_cards(reg, state, who, &[item]);
+                                    }
+                                } else {
+                                    let def_idx = state.players[opp_c as usize].active_idx as usize;
+                                    apply_damage(
+                                        reg,
+                                        state,
+                                        who,
+                                        opp_c,
+                                        def_idx,
+                                        DamageType::Physical,
+                                        1,
+                                        SkillType::Passive,
+                                    );
+                                    draw_cards_with_triggers(reg, state, who, 1);
+                                }
                             } else if cdef.official_id == 127021 {
                                 // Guardian of Apep's Oasis AwakenMyKindred (127021): summon first missing of 127022..=127025
                                 let target_sm = [127022u32, 127023, 127024, 127025]
@@ -5303,6 +6199,55 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                                 &[EffectOp::GainShield { value: 2 }],
                                 SkillType::Passive,
                             );
+                        }
+                    }
+                    // ScionsOfTheCanopy (321024): on playCard not in initial pile with originalPlayCost >= point -> +1 random elem die, point += 1
+                    let orig_play_cost =
+                        (i16::from(cdef.cost.total_dice()) + i16::from(hc.cost_delta)).max(0) as u8;
+                    if (hc.conductive & NOT_IN_INITIAL_PILE_BIT) != 0 || cdef.is_token {
+                        let mut scion_fires = 0usize;
+                        for sp in state.players[who as usize].supports.iter_mut() {
+                            if reg.cards[sp.def_idx as usize].official_id == 321024 {
+                                let pt = sp.counter.max(1);
+                                if orig_play_cost >= pt {
+                                    sp.counter = pt.saturating_add(1);
+                                    scion_fires += 1;
+                                }
+                            }
+                        }
+                        for _ in 0..scion_fires {
+                            let elem = DiceType::ALL_ELEMENTS[state.rng.next_bound(7)];
+                            state.players[who as usize].dice.add(elem, 1);
+                        }
+                    }
+                    // ThePowerOfResearchInEffect (303248): on playCard with originalPlayCost >= 3 (incl. attachments) -> +1 random elem die
+                    if orig_play_cost >= 3 && cdef.official_id != 332064 {
+                        let mut por_fires = 0usize;
+                        let mut ci = 0;
+                        while ci < state.players[who as usize].combat_statuses.len() {
+                            let st = state.players[who as usize].combat_statuses.as_slice()[ci];
+                            if reg.statuses[st.def_idx as usize].official_id == 303248 {
+                                por_fires += 1;
+                                let mut rem = false;
+                                if let Some(st_mut) =
+                                    state.players[who as usize].combat_statuses.get_mut(ci)
+                                {
+                                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                                    if st_mut.usage == 0 {
+                                        rem = true;
+                                    }
+                                }
+                                if rem {
+                                    state.players[who as usize].combat_statuses.remove(ci);
+                                    recompute_listen_mask(reg, &mut state.players[who as usize]);
+                                    continue;
+                                }
+                            }
+                            ci += 1;
+                        }
+                        for _ in 0..por_fires {
+                            let elem = DiceType::ALL_ELEMENTS[state.rng.next_bound(7)];
+                            state.players[who as usize].dice.add(elem, 1);
                         }
                     }
                     // Lord of Eroded Primal Fire UndyingFury (223051): when opp plays card not in initial pile (1/round),
@@ -5606,24 +6551,7 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                             }
                         }
                     }
-                    // Scions of the Canopy (321024): on playing a card not in initial pile whose
-                    // original cost >= point -> generate 1 random basic die and increment point
-                    if cdef.is_token {
-                        let orig_cost = cdef.cost.total_dice();
-                        let mut gains = 0u8;
-                        for sp in state.players[who as usize].supports.iter_mut() {
-                            if reg.cards[sp.def_idx as usize].official_id == 321024
-                                && orig_cost >= sp.counter
-                            {
-                                sp.counter = sp.counter.saturating_add(1);
-                                gains += 1;
-                            }
-                        }
-                        for _ in 0..gains {
-                            let dt = DiceType::ALL_ELEMENTS[state.rng.next_bound(7)];
-                            state.players[who as usize].dice.add(dt, 1);
-                        }
-                    }
+                    // Scions of the Canopy (321024): handled above at line ~6184
                 } else {
                     ends_turn = false;
                 }
@@ -5666,7 +6594,6 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                         sdef.cost,
                         pre_dice_total,
                     );
-                    p.skills_used_this_round = p.skills_used_this_round.saturating_add(1);
                     if p.plunging == PlungingStatus::Eligible
                         && sdef.skill_type == SkillType::Normal
                     {
@@ -5728,7 +6655,47 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
                         skill_idx: sidx,
                     });
                 }
+            } else if state.players[who as usize].active().technique_idx != INVALID_DEF {
+                execute_technique_skill(reg, state, who, &mut ends_turn);
             }
+        }
+        Action::SwitchHands(mask) => {
+            // Mid-action switchCards (e.g. Nature and Wisdom 331804):
+            // return selected cards to pile (preserving notInitial), redraw same count,
+            // and fire PuffPops for both the deferred NatureAndWisdom draw and newly drawn cards.
+            let nw_bit = 1u8 << (4 + who);
+            let deferred_nw = (state.skip_next_turn_mask & nw_bit) != 0;
+            state.skip_next_turn_mask &= !nw_bit;
+            if deferred_nw {
+                trigger_puff_pops_with_state(reg, state, who);
+            }
+            let mut returned = [(INVALID_DEF, false); MAX_HANDS];
+            let mut rlen = 0usize;
+            {
+                let p = &mut state.players[who as usize];
+                for i in (0..p.hands.len()).rev() {
+                    if i < 8 && (mask & (1 << i)) != 0 {
+                        let hc = p.hands.remove(i);
+                        let ni = (hc.conductive & NOT_IN_INITIAL_PILE_BIT) != 0
+                            || reg.cards[hc.def_idx as usize].is_token;
+                        returned[rlen] = (hc.def_idx, ni);
+                        rlen += 1;
+                    }
+                }
+                for &(def_idx, ni) in &returned[..rlen] {
+                    if p.pile.len() < MAX_PILE {
+                        let idx = p.pile.len();
+                        p.pile.push(def_idx);
+                        if ni && idx < 16 {
+                            p.pile_not_initial_mask |= 1u16 << idx;
+                        }
+                    }
+                }
+            }
+            if rlen > 0 {
+                draw_cards_with_triggers(reg, state, who, rlen);
+            }
+            ends_turn = false;
         }
         _ => {
             ends_turn = false;
@@ -5812,6 +6779,39 @@ fn execute_action_phase_step(reg: &Registry, state: &mut GameState, who: u8, act
 }
 
 fn finish_post_skill(reg: &Registry, state: &mut GameState, pending: PendingPostSkill) {
+    // Pending Kaveh BurstScan (117082) continuation after `on selfDiscard` DefeatedSwitch
+    if pending.skill_idx == INVALID_DEF && (pending.pre_combat_len & 0x80) != 0 {
+        finish_burst_scan(
+            reg,
+            state,
+            pending.caster,
+            (pending.pre_combat_len & 0x7F) as i8,
+        );
+        return;
+    }
+    // Flush deferred Chevreuse VerticalForceCoordinationPassive (13134) OverchargedBall creation
+    // so it happens after any DefeatedSwitch interruption caused during the skill's EventBatch.
+    if (state.skip_next_turn_mask & 0x0C) != 0 {
+        if let Some(ob_idx) = reg.find_card_idx(113131) {
+            for side in 0..2u8 {
+                let bit = 1u8 << (2 + side);
+                if (state.skip_next_turn_mask & bit) != 0 {
+                    state.skip_next_turn_mask &= !bit;
+                    let att = &mut state.players[side as usize];
+                    if att.hands.len() < MAX_HANDS {
+                        att.hands.push(HandCard {
+                            def_idx: ob_idx,
+                            cost_delta: 0,
+                            conductive: NOT_IN_INITIAL_PILE_BIT,
+                        });
+                        trigger_puff_pops(reg, att);
+                    }
+                }
+            }
+        } else {
+            state.skip_next_turn_mask &= !0x0C;
+        }
+    }
     if pending.gain_energy {
         let ch = &mut state.players[pending.caster as usize].characters
             [pending.caster_char_idx as usize];
@@ -6154,18 +7154,79 @@ fn trigger_after_skill(
         }
     }
 
-    // 0b. Bennett Inspiration Field (`113031`) post-skill heal when active HP <= 6
-    if state.players[who as usize]
-        .combat_statuses
-        .iter()
-        .any(|s| s.def_idx == reg.inspiration_field_idx)
-    {
-        let act = state.players[who as usize].active_mut();
-        if act.is_alive() && act.hp <= 6 {
-            act.hp = (act.hp + 2).min(act.max_hp);
+    // 0b. Bennett Inspiration Field (`113031` HP <= 6, `113032` unconditional):
+    // post-skill heal ONLY on non-prepared skills (and does NOT consume duration usage!).
+    let is_prepared_skill = reg
+        .find_skill_idx(skill_official_id)
+        .is_some_and(|si| reg.skills[si as usize].is_prepared);
+    if !is_prepared_skill {
+        let has_if01 = state.players[who as usize]
+            .combat_statuses
+            .iter()
+            .any(|s| reg.statuses[s.def_idx as usize].official_id == 113032);
+        let has_if00 = state.players[who as usize]
+            .combat_statuses
+            .iter()
+            .any(|s| s.def_idx == reg.inspiration_field_idx);
+        if has_if01 || has_if00 {
+            let act = state.players[who as usize].active_mut();
+            if act.is_alive() && (has_if01 || act.hp <= 6) {
+                act.hp = (act.hp + 2).min(act.max_hp);
+            }
         }
     }
+    // 0b2. Sethos ThunderConvergence (`114132`): `on useSkill` (`listenTo samePlayer`)
+    // when my phase reactions include any Electro reaction -> +1 Energy to owner & consume usage.
+    if (state.phase_reaction_mask & (1 << (DamageType::Electro as u8))) != 0 {
+        let p = &mut state.players[who as usize];
+        for ch in &mut p.characters {
+            if ch.is_alive()
+                && let Some(tc_pos) = ch
+                    .statuses
+                    .iter()
+                    .position(|st| reg.statuses[st.def_idx as usize].official_id == 114132)
+            {
+                ch.statuses.remove(tc_pos);
+                ch.energy = (ch.energy + 1).min(ch.max_energy);
+            }
+        }
+        recompute_listen_mask(reg, p);
+    }
 
+    // 0b3. Shikanoin Heizou Declension (`115132`): on useSkill(HeartstopperStrike 15132) with henkaku >= 2:
+    // consume 2 henkaku, continueNextTurn (if !opp.declared_end), store +1/+2 increaseDmg in PreexistingGuilt (115131).
+    if skill_official_id == 15132 {
+        let opp_h = who ^ 1;
+        let opp_declared = state.players[opp_h as usize].declared_end;
+        let p = &mut state.players[who as usize];
+        let act_i = p.active_idx as usize;
+        if let Some(dpos) = p.characters[act_i].statuses.iter().position(|st| {
+            reg.statuses[st.def_idx as usize].official_id == 115132 && st.counter >= 2
+        }) {
+            let mut rem_d = false;
+            if let Some(st_mut) = p.characters[act_i].statuses.get_mut(dpos) {
+                st_mut.counter -= 2;
+                if st_mut.counter <= 0 {
+                    rem_d = true;
+                }
+            }
+            if rem_d {
+                p.characters[act_i].statuses.remove(dpos);
+            }
+            let has_tal = p.characters[act_i].talent_idx != INVALID_DEF
+                && reg.cards[p.characters[act_i].talent_idx as usize].official_id == 215131;
+            let inc = if has_tal { 2i8 } else { 1i8 };
+            for st in p.characters[act_i].statuses.iter_mut() {
+                if reg.statuses[st.def_idx as usize].official_id == 115131 {
+                    st.counter = inc;
+                }
+            }
+            recompute_listen_mask(reg, p);
+            if !opp_declared {
+                state.skip_next_turn_mask |= 1 << opp_h;
+            }
+        }
+    }
     // 0c. Chiori's `NothingToSeeHereTamoto` (116092): on useSkill (once per round) -> switch next
     if let Some(pos) = state.players[who as usize]
         .summons
@@ -6736,32 +7797,6 @@ fn trigger_after_skill(
             }
         }
     }
-    // Amber BunnyTriggered (213041): on Amber Normal Attack (13041) with BaronBunny (113041) on field -> dispose & deal 4 Pyro
-    if skill_official_id == 13041
-        && state.players[who as usize].characters[active_idx].talent_idx != INVALID_DEF
-        && reg.cards[state.players[who as usize].characters[active_idx].talent_idx as usize]
-            .official_id
-            == 213041
-        && let Some(bb_pos) = state.players[who as usize]
-            .summons
-            .iter()
-            .position(|sm| reg.summons[sm.def_idx as usize].official_id == 113041)
-    {
-        state.players[who as usize].summons.remove(bb_pos);
-        recompute_listen_mask(reg, &mut state.players[who as usize]);
-        let opp = who ^ 1;
-        let def_idx = state.players[opp as usize].active_idx as usize;
-        apply_damage(
-            reg,
-            state,
-            who,
-            opp,
-            def_idx,
-            DamageType::Pyro,
-            4,
-            SkillType::Passive,
-        );
-    }
     // Cyno PactswornPathclearer (114041): SecretRiteChasmicSoulfarer (14042) +1 reliance, SacredRite (14043) +2 reliance
     if matches!(skill_official_id, 14042 | 14043) {
         let delta = if skill_official_id == 14043 { 2 } else { 1 };
@@ -7023,81 +8058,14 @@ fn trigger_after_skill(
         }
     }
 
-    if (state.players[who as usize].listen_mask & event_mask::ON_USE_SKILL) == 0 {
-        return;
-    }
-
-    // 1. Equipped weapon & talent `AfterSkillOps` (e.g. Sacrificial Sword, Vortex Vanquisher,
-    //    Kaeya Cold-Blooded Strike, Freminet, Rosaria, Gorou)
-    let active_idx = state.players[who as usize].active_idx as usize;
-    let w_idx = state.players[who as usize].characters[active_idx].weapon_idx;
-    if w_idx != INVALID_DEF {
-        for tr in reg.cards[w_idx as usize].ongoing_triggers {
-            if let TriggerKind::AfterSkillOps {
-                skill_filter,
-                per_round_limit,
-                charged_only,
-                ops,
-                ..
-            } = *tr
-            {
-                let used = state.players[who as usize].characters[active_idx].weapon_round_used;
-                let needs_shield = ops
-                    .iter()
-                    .any(|op| matches!(op, EffectOp::AddShieldToCombatStatus { .. }));
-                let has_shield = !needs_shield
-                    || state.players[who as usize]
-                        .combat_statuses
-                        .iter()
-                        .any(|st| {
-                            reg.statuses[st.def_idx as usize].triggers.iter().any(|t| {
-                                matches!(
-                                    t,
-                                    TriggerKind::ReduceDamage {
-                                        is_shield: true,
-                                        ..
-                                    }
-                                )
-                            })
-                        });
-                if has_shield
-                    && skill_filter.is_none_or(|sf| sf == skill_type)
-                    && (!charged_only || was_charged)
-                    && (per_round_limit == 0 || used < per_round_limit)
-                {
-                    state.players[who as usize].characters[active_idx].weapon_round_used += 1;
-                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                }
-            }
-        }
-    }
-    let a_idx = state.players[who as usize].characters[active_idx].artifact_idx;
-    if a_idx != INVALID_DEF {
-        for tr in reg.cards[a_idx as usize].ongoing_triggers {
-            if let TriggerKind::AfterSkillOps {
-                skill_filter,
-                per_round_limit,
-                charged_only,
-                ops,
-                ..
-            } = *tr
-            {
-                let used = state.players[who as usize].characters[active_idx].artifact_round_used;
-                if skill_filter.is_none_or(|sf| sf == skill_type)
-                    && (!charged_only || was_charged)
-                    && (per_round_limit == 0 || used < per_round_limit)
-                {
-                    state.players[who as usize].characters[active_idx].artifact_round_used += 1;
-                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                }
-            }
-        }
-    }
-    let t_idx = state.players[who as usize].characters[active_idx].talent_idx;
-    if t_idx != INVALID_DEF {
-        let t_card = &reg.cards[t_idx as usize];
-        if t_card.official_id != 216141 {
-            for tr in t_card.ongoing_triggers {
+    let amber_caster_idx = active_idx;
+    if (state.players[who as usize].listen_mask & event_mask::ON_USE_SKILL) != 0 {
+        // 1. Equipped weapon & talent `AfterSkillOps` (e.g. Sacrificial Sword, Vortex Vanquisher,
+        //    Kaeya Cold-Blooded Strike, Freminet, Rosaria, Gorou)
+        let active_idx = state.players[who as usize].active_idx as usize;
+        let w_idx = state.players[who as usize].characters[active_idx].weapon_idx;
+        if w_idx != INVALID_DEF {
+            for tr in reg.cards[w_idx as usize].ongoing_triggers {
                 if let TriggerKind::AfterSkillOps {
                     skill_filter,
                     per_round_limit,
@@ -7106,82 +8074,270 @@ fn trigger_after_skill(
                     ..
                 } = *tr
                 {
-                    let used = state.players[who as usize].characters[active_idx].talent_round_used;
-                    if skill_filter.is_none_or(|sf| sf == skill_type)
+                    let used = state.players[who as usize].characters[active_idx].weapon_round_used;
+                    let needs_shield = ops
+                        .iter()
+                        .any(|op| matches!(op, EffectOp::AddShieldToCombatStatus { .. }));
+                    let has_shield = !needs_shield
+                        || state.players[who as usize]
+                            .combat_statuses
+                            .iter()
+                            .any(|st| {
+                                reg.statuses[st.def_idx as usize].triggers.iter().any(|t| {
+                                    matches!(
+                                        t,
+                                        TriggerKind::ReduceDamage {
+                                            is_shield: true,
+                                            ..
+                                        }
+                                    )
+                                })
+                            });
+                    if has_shield
+                        && skill_filter.is_none_or(|sf| sf == skill_type)
                         && (!charged_only || was_charged)
                         && (per_round_limit == 0 || used < per_round_limit)
                     {
-                        state.players[who as usize].characters[active_idx].talent_round_used += 1;
+                        state.players[who as usize].characters[active_idx].weapon_round_used += 1;
                         execute_ops(reg, state, who, 0, ops, SkillType::Passive);
                     }
                 }
             }
         }
-    }
+        let a_idx = state.players[who as usize].characters[active_idx].artifact_idx;
+        if a_idx != INVALID_DEF {
+            // Instructor's Cap (312005): triggers ONLY when the skill itself caused an elemental reaction,
+            // NOT on follow-up `on useSkill` statuses like Yoimiya's AurousBlaze.
+            let ok_art =
+                reg.cards[a_idx as usize].official_id != 312005 || state.phase_reaction_mask != 0;
+            if ok_art {
+                for tr in reg.cards[a_idx as usize].ongoing_triggers {
+                    if let TriggerKind::AfterSkillOps {
+                        skill_filter,
+                        per_round_limit,
+                        charged_only,
+                        ops,
+                        ..
+                    } = *tr
+                    {
+                        let used =
+                            state.players[who as usize].characters[active_idx].artifact_round_used;
+                        if skill_filter.is_none_or(|sf| sf == skill_type)
+                            && (!charged_only || was_charged)
+                            && (per_round_limit == 0 || used < per_round_limit)
+                        {
+                            state.players[who as usize].characters[active_idx]
+                                .artifact_round_used += 1;
+                            execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                        }
+                    }
+                }
+            }
+        }
+        let t_idx = state.players[who as usize].characters[active_idx].talent_idx;
+        if t_idx != INVALID_DEF {
+            let t_card = &reg.cards[t_idx as usize];
+            if t_card.official_id != 216141 {
+                for tr in t_card.ongoing_triggers {
+                    if let TriggerKind::AfterSkillOps {
+                        skill_filter,
+                        per_round_limit,
+                        charged_only,
+                        ops,
+                        ..
+                    } = *tr
+                    {
+                        let used =
+                            state.players[who as usize].characters[active_idx].talent_round_used;
+                        if skill_filter.is_none_or(|sf| sf == skill_type)
+                            && (!charged_only || was_charged)
+                            && (per_round_limit == 0 || used < per_round_limit)
+                        {
+                            state.players[who as usize].characters[active_idx].talent_round_used +=
+                                1;
+                            execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                        }
+                    }
+                }
+            }
+        }
 
-    // 1b. Active character statuses with `AfterSkillOps` (e.g. Tighnari VijnanaSuffusion, Durin EssentialTransmutation)
-    //     Statuses added by the current skill only trigger if `trigger_on_creating_skill` is true.
-    {
-        let mut si = 0;
-        let mut pre_char_limit = ((pre_combat_len >> 4) & 0x0F).min(
-            state.players[who as usize].characters[active_idx]
-                .statuses
-                .len(),
-        );
-        while si
-            < state.players[who as usize].characters[active_idx]
-                .statuses
-                .len()
+        // 1b. Active character statuses with `AfterSkillOps` (e.g. Tighnari VijnanaSuffusion, Durin EssentialTransmutation)
+        //     Statuses added by the current skill only trigger if `trigger_on_creating_skill` is true.
         {
-            let st = state.players[who as usize].characters[active_idx]
-                .statuses
-                .as_slice()[si];
+            let mut si = 0;
+            let mut pre_char_limit = ((pre_combat_len >> 4) & 0x0F).min(
+                state.players[who as usize].characters[active_idx]
+                    .statuses
+                    .len(),
+            );
+            while si
+                < state.players[who as usize].characters[active_idx]
+                    .statuses
+                    .len()
+            {
+                let st = state.players[who as usize].characters[active_idx]
+                    .statuses
+                    .as_slice()[si];
+                let mut remove = false;
+                let mut fired_ops: Option<&'static [EffectOp]> = None;
+                for tr in reg.statuses[st.def_idx as usize].triggers {
+                    match *tr {
+                        TriggerKind::AfterNormalAttack { ops }
+                            if si < pre_char_limit
+                                && (skill_type == SkillType::Normal
+                                    || (reg.statuses[st.def_idx as usize].official_id
+                                        == 114021
+                                        && skill_type == SkillType::Elemental)) =>
+                        {
+                            let st_oid = reg.statuses[st.def_idx as usize].official_id;
+                            if st_oid == 115171 {
+                                // Varka SturmUndDrang (115171): duration 2 (no usage decrement);
+                                // deal 1 Anemo after Normal Attack, and every 2 Normal Attacks create WindboundExecution (115172)
+                                let mut create_we = false;
+                                if let Some(st_mut) = state.players[who as usize].characters
+                                    [active_idx]
+                                    .statuses
+                                    .get_mut(si)
+                                {
+                                    st_mut.counter = st_mut.counter.saturating_add(1);
+                                    if st_mut.counter >= 2 {
+                                        st_mut.counter = 0;
+                                        create_we = true;
+                                    }
+                                }
+                                if create_we
+                                    && let Some(we_idx) = reg.find_card_idx(115172)
+                                    && state.players[who as usize].hands.len() < MAX_HANDS
+                                {
+                                    state.players[who as usize].hands.push(HandCard {
+                                        def_idx: we_idx,
+                                        cost_delta: 0,
+                                        conductive: NOT_IN_INITIAL_PILE_BIT,
+                                    });
+                                }
+                            } else if !matches!(st_oid, 114021 | 117061)
+                                && let Some(st_mut) = state.players[who as usize].characters
+                                    [active_idx]
+                                    .statuses
+                                    .get_mut(si)
+                            {
+                                st_mut.usage = st_mut.usage.saturating_sub(1);
+                                if st_mut.usage == 0 {
+                                    remove = true;
+                                }
+                            }
+                            fired_ops = Some(ops);
+                            break;
+                        }
+                        TriggerKind::AfterSkillOps {
+                            skill_filter,
+                            per_round_limit,
+                            trigger_on_creating_skill,
+                            charged_only,
+                            ops,
+                        } if (si < pre_char_limit || trigger_on_creating_skill)
+                            && skill_filter.is_none_or(|sf| sf == skill_type)
+                            && (!charged_only || was_charged)
+                            && (per_round_limit == 0 || st.round_used < per_round_limit) =>
+                        {
+                            if let Some(st_mut) = state.players[who as usize].characters[active_idx]
+                                .statuses
+                                .get_mut(si)
+                            {
+                                st_mut.round_used += 1;
+                                st_mut.usage = st_mut.usage.saturating_sub(1);
+                                if st_mut.usage == 0 {
+                                    remove = true;
+                                }
+                            }
+                            fired_ops = Some(ops);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if remove {
+                    state.players[who as usize].characters[active_idx]
+                        .statuses
+                        .remove(si);
+                    if si < pre_char_limit {
+                        pre_char_limit -= 1;
+                    }
+                    recompute_listen_mask(reg, &mut state.players[who as usize]);
+                }
+                if let Some(ops) = fired_ops {
+                    if reg.statuses[st.def_idx as usize].official_id == 114021 {
+                        // Razor TheWolfWithin (114021): 2 Electro (+1 if SurgeOfLightning 214022 equipped)
+                        let has_sol = state.players[who as usize].characters[active_idx].talent_idx
+                            != INVALID_DEF
+                            && reg.cards[state.players[who as usize].characters[active_idx]
+                                .talent_idx as usize]
+                                .official_id
+                                == 214022;
+                        let opp = who ^ 1;
+                        let def_idx = state.players[opp as usize].active_idx as usize;
+                        apply_damage(
+                            reg,
+                            state,
+                            who,
+                            opp,
+                            def_idx,
+                            DamageType::Electro,
+                            if has_sol { 3 } else { 2 },
+                            SkillType::Passive,
+                        );
+                    } else {
+                        execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                    }
+                }
+                if !remove {
+                    si += 1;
+                }
+            }
+        }
+
+        // 2. Combat statuses (`RainbowBladework`, `Pyronado`, `NorthwindAvatarInEffect`, etc.)
+        let mut i = 0;
+        let mut limit = state.players[who as usize].combat_statuses.len();
+        let mut pre_limit = (pre_combat_len & 0x0F).min(limit);
+        while i < limit {
+            let st = state.players[who as usize].combat_statuses.as_slice()[i];
             let mut remove = false;
             let mut fired_ops: Option<&'static [EffectOp]> = None;
             for tr in reg.statuses[st.def_idx as usize].triggers {
                 match *tr {
                     TriggerKind::AfterNormalAttack { ops }
-                        if si < pre_char_limit
-                            && (skill_type == SkillType::Normal
-                                || (reg.statuses[st.def_idx as usize].official_id == 114021
-                                    && skill_type == SkillType::Elemental)) =>
+                        if i < pre_limit && skill_type == SkillType::Normal =>
                     {
-                        let st_oid = reg.statuses[st.def_idx as usize].official_id;
-                        if st_oid == 115171 {
-                            // Varka SturmUndDrang (115171): duration 2 (no usage decrement);
-                            // deal 1 Anemo after Normal Attack, and every 2 Normal Attacks create WindboundExecution (115172)
-                            let mut create_we = false;
-                            if let Some(st_mut) = state.players[who as usize].characters[active_idx]
-                                .statuses
-                                .get_mut(si)
-                            {
-                                st_mut.counter = st_mut.counter.saturating_add(1);
-                                if st_mut.counter >= 2 {
-                                    st_mut.counter = 0;
-                                    create_we = true;
-                                }
-                            }
-                            if create_we
-                                && let Some(we_idx) = reg.find_card_idx(115172)
-                                && state.players[who as usize].hands.len() < MAX_HANDS
-                            {
-                                state.players[who as usize].hands.push(HandCard {
-                                    def_idx: we_idx,
-                                    cost_delta: 0,
-                                    conductive: NOT_IN_INITIAL_PILE_BIT,
-                                });
-                            }
-                        } else if !matches!(st_oid, 114021 | 117061)
-                            && let Some(st_mut) = state.players[who as usize].characters[active_idx]
-                                .statuses
-                                .get_mut(si)
+                        let is_wind_of_blessing =
+                            reg.statuses[st.def_idx as usize].official_id == 111171;
+                        if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i)
                         {
                             st_mut.usage = st_mut.usage.saturating_sub(1);
                             if st_mut.usage == 0 {
                                 remove = true;
                             }
                         }
-                        fired_ops = Some(ops);
+                        if is_wind_of_blessing {
+                            // Mika WindOfBlessing (111171): always add NAttackCostReduction (111174);
+                            // only add PhysicalDmgIncrease01 (111175) when CompanionsCounsel (211171) is equipped!
+                            let p = &mut state.players[who as usize];
+                            let act_i = p.active_idx as usize;
+                            if let Some(nr_idx) = reg.find_status_idx(111174) {
+                                add_char_status(reg, p, act_i, nr_idx);
+                            }
+                            if p.characters.iter().any(|ch| {
+                                ch.is_alive()
+                                    && ch.talent_idx != INVALID_DEF
+                                    && reg.cards[ch.talent_idx as usize].official_id == 211171
+                            }) && let Some(pd_idx) = reg.find_status_idx(111175)
+                            {
+                                add_char_status(reg, p, act_i, pd_idx);
+                            }
+                        } else {
+                            fired_ops = Some(ops);
+                        }
                         break;
                     }
                     TriggerKind::AfterSkillOps {
@@ -7190,14 +8346,23 @@ fn trigger_after_skill(
                         trigger_on_creating_skill,
                         charged_only,
                         ops,
-                    } if (si < pre_char_limit || trigger_on_creating_skill)
+                    } if (i < pre_limit || trigger_on_creating_skill)
+                        && reg.statuses[st.def_idx as usize].official_id != 113032
+                        && reg.statuses[st.def_idx as usize].official_id != 126051
+                        && !(reg.statuses[st.def_idx as usize].official_id == STATUS_PYRONADO
+                            && skill_official_id == SKILL_PYRONADO)
+                        && !(reg.statuses[st.def_idx as usize].official_id == 116042
+                            && !(was_plunging
+                                && skill_type == SkillType::Normal
+                                && state.players[who as usize].plunging
+                                    == PlungingStatus::None
+                                && state.players[who as usize].active_idx as usize
+                                    == active_idx))
                         && skill_filter.is_none_or(|sf| sf == skill_type)
                         && (!charged_only || was_charged)
                         && (per_round_limit == 0 || st.round_used < per_round_limit) =>
                     {
-                        if let Some(st_mut) = state.players[who as usize].characters[active_idx]
-                            .statuses
-                            .get_mut(si)
+                        if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i)
                         {
                             st_mut.round_used += 1;
                             st_mut.usage = st_mut.usage.saturating_sub(1);
@@ -7212,130 +8377,223 @@ fn trigger_after_skill(
                 }
             }
             if remove {
-                state.players[who as usize].characters[active_idx]
-                    .statuses
-                    .remove(si);
-                if si < pre_char_limit {
-                    pre_char_limit -= 1;
+                state.players[who as usize].combat_statuses.remove(i);
+                limit = limit.saturating_sub(1);
+                if i < pre_limit {
+                    pre_limit = pre_limit.saturating_sub(1);
                 }
                 recompute_listen_mask(reg, &mut state.players[who as usize]);
             }
             if let Some(ops) = fired_ops {
-                if reg.statuses[st.def_idx as usize].official_id == 114021 {
-                    // Razor TheWolfWithin (114021): 2 Electro (+1 if SurgeOfLightning 214022 equipped)
-                    let has_sol = state.players[who as usize].characters[active_idx].talent_idx
-                        != INVALID_DEF
-                        && reg.cards[state.players[who as usize].characters[active_idx].talent_idx
-                            as usize]
-                            .official_id
-                            == 214022;
-                    let opp = who ^ 1;
-                    let def_idx = state.players[opp as usize].active_idx as usize;
-                    apply_damage(
-                        reg,
-                        state,
-                        who,
-                        opp,
-                        def_idx,
-                        DamageType::Electro,
-                        if has_sol { 3 } else { 2 },
-                        SkillType::Passive,
-                    );
-                } else {
-                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-                }
+                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
             }
             if !remove {
-                si += 1;
+                i += 1;
             }
         }
+    } // end if (listen_mask & ON_USE_SKILL) != 0
+    // Amber BunnyTriggered (213041): BaronBunny (113041) `on useSkill` triggers AFTER combat_statuses
+    // (e.g. WindAndFreedom) and even when `ON_USE_SKILL` listen_mask is 0.
+    if skill_official_id == 13041
+        && state.players[who as usize].characters[amber_caster_idx].talent_idx != INVALID_DEF
+        && reg.cards[state.players[who as usize].characters[amber_caster_idx].talent_idx as usize]
+            .official_id
+            == 213041
+        && let Some(bb_pos) = state.players[who as usize]
+            .summons
+            .iter()
+            .position(|sm| reg.summons[sm.def_idx as usize].official_id == 113041)
+    {
+        state.players[who as usize].summons.remove(bb_pos);
+        recompute_listen_mask(reg, &mut state.players[who as usize]);
+        let opp = who ^ 1;
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Pyro,
+            4,
+            SkillType::Passive,
+        );
     }
+}
 
-    // 2. Combat statuses (`RainbowBladework`, `Pyronado`, `NorthwindAvatarInEffect`, etc.)
-    let mut i = 0;
-    let mut limit = state.players[who as usize].combat_statuses.len();
-    let mut pre_limit = (pre_combat_len & 0x0F).min(limit);
-    while i < limit {
-        let st = state.players[who as usize].combat_statuses.as_slice()[i];
-        let mut remove = false;
-        let mut fired_ops: Option<&'static [EffectOp]> = None;
-        for tr in reg.statuses[st.def_idx as usize].triggers {
-            match *tr {
-                TriggerKind::AfterNormalAttack { ops }
-                    if i < pre_limit && skill_type == SkillType::Normal =>
-                {
-                    let is_wind_of_blessing =
-                        reg.statuses[st.def_idx as usize].official_id == 111171;
-                    if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i) {
-                        st_mut.usage = st_mut.usage.saturating_sub(1);
-                        if st_mut.usage == 0 {
-                            remove = true;
-                        }
-                    }
-                    if is_wind_of_blessing {
-                        // Mika WindOfBlessing (111171): always add NAttackCostReduction (111174);
-                        // only add PhysicalDmgIncrease01 (111175) when CompanionsCounsel (211171) is equipped!
-                        let p = &mut state.players[who as usize];
-                        let act_i = p.active_idx as usize;
-                        if let Some(nr_idx) = reg.find_status_idx(111174) {
-                            add_char_status(reg, p, act_i, nr_idx);
-                        }
-                        if p.characters.iter().any(|ch| {
-                            ch.is_alive()
-                                && ch.talent_idx != INVALID_DEF
-                                && reg.cards[ch.talent_idx as usize].official_id == 211171
-                        }) && let Some(pd_idx) = reg.find_status_idx(111175)
-                        {
-                            add_char_status(reg, p, act_i, pd_idx);
-                        }
-                    } else {
-                        fired_ops = Some(ops);
-                    }
-                    break;
+struct DeferredSeedBuf {
+    depth: u8,
+    len: u8,
+    entries: [(u8, u8); 6],
+    hci_len: u8,
+    hci_entries: [(u8, u32, bool, bool); 8],
+}
+
+std::thread_local! {
+    static IN_DEFEATED_SWITCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFERRED_SEEDS: std::cell::Cell<DeferredSeedBuf> = const {
+        std::cell::Cell::new(DeferredSeedBuf {
+            depth: 0,
+            len: 0,
+            entries: [(0, 0); 6],
+            hci_len: 0,
+            hci_entries: [(0, 0, false, false); 8],
+        })
+    };
+}
+
+fn trigger_puff_pops(reg: &Registry, p: &mut PlayerState) {
+    for c in 0..MAX_CHARS {
+        if !p.characters[c].is_alive() {
+            continue;
+        }
+        if let Some(ppos) = p.characters[c]
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303315)
+        {
+            heal_char(reg, p, c, 1);
+            let mut rem = false;
+            if let Some(st_mut) = p.characters[c].statuses.get_mut(ppos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
                 }
-                TriggerKind::AfterSkillOps {
-                    skill_filter,
-                    per_round_limit,
-                    trigger_on_creating_skill,
-                    charged_only,
-                    ops,
-                } if (i < pre_limit || trigger_on_creating_skill)
-                    && !(reg.statuses[st.def_idx as usize].official_id == STATUS_PYRONADO
-                        && skill_official_id == SKILL_PYRONADO)
-                    && !(reg.statuses[st.def_idx as usize].official_id == 116042
-                        && !(was_plunging && skill_type == SkillType::Normal))
-                    && skill_filter.is_none_or(|sf| sf == skill_type)
-                    && (!charged_only || was_charged)
-                    && (per_round_limit == 0 || st.round_used < per_round_limit) =>
-                {
-                    if let Some(st_mut) = state.players[who as usize].combat_statuses.get_mut(i) {
-                        st_mut.round_used += 1;
-                        st_mut.usage = st_mut.usage.saturating_sub(1);
-                        if st_mut.usage == 0 {
-                            remove = true;
-                        }
-                    }
-                    fired_ops = Some(ops);
-                    break;
-                }
-                _ => {}
             }
-        }
-        if remove {
-            state.players[who as usize].combat_statuses.remove(i);
-            limit = limit.saturating_sub(1);
-            if i < pre_limit {
-                pre_limit = pre_limit.saturating_sub(1);
+            if rem {
+                p.characters[c].statuses.remove(ppos);
+                recompute_listen_mask(reg, p);
             }
-            recompute_listen_mask(reg, &mut state.players[who as usize]);
-        }
-        if let Some(ops) = fired_ops {
-            execute_ops(reg, state, who, 0, ops, SkillType::Passive);
-        }
-        if !remove {
-            i += 1;
         }
     }
+}
+
+impl Copy for DeferredSeedBuf {}
+impl Clone for DeferredSeedBuf {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+fn fire_seed_of_skandha_other_only(
+    reg: &Registry,
+    state: &mut GameState,
+    defender: u8,
+    target_idx: usize,
+) {
+    for c in 0..MAX_CHARS {
+        if c == target_idx {
+            continue;
+        }
+        let has_other_seed = state.players[defender as usize].characters[c].is_alive()
+            && state.players[defender as usize].characters[c]
+                .statuses
+                .iter()
+                .any(|st| reg.statuses[st.def_idx as usize].official_id == 117031);
+        if has_other_seed {
+            apply_damage(
+                reg,
+                state,
+                defender,
+                defender,
+                c,
+                DamageType::Piercing,
+                1,
+                SkillType::Passive,
+            );
+            let def_p = &mut state.players[defender as usize];
+            if def_p.characters[c].is_alive()
+                && let Some(spos) = def_p.characters[c]
+                    .statuses
+                    .iter()
+                    .position(|st| reg.statuses[st.def_idx as usize].official_id == 117031)
+            {
+                let mut rem = false;
+                if let Some(st_mut) = def_p.characters[c].statuses.get_mut(spos) {
+                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                    if st_mut.usage == 0 {
+                        rem = true;
+                    }
+                }
+                if rem {
+                    def_p.characters[c].statuses.remove(spos);
+                    recompute_listen_mask(reg, def_p);
+                }
+            }
+        }
+    }
+}
+
+fn fire_seed_of_skandha_alive(
+    reg: &Registry,
+    state: &mut GameState,
+    defender: u8,
+    target_idx: usize,
+) {
+    // Only triggers if target is still alive AND still carries SeedOfSkandha (not disposed by early death).
+    let still_has_seed = state.players[defender as usize].characters[target_idx].is_alive()
+        && state.players[defender as usize].characters[target_idx]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 117031);
+    if !still_has_seed {
+        return;
+    }
+    let nahida_side = (defender ^ 1) as usize;
+    let use_dendro = {
+        let np = &state.players[nahida_side];
+        let has_talent = np.characters.iter().any(|ch| {
+            ch.is_alive()
+                && ch.talent_idx != INVALID_DEF
+                && reg.cards[ch.talent_idx as usize].official_id == 217031
+        });
+        let has_shrine = np.combat_statuses.iter().any(|st| {
+            matches!(
+                reg.statuses[st.def_idx as usize].official_id,
+                117032 | 117033
+            )
+        });
+        let has_pyro = np
+            .characters
+            .iter()
+            .any(|ch| reg.characters[ch.def_idx as usize].element == DiceType::Pyro);
+        has_talent && has_shrine && has_pyro
+    };
+    let seed_dt = if use_dendro {
+        DamageType::Dendro
+    } else {
+        DamageType::Piercing
+    };
+    apply_damage(
+        reg,
+        state,
+        defender,
+        defender,
+        target_idx,
+        seed_dt,
+        1,
+        SkillType::Passive,
+    );
+    let def_p = &mut state.players[defender as usize];
+    if def_p.characters[target_idx].is_alive()
+        && let Some(spos) = def_p.characters[target_idx]
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 117031)
+    {
+        let mut rem = false;
+        if let Some(st_mut) = def_p.characters[target_idx].statuses.get_mut(spos) {
+            st_mut.usage = st_mut.usage.saturating_sub(1);
+            if st_mut.usage == 0 {
+                rem = true;
+            }
+        }
+        if rem {
+            def_p.characters[target_idx].statuses.remove(spos);
+            recompute_listen_mask(reg, def_p);
+        }
+    }
+    fire_seed_of_skandha_other_only(reg, state, defender, target_idx);
 }
 
 fn execute_skill_body(
@@ -7345,8 +8603,164 @@ fn execute_skill_body(
     target_slot: u8,
     sdef: &crate::card_def::SkillDef,
 ) {
+    DEFERRED_SEEDS.with(|c| {
+        let mut b = c.get();
+        b.depth = b.depth.saturating_add(1);
+        c.set(b);
+    });
+    execute_skill_body_inner(reg, state, who, target_slot, sdef);
+    let (flushed_seeds, flushed_hci) = DEFERRED_SEEDS.with(|c| {
+        let mut b = c.get();
+        b.depth = b.depth.saturating_sub(1);
+        if b.depth == 0 {
+            let s_out = if b.len > 0 {
+                let o = (b.len, b.entries);
+                b.len = 0;
+                Some(o)
+            } else {
+                None
+            };
+            let h_out = if b.hci_len > 0 {
+                let o = (b.hci_len, b.hci_entries);
+                b.hci_len = 0;
+                Some(o)
+            } else {
+                None
+            };
+            c.set(b);
+            (s_out, h_out)
+        } else {
+            c.set(b);
+            (None, None)
+        }
+    });
+    if let Some((len, entries)) = flushed_seeds {
+        for &(defender, tidx) in &entries[..len as usize] {
+            fire_seed_of_skandha_alive(reg, state, defender, tidx as usize);
+        }
+    }
+    if let Some((hlen, hentries)) = flushed_hci {
+        for &(h_who, did, ent, ni) in &hentries[..hlen as usize] {
+            let _ = run_hci_for_drawn_cards(reg, state, h_who, &[(did, ent, ni)]);
+        }
+    }
+    if DEFERRED_SEEDS.with(|c| c.get().depth == 0) {
+        settle_dark_shadow_barrier(reg, state, 0);
+        settle_dark_shadow_barrier(reg, state, 1);
+    }
+}
+
+fn execute_skill_body_inner(
+    reg: &Registry,
+    state: &mut GameState,
+    who: u8,
+    target_slot: u8,
+    sdef: &crate::card_def::SkillDef,
+) {
     state.phase_reaction_mask = 0;
     let opp = who ^ 1;
+    if matches!(sdef.official_id, 17032 | 17033) {
+        // Nahida AllSchemesToKnow (17032, 2 Dendro) & AllSchemesToKnowTathata (17033, 3 Dendro):
+        // Attach SeedOfSkandha (117031) BEFORE dealing Dendro damage so reactions trigger it immediately.
+        // 17032 attaches to all alive enemies if opp.active already has 117031, else opp.active only;
+        // 17033 always attaches to all alive enemies.
+        if let Some(seed_idx) = reg.find_status_idx(117031) {
+            let opp_p = &mut state.players[opp as usize];
+            let oa = opp_p.active_idx as usize;
+            let attach_all = sdef.official_id == 17033
+                || (opp_p.characters[oa].is_alive()
+                    && opp_p.characters[oa]
+                        .statuses
+                        .iter()
+                        .any(|st| st.def_idx == seed_idx));
+            if attach_all {
+                for c in 0..MAX_CHARS {
+                    if opp_p.characters[c].is_alive() {
+                        add_char_status(reg, opp_p, c, seed_idx);
+                    }
+                }
+            } else if opp_p.characters[oa].is_alive() {
+                add_char_status(reg, opp_p, oa, seed_idx);
+            }
+        }
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        let dmg_val = if sdef.official_id == 17033 { 3 } else { 2 };
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Dendro,
+            dmg_val,
+            sdef.skill_type,
+        );
+        return;
+    }
+    if sdef.official_id == 17034 {
+        // Nahida IllusoryHeart (17034): 4 Dendro + ShrineOfMaya (117032, dur 2) or ShrineOfMaya01 (117033, dur 3
+        // when TheSeedOfStoredKnowledge 217031 equipped + Hydro teammate incl. defeated).
+        // On selfEnter: if 217031 equipped + Electro teammate (incl. defeated), all opp SeedOfSkandha usage += 1.
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Dendro,
+            4,
+            sdef.skill_type,
+        );
+        let (has_talent, has_hydro, has_electro) = {
+            let p = &state.players[who as usize];
+            let act_i = p.active_idx as usize;
+            let has_t = p.characters[act_i].is_alive()
+                && p.characters[act_i].talent_idx != INVALID_DEF
+                && reg.cards[p.characters[act_i].talent_idx as usize].official_id == 217031;
+            let has_h = p
+                .characters
+                .iter()
+                .any(|ch| reg.characters[ch.def_idx as usize].element == DiceType::Hydro);
+            let has_e = p
+                .characters
+                .iter()
+                .any(|ch| reg.characters[ch.def_idx as usize].element == DiceType::Electro);
+            (has_t, has_h, has_e)
+        };
+        let (add_id, conflict_id) = if has_talent && has_hydro {
+            (117033, 117032)
+        } else {
+            (117032, 117033)
+        };
+        {
+            let p = &mut state.players[who as usize];
+            if let Some(cpos) = p
+                .combat_statuses
+                .iter()
+                .position(|st| reg.statuses[st.def_idx as usize].official_id == conflict_id)
+            {
+                p.combat_statuses.remove(cpos);
+                recompute_listen_mask(reg, p);
+            }
+            if let Some(sidx) = reg.find_status_idx(add_id) {
+                add_combat_status(reg, p, sidx);
+            }
+        }
+        if has_talent && has_electro {
+            let opp_p = &mut state.players[opp as usize];
+            for ch in &mut opp_p.characters {
+                if ch.is_alive() {
+                    for st in ch.statuses.iter_mut() {
+                        if reg.statuses[st.def_idx as usize].official_id == 117031 {
+                            st.usage = st.usage.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
     if sdef.official_id == 16142 {
         // Linnea CountermeasureLumisBattleCry (16142): if hand has 116143, transform random 116143 -> 116144; else create 116143
         let mut matches = [0usize; MAX_HANDS];
@@ -8533,6 +9947,110 @@ fn execute_skill_body(
         }
         return;
     }
+    if sdef.official_id == 22052 {
+        // Hydro Hilichurl Rogue SlashOfSurgingTides (22052): 3 Hydro; if any opp char has Frozen or
+        // MistBubblePrison (122052) OR Frozen reaction occurred (even on critical KO), gain +1 energy (1/round).
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        let pre_had_cryo = matches!(
+            state.players[opp as usize].characters[def_idx].aura,
+            Aura::Cryo | Aura::CryoDendro
+        );
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Hydro,
+            3,
+            sdef.skill_type,
+        );
+        let opp_has_frozen_or_bubble = pre_had_cryo
+            || state.players[opp as usize].characters.iter().any(|ch| {
+                ch.is_alive()
+                    && ch.statuses.iter().any(|st| {
+                        let sid = reg.statuses[st.def_idx as usize].official_id;
+                        sid == 106 || sid == 122052
+                    })
+            });
+        if opp_has_frozen_or_bubble {
+            let p = &mut state.players[who as usize];
+            let act_i = p.active_idx as usize;
+            if p.characters[act_i].is_alive() && p.characters[act_i].elem_skill_used_round == 0 {
+                p.characters[act_i].elem_skill_used_round = 1;
+                p.characters[act_i].energy =
+                    (p.characters[act_i].energy + 1).min(p.characters[act_i].max_energy);
+            }
+        }
+        return;
+    }
+    if sdef.official_id == 26022 {
+        // Azhdaha AuraOfMajesty (26022): 3 Geo; if Crystallize triggered, transform to corresponding
+        // elemental form & generate 1 die of that absorbed element; else attach StoneFacetsElementalCrystallization (126022).
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        let pre_aura = state.players[opp as usize].characters[def_idx].aura;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Geo,
+            3,
+            sdef.skill_type,
+        );
+        let absorbed = match pre_aura {
+            Aura::Cryo | Aura::CryoDendro => Some((6601u32, DiceType::Cryo)),
+            Aura::Hydro => Some((6602u32, DiceType::Hydro)),
+            Aura::Pyro => Some((6603u32, DiceType::Pyro)),
+            Aura::Electro => Some((6604u32, DiceType::Electro)),
+            _ => None,
+        };
+        let p = &mut state.players[who as usize];
+        let act_i = p.active_idx as usize;
+        if let Some((form_id, die_t)) = absorbed {
+            if let Some(fidx) = reg.find_character_idx(form_id) {
+                p.characters[act_i].def_idx = fidx;
+            }
+            p.dice.add(die_t, 1);
+            recompute_listen_mask(reg, p);
+        } else if let Some(sf_idx) = reg.find_status_idx(126022) {
+            add_char_status(reg, p, act_i, sf_idx);
+        }
+        return;
+    }
+    if sdef.official_id == 13132 {
+        // Chevreuse ShortrangeRapidInterdictionFire (13132): 2 Pyro; if OverchargedBall (113131)
+        // is in hand, discard 1 (triggers 1 Pyro to opp active) and heal myMostInjured by 1.
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Pyro,
+            2,
+            sdef.skill_type,
+        );
+        if let Some(hpos) = state.players[who as usize]
+            .hands
+            .iter()
+            .position(|h| reg.cards[h.def_idx as usize].official_id == 113131)
+        {
+            let rem = state.players[who as usize].hands.remove(hpos);
+            on_card_discarded(reg, state, who, rem);
+            execute_ops(
+                reg,
+                state,
+                who,
+                0,
+                &[EffectOp::HealMostInjured { value: 1 }],
+                SkillType::Passive,
+            );
+        }
+        return;
+    }
     if sdef.official_id == 14092 {
         // Lisa Violet Arc (14092): if opp active has ConductiveLisa (114091), remove it & deal 2 + stacks Electro;
         // otherwise deal 2 Electro and apply ConductiveLisa (114091).
@@ -8870,6 +10388,110 @@ fn execute_skill_body(
         }
         return;
     }
+    if sdef.official_id == 12121 {
+        // Furina Ousia SoloistsSolicitationOusia (12121): check CenterOfAttention (112116) BEFORE damage,
+        // deal 2 Physical (CenterOfAttention +2 & Hydro infusion, Splendor heals BEFORE self-dmg),
+        // then if had CenterOfAttention deal 1 Piercing to myLeastInjured.
+        let act_i = state.players[who as usize].active_idx as usize;
+        let has_ca = state.players[who as usize].characters[act_i]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 112116);
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            if has_ca {
+                DamageType::Hydro
+            } else {
+                DamageType::Physical
+            },
+            2,
+            sdef.skill_type,
+        );
+        if has_ca && !check_winner(state) {
+            let p = &state.players[who as usize];
+            let a = p.active_idx as usize;
+            let mut best_c = None;
+            let mut best_missing = i8::MAX;
+            for off in 0..MAX_CHARS {
+                let c = (a + off) % MAX_CHARS;
+                let ch = &p.characters[c];
+                if ch.is_alive() {
+                    let missing = ch.max_hp - ch.hp;
+                    if missing < best_missing {
+                        best_missing = missing;
+                        best_c = Some(c);
+                    }
+                }
+            }
+            if let Some(c) = best_c {
+                apply_damage(
+                    reg,
+                    state,
+                    who,
+                    who,
+                    c,
+                    DamageType::Piercing,
+                    1,
+                    SkillType::Passive,
+                );
+            }
+        }
+        return;
+    }
+    if sdef.official_id == 24043 {
+        // Fatui Electro Cicin Mage ThunderingShield (24043):
+        // damage(Electro, 1), apply(Electro, self) [may trigger self-Overloaded switch!],
+        // combatStatus(ElectroCicinShield 124042), characterStatus(SurgingThunderStatus 124043 on caster).
+        let caster_i = state.players[who as usize].active_idx as usize;
+        execute_ops(
+            reg,
+            state,
+            who,
+            target_slot,
+            &[
+                EffectOp::DamageActive {
+                    dmg_type: DamageType::Electro,
+                    value: 1,
+                },
+                EffectOp::ApplyAura {
+                    dmg_type: DamageType::Electro,
+                    on_opp: false,
+                },
+            ],
+            sdef.skill_type,
+        );
+        if let Some(cs_idx) = reg.find_status_idx(124042) {
+            add_combat_status(reg, &mut state.players[who as usize], cs_idx);
+        }
+        let still_active = state.players[who as usize].active_idx as usize == caster_i
+            && state.players[who as usize].characters[caster_i].is_alive();
+        if still_active {
+            if let Some(st_idx) = reg.find_status_idx(124043) {
+                add_char_status(reg, &mut state.players[who as usize], caster_i, st_idx);
+            }
+            // CollectiveOfPlenty (321028): on preparingSkill enter while on character -> +3 Exercise
+            if state.players[who as usize]
+                .supports
+                .iter()
+                .any(|sp| reg.cards[sp.def_idx as usize].official_id == 321028)
+            {
+                add_exercise(reg, &mut state.players[who as usize], caster_i, 3);
+            }
+        }
+        // FruitsOfTrainingInEffect01 (303241): triggers on preparingSkill enter;
+        // if preparation was interrupted (not still_active), ALL characters count as "other".
+        trigger_fruits_of_training(
+            reg,
+            &mut state.players[who as usize],
+            if still_active { Some(caster_i) } else { None },
+        );
+        return;
+    }
     // Candace HeronStrike (12074) & Beidou Wavestrider (14054): dispose their guard shield before dealing damage
     if matches!(sdef.official_id, 12074 | 14054) {
         let shield_id = if sdef.official_id == 12074 {
@@ -9022,6 +10644,83 @@ fn execute_skill_body(
                 add_char_status(reg, &mut state.players[who as usize], act_i, rd_idx);
             }
         }
+        return;
+    }
+    if sdef.official_id == 13141 {
+        // Arlecchino InvitationToABeheading (13141): 2 + opp_active BondOfLife (max 3), Pyro-infused if self has BondOfLife
+        let act = state.players[who as usize].active();
+        let self_has_bol = act
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 122);
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        let opp_bol = state.players[opp as usize].characters[def_idx]
+            .statuses
+            .iter()
+            .find(|st| reg.statuses[st.def_idx as usize].official_id == 122)
+            .map_or(0, |st| st.usage.min(3) as i8);
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            if self_has_bol {
+                DamageType::Pyro
+            } else {
+                DamageType::Physical
+            },
+            2 + opp_bol,
+            sdef.skill_type,
+        );
+        return;
+    }
+    if sdef.official_id == 14033 {
+        // Keqing StarwardSword (14033): 3 Piercing to opp standby, then 4 Electro to opp active.
+        // Official EventBatch settles standby defeat AFTER Overloaded force-switch, so a standby
+        // character hitting 0 HP from the piercing damage can still be force-switched in by Overloaded!
+        let opp_active = state.players[opp as usize].active_idx as usize;
+        let mut standby_zero = [false; MAX_CHARS];
+        for c in 0..MAX_CHARS {
+            if c != opp_active && state.players[opp as usize].characters[c].is_alive() {
+                apply_damage(
+                    reg,
+                    state,
+                    who,
+                    opp,
+                    c,
+                    DamageType::Piercing,
+                    3,
+                    SkillType::Passive,
+                );
+                if state.players[opp as usize].characters[c].hp == 0
+                    && !state.players[opp as usize].characters[c].alive
+                {
+                    state.players[opp as usize].characters[c].hp = 1;
+                    state.players[opp as usize].characters[c].alive = true;
+                    standby_zero[c] = true;
+                }
+            }
+        }
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            opp_active,
+            DamageType::Electro,
+            4,
+            sdef.skill_type,
+        );
+        for (c, &was_zero) in standby_zero.iter().enumerate() {
+            if was_zero {
+                state.players[opp as usize].characters[c].hp = 0;
+                state.players[opp as usize].characters[c].alive = false;
+                state.players[opp as usize].characters[c].aura = Aura::None;
+                state.players[opp as usize].characters[c].statuses.clear();
+            }
+        }
+        recompute_listen_mask(reg, &mut state.players[opp as usize]);
         return;
     }
     if sdef.official_id == 13143 {
@@ -9412,13 +11111,14 @@ fn execute_skill_body(
             && reg.cards[state.players[who as usize].active().talent_idx as usize].official_id
                 == 215011;
         if has_ce && let Some(lws01_idx) = reg.find_summon_idx(115012) {
-            for sm in state.players[who as usize].summons.iter_mut() {
-                if reg.summons[sm.def_idx as usize].official_id == SUMMON_LARGE_WIND_SPIRIT {
-                    sm.def_idx = lws01_idx;
-                    break;
-                }
+            let p = &mut state.players[who as usize];
+            if let Some(pos) = p.summons.iter().position(|sm| {
+                reg.summons[sm.def_idx as usize].official_id == SUMMON_LARGE_WIND_SPIRIT
+            }) {
+                p.summons.remove(pos);
             }
-            recompute_listen_mask(reg, &mut state.players[who as usize]);
+            add_summon(reg, p, lws01_idx);
+            recompute_listen_mask(reg, p);
         }
         // Large Wind Spirit (`115011` / `115012`) absorbs the element Swirled by Sucrose's Burst itself
         let absorbed = match pre_opp_aura {
@@ -9883,6 +11583,7 @@ fn execute_ops(
                     dice_type
                 };
                 p.dice.add(d, count);
+                notify_opp_generate_dice(reg, state, who, count);
             }
             EffectOp::GenerateDiceByTeamElements => {
                 let tmask = team_elem_mask(reg, &state.players[who as usize]);
@@ -10201,6 +11902,49 @@ fn execute_ops(
                         resolved_idx = alt;
                     }
                 }
+                if reg.summons[resolved_idx as usize].official_id == 212 {
+                    // Moondrift (212): if already present, effect (stored in round_used) += 1;
+                    // at effect >= 3, deal 3 Geo to opp active & reset effect to 1.
+                    let mut burst = false;
+                    let existing = state.players[owner as usize]
+                        .summons
+                        .iter_mut()
+                        .find(|sm| sm.def_idx == resolved_idx);
+                    if let Some(sm) = existing {
+                        let next_eff = sm.round_used.max(1).saturating_add(1);
+                        if next_eff >= 3 {
+                            sm.round_used = 1;
+                            burst = true;
+                        } else {
+                            sm.round_used = next_eff;
+                        }
+                    } else {
+                        add_summon(reg, &mut state.players[owner as usize], resolved_idx);
+                        if let Some(sm) = state.players[owner as usize]
+                            .summons
+                            .iter_mut()
+                            .find(|sm| sm.def_idx == resolved_idx)
+                        {
+                            sm.round_used = 1;
+                        }
+                        on_summon_entered(reg, state, owner);
+                    }
+                    if burst && !check_winner(state) {
+                        let def_owner = owner ^ 1;
+                        let def_idx = state.players[def_owner as usize].active_idx as usize;
+                        apply_damage(
+                            reg,
+                            state,
+                            owner,
+                            def_owner,
+                            def_idx,
+                            DamageType::Geo,
+                            3,
+                            SkillType::Passive,
+                        );
+                    }
+                    continue;
+                }
                 add_summon(reg, &mut state.players[owner as usize], resolved_idx);
                 // Albedo BookOfBlindingLight (216042): on entityEnter(SolarIsotoma 116041), add SilverIsotoma (116042) & generate 1 random element die
                 if reg.summons[resolved_idx as usize].official_id == 116041
@@ -10345,6 +12089,7 @@ fn execute_ops(
                 {
                     let p = &mut state.players[who as usize];
                     p.active_idx = next;
+                    p.plunging = PlungingStatus::Eligible;
                     on_char_become_active(reg, p, next as usize);
                     fire_on_switch_active_hooks(reg, state, who, prev, next as usize);
                 }
@@ -10361,6 +12106,7 @@ fn execute_ops(
                     && next as usize != prev_a
                 {
                     p.active_idx = next;
+                    p.plunging = PlungingStatus::Eligible;
                     on_char_become_active(reg, p, next as usize);
                     fire_on_switch_active_hooks(reg, state, opp, prev_a, next as usize);
                 }
@@ -10383,6 +12129,44 @@ fn execute_ops(
                     );
                     state.players[target_owner as usize].characters[act_idx].aura = new_aura;
                     match reaction {
+                        Some(Reaction::Overloaded) => {
+                            let is_active =
+                                state.players[target_owner as usize].active_idx as usize == act_idx;
+                            if is_active {
+                                let prev_a = act_idx;
+                                let next_opt = state.players[target_owner as usize]
+                                    .next_alive_idx(prev_a as u8);
+                                if let Some(next) = next_opt
+                                    && next as usize != prev_a
+                                {
+                                    let p = &mut state.players[target_owner as usize];
+                                    // Dispose any preparingSkill status on switched-out character
+                                    let mut si = 0;
+                                    while si < p.characters[prev_a].statuses.len() {
+                                        let sdef_idx =
+                                            p.characters[prev_a].statuses.as_slice()[si].def_idx;
+                                        if reg.statuses[sdef_idx as usize].prepare_skill_idx
+                                            != INVALID_DEF
+                                        {
+                                            p.characters[prev_a].statuses.remove(si);
+                                        } else {
+                                            si += 1;
+                                        }
+                                    }
+                                    p.active_idx = next;
+                                    p.plunging = PlungingStatus::Eligible;
+                                    on_char_become_active(reg, p, next as usize);
+                                    recompute_listen_mask(reg, p);
+                                    fire_on_switch_active_hooks(
+                                        reg,
+                                        state,
+                                        target_owner,
+                                        prev_a,
+                                        next as usize,
+                                    );
+                                }
+                            }
+                        }
                         Some(Reaction::Frozen) => {
                             add_char_status(
                                 reg,
@@ -10812,9 +12596,19 @@ fn execute_ops(
                     }
                 };
                 if let Some(hc) = removed {
-                    let mp = &mut state.players[who as usize];
-                    if mp.hands.len() < MAX_HANDS {
-                        mp.hands.push(hc);
+                    let not_init = (hc.conductive & NOT_IN_INITIAL_PILE_BIT) != 0
+                        || reg.cards[hc.def_idx as usize].is_token;
+                    let entered = {
+                        let mp = &mut state.players[who as usize];
+                        if mp.hands.len() < MAX_HANDS {
+                            mp.hands.push(hc);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if entered && not_init {
+                        trigger_puff_pops_with_state(reg, state, who);
                     }
                 }
             }
@@ -10859,6 +12653,30 @@ fn execute_ops(
                         sp.counter = sp.counter.saturating_add(1);
                         sp.counter
                     };
+                    // When exp >= 2, status `on adventure` (e.g. ChenyuBrewInEffect 303323) fires BEFORE the spot!
+                    if new_exp >= 2 {
+                        let p = &mut state.players[who as usize];
+                        for c_idx in 0..MAX_CHARS {
+                            if !p.characters[c_idx].is_alive() {
+                                continue;
+                            }
+                            if let Some(bpos) = p.characters[c_idx].statuses.iter().position(|st| {
+                                reg.statuses[st.def_idx as usize].official_id == 303323
+                            }) {
+                                let mut rem = false;
+                                if let Some(st_mut) = p.characters[c_idx].statuses.get_mut(bpos) {
+                                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                                    if st_mut.usage == 0 {
+                                        rem = true;
+                                    }
+                                }
+                                if rem {
+                                    p.characters[c_idx].statuses.remove(bpos);
+                                }
+                                heal_char(reg, p, c_idx, 1);
+                            }
+                        }
+                    }
                     if spot_id == 321032 {
                         // ChenyuVale: exp 2 -> 2x ChenyuBrew (333029), exp 4 -> 3x EfficientSwitch & AgileSwitch, exp 8 -> finish
                         if new_exp == 2
@@ -10897,31 +12715,27 @@ fn execute_ops(
                             recompute_listen_mask(reg, p);
                         }
                     }
-                    // ChenyuBrewInEffect (303323): on adventure -> heal 1 HP & consume usage
-                    let p = &mut state.players[who as usize];
-                    for c_idx in 0..MAX_CHARS {
-                        if !p.characters[c_idx].is_alive() {
-                            continue;
-                        }
-                        if let Some(bpos) = p.characters[c_idx]
-                            .statuses
-                            .iter()
-                            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303323)
-                        {
-                            let mut rem = false;
-                            if let Some(st_mut) = p.characters[c_idx].statuses.get_mut(bpos) {
-                                st_mut.usage = st_mut.usage.saturating_sub(1);
-                                if st_mut.usage == 0 {
-                                    rem = true;
+                    // ChenyuBrewInEffect (303323): on adventure -> heal 1 HP & consume usage (when exp < 2, runs after spot)
+                    if new_exp < 2 {
+                        let p = &mut state.players[who as usize];
+                        for c_idx in 0..MAX_CHARS {
+                            if !p.characters[c_idx].is_alive() {
+                                continue;
+                            }
+                            if let Some(bpos) = p.characters[c_idx].statuses.iter().position(|st| {
+                                reg.statuses[st.def_idx as usize].official_id == 303323
+                            }) {
+                                let mut rem = false;
+                                if let Some(st_mut) = p.characters[c_idx].statuses.get_mut(bpos) {
+                                    st_mut.usage = st_mut.usage.saturating_sub(1);
+                                    if st_mut.usage == 0 {
+                                        rem = true;
+                                    }
                                 }
-                            }
-                            if rem {
-                                p.characters[c_idx].statuses.remove(bpos);
-                            }
-                            let ch = &mut p.characters[c_idx];
-                            if ch.hp < ch.max_hp {
-                                ch.hp = (ch.hp + 1).min(ch.max_hp);
-                                trigger_on_damaged_or_healed_equip(reg, p, c_idx);
+                                if rem {
+                                    p.characters[c_idx].statuses.remove(bpos);
+                                }
+                                heal_char(reg, p, c_idx, 1);
                             }
                         }
                     }
@@ -10967,9 +12781,9 @@ fn execute_ops(
             EffectOp::InEveryHouseAStove => {
                 if state.round <= 1 {
                     let p = &mut state.players[who as usize];
-                    let draw_n = if p.initial_talent_kinds >= 4 {
+                    let draw_n = if p.initial_talent_kinds() >= 4 {
                         2
-                    } else if p.initial_talent_kinds >= 2 {
+                    } else if p.initial_talent_kinds() >= 2 {
                         1
                     } else {
                         0
@@ -11519,10 +13333,32 @@ fn apply_damage_batched(
     let target_aura = state.players[defender as usize].characters[target_idx].aura;
     let lunar = state.players[attacker as usize].lunar_flags;
     let (new_aura, reaction) = resolve_reaction(target_aura, dmg_type, lunar);
-    state.players[defender as usize].characters[target_idx].aura = new_aura;
+    let keep_hydro_lifeform = target_aura == Aura::Hydro
+        && state.players[defender as usize].characters[target_idx]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 222062);
+    state.players[defender as usize].characters[target_idx].aura = if keep_hydro_lifeform {
+        Aura::Hydro
+    } else {
+        new_aura
+    };
 
     if let Some(r) = reaction {
         dmg += reaction_bonus_damage(r);
+        // Nahida ShrineOfMaya (117032) / ShrineOfMaya01 (117033): +1 dmg on any elemental reaction
+        if state.players[attacker as usize]
+            .combat_statuses
+            .iter()
+            .any(|st| {
+                matches!(
+                    reg.statuses[st.def_idx as usize].official_id,
+                    117032 | 117033
+                )
+            })
+        {
+            dmg += 1;
+        }
         if r == Reaction::Vaporize
             && let Some(mk_pos) = state.players[attacker as usize]
                 .combat_statuses
@@ -11777,6 +13613,18 @@ fn apply_damage_batched(
         }
     }
 
+    // Xiao YakshasMask (115041): +2 damage on Plunging Attacks
+    if state.players[attacker as usize].plunging == PlungingStatus::Consumed
+        && skill_type == SkillType::Normal
+        && state.players[attacker as usize]
+            .active()
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 115041)
+    {
+        dmg += 2;
+    }
+
     // Experimental Field Generator GravityField (226051): +1 damage on Plunging Attacks (Normal Attack only, 2/round)
     if state.players[attacker as usize].plunging == PlungingStatus::Consumed
         && skill_type == SkillType::Normal
@@ -11852,30 +13700,6 @@ fn apply_damage_batched(
                 .official_id;
             if cid == 1212 {
                 dmg += 2;
-                let p = &state.players[attacker as usize];
-                let mut best_c = act_i;
-                let mut best_missing = i8::MAX;
-                for off in 0..MAX_CHARS {
-                    let c = (act_i + off) % MAX_CHARS;
-                    let ch = &p.characters[c];
-                    if ch.is_alive() {
-                        let missing = ch.max_hp - ch.hp;
-                        if missing < best_missing {
-                            best_missing = missing;
-                            best_c = c;
-                        }
-                    }
-                }
-                apply_damage(
-                    reg,
-                    state,
-                    attacker,
-                    attacker,
-                    best_c,
-                    DamageType::Piercing,
-                    1,
-                    SkillType::Passive,
-                );
             } else if cid == 1211 {
                 let p = &mut state.players[attacker as usize];
                 for c in 0..MAX_CHARS {
@@ -11928,6 +13752,60 @@ fn apply_damage_batched(
                     break;
                 }
             }
+        }
+    }
+
+    // PortablePowerSaw (311309) `on increaseSkillDamage`: if stoic > 0, +1 dmg & draw stoic cards & clear stoic
+    if skill_type != SkillType::Passive && dmg_type != DamageType::Piercing {
+        let act_i = state.players[attacker as usize].active_idx as usize;
+        let ch = &mut state.players[attacker as usize].characters[act_i];
+        if ch.is_alive()
+            && ch.weapon_idx != INVALID_DEF
+            && reg.cards[ch.weapon_idx as usize].official_id == 311309
+        {
+            let stoic = (ch.weapon_round_used >> 4) as usize;
+            if stoic > 0 {
+                ch.weapon_round_used &= 0x0F;
+                dmg += 1;
+                draw_cards_with_triggers(reg, state, attacker, stoic);
+            }
+        }
+    }
+
+    // Splendor of Tranquil Waters (311508) `on increaseSkillDamage`: Normal Attack, lake >= 12 (1/round) ->
+    // lake -= 12, +1 dmg, heal self 1 (BEFORE Furina Ousia's post-attack self-damage!)
+    if skill_type == SkillType::Normal && dmg_type != DamageType::Piercing {
+        let act_i = state.players[attacker as usize].active_idx as usize;
+        let fire_splendor = {
+            let ch = &mut state.players[attacker as usize].characters[act_i];
+            if ch.is_alive()
+                && ch.weapon_idx != INVALID_DEF
+                && reg.cards[ch.weapon_idx as usize].official_id == 311508
+                && (ch.weapon_round_used >> 1) >= 12
+                && (ch.weapon_round_used & 1) == 0
+            {
+                let rem = (ch.weapon_round_used >> 1) - 12;
+                ch.weapon_round_used = (rem << 1) | 1;
+                true
+            } else {
+                false
+            }
+        };
+        if fire_splendor {
+            dmg += 1;
+            heal_char(reg, &mut state.players[attacker as usize], act_i, 1);
+        }
+    }
+
+    // Exercise (301025) `on increaseSkillDamage`: when layer == 5 -> +1 dmg
+    if skill_type != SkillType::Passive && dmg_type != DamageType::Piercing {
+        let act_i = state.players[attacker as usize].active_idx as usize;
+        if state.players[attacker as usize].characters[act_i]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 301025 && st.counter >= 5)
+        {
+            dmg += 1;
         }
     }
 
@@ -12072,6 +13950,37 @@ fn apply_damage_batched(
 
     let mut seamless_broke = false;
     let is_defender_active = state.players[defender as usize].active_idx as usize == target_idx;
+    // PortablePowerSaw (311309) `on decreaseDamaged`: discard 1 max-cost hand card -> -1 dmg & stoic += 1 (1/round)
+    if dmg_type != DamageType::Piercing && dmg > 0 {
+        let can_saw = {
+            let dp = &state.players[defender as usize];
+            let ch = &dp.characters[target_idx];
+            ch.is_alive()
+                && ch.weapon_idx != INVALID_DEF
+                && reg.cards[ch.weapon_idx as usize].official_id == 311309
+                && (ch.weapon_round_used & 0x0F) == 0
+                && !dp.hands.is_empty()
+        };
+        if can_saw {
+            let dp = &mut state.players[defender as usize];
+            let mut best_i = 0usize;
+            let mut best_c = i32::MIN;
+            for (hi, h) in dp.hands.iter().enumerate() {
+                let c = i32::from(reg.cards[h.def_idx as usize].cost.total_dice())
+                    + i32::from(h.cost_delta);
+                if c > best_c {
+                    best_c = c;
+                    best_i = hi;
+                }
+            }
+            let rem = dp.hands.remove(best_i);
+            let ch = &mut dp.characters[target_idx];
+            let stoic = ((ch.weapon_round_used >> 4) + 1).min(15);
+            ch.weapon_round_used = (stoic << 4) | 1;
+            dmg = (dmg - 1).max(0);
+            on_card_discarded(reg, state, defender, rem);
+        }
+    }
     if dmg_type != DamageType::Piercing
         && dmg > 0
         && (state.players[defender as usize].listen_mask & event_mask::ON_REDUCE_DAMAGE) != 0
@@ -12214,6 +14123,16 @@ fn apply_damage_batched(
             .summons
             .iter()
             .any(|sm| reg.summons[sm.def_idx as usize].official_id == 122043);
+        let arlecchino_had_bol_reduce = dmg > 0
+            && state.players[defender as usize].characters[target_idx].talent_idx != INVALID_DEF
+            && reg.cards
+                [state.players[defender as usize].characters[target_idx].talent_idx as usize]
+                .official_id
+                == 213141
+            && state.players[defender as usize].characters[target_idx]
+                .statuses
+                .iter()
+                .any(|st| reg.statuses[st.def_idx as usize].official_id == 122 && st.usage > 0);
         let (reduced_dmg, sb_disposed) = apply_reduce_damage_hooks(
             reg,
             &mut state.players[defender as usize],
@@ -12224,6 +14143,11 @@ fn apply_damage_batched(
             from_summon,
         );
         dmg = reduced_dmg;
+        if arlecchino_had_bol_reduce {
+            // Mark bit 6 of `batch_damaged_mask` so BondOfLife is consumed AFTER reaction-triggered
+            // follow-up damage (e.g. BloomBlessingOvergrow 303062), BEFORE subsequent skill statements.
+            *batch_damaged_mask |= 0x40;
+        }
         if sb_disposed {
             trigger_windcutter_vanguard(reg, state, defender ^ 1);
         }
@@ -12317,7 +14241,14 @@ fn apply_damage_batched(
         }
     }
 
+    let had_seed_of_skandha = reaction.is_some()
+        && state.players[defender as usize].characters[target_idx]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 117031);
+
     let mut defeated_now = false;
+    let mut immuned_restore_after_swirl: Option<i8> = None;
     if dmg > 0 {
         let ch = &mut state.players[defender as usize].characters[target_idx];
         let was_alive = ch.is_alive();
@@ -12488,6 +14419,23 @@ fn apply_damage_batched(
                     immuned = true;
                 }
             }
+            if immuned
+                && matches!(
+                    reaction,
+                    Some(
+                        Reaction::SwirlCryo
+                            | Reaction::SwirlHydro
+                            | Reaction::SwirlPyro
+                            | Reaction::SwirlElectro
+                    )
+                )
+            {
+                // Official EventBatch runs Swirl -> Superconduct/EC secondary damage BEFORE
+                // modifyZeroHealth restores HP, so bounce-back piercing cannot kill the saved char.
+                let ch_mut = &mut state.players[defender as usize].characters[target_idx];
+                immuned_restore_after_swirl = Some(ch_mut.hp);
+                ch_mut.hp = 0;
+            }
             if !immuned {
                 defeated_now = true;
                 let ch = &mut state.players[defender as usize].characters[target_idx];
@@ -12499,7 +14447,7 @@ fn apply_damage_batched(
                 ch.artifact_idx = INVALID_DEF;
                 ch.talent_idx = INVALID_DEF;
                 ch.technique_idx = INVALID_DEF;
-                state.players[defender as usize].has_defeated_this_round = true;
+                state.players[defender as usize].set_has_defeated_this_round(true);
                 // Abyss Herald SurgingUndercurrentCombatStatus (122034): when 2203 is defeated, add CurseOfTheUndercurrent (122033) to opponent & dispose
                 if reg.characters
                     [state.players[defender as usize].characters[target_idx].def_idx as usize]
@@ -12517,7 +14465,40 @@ fn apply_damage_batched(
                         add_combat_status(reg, &mut state.players[(defender ^ 1) as usize], cu_idx);
                     }
                 }
+                // Abyss Lector ChainLightningCascadeCombatStatus (124065): on 2406 defeated -> -1 opp active energy & dispose
+                if reg.characters
+                    [state.players[defender as usize].characters[target_idx].def_idx as usize]
+                    .official_id
+                    == 2406
+                    && let Some(clc_pos) = state.players[defender as usize]
+                        .combat_statuses
+                        .iter()
+                        .position(|st| reg.statuses[st.def_idx as usize].official_id == 124065)
+                {
+                    state.players[defender as usize]
+                        .combat_statuses
+                        .remove(clc_pos);
+                    let opp_p = &mut state.players[(defender ^ 1) as usize];
+                    let oa = opp_p.active_idx as usize;
+                    opp_p.characters[oa].energy = opp_p.characters[oa].energy.saturating_sub(1);
+                }
                 recompute_listen_mask(reg, &mut state.players[defender as usize]);
+                // FreshWindOfFreedomInEffect (300002): on opp character defeated during my turn
+                // while phase == Action or in DefeatedSwitch (and !opp.declared_end) -> continueNextTurn!
+                let enemy = defender ^ 1;
+                let in_def_sw = IN_DEFEATED_SWITCH.with(|f| f.get());
+                if state.current_turn == enemy
+                    && !state.players[defender as usize].declared_end
+                    && (state.phase == Phase::Action || in_def_sw)
+                    && let Some(fw_pos) = state.players[enemy as usize]
+                        .combat_statuses
+                        .iter()
+                        .position(|st| reg.statuses[st.def_idx as usize].official_id == 300002)
+                {
+                    state.players[enemy as usize].combat_statuses.remove(fw_pos);
+                    recompute_listen_mask(reg, &mut state.players[enemy as usize]);
+                    state.skip_next_turn_mask |= 1 << defender;
+                }
             }
         }
         // Jadeplume Terrorshroom RadicalVitalityStatus (127011): +1 vitality on dealing or taking elemental damage
@@ -12600,6 +14581,7 @@ fn apply_damage_batched(
         {
             att.characters[a_idx].artifact_match_used += 1;
             att.dice.add(DiceType::Omni, 2);
+            notify_opp_generate_dice(reg, state, attacker, 2);
         }
     }
     // Fatui Electro Cicin Mage (2404) ElectroCicin (124041) & Cryo Cicin Mage (2101) CryoCicins (121011):
@@ -12883,6 +14865,57 @@ fn apply_damage_batched(
             }
         }
     }
+    // RainbowMacaronsInEffect (303313) `on damaged`: heal attached character 1 (usage 3)
+    if state.players[defender as usize].characters[target_idx].is_alive() {
+        let mut heal_macaron = false;
+        let p = &mut state.players[defender as usize];
+        if let Some(mpos) = p.characters[target_idx]
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303313)
+        {
+            let mut rem = false;
+            if let Some(st_mut) = p.characters[target_idx].statuses.get_mut(mpos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                p.characters[target_idx].statuses.remove(mpos);
+                recompute_listen_mask(reg, p);
+            }
+            heal_macaron = true;
+        }
+        if heal_macaron {
+            heal_char(reg, &mut state.players[defender as usize], target_idx, 1);
+        }
+    }
+    // Nahida SeedOfSkandha (117031):
+    // - `on damaged` (safe reaction damage): deferred until the skill's EventBatch settles so that
+    //   early death from a later statement in the same skill (e.g. Xinyan SweepingFervor discarding
+    //   ShiningShadowhuntShellPyro) disposes SeedOfSkandha before `on damaged` executes.
+    // - `on selfDispose` (target defeated by this elemental reaction): emit `TriggerOtherSeed`.
+    if had_seed_of_skandha {
+        if !defeated_now && state.players[defender as usize].characters[target_idx].is_alive() {
+            let deferred = DEFERRED_SEEDS.with(|c| {
+                let mut b = c.get();
+                if b.depth > 0 && (b.len as usize) < b.entries.len() {
+                    b.entries[b.len as usize] = (defender, target_idx as u8);
+                    b.len += 1;
+                    c.set(b);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !deferred {
+                fire_seed_of_skandha_alive(reg, state, defender, target_idx);
+            }
+        } else {
+            fire_seed_of_skandha_other_only(reg, state, defender, target_idx);
+        }
+    }
     // Stonehide Lawachurl `Stonehide` (126011) `on damaged`: taking Geo damage consumes 1 extra usage;
     // when Stonehide is disposed, `StoneForce` (126012) is also disposed (`on entityDispose`).
     if dmg_type == DamageType::Geo {
@@ -12987,12 +15020,27 @@ fn apply_damage_batched(
                     {
                         let p = &mut state.players[defender as usize];
                         p.active_idx = next;
+                        p.plunging = PlungingStatus::Eligible;
                         on_char_become_active(reg, p, next as usize);
                         fire_on_switch_active_hooks(reg, state, defender, prev_a, next as usize);
                     }
                 }
             }
             Reaction::Superconduct | Reaction::ElectroCharged => {
+                // Ororon talent TrailsAmidstTheForestFog (214161): first Electro-Charged reaction
+                // each round deals 2 Piercing instead of 1 (applies to all simultaneous EC reactions
+                // in the same Swirl batch before consuming its once/round usage).
+                let ororon_ec_boost = r == Reaction::ElectroCharged
+                    && state.players[attacker as usize]
+                        .characters
+                        .iter()
+                        .any(|ch| {
+                            ch.is_alive()
+                                && ch.talent_idx != INVALID_DEF
+                                && reg.cards[ch.talent_idx as usize].official_id == 214161
+                                && ch.talent_round_used == 0
+                        });
+                let pierce_val = if ororon_ec_boost { 2 } else { 1 };
                 for c in 0..MAX_CHARS {
                     if c != target_idx && state.players[defender as usize].characters[c].is_alive()
                     {
@@ -13003,7 +15051,7 @@ fn apply_damage_batched(
                             defender,
                             c,
                             DamageType::Piercing,
-                            1,
+                            pierce_val,
                             SkillType::Passive,
                             batch_damaged_mask,
                         );
@@ -13140,6 +15188,9 @@ fn apply_damage_batched(
             | Reaction::SwirlHydro
             | Reaction::SwirlPyro
             | Reaction::SwirlElectro => {
+                // Set Anemo bit BEFORE standby Swirl loop so simultaneous Swirl -> Electro-Charged
+                // reactions (e.g. Ororon talent 214161) know they are inside a Swirl batch.
+                state.phase_reaction_mask |= 1 << (DamageType::Anemo as u8);
                 trigger_windcutter_vanguard(reg, state, attacker);
                 if let Some(swirl_elem) = r.swirl_damage_type() {
                     // Large Wind Spirit (`115011` / `115012`), Stormeye (`115034`), AutumnWhirlwind (`115052`):
@@ -13427,6 +15478,69 @@ fn apply_damage_batched(
         }
         fire_post_reaction_passives(reg, state, attacker, defender, r);
     }
+    // Ororon passive NightshadeSynesthesia (14164) `on dealDamage` (1/round, Hydro/Electro, not self):
+    // gain 1 Nightsoul (max 2) AFTER dealReaction has had a chance to consume 2 Nightsoul.
+    if matches!(dmg_type, DamageType::Hydro | DamageType::Electro)
+        && attacker != defender
+        && let Some(ns_idx) = reg.find_status_idx(114163)
+    {
+        let att = &mut state.players[attacker as usize];
+        if let Some(oc) = att.characters.iter().position(|ch| {
+            ch.is_alive()
+                && reg.characters[ch.def_idx as usize].official_id == 1416
+                && ch.elem_skill_used_round == 0
+        }) {
+            att.characters[oc].elem_skill_used_round = 1;
+            if let Some(st) = att.characters[oc]
+                .statuses
+                .iter_mut()
+                .find(|s| s.def_idx == ns_idx)
+            {
+                st.counter = (st.counter + 1).min(2);
+                st.usage = st.counter as u8;
+            } else {
+                add_char_status(reg, att, oc, ns_idx);
+                if let Some(st) = att.characters[oc]
+                    .statuses
+                    .iter_mut()
+                    .find(|s| s.def_idx == ns_idx)
+                {
+                    st.counter = 1;
+                    st.usage = 1;
+                }
+            }
+        }
+    }
+    if let Some(restored_hp) = immuned_restore_after_swirl {
+        state.players[defender as usize].characters[target_idx].hp = restored_hp;
+    }
+    // Arlecchino AllReprisalsAndArrearsMineToBear (213141): consume 1 BondOfLife (122) AFTER
+    // reaction-triggered follow-up damage (e.g. BloomBlessingOvergrow 303062) has settled!
+    if (*batch_damaged_mask & 0x40) != 0 {
+        *batch_damaged_mask &= !0x40;
+        let p = &mut state.players[defender as usize];
+        if let Some(bpos) = p.characters[target_idx]
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 122 && st.usage > 0)
+        {
+            let mut rem = false;
+            if let Some(st_mut) = p.characters[target_idx].statuses.get_mut(bpos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                p.characters[target_idx].statuses.remove(bpos);
+                recompute_listen_mask(reg, p);
+            }
+        }
+    }
+    // Settle DarkShadow (122043) `on damaged` if not inside a nested damage batch
+    if DEFERRED_SEEDS.with(|c| c.get().depth == 0) {
+        settle_dark_shadow_barrier(reg, state, defender);
+    }
 }
 
 fn fire_post_reaction_passives(
@@ -13474,7 +15588,72 @@ fn fire_post_reaction_passives(
         }
         Reaction::Quicken => (1 << (DamageType::Dendro as u8)) | (1 << (DamageType::Electro as u8)),
     };
-    state.phase_reaction_mask |= elem_bits;
+    if attacker == state.current_turn {
+        state.phase_reaction_mask |= elem_bits;
+    }
+    // Flower of Paradise Lost (312028):
+    // - `on damaged` (Dendro or Dendro-related reaction on enemy): crystal += 1 (max 5)
+    // - `on reaction` (`caller.isMine()`, crystal == 5, shares perRound 2 with actionPhase): +1 Omni & draw 1
+    if attacker != defender {
+        let is_dendro_rel = matches!(
+            r,
+            Reaction::Burning | Reaction::Bloom | Reaction::LunarBloom | Reaction::Quicken
+        );
+        let mut fpl_fires = 0u8;
+        for ch in &mut state.players[attacker as usize].characters {
+            if ch.is_alive()
+                && ch.artifact_idx != INVALID_DEF
+                && reg.cards[ch.artifact_idx as usize].official_id == 312028
+            {
+                let mut crys = ch.artifact_match_used >> 4;
+                if is_dendro_rel && crys < 5 {
+                    crys += 1;
+                    ch.artifact_match_used = (crys << 4) | (ch.artifact_match_used & 0x0F);
+                }
+                if crys >= 5 && ch.artifact_round_used < 2 {
+                    ch.artifact_round_used += 1;
+                    fpl_fires += 1;
+                }
+            }
+        }
+        for _ in 0..fpl_fires {
+            state.players[attacker as usize].dice.add(DiceType::Omni, 1);
+            draw_cards_with_triggers(reg, state, attacker, 1);
+        }
+    }
+    // BloomBlessingOvergrow (303062): `on dealReaction` (1/round) -> deal 1 Hydro to oppActivePrioritized
+    if attacker != defender {
+        let mut overgrow_fires = 0u8;
+        for sp in state.players[attacker as usize].supports.iter_mut() {
+            if reg.cards[sp.def_idx as usize].official_id == 303062 && sp.round_used == 0 {
+                sp.round_used = 1;
+                overgrow_fires += 1;
+            }
+        }
+        for _ in 0..overgrow_fires {
+            if check_winner(state) {
+                break;
+            }
+            let def_p = &state.players[defender as usize];
+            let tgt = if def_p.active().is_alive() {
+                def_p.active_idx as usize
+            } else if let Some(nx) = def_p.next_alive_idx(def_p.active_idx) {
+                nx as usize
+            } else {
+                break;
+            };
+            apply_damage(
+                reg,
+                state,
+                attacker,
+                defender,
+                tgt,
+                DamageType::Hydro,
+                1,
+                SkillType::Passive,
+            );
+        }
+    }
     // Citlali MamaloacosFrigidRain (211141): on Frozen or Melt dealt to opp (1/round) -> add 211142
     if defender != attacker && matches!(r, Reaction::Frozen | Reaction::Melt) {
         let att = &mut state.players[attacker as usize];
@@ -13622,6 +15801,170 @@ fn fire_post_reaction_passives(
     if (state.players[attacker as usize].special_flags & special_flag::HAS_CITLALI_ITZPAPA) != 0 {
         trigger_citlali_nightsoul_gain(reg, state, attacker);
     }
+    // Emilie LumidouceCaseLevel1 (117101) `on dealDamage` when Burning reaction occurs:
+    // transform in-place into LumidouceCaseLevel2 (117102).
+    if r == Reaction::Burning
+        && let Some(l2_idx) = reg.find_summon_idx(117102)
+    {
+        let att = &mut state.players[attacker as usize];
+        for sm in att.summons.iter_mut() {
+            if reg.summons[sm.def_idx as usize].official_id == 117101 {
+                sm.def_idx = l2_idx;
+            }
+        }
+    }
+    // Ororon passive NightshadeSynesthesia (14164) `on dealReaction` (ElectroCharged / LunarElectroCharged):
+    // if Ororon has >= 2 Nightsoul (114163), consume 2 (autoDispose) and deal 1 Electro to oppActivePrioritized.
+    if matches!(r, Reaction::ElectroCharged | Reaction::LunarElectroCharged) && attacker != defender
+    {
+        let trigger_ororon = {
+            let att = &mut state.players[attacker as usize];
+            let mut fired = false;
+            for ch in &mut att.characters {
+                if ch.is_alive()
+                    && reg.characters[ch.def_idx as usize].official_id == 1416
+                    && let Some(npos) = ch.statuses.iter().position(|st| {
+                        reg.statuses[st.def_idx as usize].official_id == 114163 && st.counter >= 2
+                    })
+                {
+                    ch.statuses.remove(npos);
+                    fired = true;
+                    break;
+                }
+            }
+            if fired {
+                recompute_listen_mask(reg, att);
+            }
+            fired
+        };
+        if trigger_ororon {
+            let def_p = &state.players[defender as usize];
+            let act = def_p.active_idx as usize;
+            let tgt = if def_p.characters[act].is_alive() {
+                Some(act)
+            } else {
+                def_p.next_alive_idx(act as u8).map(usize::from)
+            };
+            if let Some(t) = tgt {
+                // Temporarily suppress Ororon's own `on dealDamage` (14164 does not self-trigger)
+                let saved = state.players[attacker as usize]
+                    .characters
+                    .iter()
+                    .find(|ch| {
+                        ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1416
+                    })
+                    .map(|ch| ch.elem_skill_used_round);
+                for ch in &mut state.players[attacker as usize].characters {
+                    if ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1416 {
+                        ch.elem_skill_used_round = 1;
+                    }
+                }
+                apply_damage(
+                    reg,
+                    state,
+                    attacker,
+                    defender,
+                    t,
+                    DamageType::Electro,
+                    1,
+                    SkillType::Passive,
+                );
+                if let Some(prev) = saved {
+                    for ch in &mut state.players[attacker as usize].characters {
+                        if ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1416
+                        {
+                            ch.elem_skill_used_round = prev;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Chevreuse VerticalForceCoordination (113135): on opp taking Overloaded (1/round) -> create OverchargedBall (113131) in hand
+    if r == Reaction::Overloaded
+        && attacker != defender
+        && let Some(ob_idx) = reg.find_card_idx(113131)
+    {
+        let att = &mut state.players[attacker as usize];
+        let mut create_ball = false;
+        'vfc: for ch in &mut att.characters {
+            if !ch.is_alive() {
+                continue;
+            }
+            if reg.characters[ch.def_idx as usize].official_id == 1313
+                && (ch.elem_skill_used_round & 0x80) == 0
+            {
+                ch.elem_skill_used_round |= 0x80;
+                create_ball = true;
+                break 'vfc;
+            }
+            for st in ch.statuses.iter_mut() {
+                if reg.statuses[st.def_idx as usize].official_id == 113135 && st.round_used == 0 {
+                    st.round_used = 1;
+                    create_ball = true;
+                    break 'vfc;
+                }
+            }
+        }
+        if create_ball {
+            let in_skill = DEFERRED_SEEDS.with(|c| c.get().depth > 0);
+            if in_skill {
+                state.skip_next_turn_mask |= 1u8 << (2 + attacker);
+            } else if att.hands.len() < MAX_HANDS {
+                att.hands.push(HandCard {
+                    def_idx: ob_idx,
+                    cost_delta: 0,
+                    conductive: NOT_IN_INITIAL_PILE_BIT,
+                });
+                trigger_puff_pops(reg, att);
+            }
+        }
+    }
+    // Ororon talent TrailsAmidstTheForestFog (214161): mark once/round consumed AFTER Swirl/EC batch settles.
+    if r == Reaction::ElectroCharged {
+        let mut defer_consume = false;
+        // If inside Swirl, wait until Swirl completes; otherwise mark immediately.
+        // Note: `fire_post_reaction_passives` is called per reaction; for Swirl, the outer Swirl
+        // reaction calls `fire_post_reaction_passives` AFTER all standby EC reactions finish!
+        if state.players[attacker as usize]
+            .characters
+            .iter()
+            .any(|ch| {
+                ch.is_alive()
+                    && ch.talent_idx != INVALID_DEF
+                    && reg.cards[ch.talent_idx as usize].official_id == 214161
+                    && ch.talent_round_used == 0
+            })
+        {
+            // Only defer when Swirl is still in flight (`phase_reaction_mask` has Anemo bit set)
+            defer_consume = (state.phase_reaction_mask & (1 << (DamageType::Anemo as u8))) != 0;
+        }
+        if !defer_consume {
+            for ch in &mut state.players[attacker as usize].characters {
+                if ch.is_alive()
+                    && ch.talent_idx != INVALID_DEF
+                    && reg.cards[ch.talent_idx as usize].official_id == 214161
+                {
+                    ch.talent_round_used = 1;
+                }
+            }
+        }
+    } else if matches!(
+        r,
+        Reaction::SwirlCryo | Reaction::SwirlHydro | Reaction::SwirlPyro | Reaction::SwirlElectro
+    ) && (state.phase_reaction_mask
+        & ((1 << (DamageType::Hydro as u8)) | (1 << (DamageType::Electro as u8))))
+        == ((1 << (DamageType::Hydro as u8)) | (1 << (DamageType::Electro as u8)))
+    {
+        for ch in &mut state.players[attacker as usize].characters {
+            if ch.is_alive()
+                && ch.talent_idx != INVALID_DEF
+                && reg.cards[ch.talent_idx as usize].official_id == 214161
+            {
+                ch.talent_round_used = 1;
+            }
+        }
+    }
 }
 
 fn on_summon_entered(reg: &Registry, state: &mut GameState, _owner: u8) {
@@ -13745,6 +16088,101 @@ fn fire_on_switch_active_hooks(
     prev_active: usize,
     target_idx: usize,
 ) {
+    // Switching out interrupts any preparingSkill status on `prev_active` (including MistBubbleLockdownPreparing 122053,
+    // which also disposes MistBubbleSlime 122051 if its usage reached 0).
+    {
+        let p = &mut state.players[who as usize];
+        let mut had_mist_prep = false;
+        let mut removed_any = false;
+        let mut si = 0;
+        while si < p.characters[prev_active].statuses.len() {
+            let sd =
+                &reg.statuses[p.characters[prev_active].statuses.as_slice()[si].def_idx as usize];
+            if sd.official_id == 122053 {
+                had_mist_prep = true;
+                p.characters[prev_active].statuses.remove(si);
+                removed_any = true;
+            } else if (sd.prepare_skill_idx != INVALID_DEF
+                && !matches!(
+                    sd.official_id,
+                    115051 | 115053 | 115054 | 115055 | 115056 | 113161 | 115178
+                ))
+                || matches!(sd.official_id, 301303 | 301305)
+            {
+                p.characters[prev_active].statuses.remove(si);
+                removed_any = true;
+            } else {
+                si += 1;
+            }
+        }
+        if had_mist_prep {
+            let ch = &mut p.characters[prev_active];
+            if ch.technique_idx != INVALID_DEF
+                && reg.cards[ch.technique_idx as usize].official_id == 122051
+                && ch.technique_usage == 0
+            {
+                ch.technique_idx = INVALID_DEF;
+                removed_any = true;
+            }
+        }
+        if removed_any {
+            recompute_listen_mask(reg, p);
+        }
+    }
+    // Eremite Floral Ring-Dancer SpiritSerpentsSwirl (227031) + SpiritOfOmenDendroSpiritserpent (127032):
+    // on switchActive into a character equipped with 127032 while Eremite (2703) has talent 227031 (1/round per equipped card) -> deal 1 Dendro
+    {
+        let has_eremite_talent = state.players[who as usize].characters.iter().any(|ch| {
+            ch.is_alive()
+                && reg.characters[ch.def_idx as usize].official_id == 2703
+                && ch.talent_idx != INVALID_DEF
+                && reg.cards[ch.talent_idx as usize].official_id == 227031
+        });
+        let fire_serpent = has_eremite_talent && {
+            let ch = &mut state.players[who as usize].characters[target_idx];
+            if ch.is_alive()
+                && ch.technique_idx != INVALID_DEF
+                && reg.cards[ch.technique_idx as usize].official_id == 127032
+                && (ch.elem_skill_used_round & 0x40) == 0
+            {
+                ch.elem_skill_used_round |= 0x40;
+                true
+            } else {
+                false
+            }
+        };
+        if fire_serpent && !check_winner(state) {
+            let opp = who ^ 1;
+            let def_idx = state.players[opp as usize].active_idx as usize;
+            apply_damage(
+                reg,
+                state,
+                who,
+                opp,
+                def_idx,
+                DamageType::Dendro,
+                1,
+                SkillType::Passive,
+            );
+        }
+    }
+    // Mualani talent NightRealmsGiftCrestsAndTroughs (212141): on switchActive to Mualani with summons (1/round),
+    // trigger 1 random friendly summon's End Phase effect
+    {
+        let t_ch = state.players[who as usize].characters[target_idx];
+        if t_ch.is_alive()
+            && t_ch.talent_idx != INVALID_DEF
+            && reg.cards[t_ch.talent_idx as usize].official_id == 212141
+            && t_ch.talent_round_used == 0
+            && !state.players[who as usize].summons.is_empty()
+        {
+            state.players[who as usize].characters[target_idx].talent_round_used += 1;
+            let pick = state
+                .rng
+                .next_bound(state.players[who as usize].summons.len());
+            trigger_single_summon_end_phase(reg, state, who, pick);
+        }
+    }
     // Lisa PulsatingWitch (214091): on switchActive to Lisa (1/round) -> attach ConductiveLisa (114091) to opp active
     {
         let fire_pw = {
@@ -13915,6 +16353,14 @@ fn fire_on_switch_active_hooks(
         p.dice.add(elem, 1);
         recompute_listen_mask(reg, p);
     }
+    // CollectiveOfPlenty (321028): on switchActive -> attach Exercise (301025, +2 layers) to switched-in character
+    if state.players[who as usize]
+        .supports
+        .iter()
+        .any(|sp| reg.cards[sp.def_idx as usize].official_id == 321028)
+    {
+        add_exercise(reg, &mut state.players[who as usize], target_idx, 2);
+    }
     // Xianyun DriftcloudWave (115104): on switchActive into holder -> consume 1 usage, deal 1 Anemo
     if let Some(dw_pos) = state.players[who as usize].characters[target_idx]
         .statuses
@@ -14053,7 +16499,22 @@ fn fire_on_switch_active_hooks(
                 recompute_listen_mask(reg, &mut state.players[who as usize]);
             }
             if let Some(ops) = fired_ops {
-                execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                if reg.statuses[st.def_idx as usize].official_id == 113132 {
+                    // Chevreuse SecondaryExplosiveShells (113132): damages owner's switched-in char by 1 Pyro
+                    let tgt = state.players[who as usize].active_idx as usize;
+                    apply_damage(
+                        reg,
+                        state,
+                        who ^ 1,
+                        who,
+                        tgt,
+                        DamageType::Pyro,
+                        1,
+                        SkillType::Passive,
+                    );
+                } else {
+                    execute_ops(reg, state, who, 0, ops, SkillType::Passive);
+                }
             }
             if !remove {
                 ci += 1;
@@ -14168,6 +16629,25 @@ fn on_card_discarded(reg: &Registry, state: &mut GameState, who: u8, rem: HandCa
     if let Some(dt) = shell_dt {
         let def_idx = state.players[opp as usize].active_idx as usize;
         apply_damage(reg, state, who, opp, def_idx, dt, 1, SkillType::Passive);
+    } else if rem_id == 113131 {
+        // Chevreuse OverchargedBall (113131): on selfDiscard -> 1 Pyro to opp active
+        let def_idx = state.players[opp as usize].active_idx as usize;
+        apply_damage(
+            reg,
+            state,
+            who,
+            opp,
+            def_idx,
+            DamageType::Pyro,
+            1,
+            SkillType::Passive,
+        );
+    } else if rem_id == 127021 {
+        // Guardian of Apep's Oasis AwakenMyKindred (127021): on selfDiscard -> summon ProliferatedOrganism01 (127022)
+        if let Some(po_idx) = reg.find_summon_idx(127022) {
+            add_summon(reg, &mut state.players[who as usize], po_idx);
+            on_summon_entered(reg, state, who);
+        }
     } else if rem_id == 113154 {
         let def_idx = state.players[opp as usize].active_idx as usize;
         apply_damage(
@@ -14280,6 +16760,16 @@ fn on_discard_or_tune_card(reg: &Registry, p: &mut PlayerState, card_cost: u8) {
 
 #[inline]
 fn trigger_on_damaged_or_healed_equip(reg: &Registry, p: &mut PlayerState, target_idx: usize) {
+    // Splendor of Tranquil Waters (311508): listenTo samePlayer -> any ally damaged or healed increments lake by 1
+    for ch in &mut p.characters {
+        if ch.is_alive()
+            && ch.weapon_idx != INVALID_DEF
+            && reg.cards[ch.weapon_idx as usize].official_id == 311508
+        {
+            let lake = (ch.weapon_round_used >> 1).saturating_add(1).min(127);
+            ch.weapon_round_used = (lake << 1) | (ch.weapon_round_used & 1);
+        }
+    }
     if (p.special_flags & special_flag::HAS_VETERANS_VISAGE) == 0
         || !p.characters[target_idx].is_alive()
     {
@@ -14960,22 +17450,17 @@ fn apply_reduce_damage_hooks(
         return (0, false);
     }
     // Arlecchino AllReprisalsAndArrearsMineToBear (213141) via passive 13147:
-    // if target has BondOfLife (122), consume 1 usage and reduce damage by 1.
+    // if target has BondOfLife (122), reduce damage by 1 (BondOfLife consumption is deferred until
+    // after reaction-triggered damage in apply_damage_batched so BloomBlessingOvergrow is also reduced).
     if dmg > 0
         && p.characters[target_idx].talent_idx != INVALID_DEF
         && reg.cards[p.characters[target_idx].talent_idx as usize].official_id == 213141
-        && let Some(bpos) = p.characters[target_idx]
+        && p.characters[target_idx]
             .statuses
             .iter()
-            .position(|st| reg.statuses[st.def_idx as usize].official_id == 122 && st.usage > 0)
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 122 && st.usage > 0)
     {
         dmg = (dmg - 1).max(0);
-        let st_mut = p.characters[target_idx].statuses.get_mut(bpos).unwrap();
-        st_mut.usage = st_mut.usage.saturating_sub(1);
-        if st_mut.usage == 0 {
-            p.characters[target_idx].statuses.remove(bpos);
-            removed_any = true;
-        }
     }
     let mut i = 0;
     while i < p.characters[target_idx].statuses.len() && dmg > 0 {
@@ -15182,16 +17667,13 @@ fn apply_reduce_damage_hooks(
             p.summons.get_mut(s).unwrap().usage -= 1;
             s += 1;
         } else if sm_id == 122043 {
-            // All-Devouring Narwhal DarkShadow (122043): -1 dmg, then usage -= 2 (dispose if <= 0)
-            dmg = (dmg - 1).max(0);
-            let sm_mut = p.summons.get_mut(s).unwrap();
-            sm_mut.usage = sm_mut.usage.saturating_sub(2);
-            if sm_mut.usage == 0 {
-                p.summons.remove(s);
-                removed_any = true;
-            } else {
-                s += 1;
+            // All-Devouring Narwhal DarkShadow (122043): barrier -1 dmg once per batch (bit 0x80 of round_used);
+            // nested damage during the same batch is NOT barriered, and usage -= 2 happens on batch settle!
+            if (sm.round_used & 0x80) == 0 {
+                dmg = (dmg - 1).max(0);
+                p.summons.get_mut(s).unwrap().round_used |= 0x80;
             }
+            s += 1;
         } else {
             s += 1;
         }
@@ -15272,6 +17754,21 @@ fn add_summon(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
         sm.usage = sm.usage.max(sdef.initial_usage).min(sdef.max_usage);
         return;
     }
+    // LargeWindSpirit01 (`115012`) conflicts with LargeWindSpirit (`115011`) and vice-versa
+    if matches!(sdef.official_id, SUMMON_LARGE_WIND_SPIRIT | 115012) {
+        let conflict_id = if sdef.official_id == 115012 {
+            SUMMON_LARGE_WIND_SPIRIT
+        } else {
+            115012
+        };
+        if let Some(pos) = p
+            .summons
+            .iter()
+            .position(|s| reg.summons[s.def_idx as usize].official_id == conflict_id)
+        {
+            p.summons.remove(pos);
+        }
+    }
     for sm in p.summons.iter_mut() {
         if sm.def_idx == def_idx {
             if sdef.append_usage {
@@ -15284,9 +17781,20 @@ fn add_summon(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
             }
             if !matches!(
                 sdef.official_id,
-                SUMMON_LARGE_WIND_SPIRIT | 115012 | 121011 | 116140
+                SUMMON_LARGE_WIND_SPIRIT | 115012 | 121011 | 116140 | 212
             ) {
                 sm.round_used = 0;
+            }
+            // Venti TemporalWindsEulogy (215032): on entityEnter(Stormeye 115034), even when refreshing existing Stormeye!
+            if sdef.official_id == 115034
+                && let Some(wf_idx) = reg.find_status_idx(215033)
+                && let Some(vc) = p.characters.iter().position(|ch| {
+                    ch.is_alive()
+                        && ch.talent_idx != INVALID_DEF
+                        && reg.cards[ch.talent_idx as usize].official_id == 215032
+                })
+            {
+                add_char_status(reg, p, vc, wf_idx);
             }
             return;
         }
@@ -15428,9 +17936,11 @@ fn add_combat_status(reg: &Registry, p: &mut PlayerState, def_idx: DefIdx) {
         300001 => p.special_flags |= special_flag::HAS_ANCIENT_COURTYARD,
         111143 => p.special_flags |= special_flag::HAS_CITLALI_ITZPAPA,
         112114 => p.special_flags |= special_flag::HAS_VETERANS_VISAGE,
-        111072 | 111133 | 113174 => p.listen_mask |= event_mask::ON_INCREASE_DAMAGE,
+        111072 | 111133 | 113174 | 117032 | 117033 => {
+            p.listen_mask |= event_mask::ON_INCREASE_DAMAGE
+        }
         111131 => p.listen_mask |= event_mask::ON_USE_SKILL,
-        122033 | 303239 => p.listen_mask |= event_mask::MODIFY_ACTION_COST,
+        122033 | 303239 | 303224 | 303232 => p.listen_mask |= event_mask::MODIFY_ACTION_COST,
         122041 => p.listen_mask |= event_mask::ON_END_PHASE,
         _ => {}
     }
@@ -15494,6 +18004,9 @@ fn add_char_status(reg: &Registry, p: &mut PlayerState, char_idx: usize, def_idx
                     sdef.max_usage
                 };
                 st.usage = st.usage.saturating_add(sdef.initial_usage).min(cap);
+            } else if sdef.official_id == 117031 {
+                // SeedOfSkandha (117031): preserve usage > 2 (e.g. boosted to 3 by Electro + ShrineOfMaya)
+                st.usage = st.usage.max(sdef.initial_usage);
             } else {
                 st.usage = st.usage.max(sdef.initial_usage).min(sdef.max_usage);
             }
@@ -15589,6 +18102,12 @@ fn add_char_status(reg: &Registry, p: &mut PlayerState, char_idx: usize, def_idx
 
 fn run_end_phase(reg: &Registry, state: &mut GameState) {
     state.phase = Phase::End;
+    let first = if state.first_end_player <= 1 {
+        state.first_end_player
+    } else {
+        state.config.host_who & 1
+    };
+    state.current_turn = first;
     for p in &mut state.players {
         p.declared_end = false;
     }
@@ -16372,6 +18891,17 @@ fn continue_end_phase(reg: &Registry, state: &mut GameState) {
                     };
                     return;
                 }
+                if !state.players[who as usize].active().is_alive()
+                    && state.players[who as usize].alive_count() > 0
+                {
+                    state.end_phase_summon_idx = (i + 1) as u8;
+                    state.end_phase_summon_limit = limit as u8;
+                    state.waiting = WaitingFor::DefeatedSwitch {
+                        who,
+                        next_turn_after: first,
+                    };
+                    return;
+                }
             }
 
             // Experimental Field Generator ShockBlast (126052): 1 Piercing to all chars without Evasion (126053)
@@ -17086,6 +19616,731 @@ fn heal_char(reg: &Registry, p: &mut PlayerState, char_idx: usize, value: i8) {
             {
                 add_char_status(reg, p, char_idx, ds_idx);
             }
+        }
+    }
+}
+
+fn consume_nightsoul_with_hooks(
+    reg: &Registry,
+    state: &mut GameState,
+    who: u8,
+    char_idx: usize,
+    amount: i8,
+) -> bool {
+    if amount <= 0 {
+        return false;
+    }
+    // 1. CrucibleOfDeathAndLife (113152): `on cancelConsumeNightsoul` (samePlayer) -> cancel & consume usage by `amount`
+    {
+        let p = &mut state.players[who as usize];
+        for c in 0..MAX_CHARS {
+            if !p.characters[c].is_alive() {
+                continue;
+            }
+            if let Some(pos) = p.characters[c]
+                .statuses
+                .iter()
+                .position(|st| reg.statuses[st.def_idx as usize].official_id == 113152)
+            {
+                let mut rem = false;
+                if let Some(st_mut) = p.characters[c].statuses.get_mut(pos) {
+                    st_mut.usage = st_mut.usage.saturating_sub(amount as u8);
+                    if st_mut.usage == 0 {
+                        rem = true;
+                    }
+                }
+                if rem {
+                    p.characters[c].statuses.remove(pos);
+                    recompute_listen_mask(reg, p);
+                }
+                return false;
+            }
+        }
+    }
+    // 2. Consume Nightsoul on `char_idx`
+    let mut consumed = false;
+    let mut reached_zero = false;
+    let mut ns_pos_opt = None;
+    {
+        let p = &mut state.players[who as usize];
+        for (si, st) in p.characters[char_idx].statuses.iter_mut().enumerate() {
+            if reg.statuses[st.def_idx as usize].is_nightsoul && st.counter > 0 {
+                st.counter = (st.counter - amount).max(0);
+                consumed = true;
+                if st.counter == 0 {
+                    reached_zero = true;
+                    ns_pos_opt = Some(si);
+                }
+                break;
+            }
+        }
+    }
+    if !consumed {
+        return false;
+    }
+    // 3. AbundantPhlogistonInEffect (303238): `on consumeNightsoul` -> gain 1 Nightsoul & dispose
+    let mut gained_from_phlogiston = false;
+    {
+        let p = &mut state.players[who as usize];
+        if let Some(ap_pos) = p
+            .combat_statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303238)
+        {
+            p.combat_statuses.remove(ap_pos);
+            for st in p.characters[char_idx].statuses.iter_mut() {
+                let sd = &reg.statuses[st.def_idx as usize];
+                if sd.is_nightsoul {
+                    st.counter = (st.counter + 1).min(sd.max_usage.max(2) as i8);
+                    gained_from_phlogiston = true;
+                    break;
+                }
+            }
+            recompute_listen_mask(reg, p);
+        }
+    }
+    // 4. Mavuika FightingSpirit (13154): on consumeNightsoul (samePlayer) -> Mavuika gains +1 special_energy (max 6)
+    for ch in &mut state.players[who as usize].characters {
+        if ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1315 {
+            ch.special_energy = (ch.special_energy + 1).min(6);
+        }
+    }
+    // 5. Auto-dispose Nightsoul/Technique if still 0
+    if reached_zero && !gained_from_phlogiston {
+        let p = &mut state.players[who as usize];
+        let ch = &mut p.characters[char_idx];
+        let is_ns_tech = ch.technique_idx != INVALID_DEF
+            && matches!(
+                reg.cards[ch.technique_idx as usize].official_id,
+                112142 | 115112 | 116102 | 116112
+            );
+        if is_ns_tech {
+            ch.technique_idx = INVALID_DEF;
+            if let Some(pos) = ns_pos_opt
+                && pos < ch.statuses.len()
+            {
+                ch.statuses.remove(pos);
+            }
+            recompute_listen_mask(reg, p);
+        } else if let Some(pos) = ns_pos_opt
+            && pos < ch.statuses.len()
+            && reg.statuses[ch.statuses.as_slice()[pos].def_idx as usize].official_id == 113151
+        {
+            ch.statuses.remove(pos);
+            if let Some(ar_pos) = p
+                .combat_statuses
+                .iter()
+                .position(|st| reg.statuses[st.def_idx as usize].official_id == 113153)
+            {
+                p.combat_statuses.remove(ar_pos);
+            }
+            recompute_listen_mask(reg, p);
+        }
+    }
+    true
+}
+
+fn fire_before_technique_hooks(reg: &Registry, state: &mut GameState, who: u8, caller_idx: usize) {
+    // Kinich GrappleLink (117091): `on beforeTechnique` (samePlayer, caller != self.master) ->
+    // gain 1 Nightsoul; if Nightsoul == 2 and !GrapplePrepare (117094), attach GrapplePrepare & consume 2 Nightsoul.
+    for c in 0..MAX_CHARS {
+        if c == caller_idx || !state.players[who as usize].characters[c].is_alive() {
+            continue;
+        }
+        let has_link = state.players[who as usize].characters[c]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 117091);
+        if !has_link {
+            continue;
+        }
+        let mut ns_val = 0i8;
+        {
+            let p = &mut state.players[who as usize];
+            if let Some(st) = p.characters[c]
+                .statuses
+                .iter_mut()
+                .find(|st| reg.statuses[st.def_idx as usize].is_nightsoul)
+            {
+                st.counter = (st.counter + 1).min(2);
+                ns_val = st.counter;
+            } else if let Some(ns_idx) = reg.find_status_idx(117092) {
+                add_char_status(reg, p, c, ns_idx);
+                ns_val = 1;
+            }
+        }
+        let has_prep = state.players[who as usize].characters[c]
+            .statuses
+            .iter()
+            .any(|st| reg.statuses[st.def_idx as usize].official_id == 117094);
+        if ns_val == 2 && !has_prep {
+            if let Some(gp_idx) = reg.find_status_idx(117094) {
+                add_char_status(reg, &mut state.players[who as usize], c, gp_idx);
+            }
+            consume_nightsoul_with_hooks(reg, state, who, c, 2);
+        }
+    }
+}
+
+fn execute_technique_skill(reg: &Registry, state: &mut GameState, who: u8, ends_turn: &mut bool) {
+    let act_i = state.players[who as usize].active_idx as usize;
+    let tech_idx = state.players[who as usize].characters[act_i].technique_idx;
+    if tech_idx == INVALID_DEF {
+        *ends_turn = false;
+        return;
+    }
+    let tech_id = reg.cards[tech_idx as usize].official_id;
+    let active_elem =
+        reg.characters[state.players[who as usize].characters[act_i].def_idx as usize].element;
+    let tmask = team_elem_mask(reg, &state.players[who as usize]);
+    let cost = match tech_id {
+        112142 => DiceCost {
+            elem_type: DiceType::Hydro,
+            elem_count: 1,
+            aligned: 0,
+            void: 0,
+            energy: 0,
+            legend: 0,
+        },
+        113154 => DiceCost {
+            elem_type: DiceType::Unspecified,
+            elem_count: 0,
+            aligned: 0,
+            void: 1,
+            energy: 0,
+            legend: 0,
+        },
+        113155 => DiceCost::default(),
+        127032 => DiceCost {
+            elem_type: DiceType::Unspecified,
+            elem_count: 0,
+            aligned: 1,
+            void: 0,
+            energy: 1,
+            legend: 0,
+        },
+        122051 => DiceCost {
+            elem_type: DiceType::Unspecified,
+            elem_count: 0,
+            aligned: 1,
+            void: 0,
+            energy: 0,
+            legend: 0,
+        },
+        313008 => DiceCost {
+            elem_type: DiceType::Unspecified,
+            elem_count: 0,
+            aligned: 0,
+            void: 3,
+            energy: 0,
+            legend: 0,
+        },
+        115112 => DiceCost {
+            elem_type: DiceType::Anemo,
+            elem_count: 2,
+            aligned: 0,
+            void: 0,
+            energy: 0,
+            legend: 0,
+        },
+        116102 => DiceCost {
+            elem_type: DiceType::Geo,
+            elem_count: 1,
+            aligned: 0,
+            void: 0,
+            energy: 0,
+            legend: 0,
+        },
+        _ => {
+            *ends_turn = false;
+            return;
+        }
+    };
+    let Some(used) = state.players[who as usize]
+        .dice
+        .canonical_payment(cost, active_elem, tmask)
+    else {
+        *ends_turn = false;
+        return;
+    };
+    if cost.energy > 0 && state.players[who as usize].characters[act_i].energy < cost.energy {
+        *ends_turn = false;
+        return;
+    }
+    {
+        let p = &mut state.players[who as usize];
+        p.dice.subtract_pool(used);
+        if cost.energy > 0 {
+            p.characters[act_i].energy = p.characters[act_i].energy.saturating_sub(cost.energy);
+        }
+        p.plunging = PlungingStatus::None;
+    }
+    fire_before_technique_hooks(reg, state, who, act_i);
+    let opp = who ^ 1;
+    match tech_id {
+        112142 => {
+            // Mualani BiteyShark -> SharkySurfboard (1121422):
+            // switchActive(my.prev), attach BiteTarget (112143) to opp.active; if no standby consume 1 Nightsoul
+            let prev_opt = state.players[who as usize].prev_alive_idx(act_i as u8);
+            if let Some(prev) = prev_opt
+                && prev as usize != act_i
+            {
+                let p = &mut state.players[who as usize];
+                p.active_idx = prev;
+                p.plunging = PlungingStatus::Eligible;
+                on_char_become_active(reg, p, prev as usize);
+                fire_on_switch_active_hooks(reg, state, who, act_i, prev as usize);
+            }
+            let opp_a = state.players[opp as usize].active_idx as usize;
+            if state.players[opp as usize].characters[opp_a].is_alive()
+                && let Some(bt_idx) = reg.find_status_idx(112143)
+            {
+                add_char_status(reg, &mut state.players[opp as usize], opp_a, bt_idx);
+            }
+            if state.players[who as usize].alive_count() <= 1 {
+                consume_nightsoul_with_hooks(reg, state, who, act_i, 1);
+            }
+        }
+        113154 => {
+            // Mavuika FlamestriderSoaringAscent -> SoaringAscent (1131541):
+            // consume 1 Nightsoul, deal 4 Pyro, usage -= 1 (dispose if 0)
+            consume_nightsoul_with_hooks(reg, state, who, act_i, 1);
+            let def_idx = state.players[opp as usize].active_idx as usize;
+            apply_damage(
+                reg,
+                state,
+                who,
+                opp,
+                def_idx,
+                DamageType::Pyro,
+                4,
+                SkillType::Passive,
+            );
+            let p = &mut state.players[who as usize];
+            p.characters[act_i].technique_usage =
+                p.characters[act_i].technique_usage.saturating_sub(1);
+            if p.characters[act_i].technique_usage == 0 {
+                p.characters[act_i].technique_idx = INVALID_DEF;
+                recompute_listen_mask(reg, p);
+            }
+        }
+        113155 => {
+            // Mavuika FlamestriderBlazingTrail -> BlazingTrail (1131551):
+            // switchActive(my.next), convert 2 dice to Omni, continueNextTurn if !opp.declared_end
+            if let Some(next) = state.players[who as usize].next_alive_idx(act_i as u8)
+                && next as usize != act_i
+            {
+                let p = &mut state.players[who as usize];
+                p.active_idx = next;
+                p.plunging = PlungingStatus::Eligible;
+                on_char_become_active(reg, p, next as usize);
+                fire_on_switch_active_hooks(reg, state, who, act_i, next as usize);
+            }
+            let mut conv = 0u8;
+            for dt_i in 1..=7usize {
+                while conv < 2 && state.players[who as usize].dice.count_idx(dt_i) > 0 {
+                    state.players[who as usize]
+                        .dice
+                        .remove(DiceType::from_idx(dt_i), 1);
+                    state.players[who as usize].dice.add(DiceType::Omni, 1);
+                    conv += 1;
+                }
+            }
+            if !state.players[opp as usize].declared_end {
+                state.skip_next_turn_mask |= 1u8 << opp;
+            }
+            let p = &mut state.players[who as usize];
+            p.characters[act_i].technique_usage =
+                p.characters[act_i].technique_usage.saturating_sub(1);
+            if p.characters[act_i].technique_usage == 0 {
+                p.characters[act_i].technique_idx = INVALID_DEF;
+                recompute_listen_mask(reg, p);
+            }
+        }
+        127032 => {
+            // Eremite SpiritOfOmenDendroSpiritserpent -> VinyRazorscale (1270321):
+            // 1 Dendro (+1 from SpiritserpentsBlessing 127033 without consuming technique usage), else usage -= 1
+            let mut had_blessing = false;
+            {
+                let p = &mut state.players[who as usize];
+                if let Some(bpos) = p
+                    .combat_statuses
+                    .iter()
+                    .position(|st| reg.statuses[st.def_idx as usize].official_id == 127033)
+                {
+                    had_blessing = true;
+                    let mut rem = false;
+                    if let Some(st_mut) = p.combat_statuses.get_mut(bpos) {
+                        st_mut.usage = st_mut.usage.saturating_sub(1);
+                        if st_mut.usage == 0 {
+                            rem = true;
+                        }
+                    }
+                    if rem {
+                        p.combat_statuses.remove(bpos);
+                        recompute_listen_mask(reg, p);
+                    }
+                }
+            }
+            let def_idx = state.players[opp as usize].active_idx as usize;
+            apply_damage(
+                reg,
+                state,
+                who,
+                opp,
+                def_idx,
+                DamageType::Dendro,
+                if had_blessing { 2 } else { 1 },
+                SkillType::Passive,
+            );
+            if !had_blessing {
+                let p = &mut state.players[who as usize];
+                p.characters[act_i].technique_usage =
+                    p.characters[act_i].technique_usage.saturating_sub(1);
+                if p.characters[act_i].technique_usage == 0 {
+                    p.characters[act_i].technique_idx = INVALID_DEF;
+                    recompute_listen_mask(reg, p);
+                }
+            }
+        }
+        122051 => {
+            // Hydro Hilichurl Rogue MistBubbleSlime -> BubbleBattleTactics (1220511):
+            // usage -= 1 (autoDispose false!), attach MistBubbleLockdownPreparing (122053)
+            let p = &mut state.players[who as usize];
+            p.characters[act_i].technique_usage =
+                p.characters[act_i].technique_usage.saturating_sub(1);
+            if let Some(prep_idx) = reg.find_status_idx(122053) {
+                add_char_status(reg, p, act_i, prep_idx);
+            }
+            if p.supports
+                .iter()
+                .any(|sp| reg.cards[sp.def_idx as usize].official_id == 321028)
+            {
+                add_exercise(reg, p, act_i, 3);
+            }
+            trigger_fruits_of_training(reg, p, Some(act_i));
+            recompute_listen_mask(reg, p);
+        }
+        115112 => {
+            // Chasca SoulsniperRitualStaff -> MultitargetFire (1151121):
+            // consume 1 Nightsoul, deal 1 Anemo, discard 3 max-cost hand cards (inside one EventBatch so
+            // DarkShadow only barriers the outer Anemo hit and does NOT barrier nested ShadowhuntShell damage!).
+            consume_nightsoul_with_hooks(reg, state, who, act_i, 1);
+            DEFERRED_SEEDS.with(|c| {
+                let mut b = c.get();
+                b.depth = b.depth.saturating_add(1);
+                c.set(b);
+            });
+            let def_idx = state.players[opp as usize].active_idx as usize;
+            apply_damage(
+                reg,
+                state,
+                who,
+                opp,
+                def_idx,
+                DamageType::Anemo,
+                1,
+                SkillType::Passive,
+            );
+            execute_ops(
+                reg,
+                state,
+                who,
+                0,
+                &[EffectOp::DiscardHighestHand { count: 3 }],
+                SkillType::Passive,
+            );
+            let outer_done = DEFERRED_SEEDS.with(|c| {
+                let mut b = c.get();
+                b.depth = b.depth.saturating_sub(1);
+                c.set(b);
+                b.depth == 0
+            });
+            if outer_done {
+                settle_dark_shadow_barrier(reg, state, opp);
+            }
+        }
+        313008 => {
+            // Tatankasaurus -> SpiritedState (3130081):
+            // usage -= 1 (dispose if 0), attach TatankasaurusStatus01 (301303) -> CollectiveOfPlenty +3 Exercise
+            let p = &mut state.players[who as usize];
+            p.characters[act_i].technique_usage =
+                p.characters[act_i].technique_usage.saturating_sub(1);
+            if p.characters[act_i].technique_usage == 0 {
+                p.characters[act_i].technique_idx = INVALID_DEF;
+            }
+            if let Some(t1_idx) = reg.find_status_idx(301303) {
+                add_char_status(reg, p, act_i, t1_idx);
+            }
+            if p.supports
+                .iter()
+                .any(|sp| reg.cards[sp.def_idx as usize].official_id == 321028)
+            {
+                add_exercise(reg, p, act_i, 3);
+            }
+            trigger_fruits_of_training(reg, p, Some(act_i));
+            recompute_listen_mask(reg, p);
+        }
+        116102 => {
+            // Kachina TurboTwirly -> TwirlyTwirlyBamBam (1161021):
+            // consume 1 Nightsoul; if TurboDrillField (116101) deal 3 Geo + 2 Piercing to opp.next, else 2 Geo + 1 Piercing
+            consume_nightsoul_with_hooks(reg, state, who, act_i, 1);
+            let mut has_field = false;
+            {
+                let p = &mut state.players[who as usize];
+                if let Some(fpos) = p
+                    .combat_statuses
+                    .iter()
+                    .position(|st| reg.statuses[st.def_idx as usize].official_id == 116101)
+                {
+                    has_field = true;
+                    let mut rem = false;
+                    if let Some(st_mut) = p.combat_statuses.get_mut(fpos) {
+                        st_mut.usage = st_mut.usage.saturating_sub(1);
+                        if st_mut.usage == 0 {
+                            rem = true;
+                        }
+                    }
+                    if rem {
+                        p.combat_statuses.remove(fpos);
+                        recompute_listen_mask(reg, p);
+                    }
+                }
+            }
+            let opp_a = state.players[opp as usize].active_idx as usize;
+            let opp_next = state.players[opp as usize].next_alive_idx(opp_a as u8);
+            apply_damage(
+                reg,
+                state,
+                who,
+                opp,
+                opp_a,
+                DamageType::Geo,
+                if has_field { 3 } else { 2 },
+                SkillType::Passive,
+            );
+            if !check_winner(state)
+                && let Some(nx) = opp_next
+                && nx as usize != opp_a
+            {
+                apply_damage(
+                    reg,
+                    state,
+                    who,
+                    opp,
+                    nx as usize,
+                    DamageType::Piercing,
+                    if has_field { 2 } else { 1 },
+                    SkillType::Passive,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn settle_dark_shadow_barrier(reg: &Registry, state: &mut GameState, defender: u8) {
+    let mut disposed = false;
+    {
+        let p = &mut state.players[defender as usize];
+        let mut s = 0;
+        while s < p.summons.len() {
+            let sm = p.summons.as_slice()[s];
+            if reg.summons[sm.def_idx as usize].official_id == 122043 && (sm.round_used & 0x80) != 0
+            {
+                let sm_mut = p.summons.get_mut(s).unwrap();
+                sm_mut.round_used &= !0x80;
+                sm_mut.usage = sm_mut.usage.saturating_sub(2);
+                if sm_mut.usage == 0 {
+                    p.summons.remove(s);
+                    disposed = true;
+                    continue;
+                }
+            }
+            s += 1;
+        }
+        if disposed {
+            recompute_listen_mask(reg, p);
+        }
+    }
+    if disposed {
+        on_summon_disposed(reg, state, defender, 122043);
+    }
+}
+
+fn finish_burst_scan(reg: &Registry, state: &mut GameState, side: u8, disc_cost: i8) {
+    {
+        let p = &mut state.players[side as usize];
+        if let Some(bs_pos) = p
+            .combat_statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 117082)
+        {
+            let mut rem = false;
+            if let Some(st_mut) = p.combat_statuses.get_mut(bs_pos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                p.combat_statuses.remove(bs_pos);
+            }
+        }
+        if let Some(dc_pos) = p
+            .combat_statuses
+            .iter()
+            .position(|st| st.def_idx == reg.dendro_core_idx)
+        {
+            let mut rem = false;
+            if let Some(st_mut) = p.combat_statuses.get_mut(dc_pos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                p.combat_statuses.remove(dc_pos);
+            }
+        } else if let Some(bc_pos) = p
+            .summons
+            .iter()
+            .position(|sm| sm.def_idx == reg.bountiful_core_idx)
+        {
+            let mut rem = false;
+            if let Some(sm_mut) = p.summons.get_mut(bc_pos) {
+                sm_mut.usage = sm_mut.usage.saturating_sub(1);
+                if sm_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                p.summons.remove(bc_pos);
+            }
+        }
+        recompute_listen_mask(reg, p);
+    }
+    let opp = side ^ 1;
+    let def_idx = state.players[opp as usize].active_idx as usize;
+    if state.players[opp as usize].characters[def_idx].is_alive() && disc_cost > 0 {
+        apply_damage(
+            reg,
+            state,
+            side,
+            opp,
+            def_idx,
+            DamageType::Dendro,
+            disc_cost,
+            SkillType::Passive,
+        );
+    }
+}
+
+fn add_exercise(reg: &Registry, p: &mut PlayerState, char_idx: usize, delta: i8) {
+    if !p.characters[char_idx].is_alive() {
+        return;
+    }
+    let Some(ex_idx) = reg.find_status_idx(301025) else {
+        return;
+    };
+    let (old_layer, new_layer) = if let Some(pos) = p.characters[char_idx]
+        .statuses
+        .iter()
+        .position(|st| st.def_idx == ex_idx)
+    {
+        let st = p.characters[char_idx].statuses.get_mut(pos).unwrap();
+        let old = st.counter;
+        let next = (old + delta).min(5);
+        st.counter = next;
+        (old, next)
+    } else {
+        let next = delta.min(5);
+        if p.characters[char_idx].statuses.len() < crate::state::MAX_CHAR_STATUSES {
+            p.characters[char_idx].statuses.push(StatusInst {
+                def_idx: ex_idx,
+                usage: 1,
+                round_used: 0,
+                duration: 0,
+                counter: next,
+            });
+            recompute_listen_mask(reg, p);
+        }
+        (0, next)
+    };
+    if old_layer < 3 && new_layer >= 3 {
+        heal_char(reg, p, char_idx, 1);
+    }
+}
+
+fn trigger_fruits_of_training(reg: &Registry, p: &mut PlayerState, exclude_char: Option<usize>) {
+    let Some(f2_idx) = reg.find_status_idx(303242) else {
+        return;
+    };
+    let mut fired = [false; MAX_CHARS];
+    for (c_idx, ch) in p.characters.iter_mut().enumerate() {
+        if !ch.is_alive() || exclude_char == Some(c_idx) {
+            continue;
+        }
+        if let Some(pos) = ch
+            .statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303241)
+        {
+            let mut rem = false;
+            if let Some(st_mut) = ch.statuses.get_mut(pos) {
+                st_mut.usage = st_mut.usage.saturating_sub(1);
+                if st_mut.usage == 0 {
+                    rem = true;
+                }
+            }
+            if rem {
+                ch.statuses.remove(pos);
+            }
+            fired[c_idx] = true;
+        }
+    }
+    for (c_idx, &did) in fired.iter().enumerate() {
+        if did {
+            add_char_status(reg, p, c_idx, f2_idx);
+        }
+    }
+}
+
+fn notify_opp_generate_dice(reg: &Registry, state: &mut GameState, gen_who: u8, count: u8) {
+    if count == 0 {
+        return;
+    }
+    let opp = (gen_who ^ 1) as usize;
+    if !state.players[opp]
+        .combat_statuses
+        .iter()
+        .any(|st| reg.statuses[st.def_idx as usize].official_id == 303236)
+    {
+        return;
+    }
+    for _ in 0..count {
+        let Some(pos) = state.players[opp]
+            .combat_statuses
+            .iter()
+            .position(|st| reg.statuses[st.def_idx as usize].official_id == 303236)
+        else {
+            break;
+        };
+        let mut rem = false;
+        if let Some(st_mut) = state.players[opp].combat_statuses.get_mut(pos) {
+            st_mut.usage = st_mut.usage.saturating_sub(1);
+            if st_mut.usage == 0 {
+                rem = true;
+            }
+        }
+        if rem {
+            state.players[opp].combat_statuses.remove(pos);
+            recompute_listen_mask(reg, &mut state.players[opp]);
+        }
+        if !state.players[opp].declared_end {
+            state.players[opp].dice.add(DiceType::Omni, 1);
+        } else if let Some(sh_idx) = reg.find_status_idx(203) {
+            add_combat_status(reg, &mut state.players[opp], sh_idx);
         }
     }
 }

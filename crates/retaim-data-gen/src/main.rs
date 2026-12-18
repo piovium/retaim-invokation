@@ -1868,6 +1868,7 @@ fn main() {
                             && !hbody.contains("!:e.target.isMine()")
                             && b.official_id != 111143
                             && b.official_id != 113141
+                            && b.official_id != 117031
                         {
                             let mut d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);
@@ -2613,6 +2614,7 @@ fn main() {
                             && !hbody.contains("!:e.target.isMine()")
                             && b.official_id != 111143
                             && b.official_id != 113141
+                            && b.official_id != 117031
                         {
                             let mut d_ops =
                                 extract_ops(b.file_idx, hbody, &local_syms, &global_syms, &dense);

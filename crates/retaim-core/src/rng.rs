@@ -22,6 +22,14 @@ impl MinStdRng {
         Self { state: s }
     }
 
+    /// Construct an RNG preserving `seed == 0` verbatim, matching TS `nextRandom(0) == 0`.
+    #[inline(always)]
+    pub const fn new_exact(seed: u32) -> Self {
+        Self {
+            state: seed % (M as u32),
+        }
+    }
+
     #[inline(always)]
     pub const fn state(self) -> u32 {
         self.state

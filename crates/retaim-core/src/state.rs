@@ -108,6 +108,7 @@ pub struct CharacterState {
     pub aura: Aura,
     pub alive: bool,
     pub satiated: bool,
+    pub technique_usage: u8,
     pub weapon_idx: DefIdx,
     pub artifact_idx: DefIdx,
     pub talent_idx: DefIdx,
@@ -179,11 +180,13 @@ pub struct PlayerState {
     pub legend_used: bool,
     pub can_charged: bool,
     pub plunging: PlungingStatus,
-    pub skills_used_this_round: u8,
     pub mona_passive_used: bool,
-    pub has_defeated_this_round: bool,
-    pub initial_talent_kinds: u8,
     pub lunar_flags: LunarFlags,
+    /// Packed byte: bits 0..3 = `initial_talent_kinds` (0..=7), bit 3 = `has_defeated_this_round`,
+    /// bits 4..8 = signed 4-bit `pile_top_cost_delta` (-8..=+7).
+    pub misc_packed: u8,
+    /// Bitmask (`bit i` -> `pile[i]`) of pile cards marked `notInitial` (`!isInInitialPile`).
+    pub pile_not_initial_mask: u16,
     /// Cached bitmask of special board/hand effects for 1-cycle fast-path short-circuiting.
     pub special_flags: u32,
     /// Cached bitmask of all events subscribed by this player's active board entities.
@@ -193,6 +196,41 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
+    #[inline(always)]
+    pub const fn initial_talent_kinds(&self) -> u8 {
+        self.misc_packed & 0x07
+    }
+
+    #[inline(always)]
+    pub fn set_initial_talent_kinds(&mut self, n: u8) {
+        self.misc_packed = (self.misc_packed & !0x07) | (n.min(7) & 0x07);
+    }
+
+    #[inline(always)]
+    pub const fn has_defeated_this_round(&self) -> bool {
+        (self.misc_packed & 0x08) != 0
+    }
+
+    #[inline(always)]
+    pub fn set_has_defeated_this_round(&mut self, v: bool) {
+        if v {
+            self.misc_packed |= 0x08;
+        } else {
+            self.misc_packed &= !0x08;
+        }
+    }
+
+    #[inline(always)]
+    pub const fn pile_top_cost_delta(&self) -> i8 {
+        (self.misc_packed as i8) >> 4
+    }
+
+    #[inline(always)]
+    pub fn set_pile_top_cost_delta(&mut self, delta: i8) {
+        let clamped = delta.clamp(-8, 7) as u8;
+        self.misc_packed = (self.misc_packed & 0x0F) | (clamped << 4);
+    }
+
     #[inline(always)]
     pub fn active(&self) -> &CharacterState {
         &self.characters[self.active_idx as usize]
@@ -297,6 +335,8 @@ pub struct GameState {
     pub history_len: u8,
     /// Bitmask of elements involved in reactions during the current skill resolution (`1 << DamageType::*`).
     pub phase_reaction_mask: u8,
+    /// Bitmask of players whose next action turn is skipped (`continueNextTurn`, e.g. FreshWindOfFreedom / Heizou).
+    pub skip_next_turn_mask: u8,
     pub step_count: u16,
 }
 
@@ -363,6 +403,7 @@ pub fn default_char(def_idx: DefIdx, max_hp: i8, max_energy: u8) -> CharacterSta
         aura: Aura::None,
         alive: true,
         satiated: false,
+        technique_usage: 0,
         weapon_idx: INVALID_DEF,
         artifact_idx: INVALID_DEF,
         talent_idx: INVALID_DEF,
@@ -384,7 +425,7 @@ mod tests {
     #[test]
     fn game_state_is_compact_and_copy() {
         let sz = core::mem::size_of::<GameState>();
-        // Keep GameState compact enough for L1 cache & ~100ns memcpy
-        assert!(sz <= 4096, "GameState unexpectedly large: {sz} bytes");
+        // Keep GameState <= 1024 bytes (16 cache lines) for L1 cache & ~100ns memcpy
+        assert!(sz <= 1024, "GameState unexpectedly large: {sz} bytes");
     }
 }

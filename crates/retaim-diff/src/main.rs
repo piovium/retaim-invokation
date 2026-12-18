@@ -4,6 +4,8 @@
 // Differential Oracle & Lockstep Fuzzer comparing `retaim-core` against the
 // official `piovium/genius-invokation` TypeScript engine (`@gi-tcg/core` + `@gi-tcg/data`).
 
+mod upstream;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -1999,6 +2001,12 @@ fn run_adversarial(
         332009, 332009, 322001, 322001, 322008, 322008, 330002, 333003,
     ];
 
+    const NAHIDA_SEED_DECK: [OfficialId; 30] = [
+        217031, 217031, 332004, 332004, 332001, 332001, 332002, 332002, 332006, 332006, 332008,
+        332008, 332009, 332009, 321001, 321001, 321006, 321006, 322001, 322001, 322007, 322007,
+        322008, 322008, 333001, 333001, 333002, 333002, 333003, 333003,
+    ];
+
     let scenarios = [
         AdvScenario {
             name: "fast-switch-chains",
@@ -2055,6 +2063,13 @@ fn run_adversarial(
             p0_cards: GEO_EQUIP_DECK,
             p1_chars: [1602, 1606, 1603], // Noelle, Gorou, Zhongli
             p1_cards: GEO_EQUIP_DECK,
+        },
+        AdvScenario {
+            name: "nahida-seed-of-skandha-chains",
+            p0_chars: [1703, 1302, 1401], // Nahida, Xiangling, Fischl (Pyro+Electro+Talent 217031)
+            p0_cards: NAHIDA_SEED_DECK,
+            p1_chars: [1602, 1202, 1703], // Noelle (shield), Xingqiu (Hydro), Nahida
+            p1_cards: NAHIDA_SEED_DECK,
         },
     ];
 
@@ -2232,10 +2247,20 @@ fn main() {
     let mut always_omni = true;
     let mut fail_on_diff = false;
     let mut decks_arg: Option<String> = None;
+    let mut traces_path: Option<PathBuf> = None;
+    let mut filter_str: Option<String> = None;
 
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
+            "--traces" if i + 1 < args.len() => {
+                traces_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--filter" if i + 1 < args.len() => {
+                filter_str = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--gi-repo" if i + 1 < args.len() => {
                 gi_repo = PathBuf::from(&args[i + 1]);
                 i += 2;
@@ -2270,6 +2295,15 @@ fn main() {
             }
             _ => i += 1,
         }
+    }
+
+    if subcmd == "upstream-traces" {
+        let p = traces_path.expect("pass --traces <path.jsonl>");
+        let diffs = upstream::run_upstream_traces(&p, filter_str.as_deref());
+        if fail_on_diff && diffs > 0 {
+            std::process::exit(1);
+        }
+        return;
     }
 
     let worker_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

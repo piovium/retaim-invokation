@@ -858,6 +858,7 @@ pub fn reconstruct_shadow_game_state(
         waiting,
         pending_post_skill: None,
         phase_reaction_mask: 0,
+        skip_next_turn_mask: 0,
         end_phase_order_idx: 0,
         end_phase_summon_idx: 0,
         end_phase_summon_limit: 0,

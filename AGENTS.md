@@ -22,7 +22,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | `crates/retaim-proto` | Compiles `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, and live shadow `GameState` reconstructor | `src/bridge.rs`, `src/client.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-ai` | Burn 0.22 SOTA v2 `RetaimNet` (key-padding-masked Transformer + Oracle Critic + Belief Head + FP16 rollout), double-buffered CPU↔GPU ping-pong rollout, precomputed 3× faster DeepNash R-NaD + Clipped-Value PPO + sparse weighted PFSP trainer, lockstep batched Belief-PUCT search, evaluator, live server bot | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
-| `crates/retaim-diff` | Differential Oracle, Lockstep Fuzzer, 149-char & 493-card Certifiers, and Adversarial Stress Fuzzer (`tools/ts_oracle_worker.mjs`, 12 `--fail-on-diff` integrated tests in `tests/diff_parity.rs`) verifying `retaim-core` step-by-step against pinned `vendor/genius-invokation` submodule | `src/main.rs`, `tests/diff_parity.rs`, `tools/ts_oracle_worker.mjs` |
+| `crates/retaim-diff` | Differential Oracle, Lockstep Fuzzer, 149-char & 493-card Certifiers, Adversarial Stress Fuzzer (9 scenarios incl. Nahida Seed of Skandha), and Official v7.3.0 Upstream Edge-Case Suite (`upstream-traces`, 173/173 Vitest traces via `tools/capture_upstream_tests.mjs`), plus 12 `--fail-on-diff` integrated tests in `tests/diff_parity.rs` | `src/main.rs`, `src/upstream.rs`, `tests/diff_parity.rs`, `tools/ts_oracle_worker.mjs`, `tools/capture_upstream_tests.mjs` |
 
 ---
 
