@@ -4,11 +4,62 @@
 // Native zero-dependency codec for official Genshin Impact TCG 68-char Deck Share Codes,
 // matching `genius-invokation/packages/assets-manager/src/sharing.ts` (`decodeRaw` / `encodeRaw`).
 
-use crate::card_def::Registry;
 use crate::generated_share_ids::{official_to_share_id, share_id_to_official};
 use crate::types::OfficialId;
+use crate::v2::defs::RegistryV2;
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Exact upstream blocked substrings from `packages/assets-manager/src/sharing.ts` (`BLOCK_WORDS`).
+/// Matched case-insensitively after ignoring Base64 `+` and `/` separators.
+const BLOCK_WORDS: &[&str] = &[
+    "1s", "2c8", "2g1c", "4jg", "4jk", "5l3", "64", "6four", "6iv", "6si", "89", "8jiu", "92f",
+    "99bb", "a55", "anal", "anus", "ass", "ash0le", "b00b", "b1tch", "b17ch", "ba9", "bb1", "bbw",
+    "bdsm", "beaner", "bi7ch", "bimbos", "bitch", "boob", "boner", "c0cks", "c0n", "c4", "cag",
+    "ccp", "chink", "clit", "cnm", "cnn", "cock", "coons", "cum", "cunt", "cuum", "cv0", "darkie",
+    "dick", "dildo", "dilld0", "dommes", "dpp", "dvda", "ecchi", "erotic", "f4k", "fag1t",
+    "fagg1t", "faggot", "fck", "fdp", "fecal", "felch", "feltch", "femdom", "flg", "fm2", "fuck",
+    "gay", "gcd", "gdm", "ggc", "girlon", "goatcx", "goatse", "gokkun", "grope", "guro", "gwg",
+    "hentai", "hitler", "hjt", "honkey", "hooker", "incest", "j8", "jba", "ji8", "jiba", "jiz",
+    "juggs", "jzm", "k7", "kike", "kinky", "kmt", "kock", "liu4", "liusi", "lolita", "lsp", "m0m",
+    "m2f", "mh0", "milf", "mof0", "nambla", "negro", "nignog", "nigga", "nigger", "nipple",
+    "njink", "nmd", "ntd", "ntr", "nympho", "orgasm", "orgy", "p0rn", "p2np", "p3t", "paki",
+    "panty", "pcp", "penis", "phuq", "pig", "poof", "poon", "porn", "pqp", "prr", "pthc", "pu55i",
+    "pu55y", "pubes", "puki", "punany", "pussy", "queaf", "queef", "queer", "quim", "rape",
+    "raping", "rapist", "rbq", "rectum", "rimjob", "s2x", "s3x", "sadism", "scat", "semen", "sex",
+    "sh7t", "shit", "shota", "six4", "skeet", "slut", "slvt", "smut", "sodomy", "spic", "spooge",
+    "spunk", "suck", "t3k", "t41", "t43", "t4e", "t4i", "tits", "tiedup", "titty", "tmd", "tosser",
+    "tranny", "tushy", "twat", "twink", "vagina", "vi4", "viiv", "vpn", "vulva", "waf", "wank",
+    "whore", "wh0re", "wtf", "x3r", "xdd", "xjp", "yaoi", "yiffy",
+];
+
+/// Returns `true` if `code` matches upstream `BLOCK_WORDS_RE` (case-insensitive substring match
+/// ignoring Base64 `+` and `/` separators, matching `packages/assets-manager/src/sharing.ts`).
+pub fn contains_block_word(code: &str) -> bool {
+    let mut stack_buf = [0u8; 68];
+    let heap_buf;
+    let stripped: &[u8] = if code.len() <= stack_buf.len() {
+        let mut len = 0;
+        for b in code.bytes() {
+            if b != b'+' && b != b'/' {
+                stack_buf[len] = b.to_ascii_lowercase();
+                len += 1;
+            }
+        }
+        &stack_buf[..len]
+    } else {
+        heap_buf = code
+            .bytes()
+            .filter(|&b| b != b'+' && b != b'/')
+            .map(|b| b.to_ascii_lowercase())
+            .collect::<Vec<u8>>();
+        &heap_buf
+    };
+    BLOCK_WORDS.iter().any(|word| {
+        let needle = word.as_bytes();
+        stripped.windows(needle.len()).any(|w| w == needle)
+    })
+}
 
 /// Decode a standard Base64 string (68 chars -> 51 bytes for official deck codes).
 fn base64_decode_51(src: &str) -> Result<[u8; 51], String> {
@@ -119,10 +170,22 @@ pub fn encode_raw_share_ids(ids: &[u16; 33], salt: u8) -> String {
     base64_encode_51(&buf)
 }
 
+/// Encode 33 official 12-bit share IDs into a 68-char share code, searching `salt in 0..255`
+/// to avoid upstream `BLOCK_WORDS_RE` substrings (`packages/assets-manager/src/sharing.ts`).
+pub fn encode_raw_share_ids_clean(ids: &[u16; 33]) -> Result<String, String> {
+    for salt in 0u8..255 {
+        let code = encode_raw_share_ids(ids, salt);
+        if !contains_block_word(&code) {
+            return Ok(code);
+        }
+    }
+    Err("no clean share code salt found in 0..255".to_string())
+}
+
 /// Decode a 68-char Genshin Impact TCG share code into `(characters, cards)` official IDs
 /// and verify every entry exists in `reg`.
 pub fn decode_share_code(
-    reg: &Registry,
+    reg: &RegistryV2,
     code: &str,
 ) -> Result<([OfficialId; 3], [OfficialId; 30]), String> {
     let raw_ids = decode_raw_share_ids(code)?;
@@ -130,7 +193,7 @@ pub fn decode_share_code(
     for (dst, &sid) in characters.iter_mut().zip(raw_ids[..3].iter()) {
         let oid =
             share_id_to_official(sid).ok_or_else(|| format!("unknown character share_id {sid}"))?;
-        if reg.find_character_idx(oid).is_none() {
+        if reg.find_char(oid).is_none() {
             return Err(format!("character official_id {oid} not in registry"));
         }
         *dst = oid;
@@ -139,7 +202,7 @@ pub fn decode_share_code(
     for (dst, &sid) in cards.iter_mut().zip(raw_ids[3..33].iter()) {
         let oid =
             share_id_to_official(sid).ok_or_else(|| format!("unknown card share_id {sid}"))?;
-        if reg.find_card_idx(oid).is_none() {
+        if reg.find_entity(oid).is_none() {
             return Err(format!("card official_id {oid} not in registry"));
         }
         *dst = oid;
@@ -147,11 +210,10 @@ pub fn decode_share_code(
     Ok((characters, cards))
 }
 
-/// Encode `(characters, cards)` official IDs into an official 68-char Genshin TCG share code.
-pub fn encode_share_code(
+fn resolve_raw_share_ids(
     characters: &[OfficialId; 3],
     cards: &[OfficialId; 30],
-) -> Result<String, String> {
+) -> Result<[u16; 33], String> {
     let mut raw_ids = [0u16; 33];
     for (dst, &oid) in raw_ids[..3].iter_mut().zip(characters.iter()) {
         *dst = official_to_share_id(oid)
@@ -161,21 +223,49 @@ pub fn encode_share_code(
         *dst = official_to_share_id(oid)
             .ok_or_else(|| format!("card official_id {oid} has no share_id"))?;
     }
-    Ok(encode_raw_share_ids(&raw_ids, 0))
+    Ok(raw_ids)
+}
+
+/// Encode `(characters, cards)` official IDs into an official 68-char Genshin TCG share code
+/// using an explicit salt byte (`0..=255`).
+pub fn encode_share_code_with_salt(
+    characters: &[OfficialId; 3],
+    cards: &[OfficialId; 30],
+    salt: u8,
+) -> Result<String, String> {
+    let raw_ids = resolve_raw_share_ids(characters, cards)?;
+    Ok(encode_raw_share_ids(&raw_ids, salt))
+}
+
+/// Encode `(characters, cards)` official IDs into an official 68-char Genshin TCG share code,
+/// searching `salt in 0..255` to avoid upstream `BLOCK_WORDS_RE` substrings.
+pub fn encode_share_code(
+    characters: &[OfficialId; 3],
+    cards: &[OfficialId; 30],
+) -> Result<String, String> {
+    let raw_ids = resolve_raw_share_ids(characters, cards)?;
+    encode_raw_share_ids_clean(&raw_ids)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{CORE_REGISTRY, META_DECKS};
+    use crate::deck_pool::DeckPool;
+    use crate::v2::generated::registry::REGISTRY_V2;
 
     #[test]
-    fn share_code_roundtrips_all_builtin_meta_decks() {
-        for deck in META_DECKS {
+    fn share_code_roundtrips_all_builtin_classic_decks() {
+        let pool = DeckPool::builtin_classic();
+        for deck in &pool.decks {
             let code = encode_share_code(&deck.characters, &deck.cards)
                 .unwrap_or_else(|e| panic!("encode failed for {}: {e}", deck.name));
             assert_eq!(code.len(), 68);
-            let (chars, cards) = decode_share_code(CORE_REGISTRY, &code)
+            assert!(
+                !contains_block_word(&code),
+                "encoded share code for {} must avoid blocked substrings: {code}",
+                deck.name
+            );
+            let (chars, cards) = decode_share_code(&REGISTRY_V2, &code)
                 .unwrap_or_else(|e| panic!("decode failed for {}: {e}", deck.name));
             assert_eq!(chars, deck.characters);
             assert_eq!(cards, deck.cards);
@@ -183,10 +273,49 @@ mod tests {
     }
 
     #[test]
+    fn block_word_detection_matches_upstream_plus_slash_and_case_rules() {
+        assert!(contains_block_word("abcNTRxyz"));
+        assert!(contains_block_word("abcnt+rxyz"));
+        assert!(contains_block_word("abcn/t/rxyz"));
+        assert!(contains_block_word("abcN+/T//Rxyz"));
+        assert!(contains_block_word("xxx6+4yyy"));
+        assert!(contains_block_word("AAA1/SBBB"));
+        assert!(!contains_block_word("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"));
+        assert!(!contains_block_word(
+            "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA"
+        ));
+    }
+
+    #[test]
+    fn encode_share_code_skips_salts_producing_block_words() {
+        let mut target_code = "AA".repeat(34);
+        target_code.replace_range(0..4, "NT+R");
+        let raw = decode_raw_share_ids(&target_code).unwrap();
+        let at_salt_0 = encode_raw_share_ids(&raw, 0);
+        assert!(
+            contains_block_word(&at_salt_0),
+            "salt=0 code must trigger block-word filter: {at_salt_0}"
+        );
+
+        let clean = encode_raw_share_ids_clean(&raw).unwrap();
+        assert_ne!(clean, at_salt_0, "clean encoder must advance past salt=0");
+        assert!(!contains_block_word(&clean));
+        assert_eq!(decode_raw_share_ids(&clean).unwrap(), raw);
+
+        let pool = DeckPool::builtin_classic();
+        let d0 = &pool.decks[0];
+        let explicit = encode_share_code_with_salt(&d0.characters, &d0.cards, 7).unwrap();
+        let buf = base64_decode_51(&explicit).unwrap();
+        assert_eq!(buf[50], 7);
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, &explicit).unwrap();
+        assert_eq!(chars, d0.characters);
+        assert_eq!(cards, d0.cards);
+    }
+
+    #[test]
     fn decodes_live_v73_community_share_codes() {
-        // Flins + Ineffa + Columbina Lunar-Charged (GI v7.3.0)
         let (chars, cards) = decode_share_code(
-            CORE_REGISTRY,
+            &REGISTRY_V2,
             "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA",
         )
         .expect("v7.3 Flins/Ineffa/Columbina share code must decode");
@@ -196,20 +325,17 @@ mod tests {
 
     #[test]
     fn share_code_rejects_malformed_inputs_and_preserves_salts() {
-        assert!(decode_share_code(CORE_REGISTRY, "").is_err());
-        assert!(decode_share_code(CORE_REGISTRY, "short").is_err());
-        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(67)).is_err());
-        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(69)).is_err());
-        // Invalid base64 char '!' at length 68
+        let pool = DeckPool::builtin_classic();
+        assert!(decode_share_code(&REGISTRY_V2, "").is_err());
+        assert!(decode_share_code(&REGISTRY_V2, "short").is_err());
+        assert!(decode_share_code(&REGISTRY_V2, &"A".repeat(67)).is_err());
+        assert!(decode_share_code(&REGISTRY_V2, &"A".repeat(69)).is_err());
         let mut bad_b64 = "A".repeat(67);
         bad_b64.push('!');
-        assert!(decode_share_code(CORE_REGISTRY, &bad_b64).is_err());
-        // All-zero share IDs are unknown -> error
-        assert!(decode_share_code(CORE_REGISTRY, &"A".repeat(68)).is_err());
-        // Unknown official ID on encode -> error
-        assert!(encode_share_code(&[999_999, 1301, 1303], &META_DECKS[0].cards).is_err());
+        assert!(decode_share_code(&REGISTRY_V2, &bad_b64).is_err());
+        assert!(decode_share_code(&REGISTRY_V2, &"A".repeat(68)).is_err());
+        assert!(encode_share_code(&[999_999, 1301, 1303], &pool.decks[0].cards).is_err());
 
-        // Salt variation roundtrips (0, 1, 127, 255)
         let raw = decode_raw_share_ids(
             "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA",
         )

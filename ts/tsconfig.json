@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ESNext"],
+    "types": ["node"],
+    "typeRoots": ["../vendor/genius-invokation/node_modules/@types"],
+    "paths": {
+      "@gi-tcg/core": ["../vendor/genius-invokation/packages/core/dist/index.d.ts"],
+      "@gi-tcg/data": ["../vendor/genius-invokation/packages/data/dist/index.d.ts"],
+      "@gi-tcg/typings": ["../vendor/genius-invokation/packages/typings/dist/index.d.ts"],
+      "vitest": ["../vendor/genius-invokation/node_modules/vitest/dist/index.d.ts"],
+      "vitest/config": ["../vendor/genius-invokation/node_modules/vitest/dist/config.d.ts"]
+    },
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -3,19 +3,50 @@
 //
 // Live HTTP + SSE + Base64 Protobuf client compatible with `piovium/genius-invokation/packages/server`.
 // Connects as a Guest player (zero changes required on the existing server!).
+// Hardened with `RpcTimer` deadline forwarding, unknown SSE event tolerance, HTTP 404 stale-RPC
+// recovery, automatic SSE reconnect on transient drops, `CreateRoomOptions`, `give_up`, and `delete_room`.
 
 use std::io::{BufRead, BufReader};
+use std::time::Duration;
 
+use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{decode_notification_b64, decode_request_b64, encode_response_b64};
 use crate::pb;
 
+const MAX_SSE_RECONNECTS: usize = 5;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeckPayload {
     pub characters: Vec<u32>,
     pub cards: Vec<u32>,
+}
+
+/// Optional room creation flags matching `CreateRoomDto` in `packages/server/src/rooms/rooms.controller.ts`.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRoomOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_first: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub random_seed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watchable: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestCreateBody<'a> {
+    name: &'a str,
+    deck: &'a DeckPayload,
+    #[serde(flatten)]
+    options: &'a CreateRoomOptions,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,22 +81,56 @@ struct ActionResponseBody {
     response: String,
 }
 
+/// Server-sent RPC countdown timer (`{ current, total }` in seconds).
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+pub struct RpcTimer {
+    pub current: f64,
+    pub total: f64,
+}
+
+impl RpcTimer {
+    /// Conservative search time budget derived from remaining server RPC timer,
+    /// leaving a safety buffer for network RTT and serialization.
+    #[inline]
+    pub fn safe_budget(&self, reserve_secs: f64) -> Duration {
+        let avail = self.current.min(self.total);
+        let budget = if avail.is_finite() {
+            (avail - reserve_secs).max(0.05)
+        } else {
+            1.0
+        };
+        Duration::from_secs_f64(budget)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum SseEvent {
     Waiting,
     Ping,
-    Initialized { who: usize },
-    Notification { data: String },
-    Rpc { data: Option<SseRpcData> },
+    Initialized {
+        who: usize,
+    },
+    Notification {
+        data: String,
+    },
+    Rpc {
+        data: Option<SseRpcData>,
+    },
     OppRpc,
-    Error { message: String },
+    Error {
+        message: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Deserialize)]
 struct SseRpcData {
     id: i64,
     request: String,
+    #[serde(default)]
+    timer: Option<RpcTimer>,
 }
 
 pub struct ServerBotClient {
@@ -101,13 +166,28 @@ impl ServerBotClient {
         name: &str,
         deck: &DeckPayload,
     ) -> Result<(Self, i64), String> {
+        Self::create_room_with_options(base_url, name, deck, &CreateRoomOptions::default())
+    }
+
+    /// Create a new room as a guest player with optional `CreateRoomOptions` (`hostFirst`, `profileId`,
+    /// `randomSeed`, `private`, `watchable`).
+    pub fn create_room_with_options(
+        base_url: &str,
+        name: &str,
+        deck: &DeckPayload,
+        options: &CreateRoomOptions,
+    ) -> Result<(Self, i64), String> {
         let http = Client::new();
         let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms");
         let resp: GuestCreateResp = http
             .post(&url)
-            .json(&GuestJoinBody { name, deck })
+            .json(&GuestCreateBody {
+                name,
+                deck,
+                options,
+            })
             .send()
             .map_err(|e| e.to_string())?
             .error_for_status()
@@ -158,16 +238,53 @@ impl ServerBotClient {
         })
     }
 
+    pub fn room_id(&self) -> i64 {
+        self.room_id
+    }
+
+    pub fn player_id(&self) -> &str {
+        &self.player_id
+    }
+
+    /// Concede the current match (`POST /api/rooms/:roomId/players/:playerId/giveUp`).
+    pub fn give_up(&self) -> Result<(), String> {
+        let url = format!(
+            "{}/rooms/{}/players/{}/giveUp",
+            self.base_url, self.room_id, self.player_id
+        );
+        self.http
+            .post(&url)
+            .bearer_auth(&self.access_token)
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Delete the room (`DELETE /api/rooms/:roomId`).
+    pub fn delete_room(&self) -> Result<(), String> {
+        let url = format!("{}/rooms/{}", self.base_url, self.room_id);
+        self.http
+            .delete(&url)
+            .bearer_auth(&self.access_token)
+            .send()
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Subscribe to the room's SSE stream and respond to every RPC using `decide`.
-    pub fn run_match<F>(&self, decide: F) -> Result<Option<i32>, String>
+    pub fn run_match<F>(&self, mut decide: F) -> Result<Option<i32>, String>
     where
         F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
     {
-        self.run_match_with_observer(decide, |_, _| {})
+        self.run_match_full(|st, who, req, _timer| decide(st, who, req), |_, _| {})
     }
 
-    /// Subscribe to the room's SSE stream, invoking `on_state` on every notification (for live history
-    /// tracking across opponent actions) and `decide` on every RPC request.
+    /// Subscribe to the room's SSE stream, invoking `on_state` on every notification state and
+    /// `decide` on every RPC request.
     pub fn run_match_with_observer<F, O>(
         &self,
         mut decide: F,
@@ -177,63 +294,126 @@ impl ServerBotClient {
         F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
         O: FnMut(&pb::State, usize),
     {
+        self.run_match_full(
+            |st, who, req, _timer| decide(st, who, req),
+            |notif, who| {
+                if let Some(st) = notif.state.as_ref() {
+                    on_state(st, who);
+                }
+            },
+        )
+    }
+
+    /// Full-fidelity SSE runner forwarding complete `pb::Notification` (with `mutation` list)
+    /// to `on_notification` and `Option<RpcTimer>` deadline to `decide`, with automatic SSE
+    /// reconnect on transient drops and HTTP 404 stale-RPC tolerance.
+    pub fn run_match_full<F, O>(
+        &self,
+        mut decide: F,
+        mut on_notification: O,
+    ) -> Result<Option<i32>, String>
+    where
+        F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
+        O: FnMut(&pb::Notification, usize),
+    {
         let sse_url = format!(
             "{}/rooms/{}/players/{}/notification",
             self.base_url, self.room_id, self.player_id
         );
-        let response = self
-            .sse_http
-            .get(&sse_url)
-            .bearer_auth(&self.access_token)
-            .send()
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?;
-
-        let reader = BufReader::new(response);
         let mut my_who = 0usize;
         let mut latest_state = pb::State::default();
+        let mut last_err = "SSE stream closed before GameEnd".to_string();
 
-        for line_res in reader.lines() {
-            let line = line_res.map_err(|e| e.to_string())?;
-            let Some(json_str) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let json_str = json_str.trim();
-            if json_str.is_empty() {
-                continue;
+        for attempt in 0..=MAX_SSE_RECONNECTS {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(50 * attempt as u64));
             }
-            let ev: SseEvent = serde_json::from_str(json_str)
-                .map_err(|e| format!("SSE JSON decode error: {e} (payload: {json_str})"))?;
-            match ev {
-                SseEvent::Initialized { who } => {
-                    my_who = who;
-                }
-                SseEvent::Notification { data } => {
-                    let notif = decode_notification_b64(&data)?;
-                    if let Some(st) = notif.state {
-                        on_state(&st, my_who);
-                        latest_state = st;
-                        if latest_state.phase == pb::PhaseType::GameEnd as i32 {
-                            return Ok(latest_state.winner);
+            let response = match self
+                .sse_http
+                .get(&sse_url)
+                .bearer_auth(&self.access_token)
+                .send()
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_client_error() {
+                        return Err(format!("SSE connect failed with HTTP {status}"));
+                    }
+                    match resp.error_for_status() {
+                        Ok(ok) => ok,
+                        Err(e) => {
+                            last_err = e.to_string();
+                            continue;
                         }
                     }
                 }
-                SseEvent::Rpc { data: Some(rpc) } => {
-                    let req = decode_request_b64(&rpc.request)?;
-                    let pb_resp = decide(&latest_state, my_who, &req);
-                    self.post_action_response(rpc.id, &pb_resp)?;
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
                 }
-                SseEvent::Error { message } => {
-                    return Err(format!("Server error: {message}"));
+            };
+
+            let reader = BufReader::new(response);
+            let mut stream_had_io_err = false;
+            for line_res in reader.lines() {
+                let line = match line_res {
+                    Ok(l) => l,
+                    Err(e) => {
+                        last_err = format!("SSE read error: {e}");
+                        stream_had_io_err = true;
+                        break;
+                    }
+                };
+                let Some(json_str) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let json_str = json_str.trim();
+                if json_str.is_empty() {
+                    continue;
                 }
-                SseEvent::Waiting
-                | SseEvent::Ping
-                | SseEvent::OppRpc
-                | SseEvent::Rpc { data: None } => {}
+                let ev: SseEvent = match serde_json::from_str(json_str) {
+                    Ok(ev) => ev,
+                    Err(e) => {
+                        eprintln!(
+                            "[retaim-proto] ignoring unrecognized SSE payload ({e}): {json_str}"
+                        );
+                        continue;
+                    }
+                };
+                match ev {
+                    SseEvent::Initialized { who } => {
+                        my_who = who;
+                    }
+                    SseEvent::Notification { data } => {
+                        let notif = decode_notification_b64(&data)?;
+                        on_notification(&notif, my_who);
+                        if let Some(st) = notif.state {
+                            latest_state = st;
+                            if latest_state.phase == pb::PhaseType::GameEnd as i32 {
+                                return Ok(latest_state.winner);
+                            }
+                        }
+                    }
+                    SseEvent::Rpc { data: Some(rpc) } => {
+                        let req = decode_request_b64(&rpc.request)?;
+                        let pb_resp = decide(&latest_state, my_who, &req, rpc.timer);
+                        self.post_action_response(rpc.id, &pb_resp)?;
+                    }
+                    SseEvent::Error { message } => {
+                        return Err(format!("Server error: {message}"));
+                    }
+                    SseEvent::Waiting
+                    | SseEvent::Ping
+                    | SseEvent::OppRpc
+                    | SseEvent::Rpc { data: None }
+                    | SseEvent::Unknown => {}
+                }
+            }
+            if !stream_had_io_err {
+                last_err = "SSE stream closed before GameEnd".to_string();
             }
         }
-        Err("SSE stream closed before GameEnd".to_string())
+        Err(last_err)
     }
 
     fn post_action_response(&self, rpc_id: i64, resp: &pb::Response) -> Result<(), String> {
@@ -245,14 +425,19 @@ impl ServerBotClient {
             id: rpc_id,
             response: encode_response_b64(resp),
         };
-        self.http
+        let http_resp = self
+            .http
             .post(&url)
             .bearer_auth(&self.access_token)
             .json(&body)
             .send()
-            .map_err(|e| e.to_string())?
-            .error_for_status()
             .map_err(|e| e.to_string())?;
+        // Stale/expired RPCs return HTTP 404 on packages/server — log and resume SSE instead of crashing
+        if http_resp.status() == StatusCode::NOT_FOUND {
+            eprintln!("[retaim-proto] stale RPC {rpc_id} returned HTTP 404; resuming SSE stream");
+            return Ok(());
+        }
+        http_resp.error_for_status().map_err(|e| e.to_string())?;
         Ok(())
     }
 }

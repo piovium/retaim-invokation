@@ -68,6 +68,13 @@ impl<T: Copy, const N: usize> FixedVec<T, N> {
     }
 
     #[inline(always)]
+    pub fn truncate(&mut self, new_len: usize) {
+        if new_len < self.len as usize {
+            self.len = new_len as u8;
+        }
+    }
+
+    #[inline(always)]
     pub fn remove(&mut self, idx: usize) -> T {
         let len = self.len as usize;
         debug_assert!(idx < len);

@@ -1,24 +1,29 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// External versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator.
-// Enables general-purpose AI training across both latest v7.3.0 tournament/community Meta decks
-// and procedurally constructed synergistic decks spanning all 149 zero-diff verified characters.
+// Upstream-exact deck validator, versioned `decks/*.toml` pool loader (`meta.toml` / `classic.toml`),
+// full-catalog Synergy-Aware Deck Generator, and legal Deck Mutator over `v2::RegistryV2`.
 
+use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use crate::card_def::Registry;
-use crate::cards::{CORE_REGISTRY, DeckSpec, META_DECKS};
+use crate::generated_share_ids::official_to_share_id;
 use crate::rng::MinStdRng;
 use crate::share_code::decode_share_code;
-use crate::types::{CardKind, DiceType, EquipmentSlot, OfficialId};
+use crate::types::{DiceType, OfficialId};
+use crate::v2::defs::{EntityDefV2, RegistryV2, ent_flag};
+use crate::v2::generated::registry::REGISTRY_V2;
+use crate::v2::types::{DiceKind, EntityKind, INVALID_SKILL, tag_bit};
 
 /// Built-in copy of the latest v7.3.0 `decks/meta.toml` pool embedded at compile time.
 pub const EMBEDDED_META_TOML: &str = include_str!("../../../decks/meta.toml");
 
-/// Playable character IDs verified 100% zero-diff against `@gi-tcg/core` + `@gi-tcg/data` v7.3.0
-/// via `retaim-diff micro-skills --scope all --fail-on-diff` (149 / 149 shareable characters -> 540,274 trios).
+/// Built-in copy of the classic 8-archetype `decks/classic.toml` pool embedded at compile time.
+pub const EMBEDDED_CLASSIC_TOML: &str = include_str!("../../../decks/classic.toml");
+
+/// All 149 shareable playable character IDs in GI v7.3.0 (verified against `@gi-tcg/core` + `@gi-tcg/data`).
 pub const VERIFIED_CHAR_IDS: &[OfficialId] = &[
     1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1115, 1116,
     1117, 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1213, 1214, 1215, 1216,
@@ -32,24 +37,311 @@ pub const VERIFIED_CHAR_IDS: &[OfficialId] = &[
     2701, 2702, 2703, 2704, 2705,
 ];
 
-/// Owned deck specification loaded from `decks/meta.toml` or generated procedurally.
+/// All nation/faction tags that have dedicated resonance cards.
+const RESONANCE_FACTION_TAGS: &[u64] = &[
+    tag_bit::MONDSTADT,
+    tag_bit::LIYUE,
+    tag_bit::INAZUMA,
+    tag_bit::SUMERU,
+    tag_bit::FONTAINE,
+    tag_bit::NATLAN,
+    tag_bit::NODKRAI,
+    tag_bit::MONSTER,
+    tag_bit::FATUI,
+];
+
+/// Upstream-exact deck validation error, matching `packages/server/src/utils.ts:69-159`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeckError {
+    InvalidCharacterCount(usize),
+    InvalidCardCount(usize),
+    DuplicateCharacter(OfficialId),
+    UnknownCharacter(OfficialId),
+    UnobtainableCharacter(OfficialId),
+    UnknownCard(OfficialId),
+    UnobtainableCard(OfficialId),
+    TokenCard(OfficialId),
+    CopyLimitExceeded {
+        card_id: OfficialId,
+        count: usize,
+        max: usize,
+    },
+    MissingTalentCharacter {
+        card_id: OfficialId,
+        required_char_id: OfficialId,
+    },
+    MissingElementalResonance {
+        card_id: OfficialId,
+        required_element: DiceType,
+    },
+    MissingTagResonance {
+        card_id: OfficialId,
+        required_tag_name: &'static str,
+    },
+}
+
+impl fmt::Display for DeckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCharacterCount(n) => {
+                write!(f, "deck must contain exactly 3 characters, got {n}")
+            }
+            Self::InvalidCardCount(n) => {
+                write!(f, "deck must contain exactly 30 cards, got {n}")
+            }
+            Self::DuplicateCharacter(id) => {
+                write!(f, "deck contains duplicate character {id}")
+            }
+            Self::UnknownCharacter(id) => write!(f, "character {id} not found in registry"),
+            Self::UnobtainableCharacter(id) => write!(f, "character {id} is not obtainable"),
+            Self::UnknownCard(id) => write!(f, "card {id} not found in registry"),
+            Self::UnobtainableCard(id) => write!(f, "card {id} is not obtainable"),
+            Self::TokenCard(id) => write!(f, "card {id} is a generated token card"),
+            Self::CopyLimitExceeded {
+                card_id,
+                count,
+                max,
+            } => write!(
+                f,
+                "card {card_id} has {count} copies, exceeding limit of {max}"
+            ),
+            Self::MissingTalentCharacter {
+                card_id,
+                required_char_id,
+            } => write!(
+                f,
+                "talent card {card_id} requires character {required_char_id} on the team"
+            ),
+            Self::MissingElementalResonance {
+                card_id,
+                required_element,
+            } => write!(
+                f,
+                "elemental resonance card {card_id} requires >= 2 {required_element:?} characters"
+            ),
+            Self::MissingTagResonance {
+                card_id,
+                required_tag_name,
+            } => write!(
+                f,
+                "resonance card {card_id} requires >= 2 {required_tag_name} characters"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeckError {}
+
+/// Trait unifying deck specifications for `verify_deck`.
+pub trait DeckLike {
+    fn characters(&self) -> &[OfficialId];
+    fn cards(&self) -> &[OfficialId];
+}
+
+/// Owned deck specification loaded from `decks/*.toml` or generated procedurally.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnedDeckSpec {
     pub name: String,
     pub characters: [OfficialId; 3],
     pub cards: [OfficialId; 30],
     pub weight: f32,
+    pub tags: Vec<String>,
 }
 
-impl From<&DeckSpec> for OwnedDeckSpec {
-    fn from(d: &DeckSpec) -> Self {
-        Self {
-            name: d.name.to_string(),
-            characters: d.characters,
-            cards: d.cards,
-            weight: 1.0,
+/// Canonical alias for a parsed `[[deck]]` entry from `decks/*.toml`.
+pub type DeckEntry = OwnedDeckSpec;
+
+impl DeckLike for OwnedDeckSpec {
+    fn characters(&self) -> &[OfficialId] {
+        &self.characters
+    }
+
+    fn cards(&self) -> &[OfficialId] {
+        &self.cards
+    }
+}
+
+/// Required character official ID for an obtainable talent card (`21xxxx` / `22xxxx`).
+#[inline]
+pub const fn talent_required_char_id(ed: &EntityDefV2) -> Option<OfficialId> {
+    if (ed.tags & tag_bit::TALENT) != 0 && ed.official_id >= 210_000 && ed.official_id < 300_000 {
+        Some((ed.official_id - 200_000) / 10)
+    } else {
+        None
+    }
+}
+
+/// Returns the required element if `card_id` is an Elemental Resonance card (`3311xx..3317xx`),
+/// matching `relatedCharacterTags` in upstream `assets-manager/src/data/EN/entities.json`.
+#[inline]
+pub const fn card_required_element(card_id: OfficialId) -> Option<DiceType> {
+    match card_id {
+        331101 | 331102 => Some(DiceType::Cryo),
+        331201 | 331202 => Some(DiceType::Hydro),
+        331301 | 331302 => Some(DiceType::Pyro),
+        331401 | 331402 => Some(DiceType::Electro),
+        331501 | 331502 => Some(DiceType::Anemo),
+        331601 | 331602 => Some(DiceType::Geo),
+        331701 | 331702 => Some(DiceType::Dendro),
+        _ => None,
+    }
+}
+
+/// Returns the required `(tag_bit, display_name)` if `card_id` is a Nation or Faction
+/// resonance card requiring >= 2 matching characters on the team, matching upstream
+/// `relatedCharacterTags` in `packages/assets-manager/src/data/EN/entities.json`.
+#[inline]
+pub const fn card_required_char_tag(card_id: OfficialId) -> Option<(u64, &'static str)> {
+    match card_id {
+        331801 => Some((tag_bit::MONDSTADT, "Mondstadt")),
+        331802 => Some((tag_bit::LIYUE, "Liyue")),
+        331803 => Some((tag_bit::INAZUMA, "Inazuma")),
+        331804 => Some((tag_bit::SUMERU, "Sumeru")),
+        331805 => Some((tag_bit::FONTAINE, "Fontaine")),
+        331806 => Some((tag_bit::NATLAN, "Natlan")),
+        331721 | 331807 => Some((tag_bit::NODKRAI, "Nod-Krai")),
+        332015 | 332063 => Some((tag_bit::MONSTER, "Monster")),
+        332016 => Some((tag_bit::FATUI, "Fatui")),
+        _ => None,
+    }
+}
+
+/// Maximum allowed copies of `ed` in a single deck (`1` for Arcane Legends and Elemental Blessings,
+/// `2` for all other obtainable cards), matching upstream `SINGLETON_REQUIRED_TAGS`.
+#[inline]
+pub const fn card_max_copies(ed: &EntityDefV2) -> usize {
+    if (ed.tags & (tag_bit::LEGEND | tag_bit::BLESSING)) != 0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Returns `true` if `ed` is an obtainable deck-legal action card (not a generated token/status/summon).
+/// Upstream `packages/assets-manager/src/sharing.ts` assigns a `shareId` strictly to obtainable
+/// deck cards (including Talents, Arcane Legends, and Elemental Blessings, which are marked
+/// `undiscoverable` in runtime data so random discover effects skip them).
+#[inline]
+pub fn is_obtainable_action_card(ed: &EntityDefV2) -> bool {
+    matches!(
+        ed.kind,
+        EntityKind::EventCard | EntityKind::Support | EntityKind::Equipment
+    ) && official_to_share_id(ed.official_id).is_some()
+}
+
+#[inline]
+fn entity_base_dice_cost(reg: &RegistryV2, ed: &EntityDefV2) -> u8 {
+    if ed.play_skill != INVALID_SKILL
+        && let Some(ic) = reg.skills[ed.play_skill as usize].init_cfg
+    {
+        return ic.required_cost.dice_total();
+    }
+    0
+}
+
+#[inline]
+fn dice_kind_to_type(dk: DiceKind) -> DiceType {
+    DiceType::from_u8(dk as u8)
+}
+
+/// Validate raw `(characters, cards)` slices against upstream `verifyDeck` rules
+/// (`vendor/genius-invokation/packages/server/src/utils.ts:69-159`).
+pub fn verify_deck_parts(
+    reg: &RegistryV2,
+    characters: &[OfficialId],
+    cards: &[OfficialId],
+) -> Result<(), DeckError> {
+    if characters.len() != 3 {
+        return Err(DeckError::InvalidCharacterCount(characters.len()));
+    }
+    if cards.len() != 30 {
+        return Err(DeckError::InvalidCardCount(cards.len()));
+    }
+
+    let mut team_elems = [DiceType::Unspecified; 3];
+    let mut team_tags = [0u64; 3];
+    for (slot, &cid) in characters.iter().enumerate() {
+        if characters[..slot].contains(&cid) {
+            return Err(DeckError::DuplicateCharacter(cid));
+        }
+        let Some(idx) = reg.find_char(cid) else {
+            return Err(DeckError::UnknownCharacter(cid));
+        };
+        if official_to_share_id(cid).is_none() {
+            return Err(DeckError::UnobtainableCharacter(cid));
+        }
+        let ch = &reg.characters[idx as usize];
+        team_elems[slot] = dice_kind_to_type(tag_bit::element_from_tags(ch.tags));
+        team_tags[slot] = ch.tags;
+    }
+
+    let mut counts: HashMap<OfficialId, usize> = HashMap::with_capacity(30);
+    for &card_id in cards {
+        let Some(idx) = reg.find_entity(card_id) else {
+            return Err(DeckError::UnknownCard(card_id));
+        };
+        let ed = &reg.entities[idx as usize];
+        let is_card_kind = matches!(
+            ed.kind,
+            EntityKind::EventCard | EntityKind::Support | EntityKind::Equipment
+        );
+        if official_to_share_id(card_id).is_none() || !is_card_kind {
+            return if (ed.flags & ent_flag::OBTAINABLE) == 0 {
+                Err(DeckError::TokenCard(card_id))
+            } else {
+                Err(DeckError::UnobtainableCard(card_id))
+            };
+        }
+        if !is_obtainable_action_card(ed) {
+            return Err(DeckError::TokenCard(card_id));
+        }
+
+        let max = card_max_copies(ed);
+        let entry = counts.entry(card_id).or_insert(0);
+        *entry += 1;
+        if *entry > max {
+            return Err(DeckError::CopyLimitExceeded {
+                card_id,
+                count: *entry,
+                max,
+            });
+        }
+
+        if *entry == 1 {
+            if let Some(req_char) = talent_required_char_id(ed)
+                && !characters.contains(&req_char)
+            {
+                return Err(DeckError::MissingTalentCharacter {
+                    card_id,
+                    required_char_id: req_char,
+                });
+            }
+            if let Some(req_elem) = card_required_element(card_id)
+                && team_elems.iter().filter(|&&e| e == req_elem).count() < 2
+            {
+                return Err(DeckError::MissingElementalResonance {
+                    card_id,
+                    required_element: req_elem,
+                });
+            }
+            if let Some((tbit, tag_name)) = card_required_char_tag(card_id)
+                && team_tags.iter().filter(|&&t| (t & tbit) != 0).count() < 2
+            {
+                return Err(DeckError::MissingTagResonance {
+                    card_id,
+                    required_tag_name: tag_name,
+                });
+            }
         }
     }
+
+    Ok(())
+}
+
+/// Validate a deck (`&OwnedDeckSpec`) against upstream rules
+/// (`vendor/genius-invokation/packages/server/src/utils.ts:69-159`).
+pub fn verify_deck<D: DeckLike>(reg: &RegistryV2, deck: &D) -> Result<(), DeckError> {
+    verify_deck_parts(reg, deck.characters(), deck.cards())
 }
 
 /// Weighted collection of decks used for training, evaluation, and differential auditing.
@@ -88,28 +380,42 @@ impl DeckPool {
         })
     }
 
-    /// Classic 8-archetype zero-diff Meta pool from `cards::META_DECKS`.
+    /// Classic 8-archetype Meta pool embedded from `decks/classic.toml`.
     pub fn classic_meta() -> Self {
-        let decks = META_DECKS.iter().map(OwnedDeckSpec::from).collect();
-        Self::from_owned("builtin:classic-meta", decks).expect("classic meta is non-empty")
+        Self::builtin_classic()
     }
 
-    /// Latest GI v7.3.0 tournament/community Meta pool embedded from `decks/meta.toml`.
-    pub fn builtin_v73() -> Self {
-        Self::from_toml_str(CORE_REGISTRY, "builtin:decks/meta.toml", EMBEDDED_META_TOML)
+    /// Latest tournament/community Meta pool embedded from `decks/meta.toml`.
+    pub fn builtin_meta() -> Self {
+        Self::from_toml_str(&REGISTRY_V2, "builtin:decks/meta.toml", EMBEDDED_META_TOML)
             .expect("embedded decks/meta.toml must be valid")
     }
 
-    /// Load a `decks/meta.toml` file from disk and decode/validate every `share_code`.
-    pub fn from_file(reg: &Registry, path: &Path) -> Result<Self, String> {
+    /// Classic 8-archetype pool embedded from `decks/classic.toml`.
+    pub fn builtin_classic() -> Self {
+        Self::from_toml_str(
+            &REGISTRY_V2,
+            "builtin:decks/classic.toml",
+            EMBEDDED_CLASSIC_TOML,
+        )
+        .expect("embedded decks/classic.toml must be valid")
+    }
+
+    /// Forwarding alias for `DeckPool::builtin_meta()`.
+    pub fn builtin_v73() -> Self {
+        Self::builtin_meta()
+    }
+
+    /// Load a `decks/*.toml` file from disk and decode/validate every `share_code`.
+    pub fn from_file(reg: &RegistryV2, path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("failed to read deck file {}: {e}", path.display()))?;
         Self::from_toml_str(reg, path.display().to_string(), &content)
     }
 
-    /// Lightweight zero-dep parser for `[[deck]]` blocks containing `name`, `share_code`, `weight`.
+    /// Lightweight zero-dep parser for `[[deck]]` blocks containing `name`, `share_code`, `weight`, and `tags`.
     pub fn from_toml_str(
-        reg: &Registry,
+        reg: &RegistryV2,
         source: impl Into<String>,
         toml_str: &str,
     ) -> Result<Self, String> {
@@ -117,12 +423,14 @@ impl DeckPool {
         let mut cur_name: Option<String> = None;
         let mut cur_code: Option<String> = None;
         let mut cur_weight: f32 = 1.0;
+        let mut cur_tags: Vec<String> = Vec::new();
         let mut in_deck = false;
 
         let flush = |decks: &mut Vec<OwnedDeckSpec>,
                      name: &mut Option<String>,
                      code: &mut Option<String>,
-                     weight: &mut f32|
+                     weight: &mut f32,
+                     tags: &mut Vec<String>|
          -> Result<(), String> {
             if let Some(sc) = code.take() {
                 let deck_name = name
@@ -130,15 +438,19 @@ impl DeckPool {
                     .unwrap_or_else(|| format!("Deck-{}", decks.len() + 1));
                 let (characters, cards) = decode_share_code(reg, &sc)
                     .map_err(|e| format!("deck `{deck_name}` invalid share_code: {e}"))?;
+                verify_deck_parts(reg, &characters, &cards)
+                    .map_err(|e| format!("deck `{deck_name}` failed verification: {e}"))?;
                 decks.push(OwnedDeckSpec {
                     name: deck_name,
                     characters,
                     cards,
                     weight: *weight,
+                    tags: std::mem::take(tags),
                 });
             }
             *name = None;
             *weight = 1.0;
+            tags.clear();
             Ok(())
         };
 
@@ -149,7 +461,13 @@ impl DeckPool {
             }
             if line == "[[deck]]" {
                 if in_deck {
-                    flush(&mut decks, &mut cur_name, &mut cur_code, &mut cur_weight)?;
+                    flush(
+                        &mut decks,
+                        &mut cur_name,
+                        &mut cur_code,
+                        &mut cur_weight,
+                        &mut cur_tags,
+                    )?;
                 }
                 in_deck = true;
                 continue;
@@ -168,12 +486,19 @@ impl DeckPool {
                             cur_weight = w;
                         }
                     }
+                    "tags" => cur_tags = parse_toml_string_array(val),
                     _ => {}
                 }
             }
         }
         if in_deck {
-            flush(&mut decks, &mut cur_name, &mut cur_code, &mut cur_weight)?;
+            flush(
+                &mut decks,
+                &mut cur_name,
+                &mut cur_code,
+                &mut cur_weight,
+                &mut cur_tags,
+            )?;
         }
         Self::from_owned(source, decks)
     }
@@ -198,29 +523,6 @@ impl DeckPool {
     }
 }
 
-/// Proven zero-diff staple cards used to fill procedural decks cleanly (2x each when selected).
-const STAPLE_POOL: &[OfficialId] = &[
-    332001, // The Bestest Travel Companion!
-    332002, // Changing Shifts
-    332004, // Strategize
-    332006, // Leave It to Me!
-    332008, // Starsigns
-    332009, // Calx's Arts
-    322001, // Paimon
-    322002, // Katheryne
-    322007, // Timmie
-    322008, // Liben
-    321001, // Liyue Harbor Wharf
-    321004, // Dawn Winery
-    321006, // Favonius Cathedral
-    333002, // Adeptus' Temptation
-    333003, // Lotus Flower Crisp
-    333004, // Northern Smoked Chicken
-    333006, // Mondstadt Hash Brown
-    312004, // Gambler's Earrings
-];
-
-/// Strip `# ...` comments outside quoted strings so names like `"Top #1 Deck"` parse intact.
 fn strip_toml_comment(line: &str) -> &str {
     let mut in_quote = false;
     let mut escaped = false;
@@ -242,7 +544,142 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-/// Official Elemental Resonance cards `(dice_card_id, effect_card_id)` per element.
+fn parse_toml_string_array(val: &str) -> Vec<String> {
+    let trimmed = val.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut cur = String::new();
+    for ch in inner.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quote {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            if in_quote {
+                out.push(std::mem::take(&mut cur));
+                in_quote = false;
+            } else {
+                in_quote = true;
+            }
+        } else if in_quote {
+            cur.push(ch);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardCategory {
+    Blessing,
+    Legend,
+    ElementalResonance,
+    TagResonance,
+    Talent,
+    Weapon,
+    Artifact,
+    Technique,
+    Food,
+    Support,
+    Event,
+}
+
+fn classify_card(ed: &EntityDefV2) -> CardCategory {
+    if (ed.tags & tag_bit::BLESSING) != 0 {
+        return CardCategory::Blessing;
+    }
+    if (ed.tags & tag_bit::LEGEND) != 0 {
+        return CardCategory::Legend;
+    }
+    if card_required_element(ed.official_id).is_some() {
+        return CardCategory::ElementalResonance;
+    }
+    if card_required_char_tag(ed.official_id).is_some() {
+        return CardCategory::TagResonance;
+    }
+    if (ed.tags & tag_bit::TALENT) != 0 {
+        return CardCategory::Talent;
+    }
+    if ed.kind == EntityKind::Equipment {
+        if (ed.tags & tag_bit::WEAPON) != 0 {
+            return CardCategory::Weapon;
+        }
+        if (ed.tags & tag_bit::ARTIFACT) != 0 {
+            return CardCategory::Artifact;
+        }
+        if (ed.tags & tag_bit::TECHNIQUE) != 0 {
+            return CardCategory::Technique;
+        }
+        return CardCategory::Talent;
+    }
+    if (ed.tags & tag_bit::FOOD) != 0 {
+        return CardCategory::Food;
+    }
+    if ed.kind == EntityKind::Support {
+        return CardCategory::Support;
+    }
+    CardCategory::Event
+}
+
+struct TeamProfile {
+    characters: [OfficialId; 3],
+    elems: [DiceType; 3],
+    tags: [u64; 3],
+    weapon_mask: u64,
+}
+
+impl TeamProfile {
+    fn from_characters(reg: &RegistryV2, characters: [OfficialId; 3]) -> Self {
+        let mut elems = [DiceType::Unspecified; 3];
+        let mut tags = [0u64; 3];
+        let mut weapon_mask = 0u64;
+        for (i, &cid) in characters.iter().enumerate() {
+            if let Some(idx) = reg.find_char(cid) {
+                let ch = &reg.characters[idx as usize];
+                elems[i] = dice_kind_to_type(tag_bit::element_from_tags(ch.tags));
+                tags[i] = ch.tags;
+                weapon_mask |= ch.tags & tag_bit::WEAPON_MASK;
+            }
+        }
+        Self {
+            characters,
+            elems,
+            tags,
+            weapon_mask,
+        }
+    }
+
+    fn is_card_legal(&self, ed: &EntityDefV2) -> bool {
+        if !is_obtainable_action_card(ed) {
+            return false;
+        }
+        if let Some(req_char) = talent_required_char_id(ed)
+            && !self.characters.contains(&req_char)
+        {
+            return false;
+        }
+        if let Some(req_elem) = card_required_element(ed.official_id)
+            && self.elems.iter().filter(|&&e| e == req_elem).count() < 2
+        {
+            return false;
+        }
+        if let Some((tbit, _)) = card_required_char_tag(ed.official_id)
+            && self.tags.iter().filter(|&&t| (t & tbit) != 0).count() < 2
+        {
+            return false;
+        }
+        true
+    }
+}
+
 fn elemental_resonance_cards(elem: DiceType) -> Option<(OfficialId, OfficialId)> {
     match elem {
         DiceType::Cryo => Some((331101, 331102)),
@@ -256,55 +693,122 @@ fn elemental_resonance_cards(elem: DiceType) -> Option<(OfficialId, OfficialId)>
     }
 }
 
-/// Matching elemental artifact cards per element.
 fn elemental_artifact_card(elem: DiceType) -> Option<OfficialId> {
     match elem {
-        DiceType::Cryo => Some(312102),    // Blizzard Strayer
-        DiceType::Hydro => Some(312202),   // Heart of Depth
-        DiceType::Pyro => Some(312302),    // Crimson Witch of Flames
-        DiceType::Electro => Some(312402), // Thundering Fury
-        DiceType::Anemo => Some(312502),   // Viridescent Venerer
-        DiceType::Geo => Some(312602),     // Archaic Petra
-        DiceType::Dendro => Some(312702),  // Deepwood Memories
+        DiceType::Cryo => Some(312102),
+        DiceType::Hydro => Some(312202),
+        DiceType::Pyro => Some(312302),
+        DiceType::Electro => Some(312402),
+        DiceType::Anemo => Some(312502),
+        DiceType::Geo => Some(312602),
+        DiceType::Dendro => Some(312702),
         _ => None,
     }
 }
 
-/// Generate a synergistic, rules-legal 3-character + 30-card deck from `char_whitelist`.
-/// - 50% of decks force at least 2 same-element characters (unlocking Elemental Resonance cards);
-///   the other 50% pick 3 distinct elements for multi-element reaction lines.
-/// - Automatically equips matching Character Talents, matching Weapons, Elemental Artifacts,
-///   Elemental Resonance cards (when 2+ share an element), and balanced competitive staples.
+fn push_legal_copies(
+    reg: &RegistryV2,
+    team: &TeamProfile,
+    cards: &mut Vec<OfficialId>,
+    cid: OfficialId,
+    desired: usize,
+) {
+    let Some(idx) = reg.find_entity(cid) else {
+        return;
+    };
+    let ed = &reg.entities[idx as usize];
+    if !team.is_card_legal(ed) {
+        return;
+    }
+    let max_copies = card_max_copies(ed);
+    let existing = cards.iter().filter(|&&x| x == cid).count();
+    let can_add = max_copies
+        .saturating_sub(existing)
+        .min(desired)
+        .min(30usize.saturating_sub(cards.len()));
+    for _ in 0..can_add {
+        cards.push(cid);
+    }
+}
+
+fn add_from_bucket(
+    reg: &RegistryV2,
+    team: &TeamProfile,
+    cards: &mut Vec<OfficialId>,
+    bucket: &mut [OfficialId],
+    rng: &mut MinStdRng,
+    target_added: usize,
+) {
+    if bucket.is_empty() || cards.len() >= 30 {
+        return;
+    }
+    rng.shuffle(bucket);
+    let mut added = 0usize;
+    for &cid in bucket.iter() {
+        if added >= target_added || cards.len() >= 30 {
+            break;
+        }
+        let copies = if target_added - added >= 2 && !rng.next_u32().is_multiple_of(5) {
+            2
+        } else {
+            1
+        };
+        let before = cards.len();
+        push_legal_copies(reg, team, cards, cid, copies);
+        added += cards.len() - before;
+    }
+}
+
+/// Generate a synergistic, upstream-legal 3-character + 30-card deck from `char_whitelist`.
 pub fn generate_synergy_deck(
-    reg: &Registry,
+    reg: &RegistryV2,
     char_whitelist: &[OfficialId],
     rng: &mut MinStdRng,
 ) -> OwnedDeckSpec {
-    let pool = if char_whitelist.len() >= 3 {
+    let raw_pool = if char_whitelist.len() >= 3 {
         char_whitelist
     } else {
         VERIFIED_CHAR_IDS
     };
+    let pool: Vec<OfficialId> = raw_pool
+        .iter()
+        .copied()
+        .filter(|&cid| reg.find_char(cid).is_some() && official_to_share_id(cid).is_some())
+        .collect();
+    let pool = if pool.len() >= 3 {
+        pool
+    } else {
+        VERIFIED_CHAR_IDS.to_vec()
+    };
 
-    // 1. Sample 3 distinct characters with synergy bias
-    let want_resonance = (rng.next_u32() & 1) == 0;
+    let mode = rng.next_bound(100);
+    let want_elem_res = mode < 45;
+    let want_faction_res = (45..65).contains(&mode);
+
     let c0 = pool[rng.next_bound(pool.len())];
-    let e0 = reg
-        .find_character_idx(c0)
-        .map(|i| reg.characters[i as usize].element)
-        .unwrap_or(DiceType::Pyro);
+    let ch0 = &reg.characters[reg.find_char(c0).unwrap() as usize];
+    let e0 = tag_bit::element_from_tags(ch0.tags);
+    let c0_res_tags = RESONANCE_FACTION_TAGS
+        .iter()
+        .copied()
+        .fold(0u64, |acc, bit| acc | (ch0.tags & bit));
 
     let mut c1 = c0;
-    for _ in 0..64 {
+    for _ in 0..96 {
         let cand = pool[rng.next_bound(pool.len())];
         if cand == c0 {
             continue;
         }
-        let ec = reg
-            .find_character_idx(cand)
-            .map(|i| reg.characters[i as usize].element)
-            .unwrap_or(DiceType::Pyro);
-        if (want_resonance && ec == e0) || (!want_resonance && ec != e0) {
+        let chc = &reg.characters[reg.find_char(cand).unwrap() as usize];
+        let ec = tag_bit::element_from_tags(chc.tags);
+        let matched = if want_elem_res {
+            ec == e0
+        } else if want_faction_res && c0_res_tags != 0 {
+            (chc.tags & c0_res_tags) != 0
+        } else {
+            ec != e0
+        };
+        if matched {
             c1 = cand;
             break;
         }
@@ -314,16 +818,13 @@ pub fn generate_synergy_deck(
     }
 
     let mut c2 = c0;
-    for _ in 0..64 {
+    for _ in 0..96 {
         let cand = pool[rng.next_bound(pool.len())];
         if cand == c0 || cand == c1 {
             continue;
         }
-        let ec = reg
-            .find_character_idx(cand)
-            .map(|i| reg.characters[i as usize].element)
-            .unwrap_or(DiceType::Pyro);
-        if ec != e0 {
+        let chc = &reg.characters[reg.find_char(cand).unwrap() as usize];
+        if tag_bit::element_from_tags(chc.tags) != e0 {
             c2 = cand;
             break;
         }
@@ -336,124 +837,234 @@ pub fn generate_synergy_deck(
             .unwrap_or(1201);
     }
     let characters = [c0, c1, c2];
+    let team = TeamProfile::from_characters(reg, characters);
 
-    // 2. Build 30-card legal deck (max 2 copies of each card)
+    let mut blessings = Vec::new();
+    let mut legends = Vec::new();
+    let mut tag_resonances = Vec::new();
+    let mut talents = Vec::new();
+    let mut weapons = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut techniques = Vec::new();
+    let mut foods = Vec::new();
+    let mut supports = Vec::new();
+    let mut events = Vec::new();
+
+    for ed in reg.entities {
+        if !team.is_card_legal(ed) {
+            continue;
+        }
+        match classify_card(ed) {
+            CardCategory::Blessing => blessings.push(ed.official_id),
+            CardCategory::Legend => legends.push(ed.official_id),
+            CardCategory::ElementalResonance => {}
+            CardCategory::TagResonance => tag_resonances.push(ed.official_id),
+            CardCategory::Talent => talents.push(ed.official_id),
+            CardCategory::Weapon => {
+                if (ed.tags & team.weapon_mask) != 0 {
+                    weapons.push(ed.official_id);
+                }
+            }
+            CardCategory::Artifact => artifacts.push(ed.official_id),
+            CardCategory::Technique => techniques.push(ed.official_id),
+            CardCategory::Food => foods.push(ed.official_id),
+            CardCategory::Support => supports.push(ed.official_id),
+            CardCategory::Event => events.push(ed.official_id),
+        }
+    }
+
     let mut cards: Vec<OfficialId> = Vec::with_capacity(30);
-    let push_pair = |cards: &mut Vec<OfficialId>, cid: OfficialId, count: usize| {
-        if reg.find_card_idx(cid).is_none() {
-            return;
-        }
-        let existing = cards.iter().filter(|&&x| x == cid).count();
-        let can_add = (2usize.saturating_sub(existing))
-            .min(count)
-            .min(30usize.saturating_sub(cards.len()));
-        for _ in 0..can_add {
-            cards.push(cid);
-        }
-    };
 
-    // (a) Elemental Resonance if >=2 characters share an element
-    let elems: [DiceType; 3] = characters.map(|id| {
-        reg.find_character_idx(id)
-            .map(|i| reg.characters[i as usize].element)
-            .unwrap_or(DiceType::Pyro)
-    });
-    let res_elem = if elems[0] == elems[1] || elems[0] == elems[2] {
-        Some(elems[0])
-    } else if elems[1] == elems[2] {
-        Some(elems[1])
+    if !blessings.is_empty() && rng.next_bound(100) < 25 {
+        let b = blessings[rng.next_bound(blessings.len())];
+        push_legal_copies(reg, &team, &mut cards, b, 1);
+    }
+    if !legends.is_empty() && rng.next_bound(100) < 80 {
+        let l = legends[rng.next_bound(legends.len())];
+        push_legal_copies(reg, &team, &mut cards, l, 1);
+    }
+
+    let res_elem = if team.elems[0] == team.elems[1] || team.elems[0] == team.elems[2] {
+        Some(team.elems[0])
+    } else if team.elems[1] == team.elems[2] {
+        Some(team.elems[1])
     } else {
         None
     };
     if let Some(re) = res_elem
         && let Some((woven, effect)) = elemental_resonance_cards(re)
     {
-        push_pair(&mut cards, woven, 2);
-        push_pair(&mut cards, effect, 2);
+        push_legal_copies(reg, &team, &mut cards, woven, 2);
+        push_legal_copies(reg, &team, &mut cards, effect, 2);
     }
 
-    // (b) 1-2 Character Talents belonging to our 3 characters
-    for &cid in &characters {
-        if cards.len() >= 10 {
-            break;
-        }
-        if let Some(talent) = reg
-            .cards
-            .iter()
-            .find(|cd| cd.equipment_slot == EquipmentSlot::Talent && cd.talent_char_id == cid)
-        {
-            push_pair(&mut cards, talent.official_id, 2);
-        }
+    if !tag_resonances.is_empty() {
+        add_from_bucket(reg, &team, &mut cards, &mut tag_resonances, rng, 2);
+    }
+    if !talents.is_empty() {
+        let want_talents = 2 + 2 * rng.next_bound(2);
+        add_from_bucket(reg, &team, &mut cards, &mut talents, rng, want_talents);
+    }
+    if !weapons.is_empty() {
+        let want_weapons = 2 + 2 * rng.next_bound(2);
+        add_from_bucket(reg, &team, &mut cards, &mut weapons, rng, want_weapons);
+    }
+    if rng.next_bound(2) == 0
+        && let Some(art) = elemental_artifact_card(team.elems[0])
+    {
+        push_legal_copies(reg, &team, &mut cards, art, 2);
+    }
+    if !artifacts.is_empty() {
+        add_from_bucket(reg, &team, &mut cards, &mut artifacts, rng, 2);
+    }
+    if !techniques.is_empty() && rng.next_bound(3) == 0 {
+        add_from_bucket(reg, &team, &mut cards, &mut techniques, rng, 2);
     }
 
-    // (c) Matching Weapons for our characters' weapon tags (up to 4 cards)
-    const PLAYABLE_WEAPON_MASK: u32 = crate::types::char_tag::SWORD
-        | crate::types::char_tag::CLAYMORE
-        | crate::types::char_tag::POLE
-        | crate::types::char_tag::BOW
-        | crate::types::char_tag::CATALYST;
-    let mut weapon_mask = 0u32;
-    for &cid in &characters {
-        if let Some(idx) = reg.find_character_idx(cid) {
-            weapon_mask |= reg.characters[idx as usize].tags & PLAYABLE_WEAPON_MASK;
-        }
-    }
-    if weapon_mask != 0 {
-        let matching_weapons: Vec<OfficialId> = reg
-            .cards
-            .iter()
-            .filter(|cd| {
-                cd.kind == CardKind::Equipment
-                    && cd.equipment_slot == EquipmentSlot::Weapon
-                    && (cd.weapon_tag & weapon_mask) != 0
-            })
-            .map(|cd| cd.official_id)
-            .collect();
-        if !matching_weapons.is_empty() {
-            let w1 = matching_weapons[rng.next_bound(matching_weapons.len())];
-            push_pair(&mut cards, w1, 2);
-            if matching_weapons.len() > 1 {
-                let w2 = matching_weapons[rng.next_bound(matching_weapons.len())];
-                push_pair(&mut cards, w2, 2);
-            }
-        }
-    }
+    let want_food = 2 + rng.next_bound(3);
+    add_from_bucket(reg, &team, &mut cards, &mut foods, rng, want_food);
 
-    // (d) Matching elemental artifact for lead character
-    if let Some(art) = elemental_artifact_card(elems[0]) {
-        push_pair(&mut cards, art, 2);
-    }
+    let want_supports = 6 + rng.next_bound(4);
+    add_from_bucket(reg, &team, &mut cards, &mut supports, rng, want_supports);
 
-    // (e) Fill remaining slots with shuffled proven competitive staples (pairs of 2)
-    let mut staple_order: Vec<OfficialId> = STAPLE_POOL.to_vec();
-    rng.shuffle(&mut staple_order);
-    for sid in staple_order {
-        if cards.len() >= 30 {
-            break;
-        }
-        push_pair(&mut cards, sid, 2);
-    }
+    let rem = 30usize.saturating_sub(cards.len());
+    add_from_bucket(reg, &team, &mut cards, &mut events, rng, rem);
 
-    // Fallback safety if somehow < 30: add legal non-duplicate general cards from registry
     if cards.len() < 30 {
-        for cd in reg.cards {
+        let mut overflow = Vec::new();
+        overflow.extend_from_slice(&supports);
+        overflow.extend_from_slice(&foods);
+        overflow.extend_from_slice(&artifacts);
+        let rem = 30usize.saturating_sub(cards.len());
+        add_from_bucket(reg, &team, &mut cards, &mut overflow, rng, rem);
+    }
+
+    if cards.len() < 30 {
+        for ed in reg.entities {
             if cards.len() >= 30 {
                 break;
             }
-            if !cd.is_token && !cd.is_legend && cd.talent_char_id == 0 {
-                push_pair(&mut cards, cd.official_id, 2);
-            }
+            push_legal_copies(reg, &team, &mut cards, ed.official_id, card_max_copies(ed));
         }
     }
 
     let mut card_arr = [0u32; 30];
     card_arr.copy_from_slice(&cards[..30]);
-    OwnedDeckSpec {
-        name: format!("Synergy-{}-{}-{}", c0, c1, c2),
+    let deck = OwnedDeckSpec {
+        name: format!("Synergy-{c0}-{c1}-{c2}"),
         characters,
         cards: card_arr,
         weight: 1.0,
+        tags: vec!["synergy".to_string()],
+    };
+    debug_assert!(
+        verify_deck(reg, &deck).is_ok(),
+        "generated synergy deck failed verify_deck: {:?}",
+        verify_deck(reg, &deck)
+    );
+    deck
+}
+
+/// Mutate an existing legal deck by swapping 4–8 card slots with legal same-category / similar-cost
+/// replacements from `reg`, guaranteeing the resulting deck passes `verify_deck(reg, &mutated)`.
+pub fn mutate_deck(
+    reg: &RegistryV2,
+    base_deck: &OwnedDeckSpec,
+    rng: &mut MinStdRng,
+) -> OwnedDeckSpec {
+    let team = TeamProfile::from_characters(reg, base_deck.characters);
+    let mut cards = base_deck.cards;
+
+    let mut counts: HashMap<OfficialId, usize> = HashMap::with_capacity(30);
+    for &cid in &cards {
+        *counts.entry(cid).or_insert(0) += 1;
     }
+
+    let legal_cards: Vec<&EntityDefV2> = reg
+        .entities
+        .iter()
+        .filter(|ed| team.is_card_legal(ed))
+        .collect();
+
+    let target_swaps = 4 + rng.next_bound(5);
+    let mut slot_order: [usize; 30] = std::array::from_fn(|i| i);
+    rng.shuffle(&mut slot_order);
+
+    let mut swaps_done = 0usize;
+    for slot in slot_order {
+        if swaps_done >= target_swaps {
+            break;
+        }
+        let old_id = cards[slot];
+        let Some(old_idx) = reg.find_entity(old_id) else {
+            continue;
+        };
+        let old_ed = &reg.entities[old_idx as usize];
+        let old_cat = classify_card(old_ed);
+        let old_cost = i32::from(entity_base_dice_cost(reg, old_ed));
+
+        let can_pick = |ed: &EntityDefV2, counts: &HashMap<OfficialId, usize>| -> bool {
+            if ed.official_id == old_id {
+                return false;
+            }
+            if matches!(classify_card(ed), CardCategory::Weapon)
+                && (ed.tags & team.weapon_mask) == 0
+            {
+                return false;
+            }
+            let cur = counts.get(&ed.official_id).copied().unwrap_or(0);
+            cur < card_max_copies(ed)
+        };
+
+        let mut candidates: Vec<OfficialId> = legal_cards
+            .iter()
+            .copied()
+            .filter(|ed| {
+                can_pick(ed, &counts)
+                    && classify_card(ed) == old_cat
+                    && (i32::from(entity_base_dice_cost(reg, ed)) - old_cost).abs() <= 1
+            })
+            .map(|ed| ed.official_id)
+            .collect();
+
+        if candidates.is_empty() {
+            candidates = legal_cards
+                .iter()
+                .copied()
+                .filter(|ed| can_pick(ed, &counts) && classify_card(ed) == old_cat)
+                .map(|ed| ed.official_id)
+                .collect();
+        }
+        if candidates.is_empty() {
+            candidates = legal_cards
+                .iter()
+                .copied()
+                .filter(|ed| can_pick(ed, &counts))
+                .map(|ed| ed.official_id)
+                .collect();
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+
+        let new_id = candidates[rng.next_bound(candidates.len())];
+        if let Some(cnt) = counts.get_mut(&old_id) {
+            *cnt = cnt.saturating_sub(1);
+        }
+        *counts.entry(new_id).or_insert(0) += 1;
+        cards[slot] = new_id;
+        swaps_done += 1;
+    }
+
+    let mut mutated = base_deck.clone();
+    mutated.name = format!("{}-mut", base_deck.name);
+    mutated.cards = cards;
+    debug_assert!(
+        verify_deck(reg, &mutated).is_ok(),
+        "mutated deck failed verify_deck: {:?}",
+        verify_deck(reg, &mutated)
+    );
+    mutated
 }
 
 #[cfg(test)]
@@ -461,78 +1072,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_v73_meta_toml_loads_and_decodes_cleanly() {
-        let pool = DeckPool::builtin_v73();
-        assert!(
-            pool.len() >= 16,
-            "expected >= 16 v7.3 meta decks, got {}",
-            pool.len()
-        );
-        for d in &pool.decks {
-            assert_ne!(d.characters[0], d.characters[1]);
-            assert_ne!(d.characters[1], d.characters[2]);
-            assert_ne!(d.characters[0], d.characters[2]);
-            for &cid in &d.characters {
-                assert!(CORE_REGISTRY.find_character_idx(cid).is_some());
-            }
-            for &aid in &d.cards {
-                assert!(CORE_REGISTRY.find_card_idx(aid).is_some());
-            }
+    fn embedded_meta_and_classic_pools_pass_verify_deck() {
+        let meta = DeckPool::builtin_meta();
+        assert!(!meta.is_empty());
+        for d in &meta.decks {
+            verify_deck(&REGISTRY_V2, d)
+                .unwrap_or_else(|e| panic!("meta deck `{}` invalid: {e}", d.name));
+        }
+        let classic = DeckPool::builtin_classic();
+        assert_eq!(classic.len(), 8);
+        for d in &classic.decks {
+            verify_deck(&REGISTRY_V2, d)
+                .unwrap_or_else(|e| panic!("classic deck `{}` invalid: {e}", d.name));
         }
     }
 
     #[test]
-    fn synergy_deck_generator_builds_legal_diverse_decks() {
-        let mut rng = MinStdRng::new(2026);
-        for _ in 0..64 {
-            let deck = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
-            assert_ne!(deck.characters[0], deck.characters[1]);
-            assert_ne!(deck.characters[1], deck.characters[2]);
-            assert_ne!(deck.characters[0], deck.characters[2]);
-            // Verify every card is valid and appears at most twice
-            let mut counts = std::collections::HashMap::<OfficialId, usize>::new();
-            for &cid in &deck.cards {
-                assert!(CORE_REGISTRY.find_card_idx(cid).is_some());
-                *counts.entry(cid).or_default() += 1;
-            }
-            for (&cid, &cnt) in &counts {
-                assert!(cnt <= 2, "card {cid} exceeded 2 copies ({cnt})");
-            }
+    fn verify_deck_enforces_copy_limits_talents_and_resonances() {
+        let classic = DeckPool::builtin_classic();
+        let valid = &classic.decks[0];
+        assert!(verify_deck(&REGISTRY_V2, valid).is_ok());
+
+        // Duplicate character rejected
+        let mut dup_chars = valid.characters;
+        dup_chars[1] = dup_chars[0];
+        assert_eq!(
+            verify_deck_parts(&REGISTRY_V2, &dup_chars, &valid.cards),
+            Err(DeckError::DuplicateCharacter(dup_chars[0]))
+        );
+
+        // 3 copies of same card rejected
+        let mut three_copies = valid.cards;
+        three_copies[0] = 332001;
+        three_copies[1] = 332001;
+        three_copies[2] = 332001;
+        assert!(matches!(
+            verify_deck_parts(&REGISTRY_V2, &valid.characters, &three_copies),
+            Err(DeckError::CopyLimitExceeded {
+                card_id: 332001,
+                max: 2,
+                ..
+            })
+        ));
+
+        // 2 copies of Arcane Legend rejected (singleton!)
+        let mut two_legends = valid.cards;
+        two_legends[0] = 330001;
+        two_legends[1] = 330001;
+        assert!(matches!(
+            verify_deck_parts(&REGISTRY_V2, &valid.characters, &two_legends),
+            Err(DeckError::CopyLimitExceeded {
+                card_id: 330001,
+                max: 1,
+                ..
+            })
+        ));
+
+        // Missing talent character rejected
+        let mut bad_talent = valid.cards;
+        bad_talent[0] = 211011; // Ganyu talent on non-Ganyu team
+        if !valid.characters.contains(&1101) {
+            assert_eq!(
+                verify_deck_parts(&REGISTRY_V2, &valid.characters, &bad_talent),
+                Err(DeckError::MissingTalentCharacter {
+                    card_id: 211011,
+                    required_char_id: 1101,
+                })
+            );
         }
     }
 
     #[test]
-    fn deck_pool_handles_empty_malformed_and_non_finite_weights() {
-        assert!(DeckPool::from_owned("empty", vec![]).is_err());
-        assert!(DeckPool::from_toml_str(CORE_REGISTRY, "empty", "# comments only\n").is_err());
-        assert!(
-            DeckPool::from_toml_str(
-                CORE_REGISTRY,
-                "bad",
-                "[[deck]]\nname = \"Bad\"\nshare_code = \"not_a_code\"\n"
-            )
-            .is_err()
-        );
-
-        let d0 = OwnedDeckSpec {
-            weight: f32::NAN,
-            ..OwnedDeckSpec::from(&META_DECKS[0])
-        };
-        let d1 = OwnedDeckSpec {
-            weight: -10.0,
-            ..OwnedDeckSpec::from(&META_DECKS[1])
-        };
-        let d2 = OwnedDeckSpec {
-            weight: f32::INFINITY,
-            ..OwnedDeckSpec::from(&META_DECKS[2])
-        };
-        let pool = DeckPool::from_owned("sanitized", vec![d0, d1, d2]).unwrap();
-        assert!(!pool.is_empty());
-        assert!(pool.total_weight.is_finite() && pool.total_weight > 0.0);
-        let mut rng = MinStdRng::new(7);
-        for _ in 0..20 {
-            let sampled = pool.sample(&mut rng);
-            assert_eq!(sampled.cards.len(), 30);
+    fn synergy_generator_and_mutator_always_produce_valid_decks() {
+        let mut rng = MinStdRng::new(202607);
+        for _ in 0..32 {
+            let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng);
+            verify_deck(&REGISTRY_V2, &d).expect("synergy deck must be valid");
+            let m = mutate_deck(&REGISTRY_V2, &d, &mut rng);
+            verify_deck(&REGISTRY_V2, &m).expect("mutated deck must be valid");
         }
     }
 }

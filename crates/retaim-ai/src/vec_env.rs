@@ -5,22 +5,25 @@
 // flat buffers fed directly into Burn GPU/CPU tensors.
 // - Reuses cached `u128` legal masks (eliminating double `legal_action_mask` calls per step).
 // - Auto-advances forced 1-action states (0-entropy / 0-gradient steps) to cut wasted NN evals ~20%.
+// - Exact Potential-Based HP Shaping: `F_t = gamma * (1 - d_t) * sigma_t * Phi(s_{t+1}) - Phi(s_t)`
+//   with `Phi(s_term) = 0` so Nash equilibria remain strictly invariant to shaping!
 
 use rayon::prelude::*;
+use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
-use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
 };
-use retaim_core::engine::{legal_action_bits, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
-use retaim_core::state::{GameConfig, GameState};
+use retaim_core::v2::game::GameV2;
+use retaim_core::v2::state::{GameConfigV2, GameStateV2};
 
 pub struct StepBatchOut {
     pub actor_obs: Vec<f32>,
     pub token_ids: Vec<i32>,
+    pub char_equip_ids: Vec<i32>,
     pub critic_priv: Vec<f32>,
     pub action_mask_f32: Vec<f32>,
     pub next_actors: Vec<u8>,
@@ -34,6 +37,7 @@ impl StepBatchOut {
         Self {
             actor_obs: vec![0.0; num_envs * ACTOR_OBS_DIM],
             token_ids: vec![0; num_envs * NUM_ENTITY_TOKENS],
+            char_equip_ids: vec![0; num_envs * CHAR_EQUIP_SLOTS],
             critic_priv: vec![0.0; num_envs * PRIVILEGED_DIM],
             action_mask_f32: vec![0.0; num_envs * ACTION_SPACE_SIZE],
             next_actors: vec![0; num_envs],
@@ -45,23 +49,20 @@ impl StepBatchOut {
 }
 
 struct EnvSlot {
-    state: GameState,
+    game: GameV2,
     seed_counter: u32,
     matchup_idx: usize,
-    prev_hp_diff: [i16; 2],
     legal_bits: u128,
 }
 
 impl EnvSlot {
     fn new(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> Self {
-        let mut state = spawn_match(seed, matchup_idx, pool, mix_random);
-        let legal_bits = advance_forced_states(&mut state);
-        let prev_hp_diff = calc_hp_diff(&state);
+        let mut game = spawn_match(seed, matchup_idx, pool, mix_random);
+        let legal_bits = advance_forced_states(&mut game);
         Self {
-            state,
+            game,
             seed_counter: seed,
             matchup_idx,
-            prev_hp_diff,
             legal_bits,
         }
     }
@@ -69,41 +70,40 @@ impl EnvSlot {
     fn reset(&mut self, pool: &DeckPool, mix_random: f32) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        self.state = spawn_match(self.seed_counter, self.matchup_idx, pool, mix_random);
-        self.legal_bits = advance_forced_states(&mut self.state);
-        self.prev_hp_diff = calc_hp_diff(&self.state);
+        self.game = spawn_match(self.seed_counter, self.matchup_idx, pool, mix_random);
+        self.legal_bits = advance_forced_states(&mut self.game);
     }
 }
 
-/// Auto-step any forced 1-action states (e.g., 1 alive standby on DefeatedSwitch or 0-dice DeclareEnd)
+/// Auto-step any forced 1-action states (e.g., 1 alive standby on ChooseActive or 0-dice DeclareEnd)
 /// where a policy has zero entropy and zero gradient, returning the `u128` legal mask of the first
 /// non-trivial decision state (or 0 if terminal).
 #[inline]
-fn advance_forced_states(state: &mut GameState) -> u128 {
+fn advance_forced_states(game: &mut GameV2) -> u128 {
     for _ in 0..16 {
-        if state.is_terminal() {
+        if game.state.is_terminal() {
             return 0;
         }
-        let bits = legal_action_bits(CORE_REGISTRY, state);
+        let bits = game.legal_action_bits(&REGISTRY_V2);
         if bits.count_ones() != 1 {
             return bits;
         }
         let only_idx = bits.trailing_zeros() as usize;
-        if let Some(act) = Action::from_index(only_idx, state.waiting.is_choose_active()) {
-            step(CORE_REGISTRY, state, act);
+        if let Some(act) = Action::from_index(only_idx, game.state.waiting.is_choose_active()) {
+            game.step_rl(&REGISTRY_V2, act);
         } else {
             return bits;
         }
     }
-    if state.is_terminal() {
+    if game.state.is_terminal() {
         0
     } else {
-        legal_action_bits(CORE_REGISTRY, state)
+        game.legal_action_bits(&REGISTRY_V2)
     }
 }
 
 #[inline]
-fn spawn_match(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> GameState {
+fn spawn_match(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> GameV2 {
     let mut rng = MinStdRng::new(
         seed.wrapping_mul(1_664_525)
             .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
@@ -113,41 +113,42 @@ fn spawn_match(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) 
         mix_random > 0.0 && (r.next_u32() as f32 / 2_147_483_647.0) < mix_random
     };
     let (c0, k0) = if use_rand(&mut rng) {
-        let d = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng);
         (d.characters, d.cards)
     } else {
         let d = pool.sample(&mut rng);
         (d.characters, d.cards)
     };
     let (c1, k1) = if use_rand(&mut rng) {
-        let d = generate_synergy_deck(CORE_REGISTRY, VERIFIED_CHAR_IDS, &mut rng);
+        let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng);
         (d.characters, d.cards)
     } else {
         let d = pool.sample(&mut rng);
         (d.characters, d.cards)
     };
-    new_game_from_ids(
-        CORE_REGISTRY,
-        &c0,
+    GameV2::new_game(
+        &REGISTRY_V2,
+        c0,
         &k0,
-        &c1,
+        c1,
         &k1,
+        GameConfigV2::default(),
         seed,
-        GameConfig::default(),
     )
+    .expect("valid deck pool")
 }
 
 #[inline]
-fn calc_hp_diff(state: &GameState) -> [i16; 2] {
+fn calc_hp_diff(state: &GameStateV2) -> [i16; 2] {
     let hp0: i16 = state.players[0]
         .characters
         .iter()
-        .map(|c| i16::from(c.hp.max(0)))
+        .map(|c| c.hp.max(0) as i16)
         .sum();
     let hp1: i16 = state.players[1]
         .characters
         .iter()
-        .map(|c| i16::from(c.hp.max(0)))
+        .map(|c| c.hp.max(0) as i16)
         .sum();
     [hp0 - hp1, hp1 - hp0]
 }
@@ -155,6 +156,7 @@ fn calc_hp_diff(state: &GameState) -> [i16; 2] {
 pub struct RustBatchEnv {
     envs: Vec<EnvSlot>,
     hp_shaping: f32,
+    gamma: f32,
     deck_pool: DeckPool,
     mix_random: f32,
 }
@@ -186,14 +188,70 @@ impl RustBatchEnv {
         Self {
             envs,
             hp_shaping,
+            gamma: 0.995,
             deck_pool,
             mix_random: mix,
+        }
+    }
+
+    /// Construct a paired-seat duplicate evaluation environment: games `(2*k, 2*k+1)` share the
+    /// exact same deck pairing and RNG seed so seat 0 and seat 1 play mirror-duplicate matches.
+    pub fn paired_eval(num_games: usize, seed: u32, deck_pool: DeckPool) -> Self {
+        let envs = (0..num_games)
+            .map(|i| {
+                let pair_id = i / 2;
+                let pair_seed =
+                    seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
+                EnvSlot::new(pair_seed, pair_id, &deck_pool, 0.0)
+            })
+            .collect();
+        Self {
+            envs,
+            hp_shaping: 0.0,
+            gamma: 0.995,
+            deck_pool,
+            mix_random: 0.0,
         }
     }
 
     #[inline]
     pub fn set_hp_shaping(&mut self, hp_shaping: f32) {
         self.hp_shaping = hp_shaping;
+    }
+
+    #[inline]
+    pub fn set_gamma(&mut self, gamma: f32) {
+        self.gamma = gamma;
+    }
+
+    /// Encode current state of all environments in-place without resetting (used after `paired_eval`).
+    pub fn encode_all_into(&mut self, out: &mut StepBatchOut) {
+        debug_assert_eq!(self.envs.len(), out.next_actors.len());
+        out.rewards.fill(0.0);
+        out.dones.fill(false);
+        out.winners.fill(255);
+        self.envs
+            .par_iter_mut()
+            .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+            .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+            .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+            .zip(out.critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+            .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+            .zip(out.next_actors.par_iter_mut())
+            .for_each(
+                |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
+                    *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                    slot.legal_bits = encode_observation_f32_mask(
+                        &REGISTRY_V2,
+                        &slot.game,
+                        a_out.try_into().unwrap(),
+                        t_out.try_into().unwrap(),
+                        eq_out.try_into().unwrap(),
+                        c_out.try_into().unwrap(),
+                        m_out.try_into().unwrap(),
+                    );
+                },
+            );
     }
 
     /// Reset a sub-range of environments in-place.
@@ -209,21 +267,25 @@ impl RustBatchEnv {
             .par_iter_mut()
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
             .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+            .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
             .zip(out.critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
             .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
             .zip(out.next_actors.par_iter_mut())
-            .for_each(|(((((slot, a_out), t_out), c_out), m_out), actor_out)| {
-                slot.reset(pool, mix);
-                *actor_out = slot.state.current_actor().unwrap_or(0);
-                slot.legal_bits = encode_observation_f32_mask(
-                    CORE_REGISTRY,
-                    &slot.state,
-                    a_out.try_into().unwrap(),
-                    t_out.try_into().unwrap(),
-                    c_out.try_into().unwrap(),
-                    m_out.try_into().unwrap(),
-                );
-            });
+            .for_each(
+                |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
+                    slot.reset(pool, mix);
+                    *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                    slot.legal_bits = encode_observation_f32_mask(
+                        &REGISTRY_V2,
+                        &slot.game,
+                        a_out.try_into().unwrap(),
+                        t_out.try_into().unwrap(),
+                        eq_out.try_into().unwrap(),
+                        c_out.try_into().unwrap(),
+                        m_out.try_into().unwrap(),
+                    );
+                },
+            );
     }
 
     /// Reset all environments in-place into a pre-allocated `StepBatchOut` (zero heap allocation).
@@ -231,7 +293,8 @@ impl RustBatchEnv {
         self.reset_range_into(0..self.envs.len(), out);
     }
 
-    /// Step a sub-range of environments in parallel in-place.
+    /// Step a sub-range of environments in parallel in-place with Exact Potential-Based HP Shaping:
+    /// `F_t = gamma * (1 - d_t) * sigma_t * Phi(s_{t+1}) - Phi(s_t)` with `Phi(s_term) = 0`.
     pub fn step_range_into(
         &mut self,
         range: std::ops::Range<usize>,
@@ -241,6 +304,7 @@ impl RustBatchEnv {
         debug_assert_eq!(actions.len(), range.len());
         debug_assert_eq!(out.next_actors.len(), range.len());
         let shaping = self.hp_shaping;
+        let gamma = self.gamma;
         let pool = &self.deck_pool;
         let mix = self.mix_random;
 
@@ -249,6 +313,7 @@ impl RustBatchEnv {
             .zip(actions.par_iter())
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
             .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+            .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
             .zip(out.critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
             .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
             .zip(out.next_actors.par_iter_mut())
@@ -257,12 +322,23 @@ impl RustBatchEnv {
             .zip(out.winners.par_iter_mut())
             .for_each(
                 |(
-                    ((((((((slot, &act_idx), a_out), t_out), c_out), m_out), n_act), rew), done),
+                    (
+                        (
+                            (((((((slot, &act_idx), a_out), t_out), eq_out), c_out), m_out), n_act),
+                            rew,
+                        ),
+                        done,
+                    ),
                     win_out,
                 )| {
-                    let actor = slot.state.current_actor().unwrap_or(0);
-                    let is_choose = slot.state.waiting.is_choose_active();
-                    // O(1) legality check against cached `slot.legal_bits` (eliminates duplicate legal_action_mask!)
+                    let actor = slot.game.state.current_actor().unwrap_or(0);
+                    let phi_t = if shaping != 0.0 {
+                        shaping * f32::from(calc_hp_diff(&slot.game.state)[actor as usize])
+                    } else {
+                        0.0
+                    };
+
+                    let is_choose = slot.game.state.waiting.is_choose_active();
                     let valid_idx =
                         if act_idx < ACTION_SPACE_SIZE && ((slot.legal_bits >> act_idx) & 1) != 0 {
                             act_idx
@@ -274,43 +350,50 @@ impl RustBatchEnv {
                     let action =
                         Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
 
-                    let mut outcome = step(CORE_REGISTRY, &mut slot.state, action);
+                    let mut outcome = slot.game.step_rl(&REGISTRY_V2, action);
                     if !outcome.terminal {
-                        let _ = advance_forced_states(&mut slot.state);
-                        if slot.state.is_terminal() {
+                        let _ = advance_forced_states(&mut slot.game);
+                        if slot.game.state.is_terminal() {
                             outcome.terminal = true;
-                            outcome.winner = slot.state.winner;
+                            outcome.winner = slot.game.state.winner;
                         }
                     }
 
                     if outcome.terminal {
                         *done = true;
                         *win_out = outcome.winner;
-                        *rew = if outcome.winner == actor {
+                        let term_r = if outcome.winner == actor {
                             1.0
                         } else if outcome.winner == (actor ^ 1) {
                             -1.0
                         } else {
                             0.0
                         };
+                        // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
+                        *rew = term_r - phi_t;
                         slot.reset(pool, mix);
                     } else {
-                        let new_hp_diff = calc_hp_diff(&slot.state);
-                        let delta_hp = f32::from(
-                            new_hp_diff[actor as usize] - slot.prev_hp_diff[actor as usize],
-                        );
-                        slot.prev_hp_diff = new_hp_diff;
+                        let f_t = if shaping != 0.0 {
+                            let next_actor = slot.game.state.current_actor().unwrap_or(0);
+                            let sigma = if next_actor == actor { 1.0 } else { -1.0 };
+                            let phi_next = shaping
+                                * f32::from(calc_hp_diff(&slot.game.state)[next_actor as usize]);
+                            gamma * sigma * phi_next - phi_t
+                        } else {
+                            0.0
+                        };
                         *done = false;
                         *win_out = 255;
-                        *rew = shaping * delta_hp;
+                        *rew = f_t;
                     }
 
-                    *n_act = slot.state.current_actor().unwrap_or(0);
+                    *n_act = slot.game.state.current_actor().unwrap_or(0);
                     slot.legal_bits = encode_observation_f32_mask(
-                        CORE_REGISTRY,
-                        &slot.state,
+                        &REGISTRY_V2,
+                        &slot.game,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
+                        eq_out.try_into().unwrap(),
                         c_out.try_into().unwrap(),
                         m_out.try_into().unwrap(),
                     );
@@ -332,7 +415,7 @@ impl RustBatchEnv {
                 if !active {
                     return 57;
                 }
-                let (act, _) = search_best_action(CORE_REGISTRY, &slot.state, depth);
+                let (act, _) = search_best_action(&REGISTRY_V2, &slot.game, depth);
                 act.to_index().unwrap_or(57)
             })
             .collect()

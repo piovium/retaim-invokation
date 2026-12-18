@@ -105,6 +105,9 @@ pub mod char_tag {
     pub const EREMITE: u32 = 1 << 17;
     pub const ARKHE_PNEUMA: u32 = 1 << 18;
     pub const ARKHE_OUSIA: u32 = 1 << 19;
+    pub const NODKRAI: u32 = 1 << 20;
+    pub const SACREAD: u32 = 1 << 21;
+    pub const CALAMITY: u32 = 1 << 22;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

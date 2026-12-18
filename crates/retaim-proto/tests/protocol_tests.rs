@@ -14,12 +14,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use prost::Message as _;
 use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
+use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, HISTORY_TOK_START, NUM_ENTITY_TOKENS};
 use retaim_proto::bridge::{
     choose_heuristic_response, decode_notification_b64, decode_request_b64, encode_pb_state,
     encode_response_b64, rl_index_to_pb_response,
 };
-use retaim_proto::client::{DeckPayload, ServerBotClient};
+use retaim_proto::client::{CreateRoomOptions, DeckPayload, RpcTimer, ServerBotClient};
 use retaim_proto::pb;
 
 fn encode_b64<M: prost::Message>(msg: &M) -> String {
@@ -202,6 +202,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
     let st = sample_pb_state();
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut equip = [0i32; CHAR_EQUIP_SLOTS];
     let mut mask = [false; ACTION_SPACE_SIZE];
 
     // 1. ChooseActive (candidates 101 and 102; 103 is defeated)
@@ -212,7 +213,15 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
             },
         )),
     };
-    encode_pb_state(&st, 0, Some(&ca_req), &mut obs, &mut tok, &mut mask);
+    encode_pb_state(
+        &st,
+        0,
+        Some(&ca_req),
+        &mut obs,
+        &mut tok,
+        &mut equip,
+        &mut mask,
+    );
     assert!(mask[0] && mask[1] && !mask[2]);
 
     // Valid choice slot 1 -> id 102
@@ -241,7 +250,15 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
     let sh_req = pb::Request {
         request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
     };
-    encode_pb_state(&st, 0, Some(&sh_req), &mut obs, &mut tok, &mut mask);
+    encode_pb_state(
+        &st,
+        0,
+        Some(&sh_req),
+        &mut obs,
+        &mut tok,
+        &mut equip,
+        &mut mask,
+    );
     assert!(mask[58..90].iter().all(|&m| m));
     // Mask 0b10101 = 21 -> hand indices 0, 2, 4 -> IDs 201, 203, 205
     let r_sh = rl_index_to_pb_response(&st, 0, &sh_req, 58 + 0b10101);
@@ -360,7 +377,15 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         })),
     };
 
-    encode_pb_state(&st, 0, Some(&act_req), &mut obs, &mut tok, &mut mask);
+    encode_pb_state(
+        &st,
+        0,
+        Some(&act_req),
+        &mut obs,
+        &mut tok,
+        &mut equip,
+        &mut mask,
+    );
     assert!(!mask[5], "NO_ENERGY burst must NOT be masked legal");
     assert!(mask[4], "Valid Elemental Skill must be masked legal");
     assert!(mask[7], "Valid PlayCard Strategize must be masked legal");
@@ -726,8 +751,8 @@ fn mock_http_sse_server_propagates_error_event_cleanly() {
 
 #[test]
 fn live_history_tracker_and_shadow_game_state_reconstruction() {
+    use retaim_core::REGISTRY_V2;
     use retaim_core::encoder::{GLOBAL_FEAT_DIM, TOKEN_FEAT_DIM};
-    use retaim_core::engine::legal_action_mask;
     use retaim_proto::bridge::{
         LiveHistoryTracker, encode_pb_state_with_history, reconstruct_shadow_game_state,
     };
@@ -756,6 +781,7 @@ fn live_history_tracker_and_shadow_game_state_reconstruction() {
 
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut equip = [0i32; CHAR_EQUIP_SLOTS];
     let mut mask = [false; ACTION_SPACE_SIZE];
     encode_pb_state_with_history(
         &s1,
@@ -764,30 +790,35 @@ fn live_history_tracker_and_shadow_game_state_reconstruction() {
         tracker.newest_first(),
         &mut obs,
         &mut tok,
+        &mut equip,
         &mut mask,
     );
-    // History tokens 32 & 33 must be marked present
-    assert_eq!(obs[GLOBAL_FEAT_DIM + 32 * TOKEN_FEAT_DIM], 1.0);
-    assert_eq!(obs[GLOBAL_FEAT_DIM + 33 * TOKEN_FEAT_DIM], 1.0);
-    assert_eq!(obs[GLOBAL_FEAT_DIM + 34 * TOKEN_FEAT_DIM], 0.0);
-    // Hand card 0 is Strategize (332004 -> draw 2 -> semantic draw feature > 0)
-    assert!(
-        obs[GLOBAL_FEAT_DIM + 6 * TOKEN_FEAT_DIM + 11] > 0.0,
-        "Strategize must encode Cardsformer draw semantic feature"
+    assert_eq!(
+        obs[GLOBAL_FEAT_DIM + HISTORY_TOK_START * TOKEN_FEAT_DIM],
+        1.0
     );
+    assert_eq!(
+        obs[GLOBAL_FEAT_DIM + (HISTORY_TOK_START + 1) * TOKEN_FEAT_DIM],
+        1.0
+    );
+    assert_eq!(
+        obs[GLOBAL_FEAT_DIM + (HISTORY_TOK_START + 2) * TOKEN_FEAT_DIM],
+        0.0
+    );
+    // Hand card 0 is Strategize (332004 -> valid entity token ID >= 200)
+    assert!(tok[6] >= 200);
 
     // Shadow state reconstruction for live Belief-PUCT
     let shadow = reconstruct_shadow_game_state(&s0, 0, &act_req, &tracker)
         .expect("shadow state must reconstruct cleanly");
-    assert_eq!(shadow.round, 2);
-    assert_eq!(shadow.players[0].dice.total(), 8);
-    assert_eq!(shadow.players[0].hands.len(), 5);
-    assert_eq!(shadow.players[0].characters[0].hp, 10);
-    assert!(!shadow.players[0].characters[2].is_alive());
-    let mut shadow_mask = [false; ACTION_SPACE_SIZE];
-    legal_action_mask(retaim_core::cards::CORE_REGISTRY, &shadow, &mut shadow_mask);
-    assert!(
-        shadow_mask.iter().any(|&m| m),
+    assert_eq!(shadow.state.round, 2);
+    assert_eq!(shadow.state.players[0].dice.total(), 8);
+    assert_eq!(shadow.state.players[0].hands.len(), 5);
+    assert_eq!(shadow.state.players[0].characters[0].hp, 10);
+    assert!(!shadow.state.players[0].characters[2].alive);
+    assert_ne!(
+        shadow.legal_action_bits(&REGISTRY_V2),
+        0,
         "reconstructed shadow state must have >= 1 legal action"
     );
 }
@@ -796,8 +827,11 @@ fn live_history_tracker_and_shadow_game_state_reconstruction() {
 fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
     use retaim_core::action::ACTION_SPACE_SIZE;
     use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-    use retaim_core::state::{HistoryEntry, history_kind};
-    use retaim_proto::bridge::{choose_heuristic_response, encode_pb_state_with_history};
+    use retaim_core::v2::rl::{HistoryEntry, history_kind};
+    use retaim_proto::bridge::{
+        choose_heuristic_response, encode_pb_state_with_history, fill_mask_from_pb_request,
+        rl_index_to_pb_response,
+    };
 
     let st = sample_pb_state();
 
@@ -840,7 +874,41 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
         "heuristic must never reroll Omni dice"
     );
 
-    // 4. Action (must pick a valid action, never an invalid one)
+    // 4. SelectCard & SelectOption (RL indices 104..109)
+    let sc_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![332001, 332004, 332005],
+        })),
+    };
+    let mut sc_mask = [false; ACTION_SPACE_SIZE];
+    fill_mask_from_pb_request(&st, 0, Some(&sc_req), &mut sc_mask);
+    assert!(sc_mask[104] && sc_mask[105] && sc_mask[106] && !sc_mask[107]);
+    let Some(pb::response::Response::SelectCard(sc_resp)) =
+        rl_index_to_pb_response(&st, 0, &sc_req, 105).response
+    else {
+        panic!("expected SelectCard response");
+    };
+    assert_eq!(sc_resp.selected_definition_id, 332004);
+
+    let so_req = pb::Request {
+        request: Some(pb::request::Request::SelectOption(
+            pb::SelectOptionRequest {
+                prompt: "pick".into(),
+                options: vec![pb::SelectOption::default(), pb::SelectOption::default()],
+            },
+        )),
+    };
+    let mut so_mask = [false; ACTION_SPACE_SIZE];
+    fill_mask_from_pb_request(&st, 0, Some(&so_req), &mut so_mask);
+    assert!(so_mask[104] && so_mask[105] && !so_mask[106]);
+    let Some(pb::response::Response::SelectOption(so_resp)) =
+        rl_index_to_pb_response(&st, 0, &so_req, 105).response
+    else {
+        panic!("expected SelectOption response");
+    };
+    assert_eq!(so_resp.selected_index, 1);
+
+    // 5. Action (must pick a valid action, never an invalid one)
     let act_req = pb::Request {
         request: Some(pb::request::Request::Action(pb::ActionRequest {
             action: vec![
@@ -867,16 +935,17 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
     };
     assert_eq!(act.chosen_action_index, 1);
 
-    // 5. Opponent Elemental Tuning in live history MUST zero-leak hidden card def_idx!
+    // 6. Opponent Elemental Tuning in live history MUST zero-leak hidden card def_idx!
     let opp_tune = [HistoryEntry {
-        who: 1,
+        actor: 1,
         kind: history_kind::ELEMENTAL_TUNING,
-        round: 2,
-        meta: 1,
         def_idx: 42,
+        param: 0,
+        dice_spent: 1,
     }];
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut equip = [0i32; CHAR_EQUIP_SLOTS];
     let mut mask = [false; ACTION_SPACE_SIZE];
     encode_pb_state_with_history(
         &st,
@@ -885,31 +954,41 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
         &opp_tune,
         &mut obs,
         &mut tok,
+        &mut equip,
         &mut mask,
     );
     assert_eq!(
-        tok[32], 0,
+        tok[HISTORY_TOK_START], 0,
         "opponent's tuned card def_idx must be masked to 0 (zero hidden info leak)"
     );
 }
 
 #[test]
 fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
+    use retaim_core::REGISTRY_V2;
     use retaim_core::action::{ACTION_SPACE_SIZE, Action};
     use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-    use retaim_core::engine::legal_action_mask;
     use retaim_proto::bridge::{
         LiveHistoryTracker, choose_heuristic_response, encode_pb_state,
         reconstruct_shadow_game_state, rl_index_to_pb_response,
     };
 
-    // 1. Empty state (player.len() < 2) and empty/None requests never panic
     let empty_state = pb::State::default();
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut equip = [0i32; CHAR_EQUIP_SLOTS];
     let mut mask = [false; ACTION_SPACE_SIZE];
-    encode_pb_state(&empty_state, 0, None, &mut obs, &mut tok, &mut mask);
+    encode_pb_state(
+        &empty_state,
+        0,
+        None,
+        &mut obs,
+        &mut tok,
+        &mut equip,
+        &mut mask,
+    );
     assert!(obs.iter().all(|&v| v == 0.0));
+    assert!(equip.iter().all(|&v| v == 0));
     assert!(mask.iter().all(|&m| !m));
 
     let empty_req = pb::Request { request: None };
@@ -918,12 +997,10 @@ fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
     let tracker = LiveHistoryTracker::new();
     assert!(reconstruct_shadow_game_state(&empty_state, 0, &empty_req, &tracker).is_none());
 
-    // 2. Shadow state with Frozen (106) and lagging active_character_id on defeated char:
-    //    must recover active_idx to an alive char AND populate special_flags (HAS_FROZEN_OR_DISABLE)
+    // Shadow state with Frozen (106) and lagging active_character_id on defeated char (103):
+    // must recover active_slot to an alive char AND mask skills illegal when Frozen!
     let mut st = sample_pb_state();
-    // Point P0 active_character_id to defeated slot 2 (id 103) -> must recover to alive slot 0
-    st.player[0].active_character_id = Some(103);
-    // Attach Frozen (106) to slot 0
+    st.player[0].active_character_id = Some(103); // defeated slot 2 -> must recover to alive slot 0
     st.player[0].character[0].entity.push(pb::EntityState {
         id: 9001,
         definition_id: 106,
@@ -940,37 +1017,33 @@ fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
         })),
     };
     let shadow = reconstruct_shadow_game_state(&st, 0, &act_req, &tracker)
-        .expect("shadow state must recover from defeated active_character_id");
-    assert_eq!(shadow.players[0].active_idx, 0);
-    assert_ne!(
-        shadow.players[0].special_flags & retaim_core::state::special_flag::HAS_FROZEN_OR_DISABLE,
+        .expect("shadow state must recover from missing active_character_id");
+    assert_eq!(shadow.state.players[0].active_slot(), Some(0));
+    let bits = shadow.legal_action_bits(&REGISTRY_V2);
+    let sk0 = Action::UseSkill(0).to_index().unwrap();
+    assert_eq!(
+        (bits >> sk0) & 1,
         0,
-        "reconstruct_shadow_game_state must populate HAS_FROZEN_OR_DISABLE"
-    );
-    let mut smask = [false; ACTION_SPACE_SIZE];
-    legal_action_mask(retaim_core::cards::CORE_REGISTRY, &shadow, &mut smask);
-    assert!(
-        !smask[Action::UseSkill(0).to_index().unwrap()],
         "Frozen active character in shadow state must have skills masked illegal"
     );
 }
 
 #[test]
 fn train_serve_feature_parity_and_reroll_presets_match_core() {
+    use retaim_core::REGISTRY_V2;
     use retaim_core::action::ACTION_SPACE_SIZE;
-    use retaim_core::cards::CORE_REGISTRY;
     use retaim_core::encoder::{
-        ACTOR_OBS_DIM, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOKEN_FEAT_DIM,
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_actor_features,
         encode_observation,
     };
-    use retaim_core::engine::reroll_preset_to_keep_mask;
+    use retaim_core::v2::rl::reroll_preset_to_keep_mask_v2;
+    use retaim_core::v2::types::common_id;
     use retaim_proto::bridge::{
-        LiveHistoryTracker, encode_pb_state_with_history, reconstruct_shadow_game_state,
-        rl_index_to_pb_response,
+        LiveHistoryTracker, encode_pb_state_with_history, fill_mask_from_pb_request,
+        reconstruct_shadow_game_state, rl_index_to_pb_response,
     };
 
     let mut st = sample_pb_state();
-    // Equip weapon (Wolf's Gravestone 311303) + Satiated (101) + status (106) on P0 char 0
     st.player[0].character[0].entity.push(pb::EntityState {
         id: 8001,
         definition_id: 311303,
@@ -978,12 +1051,12 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
     });
     st.player[0].character[0].entity.push(pb::EntityState {
         id: 8002,
-        definition_id: 101,
+        definition_id: common_id::SATIATED as i32,
         ..Default::default()
     });
     st.player[0].character[0].entity.push(pb::EntityState {
         id: 8003,
-        definition_id: 106,
+        definition_id: common_id::FROZEN as i32,
         variable_value: Some(1),
         ..Default::default()
     });
@@ -998,9 +1071,17 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
     };
     let tracker = LiveHistoryTracker::new();
     let shadow = reconstruct_shadow_game_state(&st, 0, &act_req, &tracker).unwrap();
+    assert!(
+        shadow.state.players[0].characters[0]
+            .entities
+            .iter()
+            .any(|e| REGISTRY_V2.entities[e.def_idx as usize].official_id == common_id::SATIATED),
+        "Satiated (303300) must be present on shadow character"
+    );
 
     let mut pb_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut pb_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut pb_equip = [0i32; CHAR_EQUIP_SLOTS];
     let mut pb_mask = [false; ACTION_SPACE_SIZE];
     encode_pb_state_with_history(
         &st,
@@ -1009,34 +1090,50 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
         &[],
         &mut pb_obs,
         &mut pb_tok,
+        &mut pb_equip,
         &mut pb_mask,
     );
 
     let mut core_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut core_tok = [0i32; NUM_ENTITY_TOKENS];
-    let mut core_priv = [0.0f32; PRIVILEGED_DIM];
-    let mut core_mask = [false; ACTION_SPACE_SIZE];
+    let mut core_equip = [0i32; CHAR_EQUIP_SLOTS];
+    let mut dummy_mask = [false; ACTION_SPACE_SIZE];
+    let req_bits = fill_mask_from_pb_request(&st, 0, Some(&act_req), &mut dummy_mask);
+    encode_actor_features(
+        &REGISTRY_V2,
+        &shadow.state,
+        shadow.history.as_slice(),
+        req_bits,
+        &mut core_obs,
+        &mut core_tok,
+        &mut core_equip,
+    );
+
+    // 0.0 ULP bit-exact train-serve parity across EVERY SINGLE float, token ID, and equip ID!
+    assert_eq!(pb_obs, core_obs, "0.0 ULP actor_obs train-serve parity");
+    assert_eq!(pb_tok, core_tok, "exact token_ids train-serve parity");
+    assert_eq!(
+        pb_equip, core_equip,
+        "exact char_equip_ids train-serve parity"
+    );
+    assert!(
+        pb_equip[0] >= 200,
+        "Wolf's Gravestone weapon slot must be populated"
+    );
+
+    let mut full_priv = [0.0f32; PRIVILEGED_DIM];
+    let mut full_mask = [false; ACTION_SPACE_SIZE];
     encode_observation(
-        CORE_REGISTRY,
+        &REGISTRY_V2,
         &shadow,
         &mut core_obs,
         &mut core_tok,
-        &mut core_priv,
-        &mut core_mask,
+        &mut core_equip,
+        &mut full_priv,
+        &mut full_mask,
     );
 
-    // Character 0 features (element, satiated, non-equip status count, weapon/artifact/talent) must match core exactly!
-    let c0 = GLOBAL_FEAT_DIM;
-    for f in 0..TOKEN_FEAT_DIM {
-        assert!(
-            (pb_obs[c0 + f] - core_obs[c0 + f]).abs() < 1e-5,
-            "char0 train-serve feature skew at offset {f}: pb={} core={}",
-            pb_obs[c0 + f],
-            core_obs[c0 + f]
-        );
-    }
-
-    // Reroll presets 0..14 must reroll the exact same dice set as core::reroll_preset_to_keep_mask
+    // Reroll presets 0..14 must reroll the exact same dice set as v2::rl::reroll_preset_to_keep_mask_v2
     let reroll_req = pb::Request {
         request: Some(pb::request::Request::RerollDice(
             pb::RerollDiceRequest::default(),
@@ -1047,7 +1144,7 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
         let pb::response::Response::RerollDice(rr) = resp.response.unwrap() else {
             panic!("expected RerollDice response for preset {preset}");
         };
-        let keep_mask = reroll_preset_to_keep_mask(CORE_REGISTRY, &shadow.players[0], preset);
+        let keep_mask = reroll_preset_to_keep_mask_v2(&REGISTRY_V2, &shadow.state, 0, preset);
         let expected: Vec<i32> = st.player[0]
             .dice
             .iter()
@@ -1059,4 +1156,455 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
             "RerollDice preset {preset} diverged from core keep_mask"
         );
     }
+}
+
+#[test]
+fn proto_files_match_upstream_submodule_byte_for_byte() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("workspace root");
+    let local_proto_dir = workspace_root.join("proto");
+    let vendor_proto_dir = workspace_root.join("vendor/genius-invokation/proto");
+
+    if !vendor_proto_dir.is_dir() {
+        return;
+    }
+
+    let list_protos = |dir: &Path| -> BTreeSet<String> {
+        fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("proto") {
+                    path.file_name()?.to_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let local_protos = list_protos(&local_proto_dir);
+    let vendor_protos = list_protos(&vendor_proto_dir);
+    assert!(
+        !local_protos.is_empty(),
+        "expected >= 1 .proto file in {}",
+        local_proto_dir.display()
+    );
+    assert_eq!(
+        local_protos, vendor_protos,
+        "proto/ file set diverged from vendor/genius-invokation/proto/"
+    );
+
+    for name in &local_protos {
+        let local_bytes = fs::read(local_proto_dir.join(name))
+            .unwrap_or_else(|e| panic!("failed to read local proto/{name}: {e}"));
+        let vendor_bytes = fs::read(vendor_proto_dir.join(name))
+            .unwrap_or_else(|e| panic!("failed to read vendor proto/{name}: {e}"));
+        assert_eq!(
+            local_bytes, vendor_bytes,
+            "proto/{name} is not byte-for-byte identical to vendor/genius-invokation/proto/{name}"
+        );
+    }
+}
+
+#[test]
+fn mutation_tracker_shadow_fixes_and_technique_skill_slot_ordering() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::primitives::effective_card_cost;
+    use retaim_core::v2::rl::history_kind;
+    use retaim_core::v2::types::{INVALID_DEF, PlungingKind, lunar_bit};
+    use retaim_proto::bridge::{
+        LiveHistoryTracker, pb_action_to_rl_index, reconstruct_shadow_game_state_with_deck,
+    };
+
+    let mut st = sample_pb_state();
+    // 1. Defeated Nod-Krai character (Ineffa 1417) must STILL populate enabled_lunar_mask!
+    st.player[0].character[2].definition_id = 1417;
+    st.player[0].character[2].defeated = true;
+    // 2. Counter-based support (Liben 322008) populates `collected` var
+    st.player[0].support.push(pb::EntityState {
+        id: 5001,
+        definition_id: 322008,
+        variable_name: Some("collected".into()),
+        variable_value: Some(2),
+        ..Default::default()
+    });
+    // 3. Hand attachments (201 +1 cost, 202 -2 cost, 204 conductive x2, 207 no tuning)
+    st.player[0].hand_card[0].attachment = vec![
+        pb::AttachmentState {
+            id: 6001,
+            definition_id: 201,
+            variable_value: Some(1),
+            ..Default::default()
+        },
+        pb::AttachmentState {
+            id: 6002,
+            definition_id: 202,
+            variable_value: Some(2),
+            ..Default::default()
+        },
+        pb::AttachmentState {
+            id: 6003,
+            definition_id: 204,
+            variable_value: Some(2),
+            ..Default::default()
+        },
+        pb::AttachmentState {
+            id: 6004,
+            definition_id: 207,
+            ..Default::default()
+        },
+    ];
+    st.player[0].pile_card = vec![pb::EntityState::default(); 5];
+
+    // 4. Technique prepended at initiative_skill[0] MUST NOT shift Diluc's innate skills (13011/13012/13013 -> RL 3/4/5)!
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 7001,
+        definition_id: 313001, // Technique card
+        equipment: Some(pb::EquipmentType::Technique as i32),
+        variable_value: Some(2),
+        ..Default::default()
+    });
+    st.player[0].initiative_skill.insert(
+        0,
+        pb::SkillInfo {
+            definition_id: 3130011,
+            ..Default::default()
+        },
+    );
+    let innate_e = pb::Action {
+        action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+            skill_definition_id: 13012,
+            ..Default::default()
+        })),
+        validity: pb::ActionValidity::Valid as i32,
+        ..Default::default()
+    };
+    assert_eq!(
+        pb_action_to_rl_index(&st.player[0], &st.player[1], &innate_e),
+        Some(4),
+        "prepended Technique at initiative_skill[0] must NOT shift innate skill slots"
+    );
+    let tech_act = pb::Action {
+        action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+            skill_definition_id: 3130011,
+            ..Default::default()
+        })),
+        validity: pb::ActionValidity::Valid as i32,
+        ..Default::default()
+    };
+    assert_eq!(
+        pb_action_to_rl_index(&st.player[0], &st.player[1], &tech_act),
+        Some(retaim_core::action::IDX_TECHNIQUE),
+        "equipped Technique must map to dedicated IDX_TECHNIQUE (RL index 109)"
+    );
+
+    // 5. ExposedMutation stream with HandleEventEM nesting guard, SwitchActive plunging, Tuning zero-leak, and first_end_player
+    let mut tracker = LiveHistoryTracker::new();
+    let notif = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "afterSkill".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        entity: Some(pb::EntityState {
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "afterSkill".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SwitchActive(
+                    pb::SwitchActiveEm {
+                        who: 0,
+                        character_id: 101,
+                        character_definition_id: 1301,
+                        from_action: pb::SwitchActiveFromAction::Slow as i32,
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 1,
+                        entity: Some(pb::EntityState {
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SetPlayerFlag(
+                    pb::SetPlayerFlagEm {
+                        who: 1,
+                        flag_name: pb::PlayerFlag::DeclaredEnd as i32,
+                        flag_value: true,
+                    },
+                )),
+            },
+        ],
+    };
+    tracker.observe_notification(&notif, 0);
+    assert_eq!(tracker.newest_first().len(), 3);
+    assert_eq!(tracker.newest_first()[0].kind, history_kind::DECLARE_END);
+    assert_eq!(
+        tracker.newest_first()[1].kind,
+        history_kind::ELEMENTAL_TUNING
+    );
+    assert_eq!(
+        tracker.newest_first()[1].def_idx,
+        INVALID_DEF,
+        "opponent tuning mutation must mask def_idx"
+    );
+    assert_eq!(tracker.newest_first()[2].kind, history_kind::SWITCH_ACTIVE);
+    assert_eq!(tracker.first_end_player(), 1);
+    assert_eq!(tracker.plunging(0), PlungingKind::Eligible);
+
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let mut own_cards = vec![332001u32; 25];
+    own_cards.extend_from_slice(&[332004, 333003, 311303, 322001, 322002]);
+    let own_deck = DeckPayload {
+        characters: vec![1301, 1202, 1417],
+        cards: own_cards,
+    };
+    let shadow =
+        reconstruct_shadow_game_state_with_deck(&st, 0, &act_req, &tracker, Some(&own_deck))
+            .expect("shadow state must reconstruct");
+    assert_eq!(shadow.state.first_end_player, 1);
+    assert_eq!(shadow.state.players[0].plunging, PlungingKind::Eligible);
+    assert_ne!(
+        shadow.state.players[0].enabled_lunar_mask(&REGISTRY_V2) & lunar_bit::ELECTRO_CHARGED,
+        0,
+        "defeated Ineffa must still contribute enabled_lunar_mask"
+    );
+    let h0 = shadow.state.players[0].hands.as_slice()[0];
+    let (eff_cost, _, no_tune, _) =
+        effective_card_cost(&REGISTRY_V2, &shadow.state, 0, h0.uid, h0.def_idx);
+    assert!(
+        no_tune,
+        "attachment 207 must disable tuning on shadow hand card"
+    );
+    assert_eq!(eff_cost.dice_total(), 0, "Strategize (1) +1 -2 => 0 cost");
+
+    let expected_pile_idx = REGISTRY_V2.find_entity(332001).unwrap();
+    assert_eq!(shadow.state.players[0].pile.len(), 5);
+    assert!(
+        shadow.state.players[0]
+            .pile
+            .as_slice()
+            .iter()
+            .all(|pc| pc.def_idx == expected_pile_idx),
+        "own_deck must populate real remaining draw pile cards"
+    );
+}
+
+#[test]
+fn hardened_sse_client_timer_404_unknown_event_options_and_room_controls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_create_body = Arc::new(Mutex::new(String::new()));
+    let seen_controls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let create_clone = Arc::clone(&seen_create_body);
+    let ctrl_clone = Arc::clone(&seen_controls);
+
+    let handle = thread::spawn(move || {
+        let mut st = sample_pb_state();
+        let notif_b64 = encode_b64(&pb::Notification {
+            state: Some(st.clone()),
+            ..Default::default()
+        });
+        st.phase = pb::PhaseType::GameEnd as i32;
+        st.winner = Some(0);
+        let end_b64 = encode_b64(&pb::Notification {
+            state: Some(st),
+            ..Default::default()
+        });
+        let rpc_b64 = encode_b64(&pb::Request {
+            request: Some(pb::request::Request::Action(pb::ActionRequest {
+                action: vec![pb::Action {
+                    action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                    validity: pb::ActionValidity::Valid as i32,
+                    ..Default::default()
+                }],
+            })),
+        });
+
+        let mut subs = Vec::new();
+        // Connections: 1=POST /api/rooms, 2=GET SSE, 3=POST actionResponse (404), 4=POST giveUp, 5=DELETE room
+        for _ in 0..5 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let cc = Arc::clone(&create_clone);
+            let ctrl = Arc::clone(&ctrl_clone);
+            let nb = notif_b64.clone();
+            let eb = end_b64.clone();
+            let rb = rpc_b64.clone();
+            subs.push(thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    return;
+                }
+                let parts: Vec<&str> = req_line.split_whitespace().collect();
+                let (method, path) = (
+                    parts.first().copied().unwrap_or(""),
+                    parts.get(1).copied().unwrap_or(""),
+                );
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0
+                        || line == "\r\n"
+                        || line == "\n"
+                    {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                if method == "POST" && path == "/api/rooms" {
+                    *cc.lock().unwrap() = String::from_utf8_lossy(&body).into_owned();
+                    let resp =
+                        r#"{"accessToken":"tok-h","playerId":"p-h","room":{"id":9001}}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        )
+                        .as_bytes(),
+                    );
+                } else if method == "GET" && path.ends_with("/notification") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    );
+                    let mut send = |p: &str| {
+                        let _ = stream.write_all(format!("data: {p}\n\n").as_bytes());
+                        let _ = stream.flush();
+                    };
+                    send(r#"{"type":"initialized","who":0}"#);
+                    send(r#"{"type":"brandNewUnknownEvent","foo":123}"#);
+                    send(&format!(r#"{{"type":"notification","data":"{nb}"}}"#));
+                    send(&format!(
+                        r#"{{"type":"rpc","data":{{"id":77,"request":"{rb}","timer":{{"current":25.5,"total":60.0}}}}}}"#
+                    ));
+                    send(&format!(r#"{{"type":"notification","data":"{eb}"}}"#));
+                } else if method == "POST" && path.ends_with("/actionResponse") {
+                    // Simulate stale RPC 404 -> client must tolerate and continue to GameEnd!
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if method == "POST" && path.ends_with("/giveUp") {
+                    ctrl.lock().unwrap().push("giveUp".into());
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                } else if method == "DELETE" && path == "/api/rooms/9001" {
+                    ctrl.lock().unwrap().push("deleteRoom".into());
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }));
+        }
+        for th in subs {
+            let _ = th.join();
+        }
+    });
+
+    let deck = DeckPayload {
+        characters: vec![1301, 1202, 1303],
+        cards: vec![332004; 30],
+    };
+    let opts = CreateRoomOptions {
+        host_first: Some(true),
+        profile_id: Some("standard".into()),
+        random_seed: Some(12345),
+        private: Some(true),
+        watchable: Some(false),
+    };
+    let (client, rid) =
+        ServerBotClient::create_room_with_options(&format!("http://{addr}"), "Bot", &deck, &opts)
+            .unwrap();
+    assert_eq!(rid, 9001);
+
+    let mut got_timer: Option<RpcTimer> = None;
+    let winner = client
+        .run_match_full(
+            |st, who, req, timer| {
+                got_timer = timer;
+                choose_heuristic_response(st, who, req)
+            },
+            |_notif, _who| {},
+        )
+        .unwrap();
+    assert_eq!(winner, Some(0));
+    assert_eq!(
+        got_timer,
+        Some(RpcTimer {
+            current: 25.5,
+            total: 60.0
+        })
+    );
+    client.give_up().unwrap();
+    client.delete_room().unwrap();
+    handle.join().unwrap();
+
+    let create_json: serde_json::Value =
+        serde_json::from_str(&seen_create_body.lock().unwrap()).unwrap();
+    assert_eq!(create_json["hostFirst"], true);
+    assert_eq!(create_json["profileId"], "standard");
+    assert_eq!(create_json["randomSeed"], 12345);
+    assert_eq!(create_json["private"], true);
+    assert_eq!(create_json["watchable"], false);
+    assert_eq!(
+        *seen_controls.lock().unwrap(),
+        vec!["giveUp".to_string(), "deleteRoom".to_string()]
+    );
 }

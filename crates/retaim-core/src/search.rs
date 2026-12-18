@@ -1,17 +1,17 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Fast heuristic evaluator + Alpha-Beta / Beam tactical search baseline.
+// Fast heuristic evaluator + Alpha-Beta tactical search baseline over `v2::GameV2`.
 // Used both as an Elo benchmark against RL models and for inference-time lethal calculation.
 
 use crate::action::{Action, ActionBuf};
-use crate::card_def::Registry;
-use crate::engine::{legal_actions, step};
-use crate::state::GameState;
+use crate::v2::defs::RegistryV2;
+use crate::v2::game::GameV2;
+use crate::v2::state::{GameStateV2, PlayerStateV2};
 
 /// Fast static board heuristic from `perspective` player's point of view.
 #[inline]
-pub fn evaluate_heuristic(state: &GameState, perspective: u8) -> f32 {
+pub fn evaluate_heuristic(state: &GameStateV2, perspective: u8) -> f32 {
     if state.is_terminal() {
         return if state.winner == perspective {
             1000.0
@@ -22,20 +22,20 @@ pub fn evaluate_heuristic(state: &GameState, perspective: u8) -> f32 {
         };
     }
 
-    let me = &state.players[perspective as usize];
-    let opp = &state.players[(perspective ^ 1) as usize];
+    let me = &state.players[(perspective & 1) as usize];
+    let opp = &state.players[((perspective ^ 1) & 1) as usize];
 
-    let score_player = |p: &crate::state::PlayerState| -> f32 {
+    let score_player = |p: &PlayerStateV2| -> f32 {
         let mut s = 0.0f32;
         for ch in &p.characters {
-            if ch.is_alive() {
+            if ch.alive {
                 s += 12.0; // survival bonus
                 s += (ch.hp as f32) * 3.0;
                 s += (ch.energy as f32) * 2.5;
             }
         }
         s += (p.dice.total() as f32) * 1.4;
-        s += (p.dice.omni() as f32) * 0.6;
+        s += (p.dice.count_lane(0) as f32) * 0.6;
         s += (p.hands.len() as f32) * 0.9;
         s += (p.summons.len() as f32) * 3.5;
         s += (p.supports.len() as f32) * 2.5;
@@ -51,6 +51,7 @@ fn action_order_priority(act: Action) -> u8 {
     match act {
         Action::UseSkill(s) => 40u8.saturating_add(s),
         Action::PlayCard { .. } => 30,
+        Action::SelectChoice(_) => 25,
         Action::SwitchActive(_) | Action::ChooseActive(_) => 20,
         Action::ElementalTuning { .. } => 10,
         Action::DeclareEnd => 1,
@@ -58,21 +59,24 @@ fn action_order_priority(act: Action) -> u8 {
     }
 }
 
-/// Depth-limited negamax search with alpha-beta pruning (for deterministic action-phase tactics).
-/// Because `GameState` is `Copy` (~1KB), branching is a flat memcpy with zero heap allocations.
-pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Action, f32) {
+/// Depth-limited negamax search with alpha-beta pruning directly over `GameV2`.
+pub fn search_best_action(reg: &RegistryV2, game: &GameV2, depth: u8) -> (Action, f32) {
     let mut actions = ActionBuf::new();
-    legal_actions(reg, state, &mut actions);
-    let root_actor = state.current_actor().unwrap_or(0);
+    game.legal_rl_actions(reg, &mut actions);
+    let root_actor = game.state.current_actor().unwrap_or(0);
     if actions.is_empty() {
-        return (Action::DeclareEnd, evaluate_heuristic(state, root_actor));
+        return (
+            Action::DeclareEnd,
+            evaluate_heuristic(&game.state, root_actor),
+        );
     }
     if actions.len() == 1 || depth == 0 {
-        return (actions.as_slice()[0], evaluate_heuristic(state, root_actor));
+        return (
+            actions.as_slice()[0],
+            evaluate_heuristic(&game.state, root_actor),
+        );
     }
 
-    // Simple tactical move ordering (Skills -> Cards -> Switches -> Tuning -> End) boosts alpha-beta cutoffs.
-    // Insertion sort over <=64 actions avoids pulling in 25 KB of std::slice::quicksort.
     let slice = actions.as_mut_slice();
     for i in 1..slice.len() {
         let key = slice[i];
@@ -89,10 +93,11 @@ pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Acti
     let mut best_val = f32::NEG_INFINITY;
     let mut alpha = f32::NEG_INFINITY;
     let beta = f32::INFINITY;
+    let mut child = *game;
 
     for &act in actions.iter() {
-        let mut child = *state;
-        step(reg, &mut child, act);
+        game.clone_into(&mut child);
+        child.step_rl(reg, act);
         let val = alphabeta(reg, &child, depth - 1, alpha, beta, root_actor);
         if val > best_val {
             best_val = val;
@@ -106,30 +111,31 @@ pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Acti
 }
 
 fn alphabeta(
-    reg: &Registry,
-    state: &GameState,
+    reg: &RegistryV2,
+    game: &GameV2,
     depth: u8,
     mut alpha: f32,
     mut beta: f32,
     root_actor: u8,
 ) -> f32 {
-    if depth == 0 || state.is_terminal() {
-        return evaluate_heuristic(state, root_actor);
+    if depth == 0 || game.state.is_terminal() {
+        return evaluate_heuristic(&game.state, root_actor);
     }
-    let actor = state.current_actor().unwrap_or(root_actor);
+    let actor = game.state.current_actor().unwrap_or(root_actor);
     let maximizing = actor == root_actor;
 
     let mut actions = ActionBuf::new();
-    legal_actions(reg, state, &mut actions);
+    game.legal_rl_actions(reg, &mut actions);
     if actions.is_empty() {
-        return evaluate_heuristic(state, root_actor);
+        return evaluate_heuristic(&game.state, root_actor);
     }
 
+    let mut child = *game;
     if maximizing {
         let mut value = f32::NEG_INFINITY;
         for &act in actions.iter() {
-            let mut child = *state;
-            step(reg, &mut child, act);
+            game.clone_into(&mut child);
+            child.step_rl(reg, act);
             value = value.max(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
             alpha = alpha.max(value);
             if alpha >= beta {
@@ -140,8 +146,8 @@ fn alphabeta(
     } else {
         let mut value = f32::INFINITY;
         for &act in actions.iter() {
-            let mut child = *state;
-            step(reg, &mut child, act);
+            game.clone_into(&mut child);
+            child.step_rl(reg, act);
             value = value.min(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
             beta = beta.min(value);
             if beta <= alpha {
@@ -155,62 +161,74 @@ fn alphabeta(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
-    use crate::dice::DicePool;
-    use crate::engine::{legal_actions, new_game, step};
-    use crate::state::{GameConfig, WaitingFor};
-    use crate::types::{DiceType, Phase};
+    use crate::deck_pool::DeckPool;
+    use crate::v2::generated::registry::REGISTRY_V2;
+    use crate::v2::state::{DicePoolV2, GameConfigV2, WaitingV2};
+    use crate::v2::types::{DiceKind, PhaseKind};
 
     #[test]
     fn evaluate_heuristic_is_antisymmetric_and_handles_terminal() {
-        let mut state = new_game(
-            CORE_REGISTRY,
-            &DECK_PYRO_VAPE,
-            &DECK_ELECTRO_CHARGED,
+        let pool = DeckPool::builtin_classic();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2::default(),
             42,
-            GameConfig::default(),
-        );
-        let h0 = evaluate_heuristic(&state, 0);
-        let h1 = evaluate_heuristic(&state, 1);
+        )
+        .unwrap();
+        let h0 = evaluate_heuristic(&game.state, 0);
+        let h1 = evaluate_heuristic(&game.state, 1);
         assert!((h0 + h1).abs() < 1e-4);
 
-        state.waiting = WaitingFor::GameOver;
-        state.winner = 0;
-        assert_eq!(evaluate_heuristic(&state, 0), 1000.0);
-        assert_eq!(evaluate_heuristic(&state, 1), -1000.0);
-        state.winner = 255;
-        assert_eq!(evaluate_heuristic(&state, 0), 0.0);
+        game.state.phase = PhaseKind::GameEnd;
+        game.state.waiting = WaitingV2::GameOver;
+        game.state.winner = 0;
+        assert_eq!(evaluate_heuristic(&game.state, 0), 1000.0);
+        assert_eq!(evaluate_heuristic(&game.state, 1), -1000.0);
+        game.state.winner = 255;
+        assert_eq!(evaluate_heuristic(&game.state, 0), 0.0);
     }
 
     #[test]
     fn search_best_action_finds_immediate_lethal_and_returns_legal_action() {
-        let mut state = new_game(
-            CORE_REGISTRY,
-            &DECK_PYRO_VAPE,
-            &DECK_ELECTRO_CHARGED,
-            7,
-            GameConfig {
+        let pool = DeckPool::builtin_classic();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2 {
                 always_omni: true,
-                ..GameConfig::default()
+                ..GameConfigV2::default()
             },
-        );
-        state.phase = Phase::Action;
-        state.waiting = WaitingFor::Action { who: 0 };
-        state.players[0].active_idx = 0;
-        state.players[0].dice = DicePool::empty();
-        state.players[0].dice.add(DiceType::Omni, 8);
-        state.players[0].hands.clear();
-        state.players[1].active_idx = 0;
-        // Opponent has only 1 alive character at 2 HP -> any skill is immediate lethal!
-        state.players[1].characters[0].hp = 2;
-        state.players[1].characters[1].hp = 0;
-        state.players[1].characters[1].alive = false;
-        state.players[1].characters[2].hp = 0;
-        state.players[1].characters[2].alive = false;
+            7,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.stack.clear();
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        game.state.players[0].hands.clear();
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[1].characters[0].hp = 2;
+        game.state.players[1].characters[1].hp = 0;
+        game.state.players[1].characters[1].alive = false;
+        game.state.players[1].characters[2].hp = 0;
+        game.state.players[1].characters[2].alive = false;
 
-        let (best, val) = search_best_action(CORE_REGISTRY, &state, 2);
+        let (best, val) = search_best_action(&REGISTRY_V2, &game, 2);
         let mut legal = ActionBuf::new();
-        legal_actions(CORE_REGISTRY, &state, &mut legal);
+        game.legal_rl_actions(&REGISTRY_V2, &mut legal);
         assert!(legal.as_slice().contains(&best));
         assert!(
             matches!(best, Action::UseSkill(_)),
@@ -218,17 +236,15 @@ mod tests {
         );
         assert_eq!(val, 1000.0);
 
-        let mut next = state;
-        let out = step(CORE_REGISTRY, &mut next, best);
+        let mut next = game;
+        let out = next.step_rl(&REGISTRY_V2, best);
         assert!(out.terminal && out.winner == 0);
 
-        // Terminal state safely returns DeclareEnd with exact terminal heuristic (1000.0 for p0 win)
-        let (term_act, term_val) = search_best_action(CORE_REGISTRY, &next, 2);
+        let (term_act, term_val) = search_best_action(&REGISTRY_V2, &next, 2);
         assert_eq!(term_act, Action::DeclareEnd);
-        assert_eq!(term_val, evaluate_heuristic(&next, 0));
+        assert_eq!(term_val, evaluate_heuristic(&next.state, 0));
 
-        // Depth-0 returns the static heuristic instead of a placeholder 0.0
-        let (_, d0_val) = search_best_action(CORE_REGISTRY, &state, 0);
-        assert_eq!(d0_val, evaluate_heuristic(&state, 0));
+        let (_, d0_val) = search_best_action(&REGISTRY_V2, &game, 0);
+        assert_eq!(d0_val, evaluate_heuristic(&game.state, 0));
     }
 }

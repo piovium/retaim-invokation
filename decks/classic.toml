@@ -1,0 +1,55 @@
+# Classic 8-archetype Genius Invokation TCG Deck Pool (covering all 7 elements)
+# Every `share_code` is verified against `REGISTRY_V2`, `generated_share_ids.rs`,
+# and `verify_deck`.
+#
+# Usage:
+#   cargo run --release -p retaim-ai -- train --decks decks/classic.toml
+#   cargo run --release -p retaim-diff -- v2-fuzz --decks decks/classic.toml --games 50 --real-dice
+
+[[deck]]
+name = "Diluc-Xingqiu-Bennett"
+share_code = "AUAQ9goPAWAw+E0PBIDQwoYMCCBgw5AMCTAAyakMCpCQs/ELDzEQC/IQD7EgDvQQD+AA"
+weight = 1.0
+tags = ["classic", "vaporize", "pyro", "hydro"]
+
+[[deck]]
+name = "Fischl-Keqing-Mona"
+share_code = "AUCg9hwPAGCw+FYPBYBgwoAMCCAAw6wMCjDAyJcMCYBwyfEMD5AQs/ILDzEgC/QQD7AA"
+weight = 1.0
+tags = ["classic", "electro-charged", "electro", "hydro"]
+
+[[deck]]
+name = "Zhongli-Fischl-Mona"
+share_code = "AoDA+RoPAJCwwmgMBiCAw4wMCDDAyfEMD5AQs/ILDzAguPQLD4FAC/YQD7FgDvgQD+AA"
+weight = 1.0
+tags = ["classic", "geo-control", "geo", "electro", "hydro"]
+
+[[deck]]
+name = "Ganyu-Mona-Ayaka"
+share_code = "AIAQwgsMACBQw4AMCDAAyZAMCZAAs/ELDzAQtvILD2EgCvQQD6FAC/YQD7FgDvgQD+AA"
+weight = 1.0
+tags = ["classic", "freeze", "cryo", "hydro"]
+
+[[deck]]
+name = "Collei-Fischl-Keqing"
+share_code = "AmDw+BoPAYDAwlYMBSBgw4AMCDAAyKwMCoDAyfEMD5AQs/ILDzEgC/QQD7FADPYQD8AA"
+weight = 1.0
+tags = ["classic", "quicken", "dendro", "electro"]
+
+[[deck]]
+name = "Sucrose-Fischl-Xiangling"
+share_code = "ApBAwhoMASAgw1YMBTBgyPEMD4AQyfIMD5Ags/QLDzBAtvYLD2FgC/gQD7GADvkQD+AA"
+weight = 1.0
+tags = ["classic", "swirl", "anemo", "electro", "pyro"]
+
+[[deck]]
+name = "Xiangling-Xingqiu-Bennett"
+share_code = "AWAg+AoPAYAw+ZAPCZAAwpMMCSAww6kMCjCQyfEMD5AQs/ILDzEgC/QQD7FADvYQD+AA"
+weight = 1.0
+tags = ["classic", "national", "vaporize", "pyro", "hydro"]
+
+[[deck]]
+name = "Nilou-Collei-Kokomi"
+share_code = "AZAAwi8MACDQw5AMCTAAyPEMD4AQyfIMD5Ags/QLDzBAuPYLD4FgC/gQD7GADvkQD+AA"
+weight = 1.0
+tags = ["classic", "bloom", "hydro", "dendro"]

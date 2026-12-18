@@ -1,0 +1,14 @@
+{
+  "name": "@retaim-invokation/ts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "typecheck": "../vendor/genius-invokation/node_modules/.bin/tsc --noEmit",
+    "capture": "node src/capture/run_capture.ts",
+    "oracle": "node src/oracle/worker.ts"
+  }
+}

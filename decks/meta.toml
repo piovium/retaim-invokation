@@ -1,10 +1,10 @@
 # Official-format Genshin Impact Genius Invokation TCG Meta Deck Pool (v7.3.0)
 # Every `share_code` is a live 68-character official share code verified against
-# `FULL_REGISTRY` and `generated_share_ids.rs` (`UPSTREAM.toml` pinned commit).
+# `REGISTRY_V2` and `generated_share_ids.rs` (`UPSTREAM.toml` pinned commit).
 #
 # Usage:
 #   cargo run --release -p retaim-ai -- train --decks decks/meta.toml --mix-random 0.35
-#   cargo run --release -p retaim-diff -- fuzz --decks decks/meta.toml --games 20
+#   cargo run --release -p retaim-diff -- v2-fuzz --decks decks/meta.toml --games 50 --real-dice
 
 [[deck]]
 name = "Ineffa-Flins-Columbina (Lunar-Charged)"

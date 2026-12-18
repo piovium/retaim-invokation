@@ -143,7 +143,7 @@ const NATIVE_ONLY_SHORTCUTS = new Set([
 
 function parseCliArgs(argv) {
   const opts = {
-    giRepo: "../genius-invokation",
+    giRepo: "vendor/genius-invokation",
     out: null,
     stats: false,
     version: undefined,
@@ -206,13 +206,27 @@ function isDollarExpr(node) {
   if (node.type === "Identifier" && node.name === "$") {
     return true;
   }
-  if (node.type === "MemberExpression" && !node.computed) {
+  if (node.type === "MemberExpression") {
     return isDollarExpr(node.object);
   }
   if (node.type === "CallExpression") {
     return isDollarExpr(node.callee);
   }
   return false;
+}
+
+function unwrapTs(node) {
+  let cur = node;
+  while (
+    cur &&
+    (cur.type === "TSAsExpression" ||
+      cur.type === "TSSatisfiesExpression" ||
+      cur.type === "TSNonNullExpression" ||
+      cur.type === "ParenthesizedExpression")
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
 }
 
 function stripAstLocations(node) {
@@ -534,6 +548,16 @@ function createAstEvaluator({ coreMod, coreDataMod, queryPool, enums, globalBind
     if (node.type === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
       const v = evalDollarNode(node.argument, src, lookup, params);
       return typeof v === "number" ? (node.operator === "-" ? -v : v) : v;
+    }
+    if (node.type === "MemberExpression" && node.computed && isDollarExpr(node.object)) {
+      const obj = evalDollarNode(node.object, src, lookup, params);
+      const idx = params.length;
+      params.push({
+        index: idx,
+        kind: "where",
+        code: src.slice(node.property.start, node.property.end).replace(/\s+/g, " "),
+      });
+      return obj.my;
     }
     if (node.type === "MemberExpression" && !node.computed) {
       if (node.object.type === "Identifier" && enums[node.object.name]) {
@@ -933,6 +957,21 @@ function parseGtsFile(fullPath, srcDir, parseFn, extensionIdOffset, errors) {
             bindingName = a.bindingName.name;
             bindingAccess = a.bindingAccessModifier ?? "public";
             localBindings.set(bindingName, id);
+          }
+        } else if (an === "technique") {
+          const techAttrs = a.body.namedAttributes?.attributes ?? [];
+          for (const ta of techAttrs) {
+            if (attrName(ta) === "skill") {
+              const skAttrs = ta.body.namedAttributes?.attributes ?? [];
+              for (const ska of skAttrs) {
+                if (attrName(ska) === "id" && ska.bindingName) {
+                  const skId = ska.body.positionalAttributes.attributes[0]?.value;
+                  if (typeof skId === "number") {
+                    localBindings.set(ska.bindingName.name, skId);
+                  }
+                }
+              }
+            }
           }
         } else if (an === "reserved") {
           reserved = true;
@@ -1855,20 +1894,25 @@ async function main() {
         if (d.id.type !== "Identifier" || !d.init) {
           continue;
         }
-        if (d.init.type === "ArrayExpression") {
+        let initNode = unwrapTs(d.init);
+        if (initNode?.type === "ArrowFunctionExpression" && initNode.params.length === 0) {
+          initNode = unwrapTs(initNode.body);
+        }
+        if (initNode?.type === "ArrayExpression") {
           const vals = [];
           let ok = true;
-          for (const el of d.init.elements) {
+          for (const el of initNode.elements) {
             if (!el) {
               ok = false;
               break;
             }
-            if (el.type === "SpreadElement" && el.argument.type === "Identifier" && arrayConsts.has(el.argument.name)) {
-              vals.push(...arrayConsts.get(el.argument.name));
-            } else if (el.type === "Identifier" && lookup(el.name) !== undefined) {
-              vals.push(lookup(el.name));
-            } else if (el.type === "Literal") {
-              vals.push(el.value);
+            const uel = unwrapTs(el);
+            if (uel.type === "SpreadElement" && uel.argument.type === "Identifier" && arrayConsts.has(uel.argument.name)) {
+              vals.push(...arrayConsts.get(uel.argument.name));
+            } else if (uel.type === "Identifier" && lookup(uel.name) !== undefined) {
+              vals.push(lookup(uel.name));
+            } else if (uel.type === "Literal") {
+              vals.push(uel.value);
             } else {
               ok = false;
               break;
@@ -1906,8 +1950,9 @@ async function main() {
         if (d.id.type !== "Identifier" || !d.init) {
           continue;
         }
-        if (isDollarExpr(d.init)) {
-          const res = evaluator.evalDollarQuery(d.init, info.src, lookup);
+        const initNode = unwrapTs(d.init);
+        if (isDollarExpr(initNode)) {
+          const res = evaluator.evalDollarQuery(initNode, info.src, lookup);
           if (res.ok && res.params.length === 0) {
             queryConsts.set(d.id.name, res.entry);
             exportedConstants[d.id.name] = {
@@ -1916,10 +1961,10 @@ async function main() {
               sourceFile: info.rel,
             };
           }
-        } else if (d.init.type === "ObjectExpression") {
+        } else if (initNode?.type === "ObjectExpression") {
           const entries = {};
           let ok = true;
-          for (const prop of d.init.properties) {
+          for (const prop of initNode.properties) {
             if (prop.type !== "Property") {
               ok = false;
               break;

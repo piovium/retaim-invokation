@@ -23,3 +23,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace
+      - name: Verify upstream metadata & decks
+        run: |
+          cargo xtask check-upstream
+          cargo xtask check-decks

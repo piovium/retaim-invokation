@@ -2,11 +2,11 @@
 resolver = "2"
 members = [
   "crates/retaim-core",
-  "crates/retaim-data-gen",
   "crates/retaim-proto",
   "crates/retaim-ai",
   "crates/retaim-bench",
   "crates/retaim-diff",
+  "crates/xtask",
 ]
 
 [workspace.package]

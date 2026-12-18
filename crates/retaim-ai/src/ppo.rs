@@ -1,30 +1,48 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v3 Pure-Rust Self-Play DeepNash R-NaD + PPO + Win-Rate-Weighted PFSP League trainer on Burn 0.22:
-// - GPU-resident rollout tensors (zero host buffer re-uploads across rollout -> R-NaD -> PPO)
-// - Full-batch inference step (cuts GPU command-buffer syncs in half vs split ping-pong)
-// - Single per-epoch GPU permutation + zero-copy contiguous `slice()` minibatches (eliminates 11x random gathers)
-// - Packed `[B, 5]` scalar target tensor + elementwise `GradientClippingConfig::Value(1.0)` (zero L2 syncs)
-// - Exact DeepNash reward transformation (`r' = r - eta * (log pi - log pi_reg)`) + KL early-stopping
-// - Learner-masked PFSP critic/entropy/KL losses + annealed `hp_shaping` + compacted active-only eval.
+// SOTA v3.5 Pure-Rust Self-Play Rao-Blackwellized R-NaD + PPO + Stratified Reservoir PFSP League
+// trainer on Burn 0.22:
+// - Rao-Blackwellized Exact Single-Counted R-NaD: state-level `k_t = D_KL(pi_old || pi_reg)` in
+//   transformed self-play reward `r_tilde_t = r_t + F_t - eta * m_sp_t * k_t` (symmetric on
+//   self-play, disabled on PFSP, zero action-sampling variance, zero double-counting).
+// - Exact Potential-Based HP Shaping (`F_t = gamma*(1-d_t)*sigma_t*Phi(s_{t+1}) - Phi(s_t)`).
+// - Decoupled Public Value Head (`V_pub`) 50/50 Huber distillation against `sg(V_oracle)` + `R_t`.
+// - Permutation-Invariant Belief Loss (`[0..8]` dice Huber + `[8..32]` bag Huber + `[32..64]` BCE).
+// - True Zero-Sync GPU Global L2 Grad Norm Clipping (`0.5`) via 2-pass `ModuleVisitor`.
+// - Per-Env Stratified Reservoir PFSP (20 slots: 4 anchors + 12 reservoir + 4 recent, up to 4
+//   active opponents per rollout).
+// - Gated Double-Buffered CPU<->GPU Ping-Pong Rollout (`n >= 128 && (cuda || metal)`) with
+//   `infer_dtype` VRAM-halved observation storage.
+// - Full `--resume` persistence (model + AdamW optimizer + `rnad_reg` + `state.json`).
+// - Held-out Generalization Eval (`meta` + `mutated-meta` + `unseen-synergy`) with paired-seat
+//   duplicate matches.
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Instant;
 
-use burn::grad_clipping::GradientClippingConfig;
+use burn::module::{Module, ModuleVisitor, Param};
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
-use burn::tensor::{Distribution, FloatDType};
+use burn::tensor::{DType, Distribution, FloatDType};
+use retaim_core::REGISTRY_V2;
 use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::cards::CORE_REGISTRY;
-use retaim_core::deck_pool::DeckPool;
-use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
+use retaim_core::deck_pool::{
+    DeckPool, OwnedDeckSpec, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck,
+};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, VOCAB_SIZE,
+};
 use retaim_core::rng::MinStdRng;
 
 const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
 const PPO_TARGET_KL: f32 = 0.03;
+const GLOBAL_GRAD_CLIP_NORM: f32 = 0.5;
+const MAX_ACTIVE_PFSP_OPPS: usize = 4;
+const PFSP_ANCHOR_SLOTS: usize = 4;
+const PFSP_RESERVOIR_SLOTS: usize = 12;
+const PFSP_RECENT_SLOTS: usize = 4;
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::vec_env::{RustBatchEnv, StepBatchOut};
@@ -57,7 +75,7 @@ pub struct PpoConfig {
     pub eval_every: usize,
     pub save_every: usize,
     pub save_path: String,
-    /// Optional checkpoint path stem to resume training weights from.
+    /// Optional checkpoint path stem to resume training (model + optim + rnad_reg + state.json).
     pub resume_path: Option<String>,
     /// Deck pool source (`None` / `"v7.3"` -> latest embedded `decks/meta.toml`, `"classic"` -> 8 classic Meta decks, or TOML file path).
     pub decks_path: Option<String>,
@@ -107,7 +125,7 @@ impl Default for PpoConfig {
             d_model: 128,
             n_heads: 4,
             n_layers: 3,
-            pfsp_pool_size: 8,
+            pfsp_pool_size: 20,
             pfsp_snapshot_every: 15,
             log_every: 5,
             eval_every: 20,
@@ -126,7 +144,6 @@ impl PpoConfig {
     /// Apply hardware-tuned preset defaults (`m4`, `m4-pro`, `l4`, `cpu`).
     pub fn from_preset(preset: &str) -> Self {
         match preset {
-            // Apple M4 (10-core CPU + 10-core Metal GPU, unified memory)
             "m4" => Self {
                 num_envs: 128,
                 rollout_steps: 64,
@@ -141,10 +158,9 @@ impl PpoConfig {
                 log_every: 10,
                 eval_every: 100,
                 save_every: 100,
-                save_path: "checkpoints/m4_sota_v3".to_string(),
+                save_path: "checkpoints/m4_sota_v35".to_string(),
                 ..Self::default()
             },
-            // Apple M4 Pro / Max (12-16 core CPU + 20-40 core Metal GPU)
             "m4-pro" => Self {
                 num_envs: 256,
                 rollout_steps: 64,
@@ -159,10 +175,9 @@ impl PpoConfig {
                 log_every: 10,
                 eval_every: 100,
                 save_every: 100,
-                save_path: "checkpoints/m4_pro_sota_v3".to_string(),
+                save_path: "checkpoints/m4_pro_sota_v35".to_string(),
                 ..Self::default()
             },
-            // GCP Spot NVIDIA L4 (`g2-standard-8` / `g2-standard-16`)
             "l4" => Self {
                 num_envs: 1024,
                 rollout_steps: 128,
@@ -177,10 +192,9 @@ impl PpoConfig {
                 log_every: 5,
                 eval_every: 100,
                 save_every: 100,
-                save_path: "checkpoints/gcp_l4_sota_v3".to_string(),
+                save_path: "checkpoints/gcp_l4_sota_v35".to_string(),
                 ..Self::default()
             },
-            // Lightweight CPU smoke preset
             "cpu" => Self {
                 num_envs: 32,
                 rollout_steps: 32,
@@ -200,6 +214,10 @@ impl PpoConfig {
         }
     }
 }
+
+// ============================================================================
+// Stratified Reservoir PFSP League Pool (20 slots: 4 anchors + 12 reservoir + 4 recent)
+// ============================================================================
 
 struct PfspEntry {
     net: RetaimNet,
@@ -224,20 +242,242 @@ impl PfspEntry {
     }
 }
 
-fn select_pfsp_idx(pool: &VecDeque<PfspEntry>, rng: &mut MinStdRng) -> Option<usize> {
-    if pool.is_empty() {
-        return None;
-    }
-    let total_w: f32 = pool.iter().map(PfspEntry::priority).sum();
-    let u = (rng.next_u32() as f32 / 2_147_483_647.0) * total_w;
-    let mut acc = 0.0f32;
-    for (idx, entry) in pool.iter().enumerate() {
-        acc += entry.priority();
-        if acc >= u {
-            return Some(idx);
+#[derive(Clone, Debug)]
+pub struct PfspPoolMeta {
+    pub total_seen: usize,
+    pub num_anchors: usize,
+    pub num_reservoir: usize,
+    pub num_recent: usize,
+}
+
+struct StratifiedPfspPool {
+    max_total: usize,
+    anchors: Vec<PfspEntry>,
+    reservoir: Vec<PfspEntry>,
+    recent: VecDeque<PfspEntry>,
+    total_seen: usize,
+}
+
+impl StratifiedPfspPool {
+    fn new(max_total: usize) -> Self {
+        Self {
+            max_total,
+            anchors: Vec::with_capacity(PFSP_ANCHOR_SLOTS),
+            reservoir: Vec::with_capacity(PFSP_RESERVOIR_SLOTS),
+            recent: VecDeque::with_capacity(PFSP_RECENT_SLOTS),
+            total_seen: 0,
         }
     }
-    Some(pool.len() - 1)
+
+    fn len(&self) -> usize {
+        self.anchors.len() + self.reservoir.len() + self.recent.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn meta(&self) -> PfspPoolMeta {
+        PfspPoolMeta {
+            total_seen: self.total_seen,
+            num_anchors: self.anchors.len(),
+            num_reservoir: self.reservoir.len(),
+            num_recent: self.recent.len(),
+        }
+    }
+
+    fn get(&self, flat_idx: usize) -> &PfspEntry {
+        let a = self.anchors.len();
+        if flat_idx < a {
+            return &self.anchors[flat_idx];
+        }
+        let r = self.reservoir.len();
+        if flat_idx < a + r {
+            return &self.reservoir[flat_idx - a];
+        }
+        &self.recent[flat_idx - a - r]
+    }
+
+    fn get_mut(&mut self, flat_idx: usize) -> &mut PfspEntry {
+        let a = self.anchors.len();
+        if flat_idx < a {
+            return &mut self.anchors[flat_idx];
+        }
+        let r = self.reservoir.len();
+        if flat_idx < a + r {
+            return &mut self.reservoir[flat_idx - a];
+        }
+        &mut self.recent[flat_idx - a - r]
+    }
+
+    fn push_snapshot(&mut self, net: RetaimNet, rng: &mut MinStdRng) {
+        if self.max_total == 0 {
+            return;
+        }
+        self.total_seen += 1;
+        let anchor_cap = PFSP_ANCHOR_SLOTS.min(self.max_total);
+        let recent_cap = PFSP_RECENT_SLOTS.min(self.max_total.saturating_sub(anchor_cap).max(1));
+        let reservoir_cap = self
+            .max_total
+            .saturating_sub(anchor_cap)
+            .saturating_sub(recent_cap)
+            .min(PFSP_RESERVOIR_SLOTS);
+
+        // Save permanent anchor milestones at logarithmically spaced intervals
+        let is_anchor_milestone = self.anchors.len() < anchor_cap
+            && self.len() < self.max_total
+            && (self.total_seen == 1
+                || self.total_seen == 4
+                || self.total_seen == 12
+                || self.total_seen == 30);
+        if is_anchor_milestone {
+            self.anchors.push(PfspEntry::new(net));
+            return;
+        }
+
+        // Push newest into `recent`; when `recent` overflows, demote oldest into Algorithm-R reservoir
+        if self.recent.len() >= recent_cap
+            && let Some(evicted) = self.recent.pop_front()
+            && reservoir_cap > 0
+        {
+            if self.reservoir.len() < reservoir_cap {
+                self.reservoir.push(evicted);
+            } else {
+                let slot = rng.next_bound(self.total_seen.max(1));
+                if slot < reservoir_cap {
+                    self.reservoir[slot] = evicted;
+                }
+            }
+        }
+        if self.len() < self.max_total || !self.recent.is_empty() {
+            self.recent.push_back(PfspEntry::new(net));
+        }
+    }
+
+    /// Sample up to `max_k` distinct opponent flat indices weighted by PFSP priority `(1 - wr)^2 + 0.05`.
+    fn sample_active_opponents(&self, max_k: usize, rng: &mut MinStdRng) -> Vec<usize> {
+        let total = self.len();
+        if total == 0 || max_k == 0 {
+            return Vec::new();
+        }
+        let k = total.min(max_k);
+        let mut weights: Vec<f32> = (0..total).map(|i| self.get(i).priority()).collect();
+        let mut picked = Vec::with_capacity(k);
+        for _ in 0..k {
+            let sum: f32 = weights.iter().sum();
+            if sum <= 1e-8 {
+                break;
+            }
+            let u = (rng.next_u32() as f32 / 2_147_483_647.0) * sum;
+            let mut acc = 0.0f32;
+            let mut choice = total - 1;
+            for (idx, &w) in weights.iter().enumerate() {
+                if w <= 0.0 {
+                    continue;
+                }
+                acc += w;
+                if acc >= u {
+                    choice = idx;
+                    break;
+                }
+            }
+            weights[choice] = 0.0;
+            picked.push(choice);
+        }
+        picked
+    }
+}
+
+// ============================================================================
+// True Zero-Sync GPU Global L2 Gradient Norm Clipping (2-pass ModuleVisitor)
+// ============================================================================
+
+/// Clip gradients by global L2 norm `max_norm` entirely on-device with ZERO `.into_scalar()` syncs!
+pub fn clip_global_grad_norm(model: &RetaimNet, grads: &mut GradientsParams, max_norm: f32) {
+    struct NormSqVisitor<'a> {
+        grads: &'a GradientsParams,
+        total_sq: Option<Tensor<1>>,
+    }
+    impl ModuleVisitor for NormSqVisitor<'_> {
+        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+            if let Some(g) = self.grads.get::<D>(param.id) {
+                let g_f32 = if g.dtype() != DType::F32 {
+                    g.cast(FloatDType::F32)
+                } else {
+                    g
+                };
+                let sq = g_f32.powi_scalar(2).sum();
+                self.total_sq = Some(match self.total_sq.take() {
+                    Some(acc) => acc + sq,
+                    None => sq,
+                });
+            }
+        }
+    }
+
+    let mut pass1 = NormSqVisitor {
+        grads,
+        total_sq: None,
+    };
+    model.visit(&mut pass1);
+    let Some(total_sq) = pass1.total_sq else {
+        return;
+    };
+
+    // Pure on-device scale factor `[1]`: min(1.0, max_norm / sqrt(total_sq + 1e-12))
+    let scale = total_sq
+        .add_scalar(1e-12f32)
+        .sqrt()
+        .recip()
+        .mul_scalar(max_norm)
+        .clamp_max(1.0f32);
+
+    struct ScaleVisitor<'a> {
+        grads: &'a mut GradientsParams,
+        scale: Tensor<1>,
+    }
+    impl ModuleVisitor for ScaleVisitor<'_> {
+        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+            if let Some(g) = self.grads.remove::<D>(param.id) {
+                let g_dtype = g.dtype();
+                let s = if self.scale.dtype() != g_dtype {
+                    let fd = match g_dtype {
+                        DType::F16 => FloatDType::F16,
+                        DType::BF16 => FloatDType::BF16,
+                        _ => FloatDType::F32,
+                    };
+                    self.scale.clone().cast(fd)
+                } else {
+                    self.scale.clone()
+                };
+                let scaled = g.mul(s.reshape([1usize; D]));
+                self.grads.register(param.id, scaled);
+            }
+        }
+    }
+
+    let mut pass2 = ScaleVisitor { grads, scale };
+    model.visit(&mut pass2);
+}
+
+// ============================================================================
+// Loss Helpers (Huber & Numerically Stable BCE-with-Logits)
+// ============================================================================
+
+#[inline]
+fn huber_elementwise<const D: usize>(diff: Tensor<D>, delta: f32) -> Tensor<D> {
+    let abs_d = diff.abs();
+    let quad = abs_d.clone().clamp_max(delta);
+    let lin = abs_d - quad.clone();
+    quad.clone() * quad * 0.5 + lin.mul_scalar(delta)
+}
+
+#[inline]
+fn bce_with_logits_elementwise(logits: Tensor<2>, targets: Tensor<2>) -> Tensor<2> {
+    // Numerically stable: max(x, 0) - x * y + ln(1 + exp(-|x|))
+    let pos = logits.clone().clamp_min(0.0f32);
+    let neg_abs = logits.clone().abs().neg();
+    pos - logits * targets + neg_abs.exp().add_scalar(1.0f32).log()
 }
 
 #[inline]
@@ -277,13 +517,47 @@ pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
     match spec {
         None | Some("v7.3") | Some("latest") => DeckPool::builtin_v73(),
         Some("classic") => DeckPool::classic_meta(),
-        Some(path) => DeckPool::from_file(CORE_REGISTRY, Path::new(path))
+        Some(path) => DeckPool::from_file(&REGISTRY_V2, Path::new(path))
             .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
     }
 }
 
-/// Evaluate an inference `RetaimNet` on a specific `DeckPool`, compacting GPU batches strictly to
-/// active model-turn games (3-5x less wasted inference than running full `num_games` every turn).
+// ============================================================================
+// Paired-Seat Evaluation & Held-Out Generalization Suite
+// ============================================================================
+
+#[derive(Clone, Copy, Debug)]
+pub struct GeneralizationReport {
+    pub meta_wr: f32,
+    pub mutated_meta_wr: f32,
+    pub unseen_synergy_wr: f32,
+}
+
+/// Build a deterministic mutated-meta deck pool (swapping 4-8 cards legally per deck).
+pub fn build_mutated_meta_pool(base_pool: &DeckPool, seed: u32) -> DeckPool {
+    let mut rng = MinStdRng::new(seed.max(1));
+    let decks: Vec<OwnedDeckSpec> = base_pool
+        .decks
+        .iter()
+        .map(|d| mutate_deck(&REGISTRY_V2, d, &mut rng))
+        .collect();
+    DeckPool::from_owned(format!("{}-mutated", base_pool.source), decks)
+        .expect("mutated meta decks must form a valid pool")
+}
+
+/// Build a deterministic held-out unseen-synergy deck pool from all 149 verified characters.
+pub fn build_unseen_synergy_pool(count: usize, seed: u32) -> DeckPool {
+    let mut rng = MinStdRng::new(seed.max(1));
+    let decks: Vec<OwnedDeckSpec> = (0..count.max(2))
+        .map(|_| generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng))
+        .collect();
+    DeckPool::from_owned("unseen-synergy".to_string(), decks)
+        .expect("generated synergy decks must form a valid pool")
+}
+
+/// Evaluate an inference `RetaimNet` on a specific `DeckPool` using paired-seat duplicate matches
+/// (games `2*k` and `2*k+1` play identical matchups & RNG seeds from opposite seats),
+/// compacting GPU batches strictly to active model-turn games.
 pub fn evaluate_net_with_pool(
     net: &RetaimNet,
     infer_device: &Device,
@@ -295,20 +569,19 @@ pub fn evaluate_net_with_pool(
     if num_games == 0 {
         return 0.0;
     }
-    let mut env = RustBatchEnv::with_decks(
+    let mut env = RustBatchEnv::paired_eval(
         num_games,
         if vs_search { 99991 } else { 77773 },
-        0.0,
         deck_pool.clone(),
-        0.0,
     );
     let mut step_out = StepBatchOut::new(num_games);
-    env.reset_all_into(&mut step_out);
+    env.encode_all_into(&mut step_out);
     let mut finished = vec![false; num_games];
     let mut opp_need_search = vec![false; num_games];
     let mut model_indices = Vec::with_capacity(num_games);
     let mut compact_obs = Vec::with_capacity(num_games * ACTOR_OBS_DIM);
     let mut compact_tok = Vec::with_capacity(num_games * NUM_ENTITY_TOKENS);
+    let mut compact_eq = Vec::with_capacity(num_games * CHAR_EQUIP_SLOTS);
     let mut compact_msk = Vec::with_capacity(num_games * ACTION_SPACE_SIZE);
     let mut chosen = vec![57usize; num_games];
     let mut wins = 0usize;
@@ -334,6 +607,7 @@ pub fn evaluate_net_with_pool(
             let mb = model_indices.len();
             compact_obs.clear();
             compact_tok.clear();
+            compact_eq.clear();
             compact_msk.clear();
             for &i in &model_indices {
                 compact_obs.extend_from_slice(
@@ -341,6 +615,9 @@ pub fn evaluate_net_with_pool(
                 );
                 compact_tok.extend_from_slice(
                     &step_out.token_ids[i * NUM_ENTITY_TOKENS..(i + 1) * NUM_ENTITY_TOKENS],
+                );
+                compact_eq.extend_from_slice(
+                    &step_out.char_equip_ids[i * CHAR_EQUIP_SLOTS..(i + 1) * CHAR_EQUIP_SLOTS],
                 );
                 compact_msk.extend_from_slice(
                     &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE],
@@ -350,9 +627,11 @@ pub fn evaluate_net_with_pool(
                 .reshape([mb, ACTOR_OBS_DIM]);
             let tok_t = Tensor::<1, Int>::from_data(compact_tok.as_slice(), infer_device)
                 .reshape([mb, NUM_ENTITY_TOKENS]);
+            let eq_t = Tensor::<1, Int>::from_data(compact_eq.as_slice(), infer_device)
+                .reshape([mb, CHAR_EQUIP_SLOTS]);
             let msk_t = Tensor::<1>::from_data(compact_msk.as_slice(), infer_device)
                 .reshape([mb, ACTION_SPACE_SIZE]);
-            let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
+            let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
             lp_t.into_data().try_to_vec().unwrap()
         } else {
             Vec::new()
@@ -410,6 +689,55 @@ pub fn evaluate_net_with_pool(
     (wins as f32) / (num_games as f32)
 }
 
+/// Run the 3-split held-out generalization eval (`meta`, `mutated-meta`, `unseen-synergy`)
+/// using paired-seat duplicate matches.
+pub fn evaluate_generalization_suite(
+    net: &RetaimNet,
+    infer_device: &Device,
+    deck_pool: &DeckPool,
+    games_per_split: usize,
+    vs_search: bool,
+    search_depth: u8,
+) -> GeneralizationReport {
+    let games = games_per_split.max(2) & !1; // even for paired-seat duplicates
+    let mutated_pool = build_mutated_meta_pool(deck_pool, 314_159);
+    let unseen_pool = build_unseen_synergy_pool(16, 271_828);
+    GeneralizationReport {
+        meta_wr: evaluate_net_with_pool(
+            net,
+            infer_device,
+            vs_search,
+            games,
+            search_depth,
+            deck_pool,
+        ),
+        mutated_meta_wr: evaluate_net_with_pool(
+            net,
+            infer_device,
+            vs_search,
+            games,
+            search_depth,
+            &mutated_pool,
+        ),
+        unseen_synergy_wr: evaluate_net_with_pool(
+            net,
+            infer_device,
+            vs_search,
+            games,
+            search_depth,
+            &unseen_pool,
+        ),
+    }
+}
+
+// ============================================================================
+// Full `--resume` Checkpoint Persistence (Model + Optim + R-NaD Reg + state.json)
+// ============================================================================
+
+fn ckpt_stem(path: &str) -> &str {
+    path.strip_suffix(".mpk").unwrap_or(path)
+}
+
 pub fn save_checkpoint(net: &RetaimNet, path: &str) {
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
@@ -436,27 +764,70 @@ fn parse_upstream_field(key: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn save_checkpoint_with_meta(
-    net: &RetaimNet,
+#[allow(clippy::too_many_arguments)]
+fn save_full_training_checkpoint(
+    model_infer: &RetaimNet,
+    reg_net_infer: &RetaimNet,
+    optim: &burn::optim::ModuleOptimizer,
     cfg: &PpoConfig,
     pool: &DeckPool,
+    pfsp_meta: &PfspPoolMeta,
     updates_done: usize,
+    global_steps: usize,
 ) {
-    save_checkpoint(net, &cfg.save_path);
+    save_checkpoint(model_infer, &cfg.save_path);
+    let stem = ckpt_stem(&cfg.save_path);
+
+    // Save AdamW optimizer moments (`<stem>.optim.mpk`)
+    let optim_path = format!("{stem}.optim.mpk");
+    if let Err(e) = optim.save(&optim_path) {
+        eprintln!("[warn] failed to save optimizer state {optim_path}: {e}");
+    }
+
+    // Save R-NaD reference policy (`<stem>.rnad.mpk`)
+    let rnad_path = format!("{stem}.rnad.mpk");
+    save_checkpoint(reg_net_infer, &rnad_path);
+
+    // Save full resume state (`<stem>.state.json`)
+    let state_json = serde_json::json!({
+        "arch": "v3.5-perceiverio-dualbank",
+        "update": updates_done,
+        "global_steps": global_steps,
+        "pfsp_meta": {
+            "total_seen": pfsp_meta.total_seen,
+            "num_anchors": pfsp_meta.num_anchors,
+            "num_reservoir": pfsp_meta.num_reservoir,
+            "num_recent": pfsp_meta.num_recent,
+        },
+        "arch_cfg": {
+            "vocab_size": VOCAB_SIZE,
+            "d_model": cfg.d_model,
+            "n_heads": cfg.n_heads,
+            "n_layers": cfg.n_layers,
+        },
+    });
+    let state_path = format!("{stem}.state.json");
+    if let Ok(pretty) = serde_json::to_string_pretty(&state_json)
+        && let Err(e) = std::fs::write(&state_path, pretty)
+    {
+        eprintln!("[warn] failed to write training state {state_path}: {e}");
+    }
+
+    // Maintain `.meta.json` summary alongside checkpoint
     let meta = serde_json::json!({
-        "arch": "v3-perceiver-pointer",
+        "arch": "v3.5-perceiverio-dualbank",
         "upstream_commit": parse_upstream_field("commit"),
-        "gi_version": parse_upstream_field("gi_version"),
+        "gi_version": parse_upstream_field("game_version"),
         "decks_source": pool.source,
         "num_decks": pool.len(),
         "mix_random": cfg.mix_random,
         "updates": updates_done,
+        "global_steps": global_steps,
         "d_model": cfg.d_model,
         "n_heads": cfg.n_heads,
         "n_layers": cfg.n_layers,
         "rnad_eta": cfg.rnad_eta,
     });
-    let stem = cfg.save_path.strip_suffix(".mpk").unwrap_or(&cfg.save_path);
     let meta_path = format!("{stem}.meta.json");
     if let Ok(pretty) = serde_json::to_string_pretty(&meta)
         && let Err(e) = std::fs::write(&meta_path, pretty)
@@ -468,6 +839,10 @@ fn save_checkpoint_with_meta(
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
     cfg.init(device).load_file(path)
 }
+
+// ============================================================================
+// Rollout Inference Helper (supports up to 4 active Stratified PFSP opponents)
+// ============================================================================
 
 struct RolloutScratch {
     opp_indices: Vec<i32>,
@@ -485,21 +860,197 @@ impl RolloutScratch {
     }
 }
 
+struct ChunkInferResult {
+    obs_t: Tensor<2>,
+    tok_t: Tensor<2, Int>,
+    eq_t: Tensor<2, Int>,
+    priv_t: Tensor<2>,
+    mask_t: Tensor<2>,
+    old_lp_t: Option<Tensor<2>>,
+    packed_vec: Vec<f32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn infer_rollout_chunk(
+    step_out: &StepBatchOut,
+    env_offset: usize,
+    chunk_n: usize,
+    pfsp_envs: usize,
+    active_opps: &[usize],
+    pool: &StratifiedPfspPool,
+    infer_net: &RetaimNet,
+    infer_device: &Device,
+    infer_dtype: FloatDType,
+    keep_old_lp: bool,
+    scratch: &mut RolloutScratch,
+) -> ChunkInferResult {
+    let mut obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+        .reshape([chunk_n, ACTOR_OBS_DIM]);
+    let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+        .reshape([chunk_n, NUM_ENTITY_TOKENS]);
+    let eq_t = Tensor::<1, Int>::from_data(step_out.char_equip_ids.as_slice(), infer_device)
+        .reshape([chunk_n, CHAR_EQUIP_SLOTS]);
+    let mut priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+        .reshape([chunk_n, PRIVILEGED_DIM]);
+    let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
+        .reshape([chunk_n, ACTION_SPACE_SIZE]);
+
+    // Store rollout observations in `infer_dtype` to halve GPU VRAM on CUDA/Metal!
+    if infer_dtype != FloatDType::F32 {
+        obs_t = obs_t.cast(infer_dtype);
+        priv_t = priv_t.cast(infer_dtype);
+    }
+
+    let (lp_t, val_t) = infer_net.forward_rollout(
+        obs_t.clone(),
+        tok_t.clone(),
+        eq_t.clone(),
+        priv_t.clone(),
+        msk_t.clone(),
+    );
+    let old_lp_t = keep_old_lp.then(|| {
+        if infer_dtype != FloatDType::F32 {
+            lp_t.clone().cast(infer_dtype)
+        } else {
+            lp_t.clone()
+        }
+    });
+    let (mut act_f_t, mut chosen_lp_t) = sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
+
+    // Per-env Stratified Reservoir PFSP: route each PFSP env `g_i < pfsp_envs` to its assigned opponent
+    if !active_opps.is_empty() && pfsp_envs > env_offset {
+        let num_opps = active_opps.len();
+        let local_lim = (pfsp_envs - env_offset).min(chunk_n);
+        for (opp_slot, &pool_idx) in active_opps.iter().enumerate() {
+            scratch.opp_indices.clear();
+            for (local_i, &next_actor) in step_out.next_actors.iter().enumerate().take(local_lim) {
+                let global_i = env_offset + local_i;
+                if global_i % num_opps == opp_slot && next_actor != (global_i % 2) as u8 {
+                    scratch.opp_indices.push(local_i as i32);
+                }
+            }
+            if scratch.opp_indices.is_empty() {
+                continue;
+            }
+            let opp_net = &pool.get(pool_idx).net;
+            let idx_t = Tensor::<1, Int>::from_data(scratch.opp_indices.as_slice(), infer_device);
+            let opp_obs = obs_t.clone().select(0, idx_t.clone());
+            let opp_tok = tok_t.clone().select(0, idx_t.clone());
+            let opp_eq = eq_t.clone().select(0, idx_t.clone());
+            let opp_msk = msk_t.clone().select(0, idx_t);
+            let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_eq, opp_msk.clone());
+            let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
+
+            let is_opp = &mut scratch.is_opp_host[..chunk_n];
+            let gather = &mut scratch.gather_idx[..chunk_n];
+            is_opp.fill(0.0);
+            gather.fill(0);
+            for (slot_pos, &li) in scratch.opp_indices.iter().enumerate() {
+                let uli = li as usize;
+                is_opp[uli] = 1.0;
+                gather[uli] = slot_pos as i32;
+            }
+            let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([chunk_n, 1]);
+            let keep_self = use_opp.clone().neg().add_scalar(1.0f32);
+            let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
+            let opp_act_full = opp_act_f.select(0, g_idx.clone());
+            let opp_lp_full = opp_lp_f.select(0, g_idx);
+
+            act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
+            chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
+        }
+    }
+
+    let packed_vec: Vec<f32> = Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
+        .into_data()
+        .try_to_vec()
+        .unwrap();
+
+    ChunkInferResult {
+        obs_t,
+        tok_t,
+        eq_t,
+        priv_t,
+        mask_t: msk_t,
+        old_lp_t,
+        packed_vec,
+    }
+}
+
+// ============================================================================
+// Main SOTA v3.5 Training Loop
+// ============================================================================
+
 pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let deck_pool = resolve_deck_pool(cfg.decks_path.as_deref());
     let train_device = Device::autodiff(infer_device.clone());
     let net_cfg = RetaimNetConfig::new()
+        .with_vocab_size(VOCAB_SIZE)
         .with_d_model(cfg.d_model)
         .with_n_heads(cfg.n_heads)
         .with_n_layers(cfg.n_layers);
 
+    // Disable Burn's per-param clip — we apply true Zero-Sync GPU Global L2 Clipping (`0.5`)!
+    let mut optim = AdamWConfig::new().with_weight_decay(1e-4).init();
+
+    let mut start_update = 0usize;
+    let mut global_steps = 0usize;
+    let mut resumed_rnad_path: Option<String> = None;
+
     let mut model = match cfg.resume_path.as_deref() {
         Some(path) => {
-            println!("[Retaim SOTA-v3 Burn-RL] Resuming weights from {path}");
+            println!("[Retaim SOTA-v3.5 Burn-RL] Resuming full training state from {path}");
+            let stem = ckpt_stem(path);
+            let state_path = format!("{stem}.state.json");
+            if let Ok(raw) = std::fs::read_to_string(&state_path)
+                && let Ok(st) = serde_json::from_str::<serde_json::Value>(&raw)
+            {
+                if let Some(d_saved) = st["arch_cfg"]["d_model"].as_u64() {
+                    assert_eq!(
+                        d_saved as usize, cfg.d_model,
+                        "resume d_model mismatch ({d_saved} vs {})",
+                        cfg.d_model
+                    );
+                }
+                if let Some(h_saved) = st["arch_cfg"]["n_heads"].as_u64() {
+                    assert_eq!(
+                        h_saved as usize, cfg.n_heads,
+                        "resume n_heads mismatch ({h_saved} vs {})",
+                        cfg.n_heads
+                    );
+                }
+                if let Some(l_saved) = st["arch_cfg"]["n_layers"].as_u64() {
+                    assert_eq!(
+                        l_saved as usize, cfg.n_layers,
+                        "resume n_layers mismatch ({l_saved} vs {})",
+                        cfg.n_layers
+                    );
+                }
+                start_update = st["update"].as_u64().unwrap_or(0) as usize;
+                global_steps = st["global_steps"].as_u64().unwrap_or(0) as usize;
+                println!(
+                    "  -> Restored state.json (update={start_update}, global_steps={global_steps})"
+                );
+            }
+            let optim_path = format!("{stem}.optim.mpk");
+            if Path::new(&optim_path).exists() {
+                match optim.clone().load(&optim_path) {
+                    Ok(loaded) => {
+                        optim = loaded;
+                        println!("  -> Restored AdamW optimizer state from {optim_path}");
+                    }
+                    Err(e) => eprintln!("[warn] failed to load optimizer {optim_path}: {e}"),
+                }
+            }
+            let rnad_path = format!("{stem}.rnad.mpk");
+            if Path::new(&rnad_path).exists() {
+                resumed_rnad_path = Some(rnad_path);
+            }
             load_checkpoint(&net_cfg, path, &train_device)
         }
         None => net_cfg.init(&train_device),
     };
+
     let make_infer_net = |m: &RetaimNet| -> RetaimNet {
         let net = m.valid().to_device(infer_device);
         if cfg.infer_dtype != FloatDType::F32 {
@@ -508,12 +1059,17 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             net
         }
     };
-    let mut reg_net_infer = make_infer_net(&model);
-    // Elementwise Value(1.0) clipping avoids ~45 per-param L2 norm GPU reductions per minibatch.
-    let mut optim = AdamWConfig::new()
-        .with_weight_decay(1e-4)
-        .with_grad_clipping(Some(GradientClippingConfig::Value(1.0)))
-        .init();
+
+    let mut reg_net_infer = if let Some(ref rpath) = resumed_rnad_path {
+        let loaded = load_checkpoint(&net_cfg, rpath, infer_device);
+        if cfg.infer_dtype != FloatDType::F32 {
+            loaded.cast_float_dtype(cfg.infer_dtype)
+        } else {
+            loaded
+        }
+    } else {
+        make_infer_net(&model)
+    };
 
     let n = cfg.num_envs.max(1);
     let mut env = RustBatchEnv::with_decks(
@@ -523,23 +1079,39 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         deck_pool.clone(),
         cfg.mix_random,
     );
+    env.set_gamma(cfg.gamma);
+
+    let use_ping_pong =
+        n >= 128 && n.is_multiple_of(2) && cfg!(any(feature = "cuda", feature = "metal"));
+    let half = n / 2;
+
     let mut step_out = StepBatchOut::new(n);
-    env.reset_all_into(&mut step_out);
+    let mut step_out_a = StepBatchOut::new(if use_ping_pong { half } else { 1 });
+    let mut step_out_b = StepBatchOut::new(if use_ping_pong { half } else { 1 });
+    if use_ping_pong {
+        env.reset_range_into(0..half, &mut step_out_a);
+        env.reset_range_into(half..n, &mut step_out_b);
+    } else {
+        env.reset_all_into(&mut step_out);
+    }
+
     let mut acts = vec![57usize; n];
     let mut rng = MinStdRng::new(cfg.seed.wrapping_mul(997) + 17);
 
-    let mut pool: VecDeque<PfspEntry> = VecDeque::with_capacity(cfg.pfsp_pool_size);
+    let mut pool = StratifiedPfspPool::new(cfg.pfsp_pool_size);
     let pfsp_envs = n / 4;
 
     let t_steps = cfg.rollout_steps.max(1);
     let batch_total = n * t_steps;
     let use_rnad = cfg.rnad_eta > 0.0;
 
-    // GPU-resident rollout step tensors: uploaded ONCE during rollout, reused directly for R-NaD & PPO!
+    // GPU-resident rollout step tensors (obs/priv stored in `infer_dtype` -> halves VRAM!)
     let mut gpu_obs_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
     let mut gpu_tok_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(t_steps);
+    let mut gpu_eq_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(t_steps);
     let mut gpu_priv_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
     let mut gpu_mask_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
+    let mut gpu_old_lp_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
 
     let mut act_buf = vec![0i32; batch_total];
     let mut logp_buf = vec![0.0f32; batch_total];
@@ -548,19 +1120,21 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut done_buf = vec![false; batch_total];
     let mut actor_id_buf = vec![0u8; batch_total];
     let mut learner_mask_buf = vec![1.0f32; batch_total];
+    let mut sp_mask_buf = vec![1.0f32; batch_total];
 
     let mut advantages = vec![0.0f32; batch_total];
     let mut returns = vec![0.0f32; batch_total];
-    let mut packed_targets_host = vec![0.0f32; batch_total * 5];
+    // Packed `[B, 6]`: [old_lp, old_val, norm_adv, ret, learner_mask, sp_mask]
+    let mut packed_targets_host = vec![0.0f32; batch_total * 6];
     let mut last_gae = vec![0.0f32; n];
     let mut perm: Vec<i32> = (0..batch_total as i32).collect();
     let mut rollout_scratch = RolloutScratch::new(n);
 
     let start_time = Instant::now();
-    let mut global_steps = 0usize;
+    let total_target_updates = start_update + cfg.total_updates;
 
     println!(
-        "[Retaim SOTA-v3 Burn-RL] Perceiver-Pointer R-NaD+PPO+PFSP | device={infer_device:?} | infer={:?} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
+        "[Retaim SOTA-v3.5 Burn-RL] PerceiverIO+DualBank | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
         cfg.infer_dtype,
         cfg.minibatch_size,
         cfg.d_model,
@@ -572,173 +1146,237 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         cfg.mix_random,
     );
 
-    for update in 1..=cfg.total_updates {
-        let should_log = cfg.log_every > 0 && (update == 1 || update % cfg.log_every == 0);
+    for local_upd in 1..=cfg.total_updates {
+        let update = start_update + local_upd;
+        let should_log =
+            cfg.log_every > 0 && (local_upd == 1 || update.is_multiple_of(cfg.log_every));
 
-        let progress = ((update - 1) as f64) / (cfg.total_updates.max(1) as f64);
+        let progress = ((update - 1) as f64) / (total_target_updates.max(1) as f64);
         let cosine = 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
         let cur_lr = cfg.lr * (0.1 + 0.9 * cosine);
 
-        // Linearly anneal `hp_shaping` -> 0.0 over the first 30% of updates so late-game optimizes pure win rate
+        // Linearly anneal potential-based `hp_shaping` -> 0.0 over first 30% of updates
         let shape_scale = (1.0 - (progress as f32) / 0.30).clamp(0.0, 1.0);
         env.set_hp_shaping(cfg.hp_shaping * shape_scale);
 
         if use_rnad
             && cfg.rnad_sync_every > 0
             && update > 1
-            && (update - 1) % cfg.rnad_sync_every == 0
+            && (update - 1).is_multiple_of(cfg.rnad_sync_every)
         {
             reg_net_infer = make_infer_net(&model);
         }
 
         let infer_net = make_infer_net(&model);
-        let pfsp_idx = if pfsp_envs > 0 {
-            select_pfsp_idx(&pool, &mut rng)
+        let active_opps = if pfsp_envs > 0 && !pool.is_empty() {
+            pool.sample_active_opponents(MAX_ACTIVE_PFSP_OPPS, &mut rng)
         } else {
-            None
+            Vec::new()
         };
-        let pfsp_net_ref = pfsp_idx.map(|idx| &pool[idx].net);
+        let has_pfsp = !active_opps.is_empty();
+        let mut pfsp_opp_wins = vec![0.0f32; active_opps.len()];
+        let mut pfsp_opp_games = vec![0.0f32; active_opps.len()];
 
-        // ---- 1. Single Full-Batch GPU-Resident Rollout (half as many GPU syncs, zero host re-upload) ----
+        // ---- 1. GPU-Resident Rollout (Gated Double-Buffered Ping-Pong on GPU when n >= 128) ----
         let roll_t0 = Instant::now();
         let mut games_done = 0usize;
-        let mut pfsp_self_wins = 0.0f32;
-        let mut pfsp_games = 0.0f32;
 
         gpu_obs_steps.clear();
         gpu_tok_steps.clear();
+        gpu_eq_steps.clear();
         gpu_priv_steps.clear();
         gpu_mask_steps.clear();
+        gpu_old_lp_steps.clear();
 
-        for t in 0..t_steps {
-            let row = t * n;
-            actor_id_buf[row..row + n].copy_from_slice(&step_out.next_actors);
-            for i in 0..n {
-                let is_pfsp_opp = pfsp_net_ref.is_some()
-                    && i < pfsp_envs
-                    && step_out.next_actors[i] != (i % 2) as u8;
-                learner_mask_buf[row + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
-            }
+        if use_ping_pong {
+            let mut acts_a = vec![57usize; half];
+            let mut acts_b = vec![57usize; half];
+            for t in 0..t_steps {
+                let row = t * n;
+                // Record pre-step actors & masks for half A and half B
+                actor_id_buf[row..row + half].copy_from_slice(&step_out_a.next_actors);
+                actor_id_buf[row + half..row + n].copy_from_slice(&step_out_b.next_actors);
+                for i in 0..n {
+                    let is_pfsp_env = has_pfsp && i < pfsp_envs;
+                    let is_pfsp_opp = is_pfsp_env && actor_id_buf[row + i] != (i % 2) as u8;
+                    learner_mask_buf[row + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
+                    sp_mask_buf[row + i] = if is_pfsp_env { 0.0 } else { 1.0 };
+                }
 
-            let obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
-                .reshape([n, ACTOR_OBS_DIM]);
-            let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
-                .reshape([n, NUM_ENTITY_TOKENS]);
-            let priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
-                .reshape([n, PRIVILEGED_DIM]);
-            let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
-                .reshape([n, ACTION_SPACE_SIZE]);
-
-            let (lp_t, val_t) = infer_net.forward_rollout(
-                obs_t.clone(),
-                tok_t.clone(),
-                priv_t.clone(),
-                msk_t.clone(),
-            );
-            let (mut act_f_t, mut chosen_lp_t) =
-                sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
-
-            if let Some(opp_net) = pfsp_net_ref
-                && pfsp_envs > 0
-            {
-                let lim = pfsp_envs.min(n);
-                rollout_scratch.opp_indices.clear();
-                rollout_scratch.opp_indices.extend(
-                    step_out.next_actors[..lim]
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, &a)| (a != (i % 2) as u8).then_some(i as i32)),
+                // Infer half A on GPU
+                let res_a = infer_rollout_chunk(
+                    &step_out_a,
+                    0,
+                    half,
+                    pfsp_envs,
+                    &active_opps,
+                    &pool,
+                    &infer_net,
+                    infer_device,
+                    cfg.infer_dtype,
+                    use_rnad,
+                    &mut rollout_scratch,
                 );
-                if !rollout_scratch.opp_indices.is_empty() {
-                    let idx_t = Tensor::<1, Int>::from_data(
-                        rollout_scratch.opp_indices.as_slice(),
+                for (i, slot) in acts_a.iter_mut().enumerate() {
+                    let a = (res_a.packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
+                    *slot = a;
+                    act_buf[row + i] = a as i32;
+                    logp_buf[row + i] = res_a.packed_vec[i * 3 + 1];
+                    val_buf[row + i] = res_a.packed_vec[i * 3 + 2];
+                }
+
+                // Overlap CPU step of half A with GPU inference of half B!
+                let res_b = std::thread::scope(|s| {
+                    let cpu_h = s.spawn(|| {
+                        env.step_range_into(0..half, &acts_a, &mut step_out_a);
+                    });
+                    let rb = infer_rollout_chunk(
+                        &step_out_b,
+                        half,
+                        half,
+                        pfsp_envs,
+                        &active_opps,
+                        &pool,
+                        &infer_net,
                         infer_device,
+                        cfg.infer_dtype,
+                        use_rnad,
+                        &mut rollout_scratch,
                     );
-                    let opp_obs = obs_t.clone().select(0, idx_t.clone());
-                    let opp_tok = tok_t.clone().select(0, idx_t.clone());
-                    let opp_msk = msk_t.clone().select(0, idx_t);
-                    let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_msk.clone());
-                    let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
+                    cpu_h.join().expect("half-A CPU step thread panicked");
+                    rb
+                });
 
-                    let is_opp = &mut rollout_scratch.is_opp_host[..n];
-                    let gather = &mut rollout_scratch.gather_idx[..n];
-                    is_opp.fill(0.0);
-                    gather.fill(0);
-                    for (slot_pos, &env_i) in rollout_scratch.opp_indices.iter().enumerate() {
-                        let ei = env_i as usize;
-                        is_opp[ei] = 1.0;
-                        gather[ei] = slot_pos as i32;
+                for (i, slot) in acts_b.iter_mut().enumerate() {
+                    let a = (res_b.packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
+                    *slot = a;
+                    act_buf[row + half + i] = a as i32;
+                    logp_buf[row + half + i] = res_b.packed_vec[i * 3 + 1];
+                    val_buf[row + half + i] = res_b.packed_vec[i * 3 + 2];
+                }
+                env.step_range_into(half..n, &acts_b, &mut step_out_b);
+
+                gpu_obs_steps.push(Tensor::cat(vec![res_a.obs_t, res_b.obs_t], 0));
+                gpu_tok_steps.push(Tensor::cat(vec![res_a.tok_t, res_b.tok_t], 0));
+                gpu_eq_steps.push(Tensor::cat(vec![res_a.eq_t, res_b.eq_t], 0));
+                gpu_priv_steps.push(Tensor::cat(vec![res_a.priv_t, res_b.priv_t], 0));
+                gpu_mask_steps.push(Tensor::cat(vec![res_a.mask_t, res_b.mask_t], 0));
+                if let (Some(la), Some(lb)) = (res_a.old_lp_t, res_b.old_lp_t) {
+                    gpu_old_lp_steps.push(Tensor::cat(vec![la, lb], 0));
+                }
+
+                rew_buf[row..row + half].copy_from_slice(&step_out_a.rewards);
+                rew_buf[row + half..row + n].copy_from_slice(&step_out_b.rewards);
+                done_buf[row..row + half].copy_from_slice(&step_out_a.dones);
+                done_buf[row + half..row + n].copy_from_slice(&step_out_b.dones);
+                for (i, (&done, &winner)) in step_out_a
+                    .dones
+                    .iter()
+                    .chain(step_out_b.dones.iter())
+                    .zip(step_out_a.winners.iter().chain(step_out_b.winners.iter()))
+                    .enumerate()
+                {
+                    if done {
+                        games_done += 1;
+                        if has_pfsp && i < pfsp_envs {
+                            let slot = i % active_opps.len();
+                            pfsp_opp_games[slot] += 1.0;
+                            if winner == (i % 2) as u8 {
+                                pfsp_opp_wins[slot] += 1.0;
+                            }
+                        }
                     }
-                    let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([n, 1]);
-                    let keep_self = use_opp.clone().neg().add_scalar(1.0f32);
-                    let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
-                    let opp_act_full = opp_act_f.select(0, g_idx.clone());
-                    let opp_lp_full = opp_lp_f.select(0, g_idx);
-
-                    act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
-                    chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
                 }
             }
+        } else {
+            for t in 0..t_steps {
+                let row = t * n;
+                actor_id_buf[row..row + n].copy_from_slice(&step_out.next_actors);
+                for i in 0..n {
+                    let is_pfsp_env = has_pfsp && i < pfsp_envs;
+                    let is_pfsp_opp = is_pfsp_env && step_out.next_actors[i] != (i % 2) as u8;
+                    learner_mask_buf[row + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
+                    sp_mask_buf[row + i] = if is_pfsp_env { 0.0 } else { 1.0 };
+                }
 
-            // Retain tensors on device for zero-copy R-NaD & PPO reuse
-            gpu_obs_steps.push(obs_t);
-            gpu_tok_steps.push(tok_t);
-            gpu_priv_steps.push(priv_t);
-            gpu_mask_steps.push(msk_t);
+                let res = infer_rollout_chunk(
+                    &step_out,
+                    0,
+                    n,
+                    pfsp_envs,
+                    &active_opps,
+                    &pool,
+                    &infer_net,
+                    infer_device,
+                    cfg.infer_dtype,
+                    use_rnad,
+                    &mut rollout_scratch,
+                );
 
-            let packed_vec: Vec<f32> =
-                Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
-                    .into_data()
-                    .try_to_vec()
-                    .unwrap();
-            for (i, slot) in acts.iter_mut().enumerate() {
-                let a = (packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
-                *slot = a;
-                act_buf[row + i] = a as i32;
-                logp_buf[row + i] = packed_vec[i * 3 + 1];
-                val_buf[row + i] = packed_vec[i * 3 + 2];
-            }
+                gpu_obs_steps.push(res.obs_t);
+                gpu_tok_steps.push(res.tok_t);
+                gpu_eq_steps.push(res.eq_t);
+                gpu_priv_steps.push(res.priv_t);
+                gpu_mask_steps.push(res.mask_t);
+                if let Some(lp_old) = res.old_lp_t {
+                    gpu_old_lp_steps.push(lp_old);
+                }
 
-            env.step_batch_into(&acts, &mut step_out);
-            rew_buf[row..row + n].copy_from_slice(&step_out.rewards);
-            done_buf[row..row + n].copy_from_slice(&step_out.dones);
-            for (i, (&done, &winner)) in step_out
-                .dones
-                .iter()
-                .zip(step_out.winners.iter())
-                .enumerate()
-            {
-                if done {
-                    games_done += 1;
-                    if i < pfsp_envs && pfsp_idx.is_some() {
-                        pfsp_games += 1.0;
-                        if winner == (i % 2) as u8 {
-                            pfsp_self_wins += 1.0;
+                for (i, slot) in acts.iter_mut().enumerate() {
+                    let a = (res.packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
+                    *slot = a;
+                    act_buf[row + i] = a as i32;
+                    logp_buf[row + i] = res.packed_vec[i * 3 + 1];
+                    val_buf[row + i] = res.packed_vec[i * 3 + 2];
+                }
+
+                env.step_batch_into(&acts, &mut step_out);
+                rew_buf[row..row + n].copy_from_slice(&step_out.rewards);
+                done_buf[row..row + n].copy_from_slice(&step_out.dones);
+                for (i, (&done, &winner)) in step_out
+                    .dones
+                    .iter()
+                    .zip(step_out.winners.iter())
+                    .enumerate()
+                {
+                    if done {
+                        games_done += 1;
+                        if has_pfsp && i < pfsp_envs {
+                            let slot = i % active_opps.len();
+                            pfsp_opp_games[slot] += 1.0;
+                            if winner == (i % 2) as u8 {
+                                pfsp_opp_wins[slot] += 1.0;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if let Some(idx) = pfsp_idx
-            && pfsp_games > 0.0
-        {
-            pool[idx].self_wins += pfsp_self_wins;
-            pool[idx].games += pfsp_games;
+        // Update win-rate stats for every active stratified PFSP opponent
+        for (slot, &pool_idx) in active_opps.iter().enumerate() {
+            if pfsp_opp_games[slot] > 0.0 {
+                let entry = pool.get_mut(pool_idx);
+                entry.self_wins += pfsp_opp_wins[slot];
+                entry.games += pfsp_opp_games[slot];
+            }
         }
         global_steps += batch_total;
         let roll_ms = roll_t0.elapsed().as_secs_f64() * 1000.0;
 
-        // ---- 2. Concatenate GPU Rollout + Precompute R-NaD ONCE + DeepNash Reward Transform + GAE ----
+        // ---- 2. Rao-Blackwellized Exact Single-Counted R-NaD + GAE ----
         let opt_t0 = Instant::now();
         let all_obs_inf = Tensor::cat(std::mem::take(&mut gpu_obs_steps), 0);
         let all_tok_inf = Tensor::cat(std::mem::take(&mut gpu_tok_steps), 0);
+        let all_eq_inf = Tensor::cat(std::mem::take(&mut gpu_eq_steps), 0);
         let all_priv_inf = Tensor::cat(std::mem::take(&mut gpu_priv_steps), 0);
         let all_mask_inf = Tensor::cat(std::mem::take(&mut gpu_mask_steps), 0);
 
         let all_reg_lp: Option<Tensor<2>> = if use_rnad {
+            let all_old_lp_inf = Tensor::cat(std::mem::take(&mut gpu_old_lp_steps), 0);
             let chunk_sz = cfg.minibatch_size.max(256);
             let mut reg_chunks = Vec::with_capacity(batch_total.div_ceil(chunk_sz));
+            let mut kl_chunks = Vec::with_capacity(batch_total.div_ceil(chunk_sz));
             let mut start = 0usize;
             while start < batch_total {
                 let end = (start + chunk_sz).min(batch_total);
@@ -746,28 +1384,48 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 let t_i = all_tok_inf
                     .clone()
                     .slice([start..end, 0..NUM_ENTITY_TOKENS]);
+                let eq_i = all_eq_inf.clone().slice([start..end, 0..CHAR_EQUIP_SLOTS]);
                 let m_i = all_mask_inf
                     .clone()
                     .slice([start..end, 0..ACTION_SPACE_SIZE]);
-                let (lp_i, _) = reg_net_infer.forward_policy(o_i, t_i, m_i);
-                reg_chunks.push(lp_i);
+                let (reg_lp_i, _) = reg_net_infer.forward_policy(o_i, t_i, eq_i, m_i.clone());
+
+                // State-level exact KL: k_t = sum_a pi_old(a|s_t) * (log pi_old(a|s_t) - log pi_reg(a|s_t))
+                let mut old_lp_i = all_old_lp_inf
+                    .clone()
+                    .slice([start..end, 0..ACTION_SPACE_SIZE]);
+                if old_lp_i.dtype() != DType::F32 {
+                    old_lp_i = old_lp_i.cast(FloatDType::F32);
+                }
+                let illegal_b = m_i.clone().lower_elem(0.5);
+                let safe_old = old_lp_i.mask_fill(illegal_b.clone(), 0.0f32);
+                let safe_reg = reg_lp_i.clone().mask_fill(illegal_b, 0.0f32);
+                let probs_old = safe_old.clone().exp() * m_i.clone();
+                let kl_i = (probs_old * (safe_old - safe_reg) * m_i)
+                    .sum_dim(1)
+                    .squeeze_dim::<1>(1);
+                kl_chunks.push(kl_i);
+
+                let reg_store = if cfg.infer_dtype != FloatDType::F32 {
+                    reg_lp_i.cast(cfg.infer_dtype)
+                } else {
+                    reg_lp_i
+                };
+                reg_chunks.push(reg_store);
                 start = end;
             }
             let reg_inf = Tensor::cat(reg_chunks, 0);
-            // DeepNash exact reward transformation: r'_t = r_t - eta * (log pi_theta(a_t) - log pi_reg(a_t))
-            let act_inf = Tensor::<1, Int>::from_data(act_buf.as_slice(), infer_device)
-                .reshape([batch_total, 1]);
-            let reg_chosen_vec: Vec<f32> = reg_inf
-                .clone()
-                .gather(1, act_inf)
-                .squeeze_dim::<1>(1)
-                .into_data()
-                .try_to_vec()
-                .unwrap();
+            let kl_old_reg_vec: Vec<f32> =
+                Tensor::cat(kl_chunks, 0).into_data().try_to_vec().unwrap();
+
+            // Rao-Blackwellized symmetric self-play reward transform:
+            // r_tilde_t = r_t + F_t - eta * m_sp_t * k_t
+            // (zero action-sampling variance, symmetric zero-sum on self-play, disabled on PFSP!)
             for i in 0..batch_total {
-                if learner_mask_buf[i] > 0.5 && reg_chosen_vec[i].is_finite() {
-                    let kl_step = (logp_buf[i] - reg_chosen_vec[i]).clamp(-20.0, 20.0);
-                    rew_buf[i] -= cfg.rnad_eta * kl_step;
+                let m_sp = sp_mask_buf[i];
+                let kt = kl_old_reg_vec[i];
+                if m_sp > 0.5 && kt.is_finite() {
+                    rew_buf[i] -= cfg.rnad_eta * kt.clamp(0.0, 20.0);
                 }
             }
             Some(reg_inf.to_device(&train_device))
@@ -775,19 +1433,47 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             None
         };
 
-        // Bootstrap final values (single batched forward)
-        let boot_obs = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+        // Bootstrap final oracle values (single batched forward)
+        let (boot_obs_slice, boot_tok_slice, boot_eq_slice, boot_priv_slice, boot_actors) =
+            if use_ping_pong {
+                let mut o = Vec::with_capacity(n * ACTOR_OBS_DIM);
+                o.extend_from_slice(&step_out_a.actor_obs);
+                o.extend_from_slice(&step_out_b.actor_obs);
+                let mut tk = Vec::with_capacity(n * NUM_ENTITY_TOKENS);
+                tk.extend_from_slice(&step_out_a.token_ids);
+                tk.extend_from_slice(&step_out_b.token_ids);
+                let mut eq = Vec::with_capacity(n * CHAR_EQUIP_SLOTS);
+                eq.extend_from_slice(&step_out_a.char_equip_ids);
+                eq.extend_from_slice(&step_out_b.char_equip_ids);
+                let mut pr = Vec::with_capacity(n * PRIVILEGED_DIM);
+                pr.extend_from_slice(&step_out_a.critic_priv);
+                pr.extend_from_slice(&step_out_b.critic_priv);
+                let mut ac = Vec::with_capacity(n);
+                ac.extend_from_slice(&step_out_a.next_actors);
+                ac.extend_from_slice(&step_out_b.next_actors);
+                (o, tk, eq, pr, ac)
+            } else {
+                (
+                    step_out.actor_obs.clone(),
+                    step_out.token_ids.clone(),
+                    step_out.char_equip_ids.clone(),
+                    step_out.critic_priv.clone(),
+                    step_out.next_actors.clone(),
+                )
+            };
+        let boot_obs = Tensor::<1>::from_data(boot_obs_slice.as_slice(), infer_device)
             .reshape([n, ACTOR_OBS_DIM]);
-        let boot_tok = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
+        let boot_tok = Tensor::<1, Int>::from_data(boot_tok_slice.as_slice(), infer_device)
             .reshape([n, NUM_ENTITY_TOKENS]);
-        let boot_priv = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+        let boot_eq = Tensor::<1, Int>::from_data(boot_eq_slice.as_slice(), infer_device)
+            .reshape([n, CHAR_EQUIP_SLOTS]);
+        let boot_priv = Tensor::<1>::from_data(boot_priv_slice.as_slice(), infer_device)
             .reshape([n, PRIVILEGED_DIM]);
         let next_vals: Vec<f32> = infer_net
-            .forward_value(boot_obs, boot_tok, boot_priv)
+            .forward_value(boot_obs, boot_tok, boot_eq, boot_priv)
             .into_data()
             .try_to_vec()
             .unwrap();
-        let next_actors = &step_out.next_actors;
 
         last_gae.fill(0.0);
         for t in (0..t_steps).rev() {
@@ -795,7 +1481,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             for (i, gae_slot) in last_gae.iter_mut().enumerate() {
                 let non_term = if done_buf[row + i] { 0.0 } else { 1.0 };
                 let (nv, na) = if t == t_steps - 1 {
-                    (next_vals[i], next_actors[i])
+                    (next_vals[i], boot_actors[i])
                 } else {
                     (val_buf[(t + 1) * n + i], actor_id_buf[(t + 1) * n + i])
                 };
@@ -834,23 +1520,25 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 0.0
             };
             advantages[i] = norm_adv;
-            let off = i * 5;
+            let off = i * 6;
             packed_targets_host[off] = logp_buf[i];
             packed_targets_host[off + 1] = val_buf[i];
             packed_targets_host[off + 2] = norm_adv;
             packed_targets_host[off + 3] = returns[i];
             packed_targets_host[off + 4] = lm;
+            packed_targets_host[off + 5] = sp_mask_buf[i];
         }
 
         // ---- 3. Zero-Host-Copy Device Wrap + Per-Epoch Contiguous Slice Minibatches ----
         let all_obs = all_obs_inf.to_device(&train_device);
         let all_tok = all_tok_inf.to_device(&train_device);
+        let all_eq = all_eq_inf.to_device(&train_device);
         let all_priv = all_priv_inf.to_device(&train_device);
         let all_mask = all_mask_inf.to_device(&train_device);
         let all_act = Tensor::<1, Int>::from_data(act_buf.as_slice(), &train_device)
             .reshape([batch_total, 1]);
         let all_targets = Tensor::<1>::from_data(packed_targets_host.as_slice(), &train_device)
-            .reshape([batch_total, 5]);
+            .reshape([batch_total, 6]);
 
         let mut loss_acc_t: Option<Tensor<1>> = None;
         let mut mb_count = 0usize;
@@ -861,6 +1549,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             let perm_t = Tensor::<1, Int>::from_data(perm.as_slice(), &train_device);
             let ep_obs = all_obs.clone().select(0, perm_t.clone());
             let ep_tok = all_tok.clone().select(0, perm_t.clone());
+            let ep_eq = all_eq.clone().select(0, perm_t.clone());
             let ep_priv = all_priv.clone().select(0, perm_t.clone());
             let ep_mask = all_mask.clone().select(0, perm_t.clone());
             let ep_act = all_act.clone().select(0, perm_t.clone());
@@ -872,33 +1561,27 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             let mut start = 0usize;
             while start < batch_total {
                 let end = (start + mb_size).min(batch_total);
+                let cur_mb = end - start;
                 let obs_t = ep_obs.clone().slice([start..end, 0..ACTOR_OBS_DIM]);
                 let tok_t = ep_tok.clone().slice([start..end, 0..NUM_ENTITY_TOKENS]);
-                let priv_t = ep_priv.clone().slice([start..end, 0..PRIVILEGED_DIM]);
+                let eq_t = ep_eq.clone().slice([start..end, 0..CHAR_EQUIP_SLOTS]);
+                let mut priv_t = ep_priv.clone().slice([start..end, 0..PRIVILEGED_DIM]);
+                if priv_t.dtype() != DType::F32 {
+                    priv_t = priv_t.cast(FloatDType::F32);
+                }
                 let msk_t = ep_mask.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
                 let act_t = ep_act.clone().slice([start..end, 0..1]);
-                let tgt_t = ep_targets.clone().slice([start..end, 0..5]);
+                let tgt_t = ep_targets.clone().slice([start..end, 0..6]);
 
-                let old_lp_t = tgt_t
-                    .clone()
-                    .slice([0..(end - start), 0..1])
-                    .squeeze_dim::<1>(1);
-                let old_val_t = tgt_t
-                    .clone()
-                    .slice([0..(end - start), 1..2])
-                    .squeeze_dim::<1>(1);
-                let adv_t = tgt_t
-                    .clone()
-                    .slice([0..(end - start), 2..3])
-                    .squeeze_dim::<1>(1);
-                let ret_t = tgt_t
-                    .clone()
-                    .slice([0..(end - start), 3..4])
-                    .squeeze_dim::<1>(1);
-                let lm_t = tgt_t.slice([0..(end - start), 4..5]).squeeze_dim::<1>(1);
+                let old_lp_t = tgt_t.clone().slice([0..cur_mb, 0..1]).squeeze_dim::<1>(1);
+                let old_val_t = tgt_t.clone().slice([0..cur_mb, 1..2]).squeeze_dim::<1>(1);
+                let adv_t = tgt_t.clone().slice([0..cur_mb, 2..3]).squeeze_dim::<1>(1);
+                let ret_t = tgt_t.clone().slice([0..cur_mb, 3..4]).squeeze_dim::<1>(1);
+                let lm_t = tgt_t.clone().slice([0..cur_mb, 4..5]).squeeze_dim::<1>(1);
+                let sp_t = tgt_t.slice([0..cur_mb, 5..6]).squeeze_dim::<1>(1);
 
-                let (log_probs, values, belief_pred) =
-                    model.forward_all(obs_t, tok_t, priv_t.clone(), msk_t.clone());
+                let (log_probs, v_oracle, v_pub, belief_pred) =
+                    model.forward_all(obs_t, tok_t, eq_t, priv_t.clone(), msk_t.clone());
 
                 let new_lp = log_probs.clone().gather(1, act_t).squeeze_dim::<1>(1);
                 let log_ratio = (new_lp - old_lp_t) * lm_t.clone();
@@ -913,46 +1596,71 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     .sum()
                     .div(lm_denom.clone());
 
-                // Mask value loss strictly to on-policy learner transitions (fixes PFSP critic contamination)
-                let v_diff = values.clone() - ret_t.clone();
+                // 1. Asymmetric Oracle Critic loss (clipped MSE, masked strictly to learner transitions)
+                let v_diff = v_oracle.clone() - ret_t.clone();
                 let v_unclipped = v_diff.clone() * v_diff;
-                let v_clipped_pred =
-                    old_val_t.clone() + (values - old_val_t).clamp(-cfg.clip_coef, cfg.clip_coef);
-                let vc_diff = v_clipped_pred - ret_t;
+                let v_clipped_pred = old_val_t.clone()
+                    + (v_oracle.clone() - old_val_t).clamp(-cfg.clip_coef, cfg.clip_coef);
+                let vc_diff = v_clipped_pred - ret_t.clone();
                 let v_clipped = vc_diff.clone() * vc_diff;
-                let v_loss = (v_unclipped.max_pair(v_clipped) * lm_t.clone())
+                let v_oracle_loss = (v_unclipped.max_pair(v_clipped) * lm_t.clone())
                     .sum()
                     .div(lm_denom.clone());
 
-                let b_diff = belief_pred - priv_t;
-                let belief_loss = (b_diff.clone() * b_diff).mean();
+                // 2. Decoupled Public Value Head (`V_pub`): 50/50 Huber distillation against sg(V_oracle) + R_t
+                let v_distill_huber = huber_elementwise(v_pub.clone() - v_oracle.detach(), 1.0);
+                let v_ret_huber = huber_elementwise(v_pub - ret_t, 1.0);
+                let v_pub_loss = ((v_distill_huber.mul_scalar(0.5) + v_ret_huber.mul_scalar(0.5))
+                    * lm_t.clone())
+                .sum()
+                .div(lm_denom.clone());
 
+                // 3. Permutation-Invariant Belief Head loss:
+                //    [0..8] dice Huber + [8..32] opp hand/pile bag Huber + [32..64] top-32 multi-label BCE
+                let b_dice = belief_pred.clone().slice([0..cur_mb, 0..8]);
+                let p_dice = priv_t.clone().slice([0..cur_mb, 0..8]);
+                let dice_loss = huber_elementwise(b_dice - p_dice, 1.0).mean();
+
+                let b_bag = belief_pred.clone().slice([0..cur_mb, 8..32]);
+                let p_bag = priv_t.clone().slice([0..cur_mb, 8..32]);
+                let bag_loss = huber_elementwise(b_bag - p_bag, 1.0).mean();
+
+                let b_staples = belief_pred.slice([0..cur_mb, 32..PRIVILEGED_DIM]);
+                let p_staples = priv_t.slice([0..cur_mb, 32..PRIVILEGED_DIM]);
+                let staple_bce = bce_with_logits_elementwise(b_staples, p_staples).mean();
+
+                let belief_loss = dice_loss + bag_loss + staple_bce;
+
+                // 4. Entropy bonus
                 let illegal_bool = msk_t.clone().lower_elem(0.5);
                 let safe_lp = log_probs.mask_fill(illegal_bool.clone(), 0.0f32);
                 let probs = safe_lp.clone().exp() * msk_t.clone();
                 let ent_per_state = -(probs.clone() * safe_lp.clone())
                     .sum_dim(1)
                     .squeeze_dim::<1>(1);
-                let entropy = (ent_per_state * lm_t.clone()).sum().div(lm_denom.clone());
+                let entropy = (ent_per_state * lm_t).sum().div(lm_denom.clone());
 
                 let mut loss = pg_loss
-                    + v_loss.mul_scalar(cfg.vf_coef)
+                    + (v_oracle_loss + v_pub_loss).mul_scalar(cfg.vf_coef)
                     + belief_loss.mul_scalar(cfg.belief_coef)
                     - entropy.mul_scalar(cfg.ent_coef);
 
+                // 5. Exact Single-Counted R-NaD step-t KL penalty (self-play only: masked by `sp_t`)
                 if let Some(ref reg_lp_ep) = ep_reg_lp {
-                    let reg_lp_t = reg_lp_ep
-                        .clone()
-                        .slice([start..end, 0..ACTION_SPACE_SIZE])
-                        .mask_fill(illegal_bool, 0.0f32);
+                    let mut reg_lp_t = reg_lp_ep.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
+                    if reg_lp_t.dtype() != DType::F32 {
+                        reg_lp_t = reg_lp_t.cast(FloatDType::F32);
+                    }
+                    let reg_lp_t = reg_lp_t.mask_fill(illegal_bool, 0.0f32);
                     let kl_per_state = (probs * (safe_lp - reg_lp_t) * msk_t)
                         .sum_dim(1)
                         .squeeze_dim::<1>(1);
-                    let kl_loss = (kl_per_state * lm_t).sum().div(lm_denom.clone());
+                    let sp_denom = sp_t.clone().sum().clamp_min(1.0);
+                    let kl_loss = (kl_per_state * sp_t).sum().div(sp_denom);
                     loss = loss + kl_loss.mul_scalar(cfg.rnad_eta);
                 }
 
-                // Track approx_kl on GPU for CleanRL/PufferLib epoch early-stopping (no mid-epoch sync)
+                // Track approx_kl on GPU for epoch early-stopping (no mid-epoch sync)
                 if epoch + 1 < cfg.ppo_epochs {
                     let kl_mb = ((ratio - 1.0) - log_ratio).sum().div(lm_denom).detach();
                     approx_kl_acc = Some(match approx_kl_acc {
@@ -972,7 +1680,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 }
 
                 let grads = loss.backward();
-                let grads = GradientsParams::from_grads(grads, &model);
+                let mut grads = GradientsParams::from_grads(grads, &model);
+                clip_global_grad_norm(&model, &mut grads, GLOBAL_GRAD_CLIP_NORM);
                 model = optim.step(cur_lr, model, grads);
                 start = end;
             }
@@ -988,55 +1697,67 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         if cfg.pfsp_pool_size > 0
             && cfg.pfsp_snapshot_every > 0
-            && update % cfg.pfsp_snapshot_every == 0
+            && update.is_multiple_of(cfg.pfsp_snapshot_every)
         {
-            if pool.len() >= cfg.pfsp_pool_size {
-                pool.pop_front();
-            }
-            pool.push_back(PfspEntry::new(make_infer_net(&model)));
+            pool.push_snapshot(make_infer_net(&model), &mut rng);
         }
 
         if should_log {
             let elapsed = start_time.elapsed().as_secs_f64().max(1e-6);
-            let sps = (global_steps as f64) / elapsed;
+            let sps = ((local_upd * batch_total) as f64) / elapsed;
             let avg_loss = loss_acc_t
                 .map(|t| t.into_scalar::<f32>() / (mb_count.max(1) as f32))
                 .unwrap_or(0.0);
+            let pm = pool.meta();
             println!(
-                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} | pool={} | lr={cur_lr:.2e} | loss={avg_loss:.4}",
-                pool.len()
+                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} | pool={} (a{} r{} n{}) | lr={cur_lr:.2e} | loss={avg_loss:.4}",
+                pool.len(),
+                pm.num_anchors,
+                pm.num_reservoir,
+                pm.num_recent,
             );
         }
 
-        if cfg.eval_every > 0 && update % cfg.eval_every == 0 {
+        if cfg.eval_every > 0 && update.is_multiple_of(cfg.eval_every) {
             let eval_net = model.valid().to_device(infer_device);
-            let wr_rnd = evaluate_net_with_pool(&eval_net, infer_device, false, 32, 0, &deck_pool);
+            let gen_rep =
+                evaluate_generalization_suite(&eval_net, infer_device, &deck_pool, 16, false, 0);
             let wr_srch = evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, &deck_pool);
             println!(
-                "  >>> [Burn Eval @ upd={update}] vs Random: {:.1}% | vs Search(d=2): {:.1}%",
-                wr_rnd * 100.0,
+                "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}%",
+                gen_rep.meta_wr * 100.0,
+                gen_rep.mutated_meta_wr * 100.0,
+                gen_rep.unseen_synergy_wr * 100.0,
                 wr_srch * 100.0
             );
         }
 
-        if cfg.save_every > 0 && update % cfg.save_every == 0 {
-            save_checkpoint_with_meta(
+        if cfg.save_every > 0 && update.is_multiple_of(cfg.save_every) {
+            save_full_training_checkpoint(
                 &model.valid().to_device(infer_device),
+                &reg_net_infer,
+                &optim,
                 cfg,
                 &deck_pool,
+                &pool.meta(),
                 update,
+                global_steps,
             );
         }
     }
 
-    save_checkpoint_with_meta(
+    save_full_training_checkpoint(
         &model.valid().to_device(infer_device),
+        &reg_net_infer,
+        &optim,
         cfg,
         &deck_pool,
-        cfg.total_updates,
+        &pool.meta(),
+        total_target_updates,
+        global_steps,
     );
     println!(
-        "[Retaim SOTA-v3 Burn-RL] Saved final checkpoint to {} (+ .meta.json)",
+        "[Retaim SOTA-v3.5 Burn-RL] Saved final checkpoint to {} (+ .optim.mpk, .rnad.mpk, .state.json, .meta.json)",
         cfg.save_path
     );
 }

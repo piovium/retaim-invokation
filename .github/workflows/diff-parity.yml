@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       games:
-        description: "Number of lockstep fuzz games for Meta gate"
+        description: "Number of zero-sync real-dice v2 fuzz games"
         required: false
-        default: "30"
+        default: "50"
   schedule:
     # Weekly Monday 03:00 UTC differential parity audit against pinned vendor/genius-invokation submodule
     - cron: "0 3 * * 1"
@@ -37,17 +37,25 @@ jobs:
           cache: pnpm
           cache-dependency-path: vendor/genius-invokation/pnpm-lock.yaml
 
-      - name: Build official @gi-tcg/core, @gi-tcg/data, and transitive @gi-tcg/typings
+      - name: Build official @gi-tcg/core, @gi-tcg/data, and @gi-tcg/typings
         working-directory: vendor/genius-invokation
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @gi-tcg/core... --filter @gi-tcg/data... build
 
-      - name: Run all 13 integrated differential & upstream edge-case parity tests
+      - name: Typecheck TS verification & compiler harness
+        run: npm --prefix ts run typecheck
+
+      - name: Run v2 zero-ignored-fields upstream Vitest (188/188) & live-oracle fuzz parity
         run: |
           cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
 
-      - name: Run workflow_dispatch custom-length Meta fuzz gate (if requested)
+      - name: Run Layer 4 live @gi-tcg/core protobuf wire E2E (0 GiTcgIoError)
+        run: |
+          cargo build --release -p retaim-proto --example proto_stdio_bot
+          node ts/src/e2e_proto/run_e2e.ts --games 10 --bot target/release/examples/proto_stdio_bot
+
+      - name: Run workflow_dispatch custom-length real-dice fuzz gate (if requested)
         if: github.event_name == 'workflow_dispatch'
         run: |
-          cargo run --release -p retaim-diff -- fuzz --mode meta --games "${{ inputs.games }}" --max-steps 36 --fail-on-diff --gi-repo vendor/genius-invokation
+          cargo run --release -p retaim-diff -- v2-fuzz --games "${{ inputs.games }}" --max-steps 150 --real-dice --fail-on-diff --gi-repo vendor/genius-invokation

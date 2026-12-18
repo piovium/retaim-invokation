@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Integrated differential fuzz & oracle parity test suite against the pinned
-// `vendor/genius-invokation` git submodule (`@gi-tcg/core` + `@gi-tcg/data`).
+// Integrated v2 GTS-compiled differential parity test suite against the pinned
+// `vendor/genius-invokation` git submodule (`@gi-tcg/core` + `@gi-tcg/data` v7.3.0).
 //
 // Marked `#[ignore]` so `cargo test --workspace` stays fast and pure-Rust without Node.js.
 // Run locally or in CI after building the submodule with:
@@ -32,7 +32,7 @@ fn resolve_gi_repo() -> PathBuf {
     );
 }
 
-fn run_retaim_diff(args: &[&str]) {
+fn run_v2_diff(args: &[&str]) {
     let bin = env!("CARGO_BIN_EXE_retaim-diff");
     let gi_repo = resolve_gi_repo();
     let status = Command::new(bin)
@@ -48,202 +48,70 @@ fn run_retaim_diff(args: &[&str]) {
 }
 
 #[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_all_603_skills_zero_diff() {
-    run_retaim_diff(&["micro-skills", "--scope", "all", "--fail-on-diff"]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_all_492_cards_zero_diff() {
-    run_retaim_diff(&["micro-cards", "--scope", "all", "--fail-on-diff"]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_classic_meta_lockstep_fuzz_omni() {
-    run_retaim_diff(&[
-        "fuzz",
-        "--mode",
-        "meta",
-        "--games",
-        "30",
-        "--max-steps",
-        "36",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_classic_meta_lockstep_fuzz_real_dice() {
-    run_retaim_diff(&[
-        "fuzz",
-        "--mode",
-        "meta",
-        "--games",
-        "30",
-        "--max-steps",
-        "36",
-        "--real-dice",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_certify_all_149_playable_chars_omni() {
-    run_retaim_diff(&[
-        "certify-chars",
-        "--games",
-        "1",
-        "--max-steps",
-        "40",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_certify_all_149_playable_chars_real_dice() {
-    run_retaim_diff(&[
-        "certify-chars",
-        "--games",
-        "1",
-        "--max-steps",
-        "40",
-        "--real-dice",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_certify_all_493_playable_cards_omni() {
-    run_retaim_diff(&[
-        "certify-cards",
-        "--games",
-        "1",
-        "--max-steps",
-        "36",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_certify_all_493_playable_cards_real_dice() {
-    run_retaim_diff(&[
-        "certify-cards",
-        "--games",
-        "1",
-        "--max-steps",
-        "36",
-        "--real-dice",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_v73_meta_toml_decks_omni() {
-    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/meta.toml");
-    run_retaim_diff(&[
-        "fuzz",
-        "--decks",
-        decks.to_str().unwrap(),
-        "--games",
-        "20",
-        "--max-steps",
-        "40",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_v73_meta_toml_decks_real_dice() {
-    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/meta.toml");
-    run_retaim_diff(&[
-        "fuzz",
-        "--decks",
-        decks.to_str().unwrap(),
-        "--games",
-        "20",
-        "--max-steps",
-        "40",
-        "--real-dice",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_adversarial_stress_omni() {
-    run_retaim_diff(&[
-        "adversarial",
-        "--games",
-        "2",
-        "--max-steps",
-        "45",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
-#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
-fn diff_parity_adversarial_stress_real_dice() {
-    run_retaim_diff(&[
-        "adversarial",
-        "--games",
-        "2",
-        "--max-steps",
-        "45",
-        "--real-dice",
-        "--fail-on-diff",
-    ]);
-}
-
-#[test]
 #[ignore = "requires built vendor/genius-invokation submodule with vitest; run with --ignored"]
-fn diff_parity_upstream_v73_edge_cases() {
+fn v2_parity_all_188_upstream_vitest_traces_zero_diff() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let gi_repo = resolve_gi_repo();
-    let cfg_path = root
-        .join("tools/capture_vitest.config.mjs")
-        .canonicalize()
-        .expect("capture_vitest.config.mjs must exist");
     let trace_path = std::env::temp_dir().join(format!(
-        "retaim_upstream_v73_traces_{}.jsonl",
+        "retaim_v2_upstream_traces_{}.jsonl",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&trace_path);
 
-    let vitest_bin = gi_repo.join("node_modules/.bin/vitest");
-    let capture_status = Command::new(&vitest_bin)
-        .current_dir(&gi_repo)
-        .env("GI_REPO_DIR", &gi_repo)
-        .env("UPSTREAM_TRACE_OUT", &trace_path)
-        .args(["run", "--config"])
-        .arg(&cfg_path)
-        .arg("packages/test/__tests__")
+    let capture_status = Command::new("node")
+        .current_dir(&root)
+        .args([
+            "ts/src/capture/run_capture.ts",
+            "--gi-repo",
+            gi_repo.to_str().unwrap(),
+            "--out",
+            trace_path.to_str().unwrap(),
+        ])
         .status()
-        .expect("failed to execute upstream vitest trace capture");
+        .expect("failed to execute ts/src/capture/run_capture.ts");
     assert!(
         capture_status.success(),
-        "upstream vitest capture failed with status {capture_status}"
+        "upstream vitest trace capture failed with status {capture_status}"
     );
 
     let bin = env!("CARGO_BIN_EXE_retaim-diff");
     let replay_status = Command::new(bin)
-        .args(["upstream-traces", "--traces"])
+        .args(["v2-upstream", "--traces"])
         .arg(&trace_path)
         .arg("--fail-on-diff")
         .status()
-        .expect("failed to execute retaim-diff upstream-traces");
+        .expect("failed to execute retaim-diff v2-upstream");
     let _ = std::fs::remove_file(&trace_path);
     assert!(
         replay_status.success(),
-        "retaim-diff upstream-traces failed with status {replay_status}"
+        "retaim-diff v2-upstream failed with status {replay_status}"
     );
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn v2_parity_zero_sync_fuzz_real_dice() {
+    run_v2_diff(&[
+        "v2-fuzz",
+        "--games",
+        "50",
+        "--max-steps",
+        "150",
+        "--real-dice",
+        "--fail-on-diff",
+    ]);
+}
+
+#[test]
+#[ignore = "requires built vendor/genius-invokation submodule; run with --ignored"]
+fn v2_parity_zero_sync_fuzz_always_omni() {
+    run_v2_diff(&[
+        "v2-fuzz",
+        "--games",
+        "30",
+        "--max-steps",
+        "150",
+        "--always-omni",
+        "--fail-on-diff",
+    ]);
 }

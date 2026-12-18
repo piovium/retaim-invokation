@@ -15,28 +15,29 @@ mod search_nn;
 mod vec_env;
 
 use std::env;
+use std::time::{Duration, Instant};
 
 use burn::prelude::*;
+use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
-use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::deck_pool::DeckPool;
-use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
-use retaim_core::engine::{legal_action_mask, new_game_from_ids, step};
+use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
 use retaim_core::search::search_best_action;
 use retaim_core::share_code::decode_share_code;
-use retaim_core::state::GameConfig;
+use retaim_core::v2::game::GameV2;
+use retaim_core::v2::state::GameConfigV2;
 use retaim_proto::bridge::{
-    LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_history,
-    reconstruct_shadow_game_state, rl_index_to_pb_response,
+    LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_tracker,
+    reconstruct_shadow_game_state_with_deck, rl_index_to_pb_response,
 };
 use retaim_proto::client::{DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
-    PpoConfig, evaluate_net_with_pool, load_checkpoint, parse_precision_dtype, resolve_deck_pool,
-    run_ppo_training,
+    PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool, load_checkpoint,
+    parse_precision_dtype, resolve_deck_pool, run_ppo_training,
 };
-use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
+use crate::search_nn::{BeliefSearchConfig, belief_puct_search, belief_puct_search_with_deadline};
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -65,7 +66,7 @@ fn validate_model_dims(d_model: usize, n_heads: usize, n_layers: usize) {
 
 fn resolve_bot_deck(deck_code: Option<&str>, decks_arg: Option<&str>) -> DeckPayload {
     if let Some(code) = deck_code {
-        let (chars, cards) = decode_share_code(CORE_REGISTRY, code)
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, code)
             .unwrap_or_else(|e| panic!("invalid --deck-code: {e}"));
         return DeckPayload {
             characters: chars.to_vec(),
@@ -108,36 +109,52 @@ fn run_neural_server_bot(
     let mut rpc_count = 0usize;
     let history = std::cell::RefCell::new(LiveHistoryTracker::new());
     let winner = client
-        .run_match_with_observer(
-            |state, my_who, req| {
+        .run_match_full(
+            |state, my_who, req, timer| {
                 rpc_count += 1;
-                let mut hist = history.borrow_mut();
-                hist.observe(state);
+                let hist = history.borrow();
                 let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
                 let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
+                let mut char_equip_ids = [0i32; CHAR_EQUIP_SLOTS];
                 let mut bool_mask = [false; ACTION_SPACE_SIZE];
-                encode_pb_state_with_history(
+                encode_pb_state_with_tracker(
                     state,
                     my_who,
                     Some(req),
-                    hist.newest_first(),
+                    &hist,
+                    Some(deck),
                     &mut actor_obs,
                     &mut token_ids,
+                    &mut char_equip_ids,
                     &mut bool_mask,
                 );
 
                 let any_valid = bool_mask.iter().any(|&b| b);
                 let chosen_idx = if any_valid {
-                    // Optional test-time Belief-PUCT lookahead on shadow state
                     let search_choice = search_cfg.and_then(|scfg| {
-                        let shadow = reconstruct_shadow_game_state(state, my_who, req, &hist)?;
-                        let idx = belief_puct_search(
-                            CORE_REGISTRY,
+                        let shadow = reconstruct_shadow_game_state_with_deck(
+                            state,
+                            my_who,
+                            req,
+                            &hist,
+                            Some(deck),
+                        )?;
+                        let deadline = timer
+                            .map(|t| {
+                                Instant::now() + t.safe_budget(2.0).min(Duration::from_secs(10))
+                            })
+                            .or_else(|| {
+                                scfg.deadline_ms
+                                    .map(|ms| Instant::now() + Duration::from_millis(ms))
+                            });
+                        let idx = belief_puct_search_with_deadline(
+                            &REGISTRY_V2,
                             &shadow,
                             net,
                             device,
                             scfg,
                             (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
+                            deadline,
                         );
                         (idx < ACTION_SPACE_SIZE && bool_mask[idx]).then_some(idx)
                     });
@@ -153,9 +170,11 @@ fn run_neural_server_bot(
                             .reshape([1, ACTOR_OBS_DIM]);
                         let tok_t = Tensor::<1, Int>::from_data(token_ids.as_slice(), device)
                             .reshape([1, NUM_ENTITY_TOKENS]);
+                        let eq_t = Tensor::<1, Int>::from_data(char_equip_ids.as_slice(), device)
+                            .reshape([1, CHAR_EQUIP_SLOTS]);
                         let msk_t = Tensor::<1>::from_data(mask_f32.as_slice(), device)
                             .reshape([1, ACTION_SPACE_SIZE]);
-                        let (lp_t, _) = net.forward_policy(obs_t, tok_t, msk_t);
+                        let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
                         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
                         ppo::argmax_masked(&lp_vec, &mask_f32)
                     }
@@ -165,8 +184,8 @@ fn run_neural_server_bot(
 
                 rl_index_to_pb_response(state, my_who, req, chosen_idx)
             },
-            |state, _my_who| {
-                history.borrow_mut().observe(state);
+            |notif, my_who| {
+                history.borrow_mut().observe_notification(notif, my_who);
             },
         )
         .expect("match error");
@@ -185,25 +204,27 @@ fn evaluate_belief_puct_vs_search(
     let mut wins = 0usize;
     let mut mask = [false; ACTION_SPACE_SIZE];
     for g in 0..num_games {
-        let d0 = &deck_pool.decks[g % deck_pool.len()];
-        let d1 = &deck_pool.decks[(g + 1) % deck_pool.len()];
-        let mut st = new_game_from_ids(
-            CORE_REGISTRY,
-            &d0.characters,
+        let pair_id = g / 2;
+        let d0 = &deck_pool.decks[pair_id % deck_pool.len()];
+        let d1 = &deck_pool.decks[(pair_id + 1) % deck_pool.len()];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
             &d0.cards,
-            &d1.characters,
+            d1.characters,
             &d1.cards,
-            (g as u32).wrapping_mul(131).wrapping_add(7),
-            GameConfig::default(),
-        );
+            GameConfigV2::default(),
+            (pair_id as u32).wrapping_mul(131).wrapping_add(7),
+        )
+        .expect("deck pool valid");
         let model_seat = (g % 2) as u8;
         let mut step_i = 0u32;
-        while !st.is_terminal() && step_i < 1200 {
-            let actor = st.current_actor().unwrap_or(0);
+        while !game.state.is_terminal() && step_i < 1200 {
+            let actor = game.state.current_actor().unwrap_or(0);
             let act = if actor == model_seat {
                 let idx = belief_puct_search(
-                    CORE_REGISTRY,
-                    &st,
+                    &REGISTRY_V2,
+                    &game,
                     net,
                     device,
                     scfg,
@@ -212,21 +233,22 @@ fn evaluate_belief_puct_vs_search(
                         .wrapping_add(step_i)
                         .wrapping_add(1),
                 );
-                legal_action_mask(CORE_REGISTRY, &st, &mut mask);
+                let bits = game.legal_action_bits(&REGISTRY_V2);
+                retaim_core::encoder::expand_bits_to_bool(bits, &mut mask);
                 let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
                     idx
                 } else {
                     mask.iter().position(|&m| m).unwrap_or(57)
                 };
-                Action::from_index(safe_idx, st.waiting.is_choose_active())
+                Action::from_index(safe_idx, game.state.waiting.is_choose_active())
                     .unwrap_or(Action::DeclareEnd)
             } else {
-                search_best_action(CORE_REGISTRY, &st, opp_depth).0
+                search_best_action(&REGISTRY_V2, &game, opp_depth).0
             };
-            step(CORE_REGISTRY, &mut st, act);
+            game.step_rl(&REGISTRY_V2, act);
             step_i += 1;
         }
-        if st.winner == model_seat {
+        if game.state.winner == model_seat {
             wins += 1;
         }
     }
@@ -236,8 +258,6 @@ fn evaluate_belief_puct_vs_search(
 fn init_optimal_device() -> Device {
     #[cfg(feature = "metal")]
     {
-        // Force native Apple Metal Shading Language (MSL), adaptive sub-slice unified memory pool,
-        // and aggregate up to 128 CubeCL kernels per Metal command buffer for M1-M4 GPUs.
         Device::wgpu_options()
             .graphics_api(burn::tensor::wgpu::WgpuBackend::Metal)
             .memory_config(burn::tensor::wgpu::MemoryConfiguration::Adaptive)
@@ -354,7 +374,7 @@ fn main() {
                 .with_n_heads(n_heads)
                 .with_n_layers(n_layers);
             let net = load_checkpoint(&net_cfg, &ckpt, &device);
-            let wr_rnd = evaluate_net_with_pool(&net, &device, false, games, 0, &deck_pool);
+            let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
             let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
             if search_sims > 0 {
                 let scfg = BeliefSearchConfig {
@@ -362,7 +382,7 @@ fn main() {
                     sims_per_world: search_sims,
                     ..BeliefSearchConfig::default()
                 };
-                let wr_puct = evaluate_belief_puct_vs_search(
+                let wr_so = evaluate_belief_puct_vs_search(
                     &net,
                     &device,
                     scfg,
@@ -371,19 +391,23 @@ fn main() {
                     &deck_pool,
                 );
                 println!(
-                    "[RetaimAI Eval] ckpt={ckpt} decks={} | Policy vs Random: {:.1}% | Policy vs Search(d=2): {:.1}% | Belief-PUCT({}x{}) vs Search(d=2): {:.1}%",
+                    "[RetaimAI Eval] ckpt={ckpt} decks={} | Policy vs Random (meta={:.1}% mut={:.1}% unseen={:.1}%) | Policy vs Search(d=2): {:.1}% | Gumbel-SO-ISMCTS({}x{}) vs Search(d=2): {:.1}%",
                     deck_pool.source,
-                    wr_rnd * 100.0,
+                    gen_rep.meta_wr * 100.0,
+                    gen_rep.mutated_meta_wr * 100.0,
+                    gen_rep.unseen_synergy_wr * 100.0,
                     wr_d2 * 100.0,
                     search_worlds,
                     search_sims,
-                    wr_puct * 100.0,
+                    wr_so * 100.0,
                 );
             } else {
                 println!(
-                    "[RetaimAI Eval] ckpt={ckpt} decks={} | vs Random: {:.1}% | vs Search(d=2): {:.1}%",
+                    "[RetaimAI Eval] ckpt={ckpt} decks={} | vs Random (meta={:.1}% mut={:.1}% unseen={:.1}%) | vs Search(d=2): {:.1}%",
                     deck_pool.source,
-                    wr_rnd * 100.0,
+                    gen_rep.meta_wr * 100.0,
+                    gen_rep.mutated_meta_wr * 100.0,
+                    gen_rep.unseen_synergy_wr * 100.0,
                     wr_d2 * 100.0
                 );
             }
@@ -457,11 +481,13 @@ mod tests {
     use burn::optim::{AdamWConfig, GradientsParams};
     use burn::prelude::*;
     use retaim_core::action::ACTION_SPACE_SIZE;
-    use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
-    use retaim_core::state::WaitingFor;
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+    };
+    use retaim_core::v2::state::WaitingV2;
 
     use crate::model::RetaimNetConfig;
-    use crate::ppo::{load_checkpoint, save_checkpoint};
+    use crate::ppo::{clip_global_grad_norm, load_checkpoint, save_checkpoint};
     use crate::vec_env::{RustBatchEnv, StepBatchOut};
 
     #[test]
@@ -511,27 +537,47 @@ mod tests {
             Tensor::<1>::from_data(out.actor_obs.as_slice(), &device).reshape([n, ACTOR_OBS_DIM]);
         let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &device)
             .reshape([n, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &device)
+            .reshape([n, CHAR_EQUIP_SLOTS]);
         let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), &device)
             .reshape([n, PRIVILEGED_DIM]);
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp_t, val_t, belief_t) =
-            net.forward_all(obs_t.clone(), tok_t.clone(), priv_t.clone(), msk_t.clone());
+        let (lp_t, v_oracle_t, v_pub_t, belief_t) = net.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
         assert_eq!(lp_t.dims(), [n, ACTION_SPACE_SIZE]);
-        assert_eq!(val_t.dims(), [n]);
+        assert_eq!(v_oracle_t.dims(), [n]);
+        assert_eq!(v_pub_t.dims(), [n]);
         assert_eq!(belief_t.dims(), [n, PRIVILEGED_DIM]);
 
-        // Verify FP16 cast + rollout-only path stays finite and preserves exact legal masking
+        // Verify `forward_search` uses decoupled `V_pub` directly (matches `v_pub_t` from `forward_all`)
+        let (_, v_search_t) =
+            net.forward_search(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
+        let vp_a: Vec<f32> = v_pub_t.into_data().try_to_vec().unwrap();
+        let vp_b: Vec<f32> = v_search_t.into_data().try_to_vec().unwrap();
+        for (a, b) in vp_a.iter().zip(vp_b.iter()) {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "forward_search must use V_pub directly without belief-head covariate shift"
+            );
+        }
+
+        // Verify FP16 cast + rollout-only path stays finite (FP32-safe attention softmax)
         let net_f16 = net.cast_float_dtype(burn::tensor::FloatDType::F16);
-        let (lp_f16, val_f16) = net_f16.forward_rollout(obs_t, tok_t, priv_t, msk_t);
+        let (lp_f16, val_f16) = net_f16.forward_rollout(obs_t, tok_t, eq_t, priv_t, msk_t);
         let lp_f16_vec: Vec<f32> = lp_f16.into_data().try_to_vec().unwrap();
         let val_f16_vec: Vec<f32> = val_f16.into_data().try_to_vec().unwrap();
         assert!(lp_f16_vec.iter().all(|v| v.is_finite()));
         assert!(val_f16_vec.iter().all(|v| v.is_finite()));
 
         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-        let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
+        let val_vec: Vec<f32> = v_oracle_t.into_data().try_to_vec().unwrap();
         let belief_vec: Vec<f32> = belief_t.into_data().try_to_vec().unwrap();
         assert!(lp_vec.iter().all(|v| v.is_finite()));
         assert!(val_vec.iter().all(|v| v.is_finite()));
@@ -557,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn autodiff_backward_step_and_checkpoint_roundtrip() {
+    fn autodiff_backward_global_grad_clip_and_checkpoint_roundtrip() {
         let infer_device = Device::default();
         let train_device = Device::autodiff(infer_device.clone());
         let cfg = RetaimNetConfig::new()
@@ -576,21 +622,28 @@ mod tests {
             .reshape([n, ACTOR_OBS_DIM]);
         let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &train_device)
             .reshape([n, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &train_device)
+            .reshape([n, CHAR_EQUIP_SLOTS]);
         let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), &train_device)
             .reshape([n, PRIVILEGED_DIM]);
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp0, v0, b0) =
-            model.forward_all(obs_t.clone(), tok_t.clone(), priv_t.clone(), msk_t.clone());
+        let (lp0, v0, vp0, b0) = model.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
         let before_vals: Vec<f32> = v0.clone().into_data().try_to_vec().unwrap();
 
-        // Single autodiff backward + AdamW update
-        let loss =
-            (v0.clone() * v0).mean() + (b0.clone() * b0).mean() - (lp0 * msk_t.clone()).mean();
+        let loss = (v0.clone() * v0).mean() + (vp0.clone() * vp0).mean() + (b0.clone() * b0).mean()
+            - (lp0 * msk_t.clone()).mean();
         let loss_val: f32 = loss.clone().into_scalar::<f32>();
         assert!(loss_val.is_finite());
-        let grads = GradientsParams::from_grads(loss.backward(), &model);
+        let mut grads = GradientsParams::from_grads(loss.backward(), &model);
+        clip_global_grad_norm(&model, &mut grads, 0.5);
         let updated = optim.step(1e-2, model, grads);
 
         let infer_net = updated.valid().to_device(&infer_device);
@@ -598,13 +651,20 @@ mod tests {
             .reshape([n, ACTOR_OBS_DIM]);
         let tok_i = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &infer_device)
             .reshape([n, NUM_ENTITY_TOKENS]);
+        let eq_i = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &infer_device)
+            .reshape([n, CHAR_EQUIP_SLOTS]);
         let priv_i = Tensor::<1>::from_data(out.critic_priv.as_slice(), &infer_device)
             .reshape([n, PRIVILEGED_DIM]);
         let msk_i = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &infer_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp_saved, v_after, _) =
-            infer_net.forward_all(obs_i.clone(), tok_i.clone(), priv_i.clone(), msk_i.clone());
+        let (lp_saved, v_after, _, _) = infer_net.forward_all(
+            obs_i.clone(),
+            tok_i.clone(),
+            eq_i.clone(),
+            priv_i.clone(),
+            msk_i.clone(),
+        );
         let after_vals: Vec<f32> = v_after.into_data().try_to_vec().unwrap();
         assert!(after_vals.iter().all(|v| v.is_finite()));
         assert_ne!(
@@ -612,12 +672,11 @@ mod tests {
             "AdamW update must change network predictions"
         );
 
-        // Checkpoint save & reload produces identical logits within 1e-5
-        let ckpt_path = std::env::temp_dir().join("retaim_ai_unit_test_ckpt.mpk");
+        let ckpt_path = std::env::temp_dir().join("retaim_ai_v35_unit_test_ckpt.mpk");
         let ckpt_str = ckpt_path.to_str().unwrap();
         save_checkpoint(&infer_net, ckpt_str);
         let reloaded = load_checkpoint(&cfg, ckpt_str, &infer_device);
-        let (lp_reloaded, _) = reloaded.forward_policy(obs_i, tok_i, msk_i);
+        let (lp_reloaded, _) = reloaded.forward_policy(obs_i, tok_i, eq_i, msk_i);
 
         let a: Vec<f32> = lp_saved.into_data().try_to_vec().unwrap();
         let b: Vec<f32> = lp_reloaded.into_data().try_to_vec().unwrap();
@@ -631,14 +690,19 @@ mod tests {
     }
 
     #[test]
-    fn belief_puct_search_finds_immediate_lethal_and_respects_legality() {
-        use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
-        use retaim_core::dice::DicePool;
-        use retaim_core::engine::{legal_action_mask, new_game, step};
-        use retaim_core::state::GameConfig;
-        use retaim_core::types::DiceType;
+    fn gumbel_so_ismcts_finds_immediate_lethal_and_respects_legality_and_deadline() {
+        use std::time::{Duration, Instant};
 
-        use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
+        use retaim_core::REGISTRY_V2;
+        use retaim_core::deck_pool::DeckPool;
+        use retaim_core::encoder::expand_bits_to_bool;
+        use retaim_core::v2::game::GameV2;
+        use retaim_core::v2::state::{DicePoolV2, GameConfigV2};
+        use retaim_core::v2::types::DiceKind;
+
+        use crate::search_nn::{
+            BeliefSearchConfig, belief_puct_search, belief_puct_search_with_deadline,
+        };
 
         let device = Device::default();
         let cfg = RetaimNetConfig::new()
@@ -647,84 +711,88 @@ mod tests {
             .with_n_layers(1);
         let net = cfg.init(&device);
 
-        // Set up Action phase where Diluc Elemental Skill (slot 1 -> RL idx 4) wins immediately!
-        let mut st = new_game(
-            CORE_REGISTRY,
-            &DECK_PYRO_VAPE,
-            &DECK_ELECTRO_CHARGED,
-            42,
-            GameConfig {
+        let pool = DeckPool::builtin_classic();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2 {
                 always_omni: true,
-                ..GameConfig::default()
+                ..GameConfigV2::default()
             },
-        );
-        while !matches!(st.waiting, WaitingFor::Action { .. }) {
-            match st.waiting {
-                WaitingFor::InitHands { .. } => {
-                    step(
-                        CORE_REGISTRY,
-                        &mut st,
-                        retaim_core::action::Action::SwitchHands(0),
-                    );
+            42,
+        )
+        .unwrap();
+        while !matches!(game.state.waiting, WaitingV2::Action { .. }) {
+            match game.state.waiting {
+                WaitingV2::SwitchHands { .. } => {
+                    game.step_rl(&REGISTRY_V2, retaim_core::action::Action::SwitchHands(0));
                 }
-                WaitingFor::InitActive { .. } => {
-                    step(
-                        CORE_REGISTRY,
-                        &mut st,
-                        retaim_core::action::Action::ChooseActive(0),
-                    );
+                WaitingV2::ChooseActive { .. } => {
+                    game.step_rl(&REGISTRY_V2, retaim_core::action::Action::ChooseActive(0));
                 }
-                WaitingFor::Reroll { .. } => {
-                    step(
-                        CORE_REGISTRY,
-                        &mut st,
-                        retaim_core::action::Action::RerollPreset(0),
-                    );
+                WaitingV2::RerollDice { .. } => {
+                    game.step_rl(&REGISTRY_V2, retaim_core::action::Action::RerollPreset(0));
                 }
                 _ => break,
             }
         }
-        st.players[0].dice = DicePool::empty();
-        st.players[0].dice.add(DiceType::Omni, 6);
-        st.players[0].hands.clear();
-        // Opponent has 1 alive character at 3 HP -> Diluc skill 1 deals 3 Pyro = immediate win!
-        st.players[1].characters[0].hp = 3;
-        st.players[1].characters[1].hp = 0;
-        st.players[1].characters[1].alive = false;
-        st.players[1].characters[2].hp = 0;
-        st.players[1].characters[2].alive = false;
-
-        let chosen = belief_puct_search(
-            CORE_REGISTRY,
-            &st,
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+        game.state.players[0].hands.clear();
+        game.state.players[1].characters[0].hp = 10;
+        let scfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 8,
+            c_puct: 1.5,
+            max_considered_actions: 4,
+            deadline_ms: None,
+        };
+        let non_lethal_choice = belief_puct_search_with_deadline(
+            &REGISTRY_V2,
+            &game,
             &net,
             &device,
-            BeliefSearchConfig {
-                num_worlds: 4,
-                sims_per_world: 24,
-                c_puct: 1.5,
-            },
-            99,
+            scfg,
+            77,
+            Some(Instant::now() + Duration::from_secs(5)),
         );
         let mut mask = [false; ACTION_SPACE_SIZE];
-        legal_action_mask(CORE_REGISTRY, &st, &mut mask);
+        expand_bits_to_bool(game.legal_action_bits(&REGISTRY_V2), &mut mask);
         assert!(
-            mask[chosen],
-            "Belief-PUCT must return a strictly legal action"
+            mask[non_lethal_choice],
+            "Gumbel SO-ISMCTS must return a strictly legal action"
         );
+
+        // Lethal state: opponent has 1 alive character at 3 HP -> Diluc skill 1 (RL idx 4) wins immediately!
+        game.state.players[1].characters[0].hp = 3;
+        game.state.players[1].characters[1].hp = 0;
+        game.state.players[1].characters[1].alive = false;
+        game.state.players[1].characters[2].hp = 0;
+        game.state.players[1].characters[2].alive = false;
+
+        let chosen = belief_puct_search(&REGISTRY_V2, &game, &net, &device, scfg, 99);
+        expand_bits_to_bool(game.legal_action_bits(&REGISTRY_V2), &mut mask);
+        assert!(mask[chosen]);
         assert_eq!(
             chosen, 4,
-            "Belief-PUCT must discover immediate winning lethal skill (RL idx 4)"
+            "Gumbel SO-ISMCTS must discover immediate winning lethal skill (RL idx 4)"
         );
     }
 
     #[test]
-    fn rnad_ppo_weighted_pfsp_training_smoke_runs_end_to_end() {
+    fn rnad_ppo_stratified_pfsp_full_resume_persistence_runs_end_to_end() {
         use crate::ppo::{PpoConfig, run_ppo_training};
 
         let device = Device::default();
-        let stem = std::env::temp_dir().join(format!("retaim_sota_v2_rnad_{}", std::process::id()));
+        let stem =
+            std::env::temp_dir().join(format!("retaim_sota_v35_rnad_{}", std::process::id()));
         let ckpt_path = stem.with_extension("mpk");
+        let stem_str = stem.to_str().unwrap();
         let cfg = PpoConfig {
             num_envs: 4,
             rollout_steps: 8,
@@ -736,7 +804,7 @@ mod tests {
             n_layers: 1,
             rnad_eta: 0.05,
             rnad_sync_every: 1,
-            pfsp_pool_size: 2,
+            pfsp_pool_size: 4,
             pfsp_snapshot_every: 1,
             log_every: 0,
             eval_every: 0,
@@ -745,35 +813,66 @@ mod tests {
             ..PpoConfig::default()
         };
         run_ppo_training(&cfg, &device);
+
+        let optim_path = format!("{stem_str}.optim.mpk");
+        let rnad_path = format!("{stem_str}.rnad.mpk");
+        let state_path = format!("{stem_str}.state.json");
+        let meta_path = format!("{stem_str}.meta.json");
+
+        assert!(ckpt_path.exists(), "must write model checkpoint .mpk");
         assert!(
-            ckpt_path.exists(),
-            "R-NaD training must write final checkpoint"
+            std::path::Path::new(&optim_path).exists(),
+            "must write optimizer .optim.mpk"
         );
-        let meta_path = format!("{}.meta.json", stem.to_str().unwrap());
+        assert!(
+            std::path::Path::new(&rnad_path).exists(),
+            "must write R-NaD ref .rnad.mpk"
+        );
+        assert!(
+            std::path::Path::new(&state_path).exists(),
+            "must write full resume .state.json"
+        );
         assert!(
             std::path::Path::new(&meta_path).exists(),
-            "R-NaD training must write .meta.json alongside checkpoint"
+            "must write .meta.json"
         );
-        // Verify checkpoint resume path works cleanly
+
+        let st_before: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        assert_eq!(st_before["update"], 2);
+        assert_eq!(st_before["global_steps"], 64);
+
+        // Full `--resume` must reload model + optim + rnad + state.json and advance `update` -> 3!
         let resume_cfg = PpoConfig {
             total_updates: 1,
             resume_path: Some(ckpt_path.to_str().unwrap().to_string()),
             ..cfg
         };
         run_ppo_training(&resume_cfg, &device);
-        let _ = std::fs::remove_file(&ckpt_path);
-        let _ = std::fs::remove_file(&meta_path);
+        let st_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        assert_eq!(st_after["update"], 3);
+        assert_eq!(st_after["global_steps"], 96);
+
+        for p in [
+            ckpt_path.to_str().unwrap(),
+            &optim_path,
+            &rnad_path,
+            &state_path,
+            &meta_path,
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     #[test]
-    fn presets_precision_deck_pool_argmax_and_range_step_equivalence() {
+    fn presets_precision_generalization_suite_and_range_step_equivalence() {
         use crate::ppo::{
-            PpoConfig, argmax_masked, evaluate_net_with_pool, parse_precision_dtype,
+            PpoConfig, argmax_masked, evaluate_generalization_suite, parse_precision_dtype,
             resolve_deck_pool,
         };
         use burn::tensor::FloatDType;
 
-        // 1. All 4 hardware presets (`m4`, `m4-pro`, `l4`, `cpu`) produce exact expected configs
         for (name, exp_envs, exp_d) in [
             ("m4", 128, 128),
             ("m4-pro", 256, 192),
@@ -794,29 +893,25 @@ mod tests {
         #[cfg(not(any(feature = "metal", feature = "cuda")))]
         assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F32);
 
-        // 2. Precision parser
         assert_eq!(parse_precision_dtype("f16"), FloatDType::F16);
         assert_eq!(parse_precision_dtype("FP16"), FloatDType::F16);
         assert_eq!(parse_precision_dtype("bf16"), FloatDType::BF16);
         assert_eq!(parse_precision_dtype("f32"), FloatDType::F32);
         assert_eq!(parse_precision_dtype("unknown"), FloatDType::F32);
 
-        // 3. Deck pool resolver
         assert_eq!(resolve_deck_pool(None).len(), 16);
         assert_eq!(resolve_deck_pool(Some("v7.3")).len(), 16);
         assert_eq!(resolve_deck_pool(Some("classic")).len(), 8);
 
-        // 4. Masked argmax respects illegal mask
         let mut lp = vec![-5.0f32; ACTION_SPACE_SIZE];
         let mut mask = vec![0.0f32; ACTION_SPACE_SIZE];
-        lp[3] = 10.0; // illegal
-        lp[4] = -1.2; // legal best
-        lp[57] = -2.5; // legal worse
+        lp[3] = 10.0;
+        lp[4] = -1.2;
+        lp[57] = -2.5;
         mask[4] = 1.0;
         mask[57] = 1.0;
         assert_eq!(argmax_masked(&lp, &mask), 4);
 
-        // 5. Double-buffered `step_range_into` produces bit-exact results vs `step_batch_into`
         let mut env_full = RustBatchEnv::new(4, 2026, 0.01);
         let mut env_split = RustBatchEnv::new(4, 2026, 0.01);
         let mut full_out = StepBatchOut::new(4);
@@ -832,6 +927,10 @@ mod tests {
         assert_eq!(
             &full_out.actor_obs[2 * ACTOR_OBS_DIM..],
             out1.actor_obs.as_slice()
+        );
+        assert_eq!(
+            &full_out.char_equip_ids[..2 * CHAR_EQUIP_SLOTS],
+            out0.char_equip_ids.as_slice()
         );
 
         let acts = vec![58usize, 59, 60, 61];
@@ -849,47 +948,51 @@ mod tests {
         assert_eq!(&full_out.rewards[0..2], out0.rewards.as_slice());
         assert_eq!(&full_out.rewards[2..4], out1.rewards.as_slice());
 
-        // 6. Evaluator smoke test
+        // Held-out Generalization Eval (meta + mutated-meta + unseen-synergy) with paired seats
         let device = Device::default();
         let net = RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1)
             .init(&device);
-        let wr = evaluate_net_with_pool(
+        let rep = evaluate_generalization_suite(
             &net,
             &device,
-            false,
-            2,
-            1,
             &resolve_deck_pool(Some("classic")),
+            2,
+            false,
+            0,
         );
-        assert!((0.0..=1.0).contains(&wr));
+        assert!((0.0..=1.0).contains(&rep.meta_wr));
+        assert!((0.0..=1.0).contains(&rep.mutated_meta_wr));
+        assert!((0.0..=1.0).contains(&rep.unseen_synergy_wr));
     }
 
     #[test]
     fn edge_cases_single_env_zero_rnad_invalid_action_and_terminal_puct() {
         use crate::ppo::{PpoConfig, run_ppo_training};
         use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
-        use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE};
-        use retaim_core::engine::new_game;
-        use retaim_core::state::GameConfig;
+        use retaim_core::REGISTRY_V2;
+        use retaim_core::deck_pool::DeckPool;
+        use retaim_core::v2::game::GameV2;
+        use retaim_core::v2::state::GameConfigV2;
+        use retaim_core::v2::types::PhaseKind;
 
-        // 1. num_envs=1 (single-half h1=0), rnad_eta=0.0, pfsp_pool_size=0, minibatch_size=0 clamped
         let device = Device::default();
-        let ckpt = std::env::temp_dir().join("retaim_edge_single_env.mpk");
+        let stem = std::env::temp_dir().join(format!("retaim_edge_v35_{}", std::process::id()));
+        let ckpt = stem.with_extension("mpk");
         let cfg = PpoConfig {
             num_envs: 1,
             rollout_steps: 4,
             total_updates: 1,
-            minibatch_size: 0, // must safely clamp to >= 1
+            minibatch_size: 0,
             ppo_epochs: 1,
             d_model: 32,
             n_heads: 2,
             n_layers: 1,
             rnad_eta: 0.0,
             pfsp_pool_size: 0,
-            mix_random: 1.5, // must safely clamp to 1.0
+            mix_random: 1.5,
             log_every: 0,
             eval_every: 0,
             save_every: 0,
@@ -897,40 +1000,51 @@ mod tests {
             ..PpoConfig::default()
         };
         run_ppo_training(&cfg, &device);
-        let _ = std::fs::remove_file(&ckpt);
-        let _ = std::fs::remove_file(format!("{}.meta.json", ckpt.to_str().unwrap()));
+        let stem_str = stem.to_str().unwrap();
+        for p in [
+            ckpt.to_str().unwrap(),
+            &format!("{stem_str}.optim.mpk"),
+            &format!("{stem_str}.rnad.mpk"),
+            &format!("{stem_str}.state.json"),
+            &format!("{stem_str}.meta.json"),
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
 
-        // 2. Invalid out-of-range action index (999) in RustBatchEnv safely falls back to legal action
         let mut env = RustBatchEnv::new(1, 11, 0.0);
         let mut out = StepBatchOut::new(1);
         env.reset_all_into(&mut out);
         env.step_batch_into(&[999], &mut out);
         assert!(out.actor_obs.iter().all(|v| v.is_finite()));
 
-        // 3. Belief-PUCT on terminal state safely returns 57 (DeclareEnd) without panicking
         let net = RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1)
             .init(&device);
-        let mut term = new_game(
-            CORE_REGISTRY,
-            &DECK_PYRO_VAPE,
-            &DECK_ELECTRO_CHARGED,
+        let pool = DeckPool::builtin_classic();
+        let mut term = GameV2::new_game(
+            &REGISTRY_V2,
+            pool.decks[0].characters,
+            &pool.decks[0].cards,
+            pool.decks[1].characters,
+            &pool.decks[1].cards,
+            GameConfigV2::default(),
             1,
-            GameConfig::default(),
-        );
-        term.waiting = WaitingFor::GameOver;
-        term.winner = 0;
+        )
+        .unwrap();
+        term.state.phase = PhaseKind::GameEnd;
+        term.state.waiting = WaitingV2::GameOver;
+        term.state.winner = 0;
         let act = belief_puct_search(
-            CORE_REGISTRY,
+            &REGISTRY_V2,
             &term,
             &net,
             &device,
             BeliefSearchConfig {
                 num_worlds: 2,
                 sims_per_world: 2,
-                c_puct: 1.5,
+                ..BeliefSearchConfig::default()
             },
             1,
         );

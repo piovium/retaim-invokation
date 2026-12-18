@@ -1,0 +1,288 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Static definition tables for the v2 GTS-compiled engine.
+// Hot/Cold SoA separation keeps active gameplay metadata inside L1d cache.
+
+use super::types::*;
+
+/// Food satiated targeting and eligibility rule from GTS `food` / `food "combat"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoodMode {
+    None,
+    Single {
+        no_satiated: bool,
+        injured_only: bool,
+    },
+    Combat {
+        all_not: bool,
+    },
+}
+
+/// All 14 upstream `vm_impl` builtin skill kinds (1,443 of 3,520 skills in GI v7.3.0!).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinSkill {
+    None,
+    /// Implicit `defeated` cleanup for statuses/equipments with `disposeOnMasterDefeated`.
+    DisposeOnMasterDefeated,
+    /// Implicit `onRoundEnd` reset of `usagePerRound*` vars and/or `duration` decrement/dispose.
+    RoundEndCleanup {
+        reset_vars: &'static [VarId],
+        decrease_duration: bool,
+    },
+    /// Equipment `playCard` (`equip(self)` + staged hooks).
+    PlayCardEquipment {
+        staged_hooks: &'static [HookIdx],
+    },
+    /// Support `playCard` (replace target if full + `moveEntity("supports")` + staged hooks + optional `onAdventure`).
+    PlayCardSupport {
+        staged_hooks: &'static [HookIdx],
+        is_adventure_spot: bool,
+    },
+    /// Macro `shield N, max` (`on decreaseDamaged`).
+    Shield {
+        is_combat_status: bool,
+    },
+    /// Macro `prepare <skill>` (`on replaceActionBySkill`).
+    PrepareReplace {
+        /// Prepared skill index (`INVALID_SKILL` when `use_normal` is true).
+        skill_idx: SkillIdx,
+        /// True when `prepare "normal"` uses master's normal attack.
+        use_normal: bool,
+        /// Optional `nextStatus` def to attach after prepared skill executes.
+        next_status_def: DefIdx,
+    },
+    /// Macro `prepare <skill>` (`on switchActive` / dispose when master leaves active).
+    PrepareSwitch,
+    /// Elemental Blessing `on actionPhase` auto-play from hand/pile (`card.ts:434-472`).
+    ElementalBlessingAutoPlay {
+        dice_type1: DiceKind,
+        dice_type2: DiceKind,
+    },
+    /// Event card `on selfDiscard, "=play"` delegating to the card's own playCard hook.
+    SelfDiscardEqualsPlay {
+        play_hook: HookIdx,
+        abort_preview: bool,
+    },
+    /// Technique `nightsoul` auto-dispose when master's nightsoul <= 0 (`on beforeAction`).
+    TechniqueNightsoulDispose,
+    /// Technique `nightsoul` self-dispose disposing master's `nightsoulsBlessing` (`on selfDispose`).
+    TechniqueNightsoulSelfDispose,
+    /// Macro `hint { dynamicPreset: "swirled" }`.
+    HintSwirled,
+    /// Macro `nightsoulsBlessing { autoDispose }` (`on beforeAction` when `nightsoul <= 0`).
+    NightsoulAutoDispose,
+    /// Macro `hint { dynamicPreset: "chpeDamaged" }`.
+    HintChpeDamaged,
+}
+
+/// Static attachment cost/tuning modifications (all 6 attachments in GI v7.3.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentMod {
+    /// `201 CostIncrease`: adds `self.variables.layer` Void cost.
+    IncreaseCostByLayer,
+    /// `202 CostReduction`: deducts `self.variables.layer` Omni cost.
+    DecreaseCostByLayer,
+    /// `206 Empowerment`: converts all dice cost to `to_type` (Void).
+    ChangeCostType(DiceKind),
+    /// `206 Empowerment`: changes elemental tuning target to `Omni`.
+    ChangeTuningTarget(DiceKind),
+    /// `207 NoTuningAllowed`: disables elemental tuning on host card.
+    DisableTuning,
+    /// `208 IneffectiveWhenPlayed`: marks play action effectless.
+    MakeEffectless,
+}
+
+/// Initiative skill / playCard static configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitiativeCfg {
+    pub required_cost: ExactCost,
+    pub gain_energy: bool,
+    pub should_fast: bool,
+    pub always_charged: bool,
+    pub always_plunging: bool,
+    pub hidden: bool,
+    pub omit_events: bool,
+    /// Target candidate queries (0, 1, or 2 for multi-target cards like Master of Weaponry).
+    pub target_queries: &'static [QueryIdx],
+    /// Food satiated targeting & filter mode.
+    pub food_mode: FoodMode,
+    /// Talent character def_ids required as active (empty when not a talent or `requires: "none"`).
+    pub talent_active_chars: &'static [DefIdx],
+    /// True for normal event cards that dispose themselves (`eventCardPlayed`) before running play hook.
+    pub dispose_self_before_play: bool,
+}
+
+/// Unified static definition for any of the 3,520 skills in GI v7.3.0.
+#[derive(Clone, Copy, Debug)]
+pub struct SkillDefV2 {
+    pub official_id: OfficialId,
+    /// Sub-skill ordinal (`0` for integer IDs, `1..99` for `id + 0.01 * n`).
+    pub sub_id: u8,
+    pub owner_kind: EntityKind,
+    pub skill_kind: SkillKind,
+    pub trigger_on: TriggerOn,
+    pub detailed_event: DetailedEvent,
+    pub listen_to: ListenTo,
+    /// Optional custom event ID (`u8::MAX` if not a custom event).
+    pub custom_event_id: u8,
+    /// Trigger flags (see `skill_flag`).
+    pub flags: u8,
+    /// `VarId` for non-per-round usage (`u8::MAX` if unused).
+    pub usage_var: VarId,
+    /// `VarId` for per-round usage (`u8::MAX` if unused).
+    pub usage_per_round_var: VarId,
+    pub filter_idx: FilterIdx,
+    pub hook_idx: HookIdx,
+    pub builtin: BuiltinSkill,
+    pub init_cfg: Option<InitiativeCfg>,
+}
+
+pub mod skill_flag {
+    pub const ENABLE_HAND: u8 = 1 << 0;
+    pub const ENABLE_PILE: u8 = 1 << 1;
+    pub const BYPASS_DEFEATED: u8 = 1 << 2;
+    pub const ONLY_SELF_HCI: u8 = 1 << 3;
+    pub const AUTO_DEC_USAGE: u8 = 1 << 4;
+    pub const AUTO_DEC_USAGE_PER_ROUND: u8 = 1 << 5;
+    pub const IS_EXTENSION_MUTATE: u8 = 1 << 6;
+}
+
+/// Unified static definition for Characters (dense `DefIdx` `0..157`).
+#[derive(Clone, Copy, Debug)]
+pub struct CharDefV2 {
+    pub official_id: OfficialId,
+    pub tags: u64,
+    pub max_health: i32,
+    pub max_energy: i32,
+    pub enabled_lunar_mask: u8,
+    /// Special energy variable ID (`u8::MAX` if standard energy).
+    pub special_energy_var: VarId,
+    pub special_energy_max: i32,
+    pub associated_nightsoul_def: DefIdx,
+    pub associated_ext_idx: u8,
+    pub listen_mask: u64,
+    pub var_configs: &'static [VarConfig],
+    /// Declared character initiative skill indices (in exact upstream order).
+    pub declared_skills: &'static [SkillIdx],
+    /// ALL skill indices (initiative + passive + implicit cleanup).
+    pub all_skills: &'static [SkillIdx],
+    /// True if character has an official `share_id` (playable in decks).
+    pub obtainable: bool,
+}
+
+/// Unified static definition for all non-character entities
+/// (EventCards, Equipments, Supports, Summons, Statuses, CombatStatuses, Attachments).
+#[derive(Clone, Copy, Debug)]
+pub struct EntityDefV2 {
+    pub official_id: OfficialId,
+    pub kind: EntityKind,
+    pub tags: u64,
+    pub listen_mask: u64,
+    pub hand_listen_mask: u64,
+    pub pile_listen_mask: u64,
+    pub flags: u8, // bit0=obtainable, bit1=disable_tuning, bit2=dispose_usage_zero, bit3=dispose_master_defeated, bit4=only_self_hci
+    pub visible_var: VarId,
+    pub associated_ext_idx: u8,
+    pub conflict_with: &'static [DefIdx],
+    pub var_configs: &'static [VarConfig],
+    pub skills: &'static [SkillIdx],
+    pub attachment_mods: &'static [AttachmentMod],
+    /// PlayCard skill index (`INVALID_SKILL` for non-cards or `onlySelfHci` cards).
+    pub play_skill: SkillIdx,
+    /// Technique skill index (`INVALID_SKILL` for non-techniques).
+    pub technique_skill: SkillIdx,
+}
+
+pub mod ent_flag {
+    pub const OBTAINABLE: u8 = 1 << 0;
+    pub const DISABLE_TUNING: u8 = 1 << 1;
+    pub const DISPOSE_USAGE_ZERO: u8 = 1 << 2;
+    pub const DISPOSE_MASTER_DEFEATED: u8 = 1 << 3;
+    pub const ONLY_SELF_HCI: u8 = 1 << 4;
+    pub const CONFLICT_CROSS_CHAR: u8 = 1 << 5;
+    /// Play-card target query targets an opponent zone (e.g., Send Off, Aedon).
+    pub const OPP_TARGET: u8 = 1 << 6;
+}
+
+/// Static definition for the 12 global Extensions.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtensionDefV2 {
+    pub official_id: OfficialId,
+    pub listen_mask: u64,
+    pub skills: &'static [SkillIdx],
+}
+
+/// Complete compiled static registry for the v2 micro-kernel.
+pub struct RegistryV2 {
+    pub characters: &'static [CharDefV2],
+    pub entities: &'static [EntityDefV2],
+    /// Exact upstream `data.entities` Map insertion order (`allCardDefinitions` iteration order).
+    pub entity_insertion_order: &'static [DefIdx],
+    pub skills: &'static [SkillDefV2],
+    pub extensions: &'static [ExtensionDefV2],
+    pub var_names: &'static [&'static str],
+    pub custom_event_names: &'static [&'static str],
+    /// Pre-resolved dense `DefIdx` for the 17 `commons.gts` universal entities.
+    pub common_defs: CommonDefsV2,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CommonDefsV2 {
+    pub frozen: DefIdx,
+    pub crystallize: DefIdx,
+    pub burning_flame: DefIdx,
+    pub dendro_core: DefIdx,
+    pub catalyzing_field: DefIdx,
+    pub bond_of_life: DefIdx,
+    pub adventure_completed: DefIdx,
+    pub cost_increase: DefIdx,
+    pub cost_reduction: DefIdx,
+    pub shield_status: DefIdx,
+    pub conductive: DefIdx,
+    pub thundercloud: DefIdx,
+    pub empowerment: DefIdx,
+    pub no_tuning_allowed: DefIdx,
+    pub ineffective_when_played: DefIdx,
+    pub lunar_symphony: DefIdx,
+    pub satiated: DefIdx,
+}
+
+impl RegistryV2 {
+    #[inline]
+    pub fn find_char(&self, official_id: OfficialId) -> Option<DefIdx> {
+        self.characters
+            .binary_search_by_key(&official_id, |c| c.official_id)
+            .ok()
+            .map(|i| i as DefIdx)
+    }
+
+    #[inline]
+    pub fn find_entity(&self, official_id: OfficialId) -> Option<DefIdx> {
+        self.entities
+            .binary_search_by_key(&official_id, |e| e.official_id)
+            .ok()
+            .map(|i| i as DefIdx)
+    }
+
+    #[inline]
+    pub fn find_skill(&self, official_id: OfficialId, sub_id: u8) -> Option<SkillIdx> {
+        self.skills
+            .binary_search_by_key(&(official_id, sub_id), |s| (s.official_id, s.sub_id))
+            .ok()
+            .map(|i| i as SkillIdx)
+    }
+
+    #[inline]
+    pub fn find_var_id(&self, name: &str) -> Option<VarId> {
+        self.var_names.binary_search(&name).ok().map(|i| i as VarId)
+    }
+
+    #[inline]
+    pub fn find_custom_event_id(&self, name: &str) -> Option<u8> {
+        self.custom_event_names
+            .binary_search(&name)
+            .ok()
+            .map(|i| i as u8)
+    }
+}
