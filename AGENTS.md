@@ -4,7 +4,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 ## 1. Repository Overview
 
-- **Stack**: Pure Rust (`edition = 2024`, Rust 1.100+) runtime & RL engine, plus TypeScript AOT compiler & TS-oracle verification harness (`ts/`). Zero Python runtime.
+- **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`) runtime & RL engine, plus TypeScript AOT compiler & TS-oracle verification harness (`ts/`, Node `26.12.1`, pnpm `12.13.0`), all pinned in [mise.toml](./mise.toml). Zero Python runtime.
 - **RL & Deep Learning**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `amx` Apple AMX / `cuda` NVIDIA / `wgpu`).
 - **License**: **AGPL-3.0-or-later**. Every `.rs` and `.ts` file MUST start with:
   ```rust
@@ -68,18 +68,17 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 
 ## 4. Verification & Upstream Sync Workflows
 
-Run before every commit:
+Install the pinned toolchain once via `mise install`. Run before every commit:
 ```bash
 # 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 43 tests, UPSTREAM.toml, 24 decks)
-cargo xtask verify
+mise run verify      # wraps: cargo xtask verify
 
 # 2. TypeScript compiler/oracle/E2E typecheck
-npm --prefix ts run typecheck
+mise run typecheck   # wraps: npm --prefix ts run typecheck
 
 # 3. Full 4-layer TS oracle parity + Layer 4 Live Protobuf Wire E2E (requires built vendor/genius-invokation)
-cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
-cargo build --release -p retaim-proto --example proto_stdio_bot
-node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_stdio_bot
+mise run parity
+mise run e2e
 ```
 
 ### Syncing `vendor/genius-invokation` (`UPSTREAM.toml`)
@@ -89,7 +88,7 @@ cargo xtask sync
 
 # Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.ts -> emit_registry.ts,
 # and verifies UPSTREAM.toml + all 24 TOML decks
-cargo xtask sync --apply
+mise run sync        # wraps: cargo xtask sync --apply
 ```
 
 ---

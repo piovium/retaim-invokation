@@ -24,21 +24,12 @@ jobs:
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install toolchain from mise.toml (rust, node, pnpm)
+        uses: jdx/mise-action@v5
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: diff-v2-x86-64-v2
-
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: vendor/genius-invokation/package.json
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: vendor/genius-invokation/pnpm-lock.yaml
 
       - name: Build official @gi-tcg/core, @gi-tcg/data, and @gi-tcg/typings
         working-directory: vendor/genius-invokation

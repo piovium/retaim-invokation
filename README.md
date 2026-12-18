@@ -80,8 +80,7 @@ Measured on a **2-vCPU x86_64** Linux machine (3-run median, `cargo run --releas
 
 ## Prerequisites & Backend Selection
 
-- **Rust**: 1.100+ (`edition = 2024`). No Python, no system `protoc` required (`protoc-bin-vendored` is bundled).
-- **Node.js 22+ & pnpm**: Only required when regenerating `v2/generated/` from `.gts` or running TS oracle parity / Layer 4 E2E tests.
+- **Toolchain (`mise`)**: All required tools are pinned in [mise.toml](./mise.toml) (`rust 1.100.1` with `rustfmt` & `clippy`, `node 26.12.1`, `pnpm 12.13.0`). Run `mise install` once to provision everything automatically. No Python and no system `protoc` are required (`protoc-bin-vendored` is bundled).
 - **Burn 0.22 Backend Feature** (pass `--no-default-features --features <backend>` for GPU / AMX):
   - `flex` *(default)* — Pure-Rust SIMD CPU
   - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion + persistent autotune disk cache (default FP16 rollout/R-NaD)
@@ -142,22 +141,22 @@ cargo run --release -p retaim-ai -- bot \
 ## Development, Submodule Sync & Verification
 
 ```bash
-# Clone with pinned upstream genius-invokation submodule
+# Clone with pinned upstream genius-invokation submodule & install pinned toolchain
 git clone --recursive https://github.com/piovium/retaim-invokation.git
+mise install
 
 # Run all pure-Rust checks (fmt, clippy -D warnings, 43 tests, UPSTREAM.toml & 24 decks)
-cargo xtask verify
+mise run verify   # or: cargo xtask verify
 
 # Typecheck TypeScript compiler/oracle/E2E harness
-npm --prefix ts run typecheck
+mise run typecheck
 
 # Sync to a newer vendor/genius-invokation commit (copies protos, regenerates v2 tables, checks decks)
-cargo xtask sync --apply
+mise run sync
 
 # Run full 4-layer TS oracle parity + Layer 4 Protobuf Wire E2E (requires built submodule)
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
 pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
-cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
-cargo build --release -p retaim-proto --example proto_stdio_bot
-node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_stdio_bot
+mise run parity
+mise run e2e
 ```

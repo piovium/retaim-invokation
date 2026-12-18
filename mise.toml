@@ -1,0 +1,34 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[tools]
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
+node = "26.12.1"
+pnpm = "12.13.0"
+
+[tasks.verify]
+description = "Run full pure-Rust workspace verification (fmt, clippy, tests, upstream, decks)"
+run = "cargo xtask verify"
+
+[tasks.typecheck]
+description = "Typecheck TypeScript compiler, oracle, capture, and E2E harness"
+run = "npm --prefix ts run typecheck"
+
+[tasks.bench]
+description = "Run release core rollout & Search(d=2) benchmark"
+run = "cargo run --release -p retaim-bench -- 400"
+
+[tasks.sync]
+description = "Sync pinned vendor/genius-invokation protos and regenerate v2 Rust tables"
+run = "cargo xtask sync --apply"
+
+[tasks.parity]
+description = "Run zero-ignored-fields upstream Vitest (188) and live TS oracle fuzz suites"
+run = "cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1"
+
+[tasks.e2e]
+description = "Run Layer 4 live @gi-tcg/core Protobuf Wire E2E across all 24 TOML decks"
+run = [
+  "cargo build --release -p retaim-proto --example proto_stdio_bot",
+  "node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_stdio_bot",
+]
