@@ -7,6 +7,48 @@
 #   cargo run --release -p retaim-diff -- v2-fuzz --decks decks/meta.toml --games 50 --real-dice
 
 [[deck]]
+name = "Furina-Columbina-Lauma (Lunar-Bloom Blockman OTK)"
+share_code = "JECR9GwPJmHAA30QCzHxBvQQH2FBivcYH6JyBR0gJFIwHuEhDuISOEUkJHJSR0YlD+AA"
+weight = 1.6
+tags = ["v7.3", "lunar-bloom", "otk", "hydro", "dendro"]
+
+[[deck]]
+name = "Mavuika-Illuga-Linnea (Evil Dragon OTK v7.3)"
+share_code = "J0Di9G0YHaHhiuEbJ6Hyun8gCTJxA7kgDEKgBMogDWKQBtkjIYLSR0QkJHJSakUmD6AA"
+weight = 1.6
+tags = ["v7.3", "linnea", "illuga", "otk", "geo", "pyro"]
+
+[[deck]]
+name = "Dehya-Collei-Emilie (Mei-Xi-Lai Burning Aggro)"
+share_code = "HBDg8RkPAkDw9GsPBmCx9tAQCTFwA5cYJ6GyinsZJVIiOHwjDoLAR+wkD3EAE/ARDzAA"
+weight = 1.6
+tags = ["v7.3", "burning", "emilie", "aggro", "pyro", "dendro"]
+
+[[deck]]
+name = "Columbina-Sethos-Varka (Lunar-Charged Varka)"
+share_code = "HVJST3YkJvLCe3gnJ7CB1n8NF2LwfZgPCUGBA5MQGTEwDLQQC8FAEL0RCwHR1DUdE0AA"
+weight = 1.5
+tags = ["v7.3", "varka", "lunar-charged", "anemo", "electro", "hydro"]
+
+[[deck]]
+name = "Varka-Signora-MirrorMaiden (Rainbow Varka)"
+share_code = "EtFT83cQBCFh95gQFGISAzIRGiIyBJQRDTIxCMsRDnIRPNIUKLOzbHwnDrJhDdcRKMEB"
+weight = 1.4
+tags = ["v7.3", "varka", "anemo", "cryo", "hydro"]
+
+[[deck]]
+name = "Columbina-Illuga-Linnea (Lunar-Crystallize Linnea)"
+share_code = "J7Lie2wlJiDS6W4OJ5Ai6nIOJ6LyRX8kIlJiRkAkFmIyajEmI6IygjMoJCHy1E8dJ0AA"
+weight = 1.4
+tags = ["v7.3", "lunar-crystallize", "linnea", "illuga", "geo", "hydro"]
+
+[[deck]]
+name = "Columbina-Navia-Illuga (Lunar-Crystallize Navia)"
+share_code = "GvLE4G4QKJLU63AQGqL07CgmClRSR7YmHGTTSK8RHUKT9rsRDpMyjMUaI6PExx4eJlIC"
+weight = 1.4
+tags = ["v7.3", "lunar-crystallize", "navia", "illuga", "geo", "hydro"]
+
+[[deck]]
 name = "Ineffa-Flins-Columbina (Lunar-Charged)"
 share_code = "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA"
 weight = 1.5
@@ -61,12 +103,6 @@ weight = 1.3
 tags = ["v7.3", "mavuika", "natlan", "melt"]
 
 [[deck]]
-name = "Mavuika-Citlali-Chiori (Mavuika Geo)"
-share_code = "HZDhyd0NGhFBOOENGuBx8n0PCUBw9JcPE2EBAzATGLEh24IdC7Fg6r0eDKFA1MQdDEAA"
-weight = 1.2
-tags = ["v7.3", "mavuika", "geo", "melt"]
-
-[[deck]]
 name = "Albedo-Varesa-Ayaka (Varesa Plunge)"
 share_code = "AmDS3gkPACBS8gwPBkCQ9GkPCVFwA5cQEzEROzETGbExDJMQDMER1DYdE0Fg3MYdDMAA"
 weight = 1.3
@@ -89,15 +125,3 @@ name = "Collei-Fischl-Alhaitham (Alhaitham Quicken)"
 share_code = "AtDw6xoOEbDA7IMOCcBw8JcPCgBB8TUPExBQ9cYPE2FxAjcQDZGQCdkQE7GBCzgRDTAA"
 weight = 1.1
 tags = ["v7.3", "quicken", "dendro", "electro"]
-
-[[deck]]
-name = "Keqing-Raiden-Ganyu (Raiden Superconduct)"
-share_code = "AXLAQiAcADIQNpcOCVBw5ZkPCRCQ8bUPC0FQTL0iDKKgKsojDILAOMwmDLHwCs8QFqAA"
-weight = 1.1
-tags = ["v7.3", "superconduct", "electro", "cryo"]
-
-[[deck]]
-name = "Noelle-Dehya-Gorou (Noelle Geo Stall)"
-share_code = "AnGwSRkNEZCw2WcNCOBg6YgOCJCA6p0OCaDQ8cIPDCEgAsYQDFGQENERDQERTTcUE9AA"
-weight = 1.0
-tags = ["v7.3", "geo", "stall"]

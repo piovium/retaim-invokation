@@ -901,8 +901,8 @@ mod tests {
         assert_eq!(parse_precision_dtype("f32"), FloatDType::F32);
         assert_eq!(parse_precision_dtype("unknown"), FloatDType::F32);
 
-        assert_eq!(resolve_deck_pool(None).len(), 16);
-        assert_eq!(resolve_deck_pool(Some("v7.3")).len(), 16);
+        assert_eq!(resolve_deck_pool(None).len(), 20);
+        assert_eq!(resolve_deck_pool(Some("v7.3")).len(), 20);
         assert_eq!(resolve_deck_pool(Some("classic")).len(), 8);
 
         let mut lp = vec![-5.0f32; ACTION_SPACE_SIZE];
