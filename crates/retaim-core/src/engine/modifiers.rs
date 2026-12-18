@@ -5,19 +5,35 @@
 
 use super::*;
 
+#[inline(always)]
 pub(super) fn compute_card_cost_for_target(
     reg: &Registry,
     p: &PlayerState,
     hc: HandCard,
     target_slot: u8,
 ) -> DiceCost {
-    let cdef = &reg.cards[hc.def_idx as usize];
-    let mut cost = cdef.cost;
+    let mut cost = reg.cards[hc.def_idx as usize].cost;
     if hc.cost_delta < 0 {
         cost = cost.reduce((-hc.cost_delta) as u8, false);
     } else if hc.cost_delta > 0 {
         cost.void = cost.void.saturating_add(hc.cost_delta as u8);
     }
+    if (p.listen_mask & event_mask::HAS_CARD_COST_MOD) == 0 {
+        return cost;
+    }
+    compute_card_cost_for_target_slow(reg, p, hc, target_slot, cost)
+}
+
+#[cold]
+#[inline(never)]
+fn compute_card_cost_for_target_slow(
+    reg: &Registry,
+    p: &PlayerState,
+    hc: HandCard,
+    target_slot: u8,
+    mut cost: DiceCost,
+) -> DiceCost {
+    let cdef = &reg.cards[hc.def_idx as usize];
     let is_talent_card = (cdef.talent_char_id != 0 && cdef.official_id != 117121)
         || cdef.official_id == CARD_LIGHTNING_STILETTO;
     // Artifact talent cost reduction (e.g. Thundering Fury / Witch's Scorching Hat / Golden Troupe on Talent cards)
@@ -153,7 +169,24 @@ pub(super) fn compute_card_cost_for_target(
     cost
 }
 
+#[inline(always)]
 pub(super) fn consume_card_cost_modifiers(
+    reg: &Registry,
+    p: &mut PlayerState,
+    hc: HandCard,
+    cdef: &crate::card_def::CardDef,
+    target_slot: u8,
+    pre_dice_total: u8,
+) {
+    if (p.listen_mask & event_mask::HAS_CARD_COST_MOD) == 0 {
+        return;
+    }
+    consume_card_cost_modifiers_slow(reg, p, hc, cdef, target_slot, pre_dice_total);
+}
+
+#[cold]
+#[inline(never)]
+fn consume_card_cost_modifiers_slow(
     reg: &Registry,
     p: &mut PlayerState,
     hc: HandCard,
@@ -391,7 +424,24 @@ pub(super) fn consume_card_cost_modifiers(
     }
 }
 
+#[inline(always)]
 pub(super) fn compute_switch_modifiers(
+    reg: &Registry,
+    p: &PlayerState,
+    opp: &PlayerState,
+    target_idx: Option<u8>,
+) -> (DiceCost, bool) {
+    if (p.listen_mask & event_mask::HAS_SWITCH_MOD) == 0
+        && (opp.listen_mask & event_mask::HAS_OPP_SWITCH_MOD) == 0
+    {
+        return (DiceCost::ONE_VOID, false);
+    }
+    compute_switch_modifiers_slow(reg, p, opp, target_idx)
+}
+
+#[cold]
+#[inline(never)]
+fn compute_switch_modifiers_slow(
     reg: &Registry,
     p: &PlayerState,
     opp: &PlayerState,
@@ -535,7 +585,24 @@ pub(super) fn compute_switch_modifiers(
     (cost, fast)
 }
 
+#[inline(always)]
 pub(super) fn consume_switch_modifiers(
+    reg: &Registry,
+    p: &mut PlayerState,
+    opp: &mut PlayerState,
+    target_idx: u8,
+) -> (DiceCost, bool) {
+    if (p.listen_mask & event_mask::HAS_SWITCH_MOD) == 0
+        && (opp.listen_mask & event_mask::HAS_OPP_SWITCH_MOD) == 0
+    {
+        return (DiceCost::ONE_VOID, false);
+    }
+    consume_switch_modifiers_slow(reg, p, opp, target_idx)
+}
+
+#[cold]
+#[inline(never)]
+fn consume_switch_modifiers_slow(
     reg: &Registry,
     p: &mut PlayerState,
     opp: &mut PlayerState,
@@ -745,24 +812,20 @@ pub(super) const SKILL_COST_FLAGS: u32 = special_flag::HAS_DILUC_TALENT
     | special_flag::HAS_EXPLOSIVE_SPARK
     | special_flag::HAS_GOLDEN_TROUPE;
 
-/// Compute effective skill cost (10-line fast path inlined; cold modifier scan outlined).
+/// Compute effective skill cost (1-cycle bitmask fast path inlined; cold modifier scan outlined).
 #[inline(always)]
 pub(super) fn compute_skill_cost(
     reg: &Registry,
     p: &PlayerState,
     sdef: &crate::card_def::SkillDef,
 ) -> DiceCost {
-    if (p.listen_mask & event_mask::MODIFY_ACTION_COST) == 0
-        && (p.special_flags & SKILL_COST_FLAGS) == 0
-        && sdef.official_id != 11122
-        && sdef.official_id != 16051
-        && sdef.official_id != 16141
-    {
+    if (p.listen_mask & event_mask::HAS_SKILL_COST_MOD) == 0 {
         return sdef.cost;
     }
     compute_skill_cost_slow(reg, p, sdef)
 }
 
+#[cold]
 #[inline(never)]
 pub(super) fn compute_skill_cost_slow(
     reg: &Registry,
@@ -1123,7 +1186,23 @@ pub(super) fn compute_skill_cost_slow(
     cost
 }
 
+#[inline(always)]
 pub(super) fn consume_skill_cost_modifiers(
+    reg: &Registry,
+    p: &mut PlayerState,
+    skill_type: SkillType,
+    base_cost: DiceCost,
+    pre_dice_total: u8,
+) {
+    if (p.listen_mask & event_mask::HAS_SKILL_COST_MOD) == 0 {
+        return;
+    }
+    consume_skill_cost_modifiers_slow(reg, p, skill_type, base_cost, pre_dice_total);
+}
+
+#[cold]
+#[inline(never)]
+fn consume_skill_cost_modifiers_slow(
     reg: &Registry,
     p: &mut PlayerState,
     skill_type: SkillType,

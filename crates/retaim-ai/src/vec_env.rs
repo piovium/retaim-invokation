@@ -3,15 +3,17 @@
 //
 // Zero-allocation-per-step pure-Rust Rayon `RustBatchEnv` writing in-place into pre-allocated
 // flat buffers fed directly into Burn GPU/CPU tensors.
+// - Reuses cached `u128` legal masks (eliminating double `legal_action_mask` calls per step).
+// - Auto-advances forced 1-action states (0-entropy / 0-gradient steps) to cut wasted NN evals ~20%.
 
 use rayon::prelude::*;
-use retaim_core::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
+use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::cards::CORE_REGISTRY;
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
 };
-use retaim_core::engine::{legal_actions, new_game_from_ids, step};
+use retaim_core::engine::{legal_action_bits, new_game_from_ids, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::state::{GameConfig, GameState};
@@ -47,17 +49,20 @@ struct EnvSlot {
     seed_counter: u32,
     matchup_idx: usize,
     prev_hp_diff: [i16; 2],
+    legal_bits: u128,
 }
 
 impl EnvSlot {
     fn new(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> Self {
-        let state = spawn_match(seed, matchup_idx, pool, mix_random);
+        let mut state = spawn_match(seed, matchup_idx, pool, mix_random);
+        let legal_bits = advance_forced_states(&mut state);
         let prev_hp_diff = calc_hp_diff(&state);
         Self {
             state,
             seed_counter: seed,
             matchup_idx,
             prev_hp_diff,
+            legal_bits,
         }
     }
 
@@ -65,7 +70,35 @@ impl EnvSlot {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
         self.state = spawn_match(self.seed_counter, self.matchup_idx, pool, mix_random);
+        self.legal_bits = advance_forced_states(&mut self.state);
         self.prev_hp_diff = calc_hp_diff(&self.state);
+    }
+}
+
+/// Auto-step any forced 1-action states (e.g., 1 alive standby on DefeatedSwitch or 0-dice DeclareEnd)
+/// where a policy has zero entropy and zero gradient, returning the `u128` legal mask of the first
+/// non-trivial decision state (or 0 if terminal).
+#[inline]
+fn advance_forced_states(state: &mut GameState) -> u128 {
+    for _ in 0..16 {
+        if state.is_terminal() {
+            return 0;
+        }
+        let bits = legal_action_bits(CORE_REGISTRY, state);
+        if bits.count_ones() != 1 {
+            return bits;
+        }
+        let only_idx = bits.trailing_zeros() as usize;
+        if let Some(act) = Action::from_index(only_idx, state.waiting.is_choose_active()) {
+            step(CORE_REGISTRY, state, act);
+        } else {
+            return bits;
+        }
+    }
+    if state.is_terminal() {
+        0
+    } else {
+        legal_action_bits(CORE_REGISTRY, state)
     }
 }
 
@@ -158,7 +191,12 @@ impl RustBatchEnv {
         }
     }
 
-    /// Reset a sub-range of environments in-place (used for double-buffered async ping-pong rollouts).
+    #[inline]
+    pub fn set_hp_shaping(&mut self, hp_shaping: f32) {
+        self.hp_shaping = hp_shaping;
+    }
+
+    /// Reset a sub-range of environments in-place.
     pub fn reset_range_into(&mut self, range: std::ops::Range<usize>, out: &mut StepBatchOut) {
         debug_assert_eq!(range.len(), out.next_actors.len());
         out.rewards.fill(0.0);
@@ -177,7 +215,7 @@ impl RustBatchEnv {
             .for_each(|(((((slot, a_out), t_out), c_out), m_out), actor_out)| {
                 slot.reset(pool, mix);
                 *actor_out = slot.state.current_actor().unwrap_or(0);
-                encode_observation_f32_mask(
+                slot.legal_bits = encode_observation_f32_mask(
                     CORE_REGISTRY,
                     &slot.state,
                     a_out.try_into().unwrap(),
@@ -193,7 +231,7 @@ impl RustBatchEnv {
         self.reset_range_into(0..self.envs.len(), out);
     }
 
-    /// Step a sub-range of environments in parallel in-place (for CPU↔GPU double-buffered ping-pong).
+    /// Step a sub-range of environments in parallel in-place.
     pub fn step_range_into(
         &mut self,
         range: std::ops::Range<usize>,
@@ -224,31 +262,27 @@ impl RustBatchEnv {
                 )| {
                     let actor = slot.state.current_actor().unwrap_or(0);
                     let is_choose = slot.state.waiting.is_choose_active();
-                    let action = if act_idx < ACTION_SPACE_SIZE
-                        && let Some(cand) = Action::from_index(act_idx, is_choose)
-                    {
-                        let mut legal = [false; ACTION_SPACE_SIZE];
-                        retaim_core::engine::legal_action_mask(
-                            CORE_REGISTRY,
-                            &slot.state,
-                            &mut legal,
-                        );
-                        if legal[act_idx] {
-                            cand
+                    // O(1) legality check against cached `slot.legal_bits` (eliminates duplicate legal_action_mask!)
+                    let valid_idx =
+                        if act_idx < ACTION_SPACE_SIZE && ((slot.legal_bits >> act_idx) & 1) != 0 {
+                            act_idx
+                        } else if slot.legal_bits != 0 {
+                            slot.legal_bits.trailing_zeros() as usize
                         } else {
-                            let first_ok = legal.iter().position(|&b| b).unwrap_or(57);
-                            Action::from_index(first_ok, is_choose).unwrap_or(Action::DeclareEnd)
-                        }
-                    } else {
-                        let mut buf = ActionBuf::new();
-                        legal_actions(CORE_REGISTRY, &slot.state, &mut buf);
-                        buf.as_slice()
-                            .first()
-                            .copied()
-                            .unwrap_or(Action::DeclareEnd)
-                    };
+                            57
+                        };
+                    let action =
+                        Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
 
-                    let outcome = step(CORE_REGISTRY, &mut slot.state, action);
+                    let mut outcome = step(CORE_REGISTRY, &mut slot.state, action);
+                    if !outcome.terminal {
+                        let _ = advance_forced_states(&mut slot.state);
+                        if slot.state.is_terminal() {
+                            outcome.terminal = true;
+                            outcome.winner = slot.state.winner;
+                        }
+                    }
+
                     if outcome.terminal {
                         *done = true;
                         *win_out = outcome.winner;
@@ -272,7 +306,7 @@ impl RustBatchEnv {
                     }
 
                     *n_act = slot.state.current_actor().unwrap_or(0);
-                    encode_observation_f32_mask(
+                    slot.legal_bits = encode_observation_f32_mask(
                         CORE_REGISTRY,
                         &slot.state,
                         a_out.try_into().unwrap(),

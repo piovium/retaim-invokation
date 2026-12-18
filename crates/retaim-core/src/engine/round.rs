@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[inline(never)]
 pub(super) fn start_new_round(reg: &Registry, state: &mut GameState) {
     state.round = state.round.saturating_add(1);
     if state.round > state.config.max_rounds {
@@ -123,6 +124,7 @@ pub(super) fn start_new_round(reg: &Registry, state: &mut GameState) {
     };
 }
 
+#[inline(never)]
 pub(super) fn enter_action_phase_from_roll(
     reg: &Registry,
     state: &mut GameState,
@@ -353,16 +355,20 @@ pub(super) fn enter_action_phase_from_roll(
                 ch.aura = new_aura;
             }
         }
-        if state.round.is_multiple_of(2)
-            && let Some(gf_idx) = reg.find_status_idx(123061)
-        {
-            for c in 0..MAX_CHARS {
-                if state.players[w as usize].characters[c].is_alive()
-                    && reg.characters[state.players[w as usize].characters[c].def_idx as usize]
-                        .official_id
-                        == 2306
-                {
-                    add_char_status(reg, &mut state.players[w as usize], c, gf_idx);
+        if state.round.is_multiple_of(2) {
+            let has_2306 = state.players[w as usize]
+                .characters
+                .iter()
+                .any(|ch| ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 2306);
+            if has_2306 && let Some(gf_idx) = reg.find_status_idx(123061) {
+                for c in 0..MAX_CHARS {
+                    if state.players[w as usize].characters[c].is_alive()
+                        && reg.characters[state.players[w as usize].characters[c].def_idx as usize]
+                            .official_id
+                            == 2306
+                    {
+                        add_char_status(reg, &mut state.players[w as usize], c, gf_idx);
+                    }
                 }
             }
         }
@@ -713,6 +719,30 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
         who
     };
     state.current_turn = actor;
+    let combined_mask = state.players[0].listen_mask | state.players[1].listen_mask;
+    if (combined_mask & event_mask::HAS_CUSTOM_BEFORE_ACTION) != 0
+        && run_custom_before_action(reg, state, actor)
+    {
+        return;
+    }
+    if (combined_mask & event_mask::ON_BEFORE_ACTION) != 0
+        && run_on_before_action_triggers(reg, state, actor)
+    {
+        return;
+    }
+    if (state.players[actor as usize].special_flags & special_flag::HAS_PREPARED_SKILL) != 0
+        && run_prepared_skill_turn(reg, state, actor)
+    {
+        return;
+    }
+    let p = &mut state.players[actor as usize];
+    p.can_charged = p.dice.total().is_multiple_of(2);
+    state.waiting = WaitingFor::Action { who: actor };
+}
+
+#[cold]
+#[inline(never)]
+fn run_custom_before_action(reg: &Registry, state: &mut GameState, actor: u8) -> bool {
     // Flowing Purity (311110): `on beforeAction` (`listenTo all`, 1/round) when holder has NO BondOfLife (122) ->
     // generate 1 random basic elemental die & attach FlowingPurityInEffect (301112)
     for side in [actor, actor ^ 1] {
@@ -795,7 +825,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                 );
             }
             if check_winner(state) {
-                return;
+                return true;
             }
             if !state.players[opp_s as usize].active().is_alive()
                 && state.players[opp_s as usize].alive_count() > 0
@@ -814,11 +844,11 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                     who: opp_s,
                     next_turn_after: actor,
                 };
-                return;
+                return true;
             }
             finish_burst_scan(reg, state, side, disc_cost as i8);
             if check_winner(state) {
-                return;
+                return true;
             }
             if !state.players[opp_s as usize].active().is_alive()
                 && state.players[opp_s as usize].alive_count() > 0
@@ -827,10 +857,16 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                     who: opp_s,
                     next_turn_after: actor,
                 };
-                return;
+                return true;
             }
         }
     }
+    false
+}
+
+#[cold]
+#[inline(never)]
+fn run_on_before_action_triggers(reg: &Registry, state: &mut GameState, actor: u8) -> bool {
     // 1. Trigger `on beforeAction` support & character status effects (e.g. Opera Epiclese, Varesa `SuddenOnrush` 114154)
     //    BEFORE checking prepared skills so SuddenOnrush -> ApexDrive -> VolcanoKablam fires on the same turn!
     if (state.players[actor as usize].listen_mask & event_mask::ON_BEFORE_ACTION) != 0 {
@@ -995,7 +1031,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                             SkillType::Passive,
                         );
                         if check_winner(state) {
-                            return;
+                            return true;
                         }
                         if !state.players[opp as usize].active().is_alive()
                             && state.players[opp as usize].alive_count() > 0
@@ -1004,7 +1040,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                                 who: opp,
                                 next_turn_after: actor,
                             };
-                            return;
+                            return true;
                         }
                     } else if sdef.official_id == 114154 {
                         let prev_active = state.players[actor as usize].active_idx as usize;
@@ -1072,7 +1108,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
             {
                 execute_ops(reg, state, actor, 0, ops, SkillType::Passive);
                 if check_winner(state) {
-                    return;
+                    return true;
                 }
                 let opp = actor ^ 1;
                 if !state.players[opp as usize].active().is_alive()
@@ -1082,7 +1118,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                         who: opp,
                         next_turn_after: actor,
                     };
-                    return;
+                    return true;
                 }
             }
             if !remove {
@@ -1152,9 +1188,15 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
             }
         }
     }
+    false
+}
+
+#[cold]
+#[inline(never)]
+fn run_prepared_skill_turn(reg: &Registry, state: &mut GameState, actor: u8) -> bool {
     // 2. Auto-execute prepared / `replaceActionBySkill` skill if active character holds one
     //    (Beidou, Candace, Flins, Varesa, Gaming `WushouArts`, Kazuha `MidareRanzan*`, etc.)
-    if (state.players[actor as usize].special_flags & special_flag::HAS_PREPARED_SKILL) != 0 {
+    {
         let act_idx = state.players[actor as usize].active_idx as usize;
         if state.players[actor as usize].characters[act_idx].is_alive()
             && !is_skill_disabled(reg, &state.players[actor as usize].characters[act_idx])
@@ -1208,7 +1250,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                     }
                 }
                 if check_winner(state) {
-                    return;
+                    return true;
                 }
                 let next_after = if state.players[opp_a as usize].declared_end {
                     actor
@@ -1222,10 +1264,10 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                         who: opp_a,
                         next_turn_after: next_after,
                     };
-                    return;
+                    return true;
                 }
                 enter_action_turn(reg, state, next_after);
-                return;
+                return true;
             }
             if matches!(st_official_id, 301303 | 301305) {
                 // TatankasaurusStatus01 (301303 -> 301305) / TatankasaurusStatus02 (301305):
@@ -1258,7 +1300,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                 let nsdef = &reg.skills[nsidx as usize];
                 execute_skill_body(reg, state, actor, 0, nsdef);
                 if check_winner(state) {
-                    return;
+                    return true;
                 }
                 if nsdef.gain_energy {
                     let ch = &mut state.players[actor as usize].characters[act_idx];
@@ -1279,10 +1321,10 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                         who: opp_a,
                         next_turn_after: next_after,
                     };
-                    return;
+                    return true;
                 }
                 enter_action_turn(reg, state, next_after);
-                return;
+                return true;
             }
             let sidx = reg.statuses[st_def_idx as usize].prepare_skill_idx;
             let is_midare = matches!(st_official_id, 115051 | 115053 | 115054 | 115055 | 115056);
@@ -1328,7 +1370,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                     sdef.skill_type,
                 );
                 if check_winner(state) {
-                    return;
+                    return true;
                 }
                 if !state.players[opp_a as usize].active().is_alive()
                     && state.players[opp_a as usize].alive_count() > 0
@@ -1337,10 +1379,10 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                         who: opp_a,
                         next_turn_after: actor ^ 1,
                     };
-                    return;
+                    return true;
                 }
                 enter_action_turn(reg, state, actor ^ 1);
-                return;
+                return true;
             }
             if matches!(sdef.official_id, 14155 | 13164) || is_midare {
                 // Varesa `14155`, Gaming `13164`, Kazuha `MidareRanzan` count as plunging attacks
@@ -1379,7 +1421,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                 state.players[actor as usize].plunging = PlungingStatus::None;
             }
             if check_winner(state) {
-                return;
+                return true;
             }
             if sdef.gain_energy {
                 let ch = &mut state.players[actor as usize].characters[act_idx];
@@ -1411,7 +1453,7 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                     who: opp,
                     next_turn_after: next_after,
                 };
-                return;
+                return true;
             }
             finish_post_skill(
                 reg,
@@ -1429,10 +1471,8 @@ pub(super) fn enter_action_turn(reg: &Registry, state: &mut GameState, who: u8) 
                 },
             );
             enter_action_turn(reg, state, next_after);
-            return;
+            return true;
         }
     }
-    let p = &mut state.players[actor as usize];
-    p.can_charged = p.dice.total().is_multiple_of(2);
-    state.waiting = WaitingFor::Action { who: actor };
+    false
 }

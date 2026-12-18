@@ -72,9 +72,18 @@ pub fn search_best_action(reg: &Registry, state: &GameState, depth: u8) -> (Acti
     }
 
     // Simple tactical move ordering (Skills -> Cards -> Switches -> Tuning -> End) boosts alpha-beta cutoffs.
-    actions
-        .as_mut_slice()
-        .sort_unstable_by_key(|a| core::cmp::Reverse(action_order_priority(*a)));
+    // Insertion sort over <=64 actions avoids pulling in 25 KB of std::slice::quicksort.
+    let slice = actions.as_mut_slice();
+    for i in 1..slice.len() {
+        let key = slice[i];
+        let key_p = action_order_priority(key);
+        let mut j = i;
+        while j > 0 && action_order_priority(slice[j - 1]) < key_p {
+            slice[j] = slice[j - 1];
+            j -= 1;
+        }
+        slice[j] = key;
+    }
 
     let mut best_action = actions.as_slice()[0];
     let mut best_val = f32::NEG_INFINITY;

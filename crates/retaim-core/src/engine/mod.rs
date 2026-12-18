@@ -40,7 +40,7 @@ use damage::*;
 use end_phase::*;
 use hooks::*;
 use legal::pick_canonical_tuning_die;
-pub use legal::{legal_action_mask, legal_actions, reroll_preset_to_keep_mask};
+pub use legal::{legal_action_bits, legal_action_mask, legal_actions, reroll_preset_to_keep_mask};
 use modifiers::*;
 use ops::*;
 use post_skill::*;

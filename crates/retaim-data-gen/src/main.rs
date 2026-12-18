@@ -1380,10 +1380,10 @@ fn main() {
                         }
                     }
                 }
-                let lmask = if b.official_id == 1203 {
-                    "event_mask::MODIFY_ACTION_FAST"
-                } else {
-                    "event_mask::NONE"
+                let lmask = match b.official_id {
+                    1203 => "event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD",
+                    2304 => "event_mask::HAS_EMPEROR_CHAR",
+                    _ => "event_mask::NONE",
                 };
                 let sflags = match b.official_id {
                     1105 => "special_flag::HAS_AYAKA",
@@ -1647,8 +1647,14 @@ fn main() {
                     "TriggerKind::None".to_string()
                 };
                 let lmask = match b.official_id {
-                    116096 => merge_mask(&lmask, "event_mask::MODIFY_ACTION_COST"),
+                    116096 => merge_mask(
+                        &lmask,
+                        "event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD",
+                    ),
                     115012 => merge_mask(&lmask, "event_mask::ON_INCREASE_DAMAGE"),
+                    116041 | 112011 => merge_mask(&lmask, "event_mask::HAS_SWITCH_MOD"),
+                    124013 => merge_mask(&lmask, "event_mask::HAS_OPP_SWITCH_MOD"),
+                    122043 => merge_mask(&lmask, "event_mask::HAS_DARK_SHADOW"),
                     _ => lmask,
                 };
                 let sflags = match b.official_id {
@@ -2208,11 +2214,56 @@ fn main() {
                     222062 => Some("event_mask::ON_REDUCE_DAMAGE"),
                     _ => None,
                 };
-                let lmask = if let Some(extra) = extra_lmask {
+                let mut lmask = if let Some(extra) = extra_lmask {
                     merge_mask(&lmask, extra)
                 } else {
                     lmask
                 };
+                if triggers.contains("TriggerKind::ModifySwitch")
+                    || matches!(
+                        b.official_id,
+                        122021 | 122022 | 115062 | 115041 | 115051 | 115053..=115056 | 115032
+                    )
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_SWITCH_MOD");
+                }
+                if triggers.contains("for_card: true")
+                    || triggers.contains("for_talent: true")
+                    || matches!(
+                        b.official_id,
+                        300001 | 303224 | 303232 | 301204 | 301103 | 127026 | 303239
+                    )
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_CARD_COST_MOD");
+                }
+                if triggers.contains("for_skill: true")
+                    || matches!(
+                        b.official_id,
+                        215033
+                            | 111121
+                            | 116054
+                            | 111162
+                            | 301204
+                            | 111157
+                            | 172
+                            | 303311
+                            | 111111
+                            | 301111
+                            | 301103
+                            | 114082
+                            | 212062
+                            | 116073
+                            | 122033
+                    )
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_SKILL_COST_MOD");
+                }
+                if b.official_id == 117082 {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_CUSTOM_BEFORE_ACTION");
+                }
+                if matches!(b.official_id, 111121 | 111122) {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_DRAW_HOOK");
+                }
                 let mut sf_parts: Vec<&'static str> = Vec::new();
                 match b.official_id {
                     111162 => sf_parts.push("special_flag::HAS_SEVENPHASE_FLASH"),
@@ -2844,11 +2895,54 @@ fn main() {
                     321011 => Some("event_mask::ON_END_PHASE | event_mask::ON_ROUND_START"),
                     _ => None,
                 };
-                let lmask = if let Some(extra) = extra_lmask {
+                let mut lmask = if let Some(extra) = extra_lmask {
                     merge_mask(&lmask, extra)
                 } else {
                     lmask
                 };
+                if ongoing_triggers.contains("TriggerKind::ModifySwitch")
+                    || matches!(b.official_id, 212011 | 217071 | 211051)
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_SWITCH_MOD");
+                }
+                if ongoing_triggers.contains("for_card: true")
+                    || ongoing_triggers.contains("for_talent: true")
+                    || matches!(
+                        b.official_id,
+                        312025 | 312026 | 322016 | 323005 | 321010 | 321015 | 311112
+                    )
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_CARD_COST_MOD");
+                }
+                if ongoing_triggers.contains("for_skill: true")
+                    || matches!(
+                        b.official_id,
+                        216141
+                            | 311508
+                            | 213011
+                            | 312025
+                            | 312026
+                            | 216041
+                            | 312029
+                            | 311107
+                            | 321012
+                            | 312012
+                            | 312013
+                            | 212032
+                            | 323008
+                            | 312045
+                            | 321010
+                            | 321015
+                    )
+                {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_SKILL_COST_MOD");
+                }
+                if matches!(b.official_id, 311110 | 224041) {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_CUSTOM_BEFORE_ACTION");
+                }
+                if b.official_id == 323006 {
+                    lmask = merge_mask(&lmask, "event_mask::HAS_MEMENTO_LENS");
+                }
                 let mut sf_parts: Vec<&'static str> = Vec::new();
                 match b.official_id {
                     311104 => sf_parts.push("special_flag::HAS_FLOATING_DREAMS"),

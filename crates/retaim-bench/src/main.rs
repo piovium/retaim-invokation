@@ -9,32 +9,41 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
-use retaim_core::action::{ACTION_SPACE_SIZE, Action, ActionBuf};
+use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::cards::{CORE_REGISTRY, DECK_ELECTRO_CHARGED, DECK_PYRO_VAPE, META_DECKS};
-use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation};
-use retaim_core::engine::{legal_actions, new_game, step};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
+};
+use retaim_core::engine::{legal_action_bits, new_game, step};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::state::{GameConfig, GameState};
 
-#[inline]
-fn pick_random_from_mask(
-    state: &GameState,
-    mask: &[bool; ACTION_SPACE_SIZE],
-    rng: &mut MinStdRng,
-) -> Action {
-    let mut valid = [0u8; ACTION_SPACE_SIZE];
-    let mut count = 0usize;
-    for (idx, &ok) in mask.iter().enumerate() {
-        if ok {
-            valid[count] = idx as u8;
-            count += 1;
-        }
-    }
+#[inline(always)]
+fn pick_random_from_bits(state: &GameState, bits: u128, rng: &mut MinStdRng) -> Action {
+    let count = bits.count_ones() as usize;
     if count == 0 {
         return Action::DeclareEnd;
     }
-    let chosen = valid[rng.next_bound(count)] as usize;
+    let mut k = rng.next_bound(count);
+    let lo = bits as u64;
+    let lo_cnt = lo.count_ones() as usize;
+    let chosen = if k < lo_cnt {
+        let mut rem = lo;
+        while k > 0 {
+            rem &= rem - 1;
+            k -= 1;
+        }
+        rem.trailing_zeros() as usize
+    } else {
+        k -= lo_cnt;
+        let mut rem = (bits >> 64) as u64;
+        while k > 0 {
+            rem &= rem - 1;
+            k -= 1;
+        }
+        64 + rem.trailing_zeros() as usize
+    };
     Action::from_index(chosen, state.waiting.is_choose_active()).unwrap_or(Action::DeclareEnd)
 }
 
@@ -47,14 +56,13 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         CORE_REGISTRY.cards.len(),
     );
 
-    // 1. Single-threaded raw rollout
+    // 1. Single-threaded rollout
     let start = Instant::now();
     let mut total_steps = 0u64;
-    let mut buf = ActionBuf::new();
     let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
     let mut critic_priv = [0.0f32; PRIVILEGED_DIM];
-    let mut mask = [false; ACTION_SPACE_SIZE];
+    let mut mask = [0.0f32; ACTION_SPACE_SIZE];
 
     let st_games = (num_games / 4).max(1);
     for g in 0..st_games {
@@ -64,7 +72,7 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
         let mut rng = MinStdRng::new((g as u32).wrapping_mul(997).wrapping_add(13));
         while !state.is_terminal() {
             let act = if with_encoding {
-                encode_observation(
+                let bits = encode_observation_f32_mask(
                     CORE_REGISTRY,
                     &state,
                     &mut actor_obs,
@@ -75,10 +83,11 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                 black_box(&actor_obs);
                 black_box(&token_ids);
                 black_box(&critic_priv);
-                pick_random_from_mask(&state, &mask, &mut rng)
+                black_box(&mask);
+                pick_random_from_bits(&state, bits, &mut rng)
             } else {
-                legal_actions(CORE_REGISTRY, &state, &mut buf);
-                buf.as_slice()[rng.next_bound(buf.len())]
+                let bits = legal_action_bits(CORE_REGISTRY, &state);
+                pick_random_from_bits(&state, bits, &mut rng)
             };
             step(CORE_REGISTRY, &mut state, act);
             total_steps += 1;
@@ -105,15 +114,14 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
             GameConfig::default(),
         );
         let mut rng = MinStdRng::new((g as u32) * 997 + 17);
-        let mut local_buf = ActionBuf::new();
         let mut a_obs = [0.0f32; ACTOR_OBS_DIM];
         let mut t_ids = [0i32; NUM_ENTITY_TOKENS];
         let mut c_priv = [0.0f32; PRIVILEGED_DIM];
-        let mut m_out = [false; ACTION_SPACE_SIZE];
+        let mut m_out = [0.0f32; ACTION_SPACE_SIZE];
         let mut steps = 0u64;
         while !state.is_terminal() {
             let act = if with_encoding {
-                encode_observation(
+                let bits = encode_observation_f32_mask(
                     CORE_REGISTRY,
                     &state,
                     &mut a_obs,
@@ -124,10 +132,11 @@ fn run_benchmark(num_games: usize, with_encoding: bool) {
                 black_box(&a_obs);
                 black_box(&t_ids);
                 black_box(&c_priv);
-                pick_random_from_mask(&state, &m_out, &mut rng)
+                black_box(&m_out);
+                pick_random_from_bits(&state, bits, &mut rng)
             } else {
-                legal_actions(CORE_REGISTRY, &state, &mut local_buf);
-                local_buf.as_slice()[rng.next_bound(local_buf.len())]
+                let bits = legal_action_bits(CORE_REGISTRY, &state);
+                pick_random_from_bits(&state, bits, &mut rng)
             };
             step(CORE_REGISTRY, &mut state, act);
             steps += 1;
@@ -157,15 +166,14 @@ fn run_search_sanity() {
             GameConfig::default(),
         );
         let mut rng = MinStdRng::new((g as u32) * 131 + 9);
-        let mut local_buf = ActionBuf::new();
         let search_side = (g % 2) as u8;
         while !state.is_terminal() {
             let actor = state.current_actor().unwrap_or(0);
             let act = if actor == search_side {
                 search_best_action(CORE_REGISTRY, &state, 2).0
             } else {
-                legal_actions(CORE_REGISTRY, &state, &mut local_buf);
-                local_buf.as_slice()[rng.next_bound(local_buf.len())]
+                let bits = legal_action_bits(CORE_REGISTRY, &state);
+                pick_random_from_bits(&state, bits, &mut rng)
             };
             step(CORE_REGISTRY, &mut state, act);
         }
@@ -195,9 +203,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retaim_core::action::ActionBuf;
+    use retaim_core::engine::legal_actions;
 
     #[test]
-    fn pick_random_from_mask_always_returns_legal_action_across_full_game() {
+    fn pick_random_from_bits_always_returns_legal_action_across_full_game() {
         let mut state = new_game(
             CORE_REGISTRY,
             &DECK_PYRO_VAPE,
@@ -209,12 +219,12 @@ mod tests {
         let mut a_obs = [0.0f32; ACTOR_OBS_DIM];
         let mut t_ids = [0i32; NUM_ENTITY_TOKENS];
         let mut c_priv = [0.0f32; PRIVILEGED_DIM];
-        let mut mask = [false; ACTION_SPACE_SIZE];
+        let mut mask = [0.0f32; ACTION_SPACE_SIZE];
         let mut buf = ActionBuf::new();
 
         let mut steps = 0usize;
         while !state.is_terminal() && steps < 400 {
-            encode_observation(
+            let bits = encode_observation_f32_mask(
                 CORE_REGISTRY,
                 &state,
                 &mut a_obs,
@@ -222,7 +232,7 @@ mod tests {
                 &mut c_priv,
                 &mut mask,
             );
-            let act = pick_random_from_mask(&state, &mask, &mut rng);
+            let act = pick_random_from_bits(&state, bits, &mut rng);
             legal_actions(CORE_REGISTRY, &state, &mut buf);
             assert!(
                 buf.as_slice().contains(&act),
@@ -248,11 +258,10 @@ mod tests {
                 GameConfig::default(),
             );
             let mut rng = MinStdRng::new(seed * 37 + 1);
-            let mut buf = ActionBuf::new();
             let mut steps = 0u32;
             while !state.is_terminal() && steps < 500 {
-                legal_actions(CORE_REGISTRY, &state, &mut buf);
-                let act = buf.as_slice()[rng.next_bound(buf.len())];
+                let bits = legal_action_bits(CORE_REGISTRY, &state);
+                let act = pick_random_from_bits(&state, bits, &mut rng);
                 step(CORE_REGISTRY, &mut state, act);
                 steps += 1;
             }

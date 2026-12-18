@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[inline(never)]
 pub(super) fn run_end_phase(reg: &Registry, state: &mut GameState) {
     state.phase = Phase::End;
     let first = if state.first_end_player <= 1 {
@@ -31,6 +32,7 @@ pub(super) fn run_end_phase(reg: &Registry, state: &mut GameState) {
     continue_end_phase(reg, state);
 }
 
+#[inline(never)]
 pub(super) fn continue_end_phase(reg: &Registry, state: &mut GameState) {
     let first = if state.first_end_player <= 1 {
         state.first_end_player

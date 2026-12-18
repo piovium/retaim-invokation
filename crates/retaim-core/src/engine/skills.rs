@@ -12,53 +12,155 @@ pub(super) fn execute_skill_body(
     target_slot: u8,
     sdef: &crate::card_def::SkillDef,
 ) {
-    DEFERRED_SEEDS.with(|c| {
-        let mut b = c.get();
-        b.depth = b.depth.saturating_add(1);
-        c.set(b);
-    });
+    DEFERRED_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
     execute_skill_body_inner(reg, state, who, target_slot, sdef);
-    let (flushed_seeds, flushed_hci) = DEFERRED_SEEDS.with(|c| {
-        let mut b = c.get();
-        b.depth = b.depth.saturating_sub(1);
-        if b.depth == 0 {
-            let s_out = if b.len > 0 {
-                let o = (b.len, b.entries);
-                b.len = 0;
-                Some(o)
-            } else {
-                None
-            };
-            let h_out = if b.hci_len > 0 {
-                let o = (b.hci_len, b.hci_entries);
-                b.hci_len = 0;
-                Some(o)
-            } else {
-                None
-            };
-            c.set(b);
-            (s_out, h_out)
-        } else {
-            c.set(b);
-            (None, None)
-        }
+    let new_depth = DEFERRED_DEPTH.with(|d| {
+        let nd = d.get().saturating_sub(1);
+        d.set(nd);
+        nd
     });
-    if let Some((len, entries)) = flushed_seeds {
-        for &(defender, tidx) in &entries[..len as usize] {
-            fire_seed_of_skandha_alive(reg, state, defender, tidx as usize);
+    if new_depth == 0 {
+        if DEFERRED_NONEMPTY.with(|f| f.replace(false)) {
+            let (flushed_seeds, flushed_hci) = DEFERRED_SEEDS.with(|c| {
+                let mut b = c.get();
+                let s_out = if b.len > 0 {
+                    let o = (b.len, b.entries);
+                    b.len = 0;
+                    Some(o)
+                } else {
+                    None
+                };
+                let h_out = if b.hci_len > 0 {
+                    let o = (b.hci_len, b.hci_entries);
+                    b.hci_len = 0;
+                    Some(o)
+                } else {
+                    None
+                };
+                c.set(b);
+                (s_out, h_out)
+            });
+            if let Some((len, entries)) = flushed_seeds {
+                for &(defender, tidx) in &entries[..len as usize] {
+                    fire_seed_of_skandha_alive(reg, state, defender, tidx as usize);
+                }
+            }
+            if let Some((hlen, hentries)) = flushed_hci {
+                for &(h_who, did, ent, ni) in &hentries[..hlen as usize] {
+                    let _ = run_hci_for_drawn_cards(reg, state, h_who, &[(did, ent, ni)]);
+                }
+            }
         }
-    }
-    if let Some((hlen, hentries)) = flushed_hci {
-        for &(h_who, did, ent, ni) in &hentries[..hlen as usize] {
-            let _ = run_hci_for_drawn_cards(reg, state, h_who, &[(did, ent, ni)]);
+        if (state.players[0].listen_mask & event_mask::HAS_DARK_SHADOW) != 0 {
+            settle_dark_shadow_barrier(reg, state, 0);
         }
-    }
-    if DEFERRED_SEEDS.with(|c| c.get().depth == 0) {
-        settle_dark_shadow_barrier(reg, state, 0);
-        settle_dark_shadow_barrier(reg, state, 1);
+        if (state.players[1].listen_mask & event_mask::HAS_DARK_SHADOW) != 0 {
+            settle_dark_shadow_barrier(reg, state, 1);
+        }
     }
 }
 
+#[inline(always)]
+const fn is_custom_skill(id: OfficialId) -> bool {
+    matches!(
+        id,
+        17032
+            | 17033
+            | 17034
+            | 16142
+            | 22022
+            | 23012
+            | 22073
+            | 15032
+            | 21012
+            | SKILL_SEARING_ONSLAUGHT
+            | SKILL_STELLAR_RESTORATION
+            | 13022
+            | 25012
+            | 16074
+            | 14185
+            | 26045
+            | 26047
+            | 21052
+            | 12142
+            | 16082
+            | 17063
+            | 22012
+            | 22013
+            | 22014
+            | 24022
+            | 12104
+            | 15061
+            | 15063
+            | 23052
+            | 23053
+            | 14054
+            | 13102
+            | 13104
+            | 13103
+            | 15082
+            | 24062
+            | 26033
+            | 27013
+            | 11122
+            | 12091
+            | 25025
+            | 25026
+            | 22042
+            | 22052
+            | 26022
+            | 13132
+            | 14092
+            | 11061
+            | 11062
+            | 13062
+            | 13073
+            | 13092
+            | 14082
+            | 15052
+            | 15122
+            | 15123
+            | 15162
+            | 14132
+            | 15133
+            | 12121
+            | 24043
+            | 12074
+            | 15053
+            | 15033
+            | 21023
+            | 26053
+            | 14083
+            | 13141
+            | 14033
+            | 13143
+            | 27053
+            | 24053
+            | 25033
+            | 11165
+            | 17123
+            | 17113
+            | 14182
+            | 11142
+            | 14152
+            | 14155
+            | 13152
+            | 12092
+            | 14151
+            | 15112
+            | 16102
+            | 16111
+            | 16112
+            | 11143
+            | 16062
+            | 16063
+            | SKILL_SUCROSE_BURST
+            | SKILL_DANCE_OF_HAFTKARSVAR
+            | 12083
+    )
+}
+
+#[inline]
 pub(super) fn execute_skill_body_inner(
     reg: &Registry,
     state: &mut GameState,
@@ -67,6 +169,22 @@ pub(super) fn execute_skill_body_inner(
     sdef: &crate::card_def::SkillDef,
 ) {
     state.phase_reaction_mask = 0;
+    if !is_custom_skill(sdef.official_id) {
+        execute_ops(reg, state, who, target_slot, sdef.ops, sdef.skill_type);
+        return;
+    }
+    execute_skill_body_custom(reg, state, who, target_slot, sdef);
+}
+
+#[cold]
+#[inline(never)]
+fn execute_skill_body_custom(
+    reg: &Registry,
+    state: &mut GameState,
+    who: u8,
+    target_slot: u8,
+    sdef: &crate::card_def::SkillDef,
+) {
     let opp = who ^ 1;
     if matches!(sdef.official_id, 17032 | 17033) {
         // Nahida AllSchemesToKnow (17032, 2 Dendro) & AllSchemesToKnowTathata (17033, 3 Dendro):
@@ -2928,11 +3046,7 @@ pub(super) fn execute_technique_skill(
             // consume 1 Nightsoul, deal 1 Anemo, discard 3 max-cost hand cards (inside one EventBatch so
             // DarkShadow only barriers the outer Anemo hit and does NOT barrier nested ShadowhuntShell damage!).
             consume_nightsoul_with_hooks(reg, state, who, act_i, 1);
-            DEFERRED_SEEDS.with(|c| {
-                let mut b = c.get();
-                b.depth = b.depth.saturating_add(1);
-                c.set(b);
-            });
+            DEFERRED_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
             let def_idx = state.players[opp as usize].active_idx as usize;
             apply_damage(
                 reg,
@@ -2952,13 +3066,14 @@ pub(super) fn execute_technique_skill(
                 &[EffectOp::DiscardHighestHand { count: 3 }],
                 SkillType::Passive,
             );
-            let outer_done = DEFERRED_SEEDS.with(|c| {
-                let mut b = c.get();
-                b.depth = b.depth.saturating_sub(1);
-                c.set(b);
-                b.depth == 0
+            let outer_done = DEFERRED_DEPTH.with(|d| {
+                let nd = d.get().saturating_sub(1);
+                d.set(nd);
+                nd == 0
             });
-            if outer_done {
+            if outer_done
+                && (state.players[opp as usize].listen_mask & event_mask::HAS_DARK_SHADOW) != 0
+            {
                 settle_dark_shadow_barrier(reg, state, opp);
             }
         }

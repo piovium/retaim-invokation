@@ -264,16 +264,51 @@ pub(super) fn emit_legal_actions(reg: &Registry, state: &GameState, mut emit: im
             let p = &state.players[who as usize];
             let mut seen = 0u128;
             let mut present_mask = 0u8;
+            let mut pairs_mask = 0u8;
             for idx in 0..7 {
-                if p.dice.count_idx(idx) > 0 {
+                let cnt = p.dice.count_idx(idx);
+                if cnt > 0 {
                     present_mask |= 1 << idx;
+                    if cnt >= 2 {
+                        pairs_mask |= 1 << idx;
+                    }
                 }
             }
-            for preset in 0..14u8 {
-                let bit = 1u128 << (reroll_preset_to_keep_mask(reg, p, preset) & present_mask);
+            let active_bit = 1u8 << reg.characters[p.active().def_idx as usize].element.idx();
+            let tmask = team_elem_mask(reg, p);
+            let e0 = 1u8
+                << reg.characters[p.characters[0].def_idx as usize]
+                    .element
+                    .idx();
+            let e1 = 1u8
+                << reg.characters[p.characters[1].def_idx as usize]
+                    .element
+                    .idx();
+            let e2 = 1u8
+                << reg.characters[p.characters[2].def_idx as usize]
+                    .element
+                    .idx();
+            let presets: [u8; 14] = [
+                0x7F,
+                active_bit,
+                tmask,
+                tmask | pairs_mask,
+                active_bit | e0,
+                active_bit | e1,
+                active_bit | e2,
+                1 << 0,
+                1 << 1,
+                1 << 2,
+                1 << 3,
+                1 << 4,
+                1 << 5,
+                1 << 6,
+            ];
+            for (preset, &keep) in presets.iter().enumerate() {
+                let bit = 1u128 << (keep & present_mask);
                 if (seen & bit) == 0 {
                     seen |= bit;
-                    emit(Action::RerollPreset(preset));
+                    emit(Action::RerollPreset(preset as u8));
                 }
             }
         }
@@ -319,28 +354,19 @@ pub(super) fn emit_legal_actions(reg: &Registry, state: &GameState, mut emit: im
 
             // 2. Hand cards & Elemental Tuning
             let has_tunable_die = p.dice.has_non_omni_other_than(active_elem);
-            let has_cost_mod = (p.listen_mask & event_mask::MODIFY_ACTION_COST) != 0;
-            let has_ancient = (p.special_flags & special_flag::HAS_ANCIENT_COURTYARD) != 0;
-            let has_golden = (p.special_flags & special_flag::HAS_GOLDEN_TROUPE) != 0;
-            let has_mamere = (p.special_flags & special_flag::HAS_MAMERE) != 0;
+            let has_card_cost_mod = (p.listen_mask & event_mask::HAS_CARD_COST_MOD) != 0;
             let has_disable = (p.special_flags & special_flag::HAS_FROZEN_OR_DISABLE) != 0;
 
             for (hand_idx, hc) in p.hands.iter().enumerate() {
                 let cdef = &reg.cards[hc.def_idx as usize];
                 if card_passes_filter(reg, state, who, cdef) {
-                    let target_dep_cost = (has_cost_mod || has_golden)
+                    let target_dep_cost = has_card_cost_mod
                         && (cdef.talent_char_id != 0
                             || cdef.official_id == CARD_LIGHTNING_STILETTO);
                     let base_can_pay = if target_dep_cost {
                         true
                     } else {
-                        let eff_cost = if hc.cost_delta == 0
-                            && !has_ancient
-                            && !cdef.is_token
-                            && (hc.conductive & NOT_IN_INITIAL_PILE_BIT) == 0
-                            && !has_mamere
-                            && !has_cost_mod
-                        {
+                        let eff_cost = if hc.cost_delta == 0 && !has_card_cost_mod {
                             cdef.cost
                         } else {
                             compute_card_cost_for_target(reg, p, *hc, 0)
@@ -415,11 +441,23 @@ pub(super) fn emit_legal_actions(reg: &Registry, state: &GameState, mut emit: im
             }
 
             // 3. Switch Active (target-aware so Ayaka 211051 etc. reduce cost for specific target)
-            for c in 0..MAX_CHARS as u8 {
-                if c != p.active_idx && p.characters[c as usize].is_alive() {
-                    let (sw_cost, _) = compute_switch_modifiers(reg, p, opp, Some(c));
-                    if p.dice.can_pay(sw_cost, active.energy, p.legend_used) {
-                        emit(Action::SwitchActive(c));
+            let has_switch_mod = (p.listen_mask & event_mask::HAS_SWITCH_MOD) != 0
+                || (opp.listen_mask & event_mask::HAS_OPP_SWITCH_MOD) != 0;
+            if !has_switch_mod {
+                if p.dice.total() > 0 {
+                    for c in 0..MAX_CHARS as u8 {
+                        if c != p.active_idx && p.characters[c as usize].is_alive() {
+                            emit(Action::SwitchActive(c));
+                        }
+                    }
+                }
+            } else {
+                for c in 0..MAX_CHARS as u8 {
+                    if c != p.active_idx && p.characters[c as usize].is_alive() {
+                        let (sw_cost, _) = compute_switch_modifiers(reg, p, opp, Some(c));
+                        if p.dice.can_pay(sw_cost, active.energy, p.legend_used) {
+                            emit(Action::SwitchActive(c));
+                        }
                     }
                 }
             }
@@ -438,14 +476,25 @@ pub fn legal_actions(reg: &Registry, state: &GameState, out: &mut ActionBuf) {
     });
 }
 
-/// Fill a flat `[bool; ACTION_SPACE_SIZE]` mask directly without allocating an intermediate `ActionBuf`.
-pub fn legal_action_mask(reg: &Registry, state: &GameState, mask: &mut [bool; ACTION_SPACE_SIZE]) {
-    mask.fill(false);
+/// Compute a 104-bit legal action bitmask in a single `u128` register (zero array writes).
+#[inline]
+pub fn legal_action_bits(reg: &Registry, state: &GameState) -> u128 {
+    let mut bits = 0u128;
     emit_legal_actions(reg, state, |act| {
         if let Some(idx) = act.to_index() {
-            mask[idx] = true;
+            bits |= 1u128 << idx;
         }
     });
+    bits
+}
+
+/// Fill a flat `[bool; ACTION_SPACE_SIZE]` mask directly from `legal_action_bits`.
+#[inline]
+pub fn legal_action_mask(reg: &Registry, state: &GameState, mask: &mut [bool; ACTION_SPACE_SIZE]) {
+    let bits = legal_action_bits(reg, state);
+    for (idx, slot) in mask.iter_mut().enumerate() {
+        *slot = ((bits >> idx) & 1) != 0;
+    }
 }
 
 pub(super) fn pick_canonical_tuning_die(reg: &Registry, p: &PlayerState) -> Option<DiceType> {

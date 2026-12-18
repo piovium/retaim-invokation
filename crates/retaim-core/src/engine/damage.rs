@@ -1616,17 +1616,22 @@ pub(super) fn apply_damage_batched(
     // - `on selfDispose` (target defeated by this elemental reaction): emit `TriggerOtherSeed`.
     if had_seed_of_skandha {
         if !defeated_now && state.players[defender as usize].characters[target_idx].is_alive() {
-            let deferred = DEFERRED_SEEDS.with(|c| {
-                let mut b = c.get();
-                if b.depth > 0 && (b.len as usize) < b.entries.len() {
-                    b.entries[b.len as usize] = (defender, target_idx as u8);
-                    b.len += 1;
-                    c.set(b);
-                    true
-                } else {
-                    false
-                }
-            });
+            let deferred = if DEFERRED_DEPTH.with(|d| d.get() > 0) {
+                DEFERRED_SEEDS.with(|c| {
+                    let mut b = c.get();
+                    if (b.len as usize) < b.entries.len() {
+                        b.entries[b.len as usize] = (defender, target_idx as u8);
+                        b.len += 1;
+                        c.set(b);
+                        DEFERRED_NONEMPTY.with(|f| f.set(true));
+                        true
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                false
+            };
             if !deferred {
                 fire_seed_of_skandha_alive(reg, state, defender, target_idx);
             }
@@ -2193,16 +2198,14 @@ pub(super) fn apply_damage_batched(
     }
     // Ororon passive NightshadeSynesthesia (14164) `on dealDamage` (1/round, Hydro/Electro, not self):
     // gain 1 Nightsoul (max 2) AFTER dealReaction has had a chance to consume 2 Nightsoul.
-    if matches!(dmg_type, DamageType::Hydro | DamageType::Electro)
-        && attacker != defender
-        && let Some(ns_idx) = reg.find_status_idx(114163)
-    {
+    if matches!(dmg_type, DamageType::Hydro | DamageType::Electro) && attacker != defender {
         let att = &mut state.players[attacker as usize];
         if let Some(oc) = att.characters.iter().position(|ch| {
             ch.is_alive()
                 && reg.characters[ch.def_idx as usize].official_id == 1416
                 && ch.elem_skill_used_round == 0
-        }) {
+        }) && let Some(ns_idx) = reg.find_status_idx(114163)
+        {
             att.characters[oc].elem_skill_used_round = 1;
             if let Some(st) = att.characters[oc]
                 .statuses
@@ -2262,7 +2265,9 @@ pub(super) fn apply_damage_batched(
         }
     }
     // Settle DarkShadow (122043) `on damaged` if not inside a nested damage batch
-    if DEFERRED_SEEDS.with(|c| c.get().depth == 0) {
+    if (state.players[defender as usize].listen_mask & event_mask::HAS_DARK_SHADOW) != 0
+        && DEFERRED_DEPTH.with(|d| d.get() == 0)
+    {
         settle_dark_shadow_barrier(reg, state, defender);
     }
 }
@@ -2568,13 +2573,13 @@ pub(super) fn fire_post_reaction_passives(
             | Reaction::CrystallizeElectro
             | Reaction::LunarCrystallizeHydro
     ) && attacker != defender
-        && let Some(cs_idx) = reg.find_card_idx(116081)
     {
         let att = &mut state.players[attacker as usize];
         if att
             .characters
             .iter()
             .any(|ch| ch.is_alive() && reg.characters[ch.def_idx as usize].official_id == 1608)
+            && let Some(cs_idx) = reg.find_card_idx(116081)
         {
             for _ in 0..3 {
                 if att.pile.len() < MAX_PILE {
@@ -2588,13 +2593,18 @@ pub(super) fn fire_post_reaction_passives(
     }
     // Emilie LumidouceCaseLevel1 (117101) `on dealDamage` when Burning reaction occurs:
     // transform in-place into LumidouceCaseLevel2 (117102).
-    if r == Reaction::Burning
-        && let Some(l2_idx) = reg.find_summon_idx(117102)
-    {
+    if r == Reaction::Burning && !state.players[attacker as usize].summons.is_empty() {
         let att = &mut state.players[attacker as usize];
-        for sm in att.summons.iter_mut() {
-            if reg.summons[sm.def_idx as usize].official_id == 117101 {
-                sm.def_idx = l2_idx;
+        if att
+            .summons
+            .iter()
+            .any(|sm| reg.summons[sm.def_idx as usize].official_id == 117101)
+            && let Some(l2_idx) = reg.find_summon_idx(117102)
+        {
+            for sm in att.summons.iter_mut() {
+                if reg.summons[sm.def_idx as usize].official_id == 117101 {
+                    sm.def_idx = l2_idx;
+                }
             }
         }
     }
@@ -2666,10 +2676,7 @@ pub(super) fn fire_post_reaction_passives(
         }
     }
     // Chevreuse VerticalForceCoordination (113135): on opp taking Overloaded (1/round) -> create OverchargedBall (113131) in hand
-    if r == Reaction::Overloaded
-        && attacker != defender
-        && let Some(ob_idx) = reg.find_card_idx(113131)
-    {
+    if r == Reaction::Overloaded && attacker != defender {
         let att = &mut state.players[attacker as usize];
         let mut create_ball = false;
         'vfc: for ch in &mut att.characters {
@@ -2692,10 +2699,12 @@ pub(super) fn fire_post_reaction_passives(
             }
         }
         if create_ball {
-            let in_skill = DEFERRED_SEEDS.with(|c| c.get().depth > 0);
+            let in_skill = DEFERRED_DEPTH.with(|d| d.get() > 0);
             if in_skill {
                 state.skip_next_turn_mask |= 1u8 << (2 + attacker);
-            } else if att.hands.len() < MAX_HANDS {
+            } else if att.hands.len() < MAX_HANDS
+                && let Some(ob_idx) = reg.find_card_idx(113131)
+            {
                 att.hands.push(HandCard {
                     def_idx: ob_idx,
                     cost_delta: 0,
@@ -3735,6 +3744,8 @@ pub(super) fn trigger_windcutter_vanguard(reg: &Registry, state: &mut GameState,
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn settle_dark_shadow_barrier(reg: &Registry, state: &mut GameState, defender: u8) {
     let mut disposed = false;
     {

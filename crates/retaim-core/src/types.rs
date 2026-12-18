@@ -139,7 +139,7 @@ impl DamageType {
     }
 }
 
-/// Element aura on a character, matching `proto/enums.proto` (`AuraType`).
+/// Element aura on a character (dense `0..=6` discriminants for zero-cost `table_idx`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum Aura {
@@ -149,22 +149,14 @@ pub enum Aura {
     Hydro = 2,
     Pyro = 3,
     Electro = 4,
-    Dendro = 7,
-    CryoDendro = 0x71,
+    Dendro = 5,
+    CryoDendro = 6,
 }
 
 impl Aura {
     #[inline(always)]
     pub const fn table_idx(self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Cryo => 1,
-            Self::Hydro => 2,
-            Self::Pyro => 3,
-            Self::Electro => 4,
-            Self::Dendro => 5,
-            Self::CryoDendro => 6,
-        }
+        self as usize
     }
 
     #[inline(always)]

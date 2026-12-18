@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[inline(never)]
 pub(super) fn finish_post_skill(reg: &Registry, state: &mut GameState, pending: PendingPostSkill) {
     // Pending Kaveh BurstScan (117082) continuation after `on selfDiscard` DefeatedSwitch
     if pending.skill_idx == INVALID_DEF && (pending.pre_combat_len & 0x80) != 0 {
@@ -144,6 +145,8 @@ pub(super) fn finish_post_skill(reg: &Registry, state: &mut GameState, pending: 
             }
         }
     }
+    let is_prepared_skill =
+        pending.skill_idx != INVALID_DEF && reg.skills[pending.skill_idx as usize].is_prepared;
     trigger_after_skill(
         reg,
         state,
@@ -154,6 +157,7 @@ pub(super) fn finish_post_skill(reg: &Registry, state: &mut GameState, pending: 
         pending.was_plunging,
         pending.pre_combat_len as usize,
         skill_official_id,
+        is_prepared_skill,
     );
 }
 
@@ -168,6 +172,7 @@ pub(super) fn trigger_after_skill(
     was_plunging: bool,
     pre_combat_len: usize,
     skill_official_id: OfficialId,
+    is_prepared_skill: bool,
 ) {
     // Razor Awakening (214021): after ClawAndThunder (14022), 1/round -> 1 Electro ally (active first) with energy < max gains +1 Energy
     if skill_official_id == 14022 {
@@ -426,10 +431,7 @@ pub(super) fn trigger_after_skill(
 
     // 0b. Bennett Inspiration Field (`113031` HP <= 6, `113032` unconditional):
     // post-skill heal ONLY on non-prepared skills (and does NOT consume duration usage!).
-    let is_prepared_skill = reg
-        .find_skill_idx(skill_official_id)
-        .is_some_and(|si| reg.skills[si as usize].is_prepared);
-    if !is_prepared_skill {
+    if !is_prepared_skill && !state.players[who as usize].combat_statuses.is_empty() {
         let has_if01 = state.players[who as usize]
             .combat_statuses
             .iter()
@@ -449,6 +451,7 @@ pub(super) fn trigger_after_skill(
     // when my phase reactions include any Electro reaction -> +1 Energy to owner & consume usage.
     if (state.phase_reaction_mask & (1 << (DamageType::Electro as u8))) != 0 {
         let p = &mut state.players[who as usize];
+        let mut removed_tc = false;
         for ch in &mut p.characters {
             if ch.is_alive()
                 && let Some(tc_pos) = ch
@@ -458,9 +461,12 @@ pub(super) fn trigger_after_skill(
             {
                 ch.statuses.remove(tc_pos);
                 ch.energy = (ch.energy + 1).min(ch.max_energy);
+                removed_tc = true;
             }
         }
-        recompute_listen_mask(reg, p);
+        if removed_tc {
+            recompute_listen_mask(reg, p);
+        }
     }
 
     // 0b3. Shikanoin Heizou Declension (`115132`): on useSkill(HeartstopperStrike 15132) with henkaku >= 2:
@@ -1726,7 +1732,6 @@ pub(super) fn trigger_after_skill(
 }
 
 pub(super) struct DeferredSeedBuf {
-    pub(super) depth: u8,
     pub(super) len: u8,
     pub(super) entries: [(u8, u8); 6],
     pub(super) hci_len: u8,
@@ -1735,9 +1740,12 @@ pub(super) struct DeferredSeedBuf {
 
 std::thread_local! {
     pub(super) static IN_DEFEATED_SWITCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 1-byte nesting counter kept separate from `DeferredSeedBuf` so hot skill/damage paths
+    /// never copy the 80-byte buffer out of TLS when empty (99.9% of steps).
+    pub(super) static DEFERRED_DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(super) static DEFERRED_NONEMPTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static DEFERRED_SEEDS: std::cell::Cell<DeferredSeedBuf> = const {
         std::cell::Cell::new(DeferredSeedBuf {
-            depth: 0,
             len: 0,
             entries: [(0, 0); 6],
             hci_len: 0,

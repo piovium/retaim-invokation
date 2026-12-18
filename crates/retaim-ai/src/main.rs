@@ -790,7 +790,7 @@ mod tests {
         #[cfg(feature = "metal")]
         assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F16);
         #[cfg(feature = "cuda")]
-        assert_eq!(PpoConfig::from_preset("l4").infer_dtype, FloatDType::F16);
+        assert_eq!(PpoConfig::from_preset("l4").infer_dtype, FloatDType::BF16);
         #[cfg(not(any(feature = "metal", feature = "cuda")))]
         assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F32);
 

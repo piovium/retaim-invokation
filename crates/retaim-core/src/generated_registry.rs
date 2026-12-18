@@ -254,7 +254,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
         tags: 272,
         skill_idxs: &[70, 71, 72, 73],
         init_ops: &[],
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
     },
     CharacterDef {
@@ -1612,7 +1612,7 @@ static GEN_CHARACTERS: &[CharacterDef] = &[
                 on_opp: false,
             },
         ],
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_EMPEROR_CHAR,
         special_flags: special_flag::NONE,
     },
     CharacterDef {
@@ -19762,7 +19762,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1105,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -20157,7 +20157,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1201,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 65 }],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -20247,7 +20247,9 @@ static GEN_CARDS: &[CardDef] = &[
             EffectOp::TriggerSkill { skill_idx: 70 },
         ],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_USE_SKILL,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_USE_SKILL
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -20709,7 +20711,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1301,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 134 }],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_DILUC_TALENT,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -22576,7 +22578,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1604,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 341 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_ALBEDO_TALENT,
         ongoing_triggers: &[],
     },
@@ -22884,7 +22886,7 @@ static GEN_CARDS: &[CardDef] = &[
             EffectOp::TriggerSkill { skill_idx: 372 },
         ],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -22951,7 +22953,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1702,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 381 }],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -23105,7 +23107,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 1707,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 397 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -23942,7 +23944,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 2404,
         play_ops: &[EffectOp::TriggerSkill { skill_idx: 527 }],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_CUSTOM_BEFORE_ACTION,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -25735,7 +25737,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -26092,7 +26094,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -26591,7 +26593,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::IncreaseDamage {
@@ -26711,7 +26715,9 @@ static GEN_CARDS: &[CardDef] = &[
             on_opp: false,
         }],
         initial_usage: 0,
-        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_BEFORE_ACTION,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::ON_BEFORE_ACTION
+            | event_mask::HAS_CUSTOM_BEFORE_ACTION,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -26778,7 +26784,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -28306,7 +28312,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -28727,7 +28733,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -28765,7 +28773,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -28803,7 +28813,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -28841,7 +28853,10 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[
             TriggerKind::ModifyCardOrSkillCost {
@@ -29216,7 +29231,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_GOLDEN_TROUPE,
         ongoing_triggers: &[],
     },
@@ -29245,7 +29262,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_GOLDEN_TROUPE,
         ongoing_triggers: &[],
     },
@@ -29342,7 +29361,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_GLADIATOR,
         ongoing_triggers: &[],
     },
@@ -29831,7 +29850,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE
+            | event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::IncreaseDamage {
             delta: 1,
@@ -29931,7 +29952,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -29969,7 +29992,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30007,7 +30032,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30045,7 +30072,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30083,7 +30112,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30121,7 +30152,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30159,7 +30192,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30197,7 +30232,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30235,7 +30272,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30273,7 +30312,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30311,7 +30352,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30349,7 +30392,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30387,7 +30432,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30425,7 +30472,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 0,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -30848,7 +30897,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 255,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 1,
@@ -31047,7 +31096,9 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -31105,7 +31156,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 4,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -31210,7 +31261,9 @@ static GEN_CARDS: &[CardDef] = &[
             filter: DrawFilter::Talent,
         }],
         initial_usage: 3,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -32123,7 +32176,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 255,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifySwitch {
             cost_reduction: 0,
@@ -32380,7 +32433,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -32570,7 +32623,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 1,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::HAS_MAMERE,
         ongoing_triggers: &[],
     },
@@ -33335,7 +33388,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -33364,7 +33417,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_MEMENTO_LENS,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -33422,7 +33475,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[],
     },
@@ -37955,7 +38008,7 @@ static GEN_CARDS: &[CardDef] = &[
         talent_char_id: 0,
         play_ops: &[],
         initial_usage: 2,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         ongoing_triggers: &[TriggerKind::ModifyCardOrSkillCost {
             for_skill: true,
@@ -38211,7 +38264,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 2,
         max_usage: 2,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[
@@ -38742,7 +38795,9 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 3,
         max_usage: 3,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE | event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::MODIFY_ACTION_FAST
+            | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_SOLAR_ISOTOMA,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -38892,7 +38947,9 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 2,
         max_usage: 2,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE | event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -39276,7 +39333,9 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 0,
         max_usage: 2,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE | event_mask::ON_REDUCE_DAMAGE,
+        listen_mask: event_mask::ON_END_PHASE
+            | event_mask::ON_REDUCE_DAMAGE
+            | event_mask::HAS_DARK_SHADOW,
         special_flags: special_flag::NONE,
         trigger: TriggerKind::None,
     },
@@ -39382,7 +39441,7 @@ static GEN_SUMMONS: &[SummonDef] = &[
         initial_usage: 2,
         max_usage: 2,
         append_usage: false,
-        listen_mask: event_mask::ON_END_PHASE,
+        listen_mask: event_mask::ON_END_PHASE | event_mask::HAS_OPP_SWITCH_MOD,
         special_flags: special_flag::NONE,
         trigger: TriggerKind::EndPhaseOps {
             ops: &[EffectOp::DamageActive {
@@ -39824,7 +39883,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -39844,7 +39903,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -39879,7 +39938,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -40486,7 +40545,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST
             | event_mask::ON_INCREASE_DAMAGE
-            | event_mask::ON_USE_SKILL,
+            | event_mask::ON_USE_SKILL
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -40546,7 +40606,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SKILL_COST_MOD | event_mask::HAS_DRAW_HOOK,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -40561,7 +40621,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::ON_USE_SKILL,
+        listen_mask: event_mask::ON_USE_SKILL | event_mask::HAS_DRAW_HOOK,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::AfterNormalAttack {
@@ -40702,7 +40762,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -40750,7 +40810,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_SEVENPHASE_FLASH,
         enter_ops: &[EffectOp::TransformTargetChar {
             from_idx: 15,
@@ -40821,7 +40881,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -40869,7 +40929,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -41801,7 +41861,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_EXPLOSIVE_SPARK,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -41825,7 +41885,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::HAS_EXPLOSIVE_SPARK,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -41938,7 +41998,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_END_PHASE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_END_PHASE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -42321,7 +42383,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -42618,7 +42682,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -42715,7 +42779,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -42799,7 +42863,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -42855,7 +42919,8 @@ static GEN_STATUSES: &[StatusDef] = &[
         prepare_skill_idx: crate::types::INVALID_DEF,
         listen_mask: event_mask::MODIFY_ACTION_COST
             | event_mask::ON_INCREASE_DAMAGE
-            | event_mask::ON_USE_SKILL,
+            | event_mask::ON_USE_SKILL
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -43110,7 +43175,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -43130,7 +43195,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -43150,7 +43215,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -43174,7 +43239,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -43210,7 +43277,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -43258,7 +43325,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: 282,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
@@ -43284,7 +43351,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: 282,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
@@ -43310,7 +43377,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: 282,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
@@ -43336,7 +43403,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: 282,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
@@ -43362,7 +43429,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: 282,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::HAS_PREPARED_SKILL,
         enter_ops: &[],
         triggers: &[
@@ -43475,7 +43542,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -43550,7 +43617,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -43606,7 +43673,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -44142,7 +44209,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -44277,7 +44346,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::ON_INCREASE_DAMAGE | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -44351,7 +44420,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -44857,7 +44928,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_CUSTOM_BEFORE_ACTION,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -45228,7 +45299,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -45243,7 +45314,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::ON_REDUCE_DAMAGE,
+        listen_mask: event_mask::ON_REDUCE_DAMAGE | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::IncreaseDamaged {
@@ -45292,7 +45363,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -46566,7 +46637,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -46605,7 +46676,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::NONE,
+        listen_mask: event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -46821,7 +46892,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -46836,7 +46907,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -47099,7 +47170,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::HAS_ANCIENT_COURTYARD,
         enter_ops: &[],
         triggers: &[],
@@ -47479,7 +47550,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -47503,7 +47576,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -47639,7 +47714,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::ON_INCREASE_DAMAGE,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::ON_INCREASE_DAMAGE
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -47758,7 +47835,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -47825,7 +47904,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -48077,7 +48156,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::HAS_CARD_COST_MOD
+            | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -48155,7 +48236,9 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_COST
+            | event_mask::MODIFY_ACTION_FAST
+            | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[
@@ -48246,7 +48329,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -48281,7 +48364,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -48440,7 +48523,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -48475,7 +48558,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_FAST,
+        listen_mask: event_mask::MODIFY_ACTION_FAST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -48660,7 +48743,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -48752,7 +48835,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -48814,7 +48897,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_CARD_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[],
@@ -48859,7 +48942,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -49073,7 +49156,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -49114,7 +49197,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -49221,7 +49304,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -49310,7 +49393,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {
@@ -49398,7 +49481,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: true,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SWITCH_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifySwitch {
@@ -49450,7 +49533,7 @@ static GEN_STATUSES: &[StatusDef] = &[
         is_combat: false,
         is_nightsoul: false,
         prepare_skill_idx: crate::types::INVALID_DEF,
-        listen_mask: event_mask::MODIFY_ACTION_COST,
+        listen_mask: event_mask::MODIFY_ACTION_COST | event_mask::HAS_SKILL_COST_MOD,
         special_flags: special_flag::NONE,
         enter_ops: &[],
         triggers: &[TriggerKind::ModifyCardOrSkillCost {

@@ -114,21 +114,29 @@ pub(super) fn on_char_become_active(reg: &Registry, p: &mut PlayerState, char_id
 
 pub(super) fn on_summon_entered(reg: &Registry, state: &mut GameState, _owner: u8) {
     // Linnea passive (16144): when ANY summon enters either side's field (1/round) -> add SummonDMGBonus (218)
-    if let Some(sdb_idx) = reg.find_status_idx(218) {
-        for player in &mut state.players {
-            let mut fire = false;
-            for ch in &mut player.characters {
-                if ch.is_alive()
-                    && reg.characters[ch.def_idx as usize].official_id == 1614
-                    && ch.elem_skill_used_round == 0
-                {
-                    ch.elem_skill_used_round = 1;
-                    fire = true;
-                    break;
-                }
+    let mut sdb_idx_cache: Option<DefIdx> = None;
+    for player in &mut state.players {
+        let mut fire = false;
+        for ch in &mut player.characters {
+            if ch.is_alive()
+                && reg.characters[ch.def_idx as usize].official_id == 1614
+                && ch.elem_skill_used_round == 0
+            {
+                ch.elem_skill_used_round = 1;
+                fire = true;
+                break;
             }
-            if fire {
-                add_combat_status(reg, player, sdb_idx);
+        }
+        if fire {
+            let sdb_idx = match sdb_idx_cache {
+                Some(idx) => Some(idx),
+                None => {
+                    sdb_idx_cache = reg.find_status_idx(218);
+                    sdb_idx_cache
+                }
+            };
+            if let Some(idx) = sdb_idx {
+                add_combat_status(reg, player, idx);
             }
         }
     }
@@ -1682,6 +1690,8 @@ pub(super) fn notify_opp_generate_dice(
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn run_emperor_imperial_panoply(reg: &Registry, state: &mut GameState, who: u8) {
     let emp_c = match state.players[who as usize]
         .characters

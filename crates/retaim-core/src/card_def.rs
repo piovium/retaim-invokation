@@ -22,6 +22,16 @@ pub mod event_mask {
     pub const ON_AFTER_DAMAGE: u64 = 1 << 9;
     pub const ON_BEFORE_ACTION: u64 = 1 << 10;
     pub const ON_DECLARE_END: u64 = 1 << 11;
+    // Fine-grained hot-path gating bits (0 bytes added to GameState; OR'd into PlayerState::listen_mask).
+    pub const HAS_SWITCH_MOD: u64 = 1 << 12;
+    pub const HAS_OPP_SWITCH_MOD: u64 = 1 << 13;
+    pub const HAS_CARD_COST_MOD: u64 = 1 << 14;
+    pub const HAS_SKILL_COST_MOD: u64 = 1 << 15;
+    pub const HAS_CUSTOM_BEFORE_ACTION: u64 = 1 << 16;
+    pub const HAS_EMPEROR_CHAR: u64 = 1 << 17;
+    pub const HAS_DRAW_HOOK: u64 = 1 << 18;
+    pub const HAS_MEMENTO_LENS: u64 = 1 << 19;
+    pub const HAS_DARK_SHADOW: u64 = 1 << 20;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

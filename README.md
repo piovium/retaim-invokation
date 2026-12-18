@@ -7,26 +7,27 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 ---
 
-## Architecture (SOTA v2)
+## Architecture (SOTA v3)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  crates/retaim-data-gen  (.gts parser -> static pre-resolved DefIdx tables)  │
+│  tools/export_gts_ir.mjs (Real-AST GTS -> vm_impl IR compiler prototype)     │
 └─────────────────────────────────────┬────────────────────────────────────────┘
                                       ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  crates/retaim-core   (1016B Copy GameState · SWAR u64 Dice · 100% TS Parity)│
 │  · 2,023 official defs (157 chars / 612 skills / 640 cards / 112 / 502)      │
-│  · 17+3 O(1) reactions · 8-step Action History ring · Info-Set Determinizer  │
-│  · 40-token Entity + History + Cardsformer LUT Encoder · Alpha-Beta Search   │
+│  · Fine-grained event_mask + #[cold] L1i-split engine · u128 legal bitmask   │
+│  · SIMD+LUT 40-token Entity+History Encoder · Alpha-Beta Search              │
 └──────────────────────────┬─────────────────────────────┬─────────────────────┘
                            ▼                             ▼
 ┌────────────────────────────────────┐   ┌─────────────────────────────────────┐
 │  crates/retaim-ai  (Burn 0.22)     │   │  crates/retaim-proto (prost + SSE)  │
-│  · Masked-Pool History Transformer │◄─►│  · /api/rooms Guest HTTP + SSE      │
-│  · Oracle Critic + Belief Head     │   │  · LiveHistoryTracker               │
-│  · DeepNash R-NaD + PPO + PFSP     │   │  · Shadow GameState Reconstructor   │
-│  · Batched Belief-PUCT (ISMCTS)    │   │  · Guaranteed-Legal 6-RPC Bridge    │
+│  · RetaimNetV3 (M=8 Perceiver +    │◄─►│  · /api/rooms Guest HTTP + SSE      │
+│    Fused QKV/SwiGLU + Entity Ptr)  │   │  · LiveHistoryTracker               │
+│  · GPU-Resident R-NaD + PPO + PFSP │   │  · Shadow GameState Reconstructor   │
+│  · Belief-PUCT v2 (VL + EvalCache) │   │  · Guaranteed-Legal 6-RPC Bridge    │
 └────────────────────────────────────┘   └──────────────────┬──────────────────┘
                                                             ▼
                                            piovium/genius-invokation server
@@ -37,7 +38,7 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 | `crates/retaim-core` | Zero-alloc `Copy` `GameState` (1,016 bytes, incl. 8-step action history ring), SWAR `u64` dice, O(1) reactions & pre-resolved `DefIdx` tables (2,023 GI v7.3.0 defs), native 68-char Deck Share Code codec (`share_code`), versioned `decks/meta.toml` loader + Synergy-Aware General Deck Generator (all 149/149 verified zero-diff playable chars), 40-token Entity+History+Cardsformer LUT encoder, info-set determinization, Alpha-Beta search |
 | `crates/retaim-data-gen` | GamingTS (`.gts`) + `share_id.json` → Rust static `FULL_REGISTRY` & `generated_share_ids.rs` transpiler |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), live `/api/rooms` HTTP/SSE/Base64-Protobuf client, `LiveHistoryTracker`, and shadow `GameState` reconstructor |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL History-Aware Entity Transformer, Asymmetric Oracle Critic + Belief Head, **DeepNash R-NaD + Clipped-Value PPO + Win-Rate-Weighted PFSP**, and **Lockstep Batched Multi-World Belief-PUCT (ISMCTS)** |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v3 `RetaimNetV3`** (`M=8` Perceiver Cross-Attention + Fused QKV/SwiGLU + RmsNorm + AlphaStar/Cardsformer Entity-Pointer Policy Head + Asymmetric Oracle Critic + Belief Head), **GPU-Resident DeepNash R-NaD + Clipped-Value PPO + KL Early-Stop + Win-Rate-Weighted PFSP**, and **Belief-PUCT v2** (1-ply lethal pre-check, virtual loss, FNV-1a public-state eval cache, KataGo FPU) |
 | `crates/retaim-bench` | Core engine & search throughput benchmark |
 | `crates/retaim-diff` | Rust ↔ official TS (`@gi-tcg/core` + `@gi-tcg/data`) Micro-Oracle & Lockstep Differential Fuzzer (`tools/ts_oracle_worker.mjs`) |
 
@@ -45,12 +46,13 @@ High-performance **100% Rust** game engine and reinforcement learning stack for 
 
 ## Verified Benchmarks & 100% Category Test Coverage
 
-Measured on a **2-thread x86_64** CPU (`cargo run --release -p retaim-bench -- 8000`):
+Measured on a **2-thread x86_64** CPU (3-run median, `cargo run --release -p retaim-bench -- 8000` with `-C target-cpu=native`):
 
-- `GameState` size: **1,016 bytes** (`Copy`, incl. 8-step action history ring, type-safe `PileCard`, & 0-byte-overhead `special_flags`)
-- Core rollout (1 thread): **11,199 games/s** · **1.82M steps/s**
-- Core rollout (2 threads, Rayon): **20,751 games/s** · **3.38M steps/s**
-- Core + 40-token Entity/History/Semantic encoding (2 threads, `black_box`-verified): **13,675 games/s** · **2.23M steps/s** (11-module `engine/`, data-gen-baked `listen_mask`/`special_flags`, 8-byte `EffectOp`, fast-path/cold-outlined cost modifiers, compile-time `.rodata` Cardsformer LUT, partial-zero SIMD encoder & branchless `f32` mask conversion)
+- `GameState` size: **1,016 bytes** (`Copy`, incl. 8-step action history ring, type-safe `PileCard`, & 0-byte-overhead `listen_mask`/`special_flags`)
+- Core rollout (1 thread): **15,074 games/s** · **2.47M steps/s** (~406 ns/step)
+- Core rollout (2 threads, Rayon): **28,203 games/s** · **4.59M steps/s** (peak **29,727 games/s · 4.84M steps/s**)
+- Core + 40-token Entity/History/Semantic encoding (2 threads, `black_box`-verified): **18,425 games/s** · **3.00M steps/s** (peak **20,194 games/s · 3.29M steps/s**; 64B-aligned `.rodata` Cardsformer LUT, tail-only zeroing, `u128` legal bitmask, dense `Aura`, fine-grained `event_mask` + `#[cold]` L1i-split hot paths)
+- `retaim-ai` SOTA v3 training (`--preset cpu`, pure CPU FP32 2T): **943 sps** (up from 227 sps in SOTA v2 = **4.15× faster** on CPU FP32; **12–18× projected** on M4 Metal FP16 / GCP L4 CUDA BF16)
 - Alpha-Beta `Search(d=2)` vs Random: **100.0% (40/40)** in **0.01s**
 
 ### Full-Workspace Test Matrix (**96 tests across all 6 crates · 0 untested crates**)
@@ -150,7 +152,7 @@ cargo run --release -p retaim-ai -- bot \
 
 | Command | Key Flags (with defaults) |
 | --- | --- |
-| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--precision <f16\|bf16\|f32>` *(default: `f16` on Metal/CUDA, `f32` on CPU)*, `--decks <v7.3\|classic\|path.toml>` *(default: latest v7.3.0 `decks/meta.toml`)*, `--mix-random 0.30` *(Synergy-Aware general decks from all 149 verified chars)*, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest` *(writes `.meta.json`)*, `--resume <path>` |
+| `train` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--precision <f16\|bf16\|f32>` *(default: `f16` on Metal/WGPU, `bf16` on CUDA, `f32` on CPU)*, `--decks <v7.3\|classic\|path.toml>` *(default: latest v7.3.0 `decks/meta.toml`)*, `--mix-random 0.30` *(Synergy-Aware general decks from all 149 verified chars)*, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest` *(writes `.meta.json`)*, `--resume <path>` |
 | `eval` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--decks <v7.3\|classic\|path.toml>`, `--checkpoint checkpoints/burn_latest`, `--d-model 128`, `--heads 4`, `--layers 3`, `--games 32`, `--search-worlds 8`, `--search-sims 0` (`> 0` enables Belief-PUCT) |
 | `bot` | `--preset <m4\|m4-pro\|l4\|cpu>`, `--deck-code <68-char-code>` *(any live Genshin TCG share code)*, `--decks <v7.3\|classic\|path.toml>`, `--server http://127.0.0.1:3000`, `--room <id>` *(optional)*, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint <path>`, `--d-model 128`, `--heads 4`, `--layers 3`, `--search-worlds 8`, `--search-sims 0` |
 
@@ -169,6 +171,9 @@ cargo test --workspace
 
 # Regenerate FULL_REGISTRY & generated_share_ids.rs from vendor/genius-invokation submodule
 cargo run --release -p retaim-data-gen
+
+# Inspect real-AST GTS -> vm_impl IR compiler coverage (next-gen compiler prototype)
+node tools/export_gts_ir.mjs --gi-repo vendor/genius-invokation --stats
 
 # Run all 13 `--fail-on-diff` TS-oracle + upstream Vitest edge-case parity tests (requires built submodule)
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
