@@ -458,7 +458,7 @@ pub fn clip_global_grad_norm_unscaled(
                 } else {
                     g
                 };
-                let sq = g_f32.powi_scalar(2).sum();
+                let sq = g_f32.clone().mul(g_f32).sum();
                 self.total_sq = Some(match self.total_sq.take() {
                     Some(acc) => acc + sq,
                     None => sq,
@@ -1197,6 +1197,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut perm: Vec<i32> = (0..batch_total as i32).collect();
     let mut rollout_scratch = RolloutScratch::new(n);
 
+    let mut reg_matches_infer = resumed_rnad_path.is_none();
     let start_time = Instant::now();
     let total_target_updates = start_update + cfg.total_updates;
 
@@ -1232,6 +1233,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             && (update - 1).is_multiple_of(cfg.rnad_sync_every)
         {
             reg_net_infer = make_infer_net(&model);
+            reg_matches_infer = true;
         }
 
         let infer_net = make_infer_net(&model);
@@ -1461,61 +1463,127 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let t_rnad0 = Instant::now();
         let all_reg_lp: Option<Tensor<2>> = if use_rnad {
             let all_old_lp_inf = Tensor::cat(std::mem::take(&mut gpu_old_lp_steps), 0);
-            let chunk_sz = cfg.minibatch_size.clamp(512, 2048).min(batch_total);
-            let mut reg_chunks = Vec::with_capacity(batch_total.div_ceil(chunk_sz));
-            let mut kl_chunks = Vec::with_capacity(batch_total.div_ceil(chunk_sz));
-            let mut start = 0usize;
-            while start < batch_total {
-                let end = (start + chunk_sz).min(batch_total);
-                let o_i = all_obs_inf.clone().slice([start..end, 0..ACTOR_OBS_DIM]);
-                let t_i = all_tok_inf
-                    .clone()
-                    .slice([start..end, 0..NUM_ENTITY_TOKENS]);
-                let eq_i = all_eq_inf.clone().slice([start..end, 0..CHAR_EQUIP_SLOTS]);
-                let m_i = all_mask_inf
-                    .clone()
-                    .slice([start..end, 0..ACTION_SPACE_SIZE]);
-                let (reg_lp_i, _) = reg_net_infer.forward_policy(o_i, t_i, eq_i, m_i.clone());
-
-                // State-level exact KL: k_t = sum_a pi_old(a|s_t) * (log pi_old(a|s_t) - log pi_reg(a|s_t))
-                let mut old_lp_i = all_old_lp_inf
-                    .clone()
-                    .slice([start..end, 0..ACTION_SPACE_SIZE]);
-                if old_lp_i.dtype() != DType::F32 {
-                    old_lp_i = old_lp_i.cast(FloatDType::F32);
-                }
-                let illegal_b = m_i.clone().lower_elem(0.5);
-                let safe_old = old_lp_i.mask_fill(illegal_b.clone(), 0.0f32);
-                let safe_reg = reg_lp_i.mask_fill(illegal_b, 0.0f32);
-                let probs_old = safe_old.clone().exp() * m_i.clone();
-                let kl_i = (probs_old * (safe_old - safe_reg.clone()) * m_i)
-                    .sum_dim(1)
-                    .squeeze_dim::<1>(1);
-                kl_chunks.push(kl_i);
-
-                let reg_store = if cfg.infer_dtype != FloatDType::F32 {
-                    safe_reg.cast(cfg.infer_dtype)
+            if reg_matches_infer {
+                // `pi_reg == pi_old`: state-level KL is identically 0, skip reference forward & D2H.
+                Some(all_old_lp_inf.to_device(&train_device))
+            } else {
+                let skip_pfsp = has_pfsp && pfsp_envs > 0 && pfsp_envs < n;
+                let (sp_start, sp_n, sp_total) = if skip_pfsp {
+                    (pfsp_envs, n - pfsp_envs, t_steps * (n - pfsp_envs))
                 } else {
-                    safe_reg
+                    (0, n, batch_total)
                 };
-                reg_chunks.push(reg_store);
-                start = end;
-            }
-            let reg_inf = Tensor::cat(reg_chunks, 0);
-            let kl_old_reg_vec: Vec<f32> =
-                Tensor::cat(kl_chunks, 0).into_data().try_to_vec().unwrap();
+                let (obs_sp, tok_sp, eq_sp, mask_sp, old_lp_sp) = if skip_pfsp {
+                    (
+                        all_obs_inf
+                            .clone()
+                            .reshape([t_steps, n, ACTOR_OBS_DIM])
+                            .slice([0..t_steps, sp_start..n, 0..ACTOR_OBS_DIM])
+                            .reshape([sp_total, ACTOR_OBS_DIM]),
+                        all_tok_inf
+                            .clone()
+                            .reshape([t_steps, n, NUM_ENTITY_TOKENS])
+                            .slice([0..t_steps, sp_start..n, 0..NUM_ENTITY_TOKENS])
+                            .reshape([sp_total, NUM_ENTITY_TOKENS]),
+                        all_eq_inf
+                            .clone()
+                            .reshape([t_steps, n, CHAR_EQUIP_SLOTS])
+                            .slice([0..t_steps, sp_start..n, 0..CHAR_EQUIP_SLOTS])
+                            .reshape([sp_total, CHAR_EQUIP_SLOTS]),
+                        all_mask_inf
+                            .clone()
+                            .reshape([t_steps, n, ACTION_SPACE_SIZE])
+                            .slice([0..t_steps, sp_start..n, 0..ACTION_SPACE_SIZE])
+                            .reshape([sp_total, ACTION_SPACE_SIZE]),
+                        all_old_lp_inf
+                            .reshape([t_steps, n, ACTION_SPACE_SIZE])
+                            .slice([0..t_steps, sp_start..n, 0..ACTION_SPACE_SIZE])
+                            .reshape([sp_total, ACTION_SPACE_SIZE]),
+                    )
+                } else {
+                    (
+                        all_obs_inf.clone(),
+                        all_tok_inf.clone(),
+                        all_eq_inf.clone(),
+                        all_mask_inf.clone(),
+                        all_old_lp_inf,
+                    )
+                };
 
-            // Rao-Blackwellized symmetric self-play reward transform:
-            // r_tilde_t = r_t + F_t - eta * m_sp_t * k_t
-            // (zero action-sampling variance, symmetric zero-sum on self-play, disabled on PFSP!)
-            for i in 0..batch_total {
-                let m_sp = sp_mask_buf[i];
-                let kt = kl_old_reg_vec[i];
-                if m_sp > 0.5 && kt.is_finite() {
-                    rew_buf[i] -= cfg.rnad_eta * kt.clamp(0.0, 20.0);
+                let chunk_sz = 2048usize.min(sp_total);
+                let mut reg_chunks = Vec::with_capacity(sp_total.div_ceil(chunk_sz));
+                let mut kl_chunks = Vec::with_capacity(sp_total.div_ceil(chunk_sz));
+                let mut start = 0usize;
+                while start < sp_total {
+                    let end = (start + chunk_sz).min(sp_total);
+                    let o_i = obs_sp.clone().slice([start..end, 0..ACTOR_OBS_DIM]);
+                    let t_i = tok_sp.clone().slice([start..end, 0..NUM_ENTITY_TOKENS]);
+                    let eq_i = eq_sp.clone().slice([start..end, 0..CHAR_EQUIP_SLOTS]);
+                    let m_i = mask_sp.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
+                    let (reg_lp_i, _) = reg_net_infer.forward_policy(o_i, t_i, eq_i, m_i.clone());
+
+                    // State-level exact KL: k_t = sum_a pi_old(a|s_t) * (log pi_old(a|s_t) - log pi_reg(a|s_t))
+                    let mut old_lp_i = old_lp_sp.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
+                    if old_lp_i.dtype() != DType::F32 {
+                        old_lp_i = old_lp_i.cast(FloatDType::F32);
+                    }
+                    let illegal_b = m_i.clone().lower_elem(0.5);
+                    let safe_old = old_lp_i.mask_fill(illegal_b.clone(), 0.0f32);
+                    let safe_reg = reg_lp_i.mask_fill(illegal_b, 0.0f32);
+                    let probs_old = safe_old.clone().exp() * m_i.clone();
+                    let kl_i = (probs_old * (safe_old - safe_reg.clone()) * m_i)
+                        .sum_dim(1)
+                        .squeeze_dim::<1>(1);
+                    kl_chunks.push(kl_i);
+
+                    let reg_store = if cfg.infer_dtype != FloatDType::F32 {
+                        safe_reg.cast(cfg.infer_dtype)
+                    } else {
+                        safe_reg
+                    };
+                    reg_chunks.push(reg_store);
+                    start = end;
                 }
+                let reg_sp = Tensor::cat(reg_chunks, 0);
+                let kl_old_reg_vec: Vec<f32> =
+                    Tensor::cat(kl_chunks, 0).into_data().try_to_vec().unwrap();
+
+                // Rao-Blackwellized symmetric self-play reward transform:
+                // r_tilde_t = r_t + F_t - eta * m_sp_t * k_t
+                // (zero action-sampling variance, symmetric zero-sum on self-play, disabled on PFSP!)
+                let reg_inf = if skip_pfsp {
+                    for t in 0..t_steps {
+                        for j in 0..sp_n {
+                            let kt = kl_old_reg_vec[t * sp_n + j];
+                            if kt.is_finite() {
+                                rew_buf[t * n + sp_start + j] -= cfg.rnad_eta * kt.clamp(0.0, 20.0);
+                            }
+                        }
+                    }
+                    let zeros_pfsp = Tensor::<3>::zeros(
+                        [t_steps, sp_start, ACTION_SPACE_SIZE],
+                        (infer_device, DType::from(cfg.infer_dtype)),
+                    );
+                    Tensor::cat(
+                        vec![
+                            zeros_pfsp,
+                            reg_sp.reshape([t_steps, sp_n, ACTION_SPACE_SIZE]),
+                        ],
+                        1,
+                    )
+                    .reshape([batch_total, ACTION_SPACE_SIZE])
+                } else {
+                    for i in 0..batch_total {
+                        let m_sp = sp_mask_buf[i];
+                        let kt = kl_old_reg_vec[i];
+                        if m_sp > 0.5 && kt.is_finite() {
+                            rew_buf[i] -= cfg.rnad_eta * kt.clamp(0.0, 20.0);
+                        }
+                    }
+                    reg_sp
+                };
+                Some(reg_inf.to_device(&train_device))
             }
-            Some(reg_inf.to_device(&train_device))
         } else {
             None
         };
@@ -1828,6 +1896,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
                 let t_adam0 = Instant::now();
                 model = optim.step(cur_lr, model, grads);
+                reg_matches_infer = false;
                 if profile {
                     sync_first_param(&model);
                 }
