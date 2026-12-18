@@ -487,7 +487,9 @@ mod tests {
     use retaim_core::v2::state::WaitingV2;
 
     use crate::model::RetaimNetConfig;
-    use crate::ppo::{clip_global_grad_norm, load_checkpoint, save_checkpoint};
+    use crate::ppo::{
+        clip_global_grad_norm, clip_global_grad_norm_unscaled, load_checkpoint, save_checkpoint,
+    };
     use crate::vec_env::{RustBatchEnv, StepBatchOut};
 
     #[test]
@@ -1049,5 +1051,111 @@ mod tests {
             1,
         );
         assert_eq!(act, 57);
+    }
+
+    #[test]
+    fn amp_unscaled_grad_clip_and_compute_cast_preserve_master_fp32_updates() {
+        use burn::optim::{AdamWConfig, GradientsParams};
+
+        let device = Device::default();
+        let train_device = Device::autodiff(device.clone());
+        let cfg = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1);
+        let model = cfg.init(&train_device);
+
+        let n = 4usize;
+        let mut env = RustBatchEnv::new(n, 55, 0.0);
+        let mut out = StepBatchOut::new(n);
+        env.reset_all_into(&mut out);
+
+        let obs_t = Tensor::<1>::from_data(out.actor_obs.as_slice(), &train_device)
+            .reshape([n, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &train_device)
+            .reshape([n, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &train_device)
+            .reshape([n, CHAR_EQUIP_SLOTS]);
+        let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), &train_device)
+            .reshape([n, PRIVILEGED_DIM]);
+        let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
+            .reshape([n, ACTION_SPACE_SIZE]);
+
+        let (lp, vo, vp, bf) = model.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
+        let loss = (vo.clone() * vo).mean() + (vp.clone() * vp).mean() + (bf.clone() * bf).mean()
+            - (lp * msk_t.clone()).mean();
+
+        let mut g_ref = GradientsParams::from_grads(loss.backward(), &model);
+        clip_global_grad_norm(&model, &mut g_ref, 0.5);
+
+        let (lp2, vo2, vp2, bf2) = model.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
+        let loss2 =
+            (vo2.clone() * vo2).mean() + (vp2.clone() * vp2).mean() + (bf2.clone() * bf2).mean()
+                - (lp2 * msk_t.clone()).mean();
+        let scale = 128.0f32;
+        let mut g_scaled = GradientsParams::from_grads(loss2.mul_scalar(scale).backward(), &model);
+        clip_global_grad_norm_unscaled(&model, &mut g_scaled, 0.5, 1.0 / scale);
+
+        let mut optim1 = AdamWConfig::new().init();
+        let mut optim2 = AdamWConfig::new().init();
+        let m1 = optim1.step(1e-2, model.clone(), g_ref);
+        let m2 = optim2.step(1e-2, model.clone(), g_scaled);
+
+        let (_, v1, _, _) = m1.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
+        let (_, v2, _, _) = m2.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
+        let a: Vec<f32> = v1.into_data().try_to_vec().unwrap();
+        let b: Vec<f32> = v2.into_data().try_to_vec().unwrap();
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!((x - y).abs() < 1e-4, "unscaled clip mismatch: {x} vs {y}");
+        }
+
+        #[cfg(any(feature = "metal", feature = "cuda"))]
+        {
+            use burn::tensor::FloatDType;
+            let amp_model = model.cast_amp_compute(FloatDType::F16);
+            let (lp_a, vo_a, vp_a, bf_a) = amp_model.forward_all(
+                obs_t.clone().cast(FloatDType::F16),
+                tok_t.clone(),
+                eq_t.clone(),
+                priv_t.clone().cast(FloatDType::F16),
+                msk_t.clone(),
+            );
+            let loss_a = (vo_a.clone() * vo_a).mean()
+                + (vp_a.clone() * vp_a).mean()
+                + (bf_a.clone() * bf_a).mean()
+                - (lp_a * msk_t.clone()).mean();
+            let mut g_amp =
+                GradientsParams::from_grads(loss_a.mul_scalar(scale).backward(), &model);
+            clip_global_grad_norm_unscaled(&model, &mut g_amp, 0.5, 1.0 / scale);
+            let mut optim3 = AdamWConfig::new().init();
+            let m3 = optim3.step(1e-2, model, g_amp);
+            let (_, v3, _, _) = m3.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
+            let c: Vec<f32> = v3.into_data().try_to_vec().unwrap();
+            assert!(c.iter().all(|v| v.is_finite()));
+        }
     }
 }

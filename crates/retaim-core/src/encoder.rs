@@ -640,6 +640,11 @@ pub fn expand_bits_to_f32(bits: u128, out: &mut [f32; ACTION_SPACE_SIZE]) {
 }
 
 #[inline(always)]
+fn norm_var(v: i32) -> f32 {
+    (v.clamp(-32, 32) as f32) * 0.25
+}
+
+#[inline(always)]
 fn read_visible_var(vars: &[i32], vis_slot: u8) -> i32 {
     if vis_slot != 255 {
         vars.get(vis_slot as usize).copied().unwrap_or(0)
@@ -765,8 +770,8 @@ pub fn encode_actor_features(
     actor_out[40] = bit_f32(opp_lunar, lunar_bit::BLOOM);
     actor_out[41] = bit_f32(opp_lunar, lunar_bit::CRYSTALLIZE_HYDRO);
 
-    actor_out[42] = player_total_shield(reg, p_me, is_v2_reg) as f32 * 0.125;
-    actor_out[43] = player_total_shield(reg, p_opp, is_v2_reg) as f32 * 0.125;
+    actor_out[42] = player_total_shield(reg, p_me, is_v2_reg).min(64) as f32 * 0.125;
+    actor_out[43] = player_total_shield(reg, p_opp, is_v2_reg).min(64) as f32 * 0.125;
     actor_out[44] = f32::from(u8::from(p_me.skip_next_turn));
     actor_out[45] = f32::from(u8::from(p_opp.skip_next_turn));
     actor_out[46] = f32::from(u8::from(p_me.has_defeated));
@@ -1188,8 +1193,8 @@ fn encode_characters(
                 + u8::from(eq_technique != 0)) as f32
                 * 0.25,
             status_cnt as f32 * 0.25,
-            nightsoul as f32 * 0.25,
-            bond as f32 * 0.25,
+            norm_var(nightsoul),
+            norm_var(bond),
         ];
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
     }
@@ -1284,7 +1289,7 @@ fn encode_summons(
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            vis as f32 * 0.25,
+            norm_var(vis),
             (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
             bit_f32(pk[3], EF_END_PHASE),
             bit_f32(pk[3], EF_SHIELD),
@@ -1292,8 +1297,8 @@ fn encode_summons(
             bit_f32(pk[6], LF_AFTER_SKILL),
             bit_f32(pk[3], EF_COST_MOD),
             bit_f32(pk[6], LF_SWITCH_MOD),
-            sm.vars[0] as f32 * 0.25,
-            sm.vars[1] as f32 * 0.25,
+            norm_var(sm.vars[0]),
+            norm_var(sm.vars[1]),
             (i as f32) * 0.25,
             0.0,
             0.0,
@@ -1330,15 +1335,15 @@ fn encode_supports(
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            vis as f32 * 0.25,
+            norm_var(vis),
             bit_f32(pk[6], LF_IS_PLACE),
             bit_f32(pk[3], EF_END_PHASE),
             bit_f32(pk[3], EF_COST_MOD),
             bit_f32(pk[3], EF_DMG_MOD),
             bit_f32(pk[6], LF_AFTER_SKILL),
             bit_f32(pk[6], LF_SWITCH_MOD),
-            sp.vars[0] as f32 * 0.25,
-            sp.vars[1] as f32 * 0.25,
+            norm_var(sp.vars[0]),
+            norm_var(sp.vars[1]),
             (i as f32) * 0.25,
             0.0,
             0.0,
@@ -1377,7 +1382,7 @@ fn encode_combat_statuses(
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            vis as f32 * 0.25,
+            norm_var(vis),
             bit_f32(pk[3], EF_SHIELD),
             bit_f32(pk[3], EF_DMG_MOD),
             bit_f32(pk[3], EF_COST_MOD),
@@ -1386,8 +1391,8 @@ fn encode_combat_statuses(
             bit_f32(pk[6], LF_SWITCH_MOD),
             bit_f32(pk[6], LF_HAS_DURATION),
             (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
-            cs.vars[0] as f32 * 0.25,
-            cs.vars[1] as f32 * 0.25,
+            norm_var(cs.vars[0]),
+            norm_var(cs.vars[1]),
             (i as f32) * INV_5,
             0.0,
             0.0,
@@ -1439,7 +1444,7 @@ fn encode_char_statuses(
             let row: [f32; TOKEN_FEAT_DIM] = [
                 1.0,
                 side,
-                vis as f32 * 0.25,
+                norm_var(vis),
                 bit_f32(pk[3], EF_SHIELD),
                 bit_f32(pk[3], EF_DMG_MOD),
                 bit_f32(pk[3], EF_COST_MOD),
@@ -1450,7 +1455,7 @@ fn encode_char_statuses(
                 bit_f32(pk[6], LF_AFTER_SKILL),
                 (s as f32) * INV_3,
                 is_act,
-                ce.vars[0] as f32 * 0.25,
+                norm_var(ce.vars[0]),
                 (written as f32) * INV_5,
                 0.0,
             ];
@@ -1657,5 +1662,54 @@ mod tests {
             SKILL_ID_BASE + i32::from(visible_skills[3])
         );
         assert_eq!(eq[3], ENTITY_ID_BASE + i32::from(tech_def));
+    }
+
+    #[test]
+    fn combat_status_large_vars_stay_f16_safe() {
+        use crate::v2::state::CombatStatusInst;
+        use crate::v2::types::{EntryStatusKind, Uid};
+
+        let pool = DeckPool::builtin_meta();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2::default(),
+            88,
+        )
+        .unwrap();
+        let status_def = REGISTRY_V2
+            .entities
+            .iter()
+            .position(|e| e.kind == EntityKind::Status)
+            .expect("status entity exists") as u16;
+        game.state.players[0]
+            .combat_statuses
+            .push(CombatStatusInst {
+                uid: Uid(998),
+                def_idx: status_def,
+                entry_status: EntryStatusKind::Settled,
+                vars: [312008, 322006, 0, 0, 0, 0],
+            });
+
+        let mut actor = [0.0f32; ACTOR_OBS_DIM];
+        let mut tids = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+        let mut priv_buf = [0.0f32; PRIVILEGED_DIM];
+        let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+        encode_observation_f32_mask(
+            &REGISTRY_V2,
+            &game,
+            &mut actor,
+            &mut tids,
+            &mut eq,
+            &mut priv_buf,
+            &mut mask,
+        );
+        assert!(actor.iter().all(|v| v.is_finite() && v.abs() <= 16.0));
     }
 }
