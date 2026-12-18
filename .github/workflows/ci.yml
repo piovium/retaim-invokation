@@ -7,16 +7,22 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Override .cargo/config.toml target-cpu=native so Swatinem/rust-cache artifacts are portable across heterogeneous GH runners
+  CARGO_BUILD_RUSTFLAGS: "-C target-cpu=x86-64-v2"
 
 jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-v2-x86-64-v2
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy lints
