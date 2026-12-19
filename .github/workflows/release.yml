@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       ref:
-        description: "Git ref or commit SHA to build (defaults to inputs.tag when omitted)"
+        description: "Git tag, branch, or full 40-char commit SHA to build (defaults to inputs.tag when omitted)"
         required: false
         type: string
         default: ""
@@ -34,13 +34,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             artifact: retaim-ai-macos-arm64-amx
             features: "--no-default-features --features amx"
             rustflags: "-C target-cpu=apple-m1"
             archive: tar.gz
             bin: retaim-ai
-          - os: macos-14
+          - os: macos-latest
             artifact: retaim-ai-macos-arm64-metal
             features: "--no-default-features --features metal"
             rustflags: "-C target-cpu=apple-m1"
@@ -128,7 +128,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS-binaries.txt
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS-binaries.txt
 
       - name: Create or update GitHub Release
         env:
