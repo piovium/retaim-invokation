@@ -19,11 +19,14 @@ import type {
 } from "@gi-tcg/typings";
 import type { Game as GameClass, GameData } from "@gi-tcg/core";
 
+import { serializeCanonicalState } from "../canonical.ts";
+
 interface CliArgs {
   giRepo: string;
   botCmd: string[];
   games: number;
   seed: number;
+  verifyParity: boolean;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -34,6 +37,7 @@ function parseArgs(argv: string[]): CliArgs {
   let giRepo = process.env.GI_REPO || defaultGi;
   let games = 5;
   let seed = 73001;
+  let verifyParity = false;
   let botCmd: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -44,6 +48,8 @@ function parseArgs(argv: string[]): CliArgs {
       games = Math.max(1, Number(argv[++i]!));
     } else if (a === "--seed" && argv[i + 1]) {
       seed = Number(argv[++i]!);
+    } else if (a === "--verify-parity") {
+      verifyParity = true;
     } else if (a === "--bot") {
       botCmd = argv.slice(i + 1);
       break;
@@ -60,7 +66,7 @@ function parseArgs(argv: string[]): CliArgs {
       "proto_stdio_bot",
     ];
   }
-  return { giRepo, botCmd, games, seed };
+  return { giRepo, botCmd, games, seed, verifyParity };
 }
 
 class ProtoStdioBot {
@@ -239,6 +245,9 @@ async function main() {
   let totalRpcs = 0;
   let totalNotifs = 0;
   let ioErrors = 0;
+  let totalParityErrors = 0;
+  const parityByCategory = new Map<string, number>();
+  const paritySamples: string[] = [];
 
   try {
     for (let g = 0; g < args.games; g++) {
@@ -275,7 +284,25 @@ async function main() {
         player.io.rpc = async (req) => {
           totalRpcs++;
           const b64 = base64Encode(RpcRequest.encode(req).finish());
-          const reply = await bots[who]!.send({ op: "rpc", payload_b64: b64 });
+          const msg: Record<string, unknown> = { op: "rpc", payload_b64: b64 };
+          if (args.verifyParity && req.request) {
+            msg.truth_canonical = serializeCanonicalState(game, {
+              who,
+              request: req.request,
+            });
+          }
+          const reply = await bots[who]!.send(msg);
+          if (args.verifyParity && Array.isArray(reply.parity_errors)) {
+            for (const rawErr of reply.parity_errors) {
+              const err = String(rawErr);
+              totalParityErrors++;
+              const cat = err.split(":")[0]!.replace(/\[\d+\]/g, "[*]");
+              parityByCategory.set(cat, (parityByCategory.get(cat) ?? 0) + 1);
+              if (paritySamples.length < 40) {
+                paritySamples.push(`[Game ${g} (${d0.name} vs ${d1.name}) p${who}] ${err}`);
+              }
+            }
+          }
           const respB64 = String(reply.response_b64 ?? "");
           return RpcResponse.decode(base64Decode(respB64));
         };
@@ -293,16 +320,30 @@ async function main() {
     bots[1]!.close();
   }
 
+  const categoryObj = Object.fromEntries(
+    [...parityByCategory.entries()].sort((a, b) => b[1] - a[1]),
+  );
+  if (args.verifyParity && paritySamples.length > 0) {
+    process.stderr.write("=== Layer 4.5 Parity Drift Samples ===\n");
+    for (const s of paritySamples) {
+      process.stderr.write(`${s}\n`);
+    }
+  }
   process.stdout.write(
     `${JSON.stringify({
-      status: "ok",
+      status: totalParityErrors === 0 ? "ok" : "parity_drift",
       games: args.games,
       unique_decks_loaded: decks.length,
       total_rpcs: totalRpcs,
       total_notifications: totalNotifs,
       io_errors: ioErrors,
+      parity_errors: totalParityErrors,
+      parity_by_category: categoryObj,
     })}\n`,
   );
+  if (args.verifyParity && totalParityErrors > 0) {
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {

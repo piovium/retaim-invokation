@@ -32,3 +32,10 @@ run = [
   "cargo build --release -p retaim-proto --example proto_stdio_bot",
   "node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_stdio_bot",
 ]
+
+[tasks.bridge-parity]
+description = "Run Layer 4.5 zero-skew ShadowSession parity across all 28 TOML decks"
+run = [
+  "cargo build --release -p retaim-proto --example proto_stdio_bot",
+  "node ts/src/e2e_proto/run_e2e.ts --games 28 --verify-parity --bot target/release/examples/proto_stdio_bot",
+]

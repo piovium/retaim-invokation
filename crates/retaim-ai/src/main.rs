@@ -24,15 +24,11 @@ use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::deck_pool::DeckPool;
-use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
 use retaim_core::search::search_best_action;
 use retaim_core::share_code::decode_share_code;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
-use retaim_proto::bridge::{
-    LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_tracker,
-    reconstruct_shadow_game_state_with_deck, rl_index_to_pb_response,
-};
+use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
 use retaim_proto::client::{CreateRoomOptions, DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
@@ -168,30 +164,15 @@ fn run_neural_server_bot(
         in_match.store(false, Ordering::Relaxed);
         let mut rpc_count = 0usize;
         let last_my_who = std::cell::Cell::new(None::<usize>);
-        let history = std::cell::RefCell::new(LiveHistoryTracker::new());
+        let session = std::cell::RefCell::new(ShadowSession::new(0, Some(deck.clone())));
         let match_res = client.run_match_full(
             |state, my_who, req, timer| {
                 in_match.store(true, Ordering::Relaxed);
                 last_my_who.set(Some(my_who));
                 let t0 = Instant::now();
                 rpc_count += 1;
-                let hist = history.borrow();
-                let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
-                let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
-                let mut char_equip_ids = [0i32; CHAR_EQUIP_SLOTS];
-                let mut bool_mask = [false; ACTION_SPACE_SIZE];
-                encode_pb_state_with_tracker(
-                    state,
-                    my_who,
-                    Some(req),
-                    &hist,
-                    Some(deck),
-                    &mut actor_obs,
-                    &mut token_ids,
-                    &mut char_equip_ids,
-                    &mut bool_mask,
-                );
-
+                session.borrow_mut().set_my_who(my_who);
+                let view = session.borrow().prepare_decision(state, req);
                 let is_select_prompt = matches!(
                     req.request.as_ref(),
                     Some(
@@ -199,20 +180,24 @@ fn run_neural_server_bot(
                             | retaim_proto::pb::request::Request::SelectOption(_)
                     )
                 );
-                let any_valid = bool_mask.iter().any(|&b| b);
+                if !is_select_prompt
+                    && view.shadow_game.is_some()
+                    && view.shadow_mask_bits != view.mask_bits
+                {
+                    println!(
+                        "[mask-drift] RPC #{rpc_count:03} shadow={:#x} pb={:#x}",
+                        view.shadow_mask_bits, view.mask_bits
+                    );
+                }
+                let bool_mask = view.mask_bool;
+                let any_valid = view.mask_bits != 0;
                 let mut search_dec = None;
                 let chosen_idx = if any_valid {
                     let search_choice = if is_select_prompt {
                         None
                     } else {
                         search_cfg.and_then(|scfg| {
-                            let shadow = reconstruct_shadow_game_state_with_deck(
-                                state,
-                                my_who,
-                                req,
-                                &hist,
-                                Some(deck),
-                            )?;
+                            let shadow = view.shadow_game.as_ref()?;
                             if matches!(
                                 shadow.state.waiting,
                                 retaim_core::v2::state::WaitingV2::SelectCard { .. }
@@ -235,21 +220,15 @@ fn run_neural_server_bot(
                                     scfg.deadline_ms
                                         .map(|ms| Instant::now() + Duration::from_millis(ms))
                                 });
-                            let mut root_mask_bits = 0u128;
-                            for (bi, &ok) in bool_mask.iter().enumerate() {
-                                if ok {
-                                    root_mask_bits |= 1u128 << bi;
-                                }
-                            }
                             let dec = belief_puct_search_detailed_masked(
                                 &REGISTRY_V2,
-                                &shadow,
+                                shadow,
                                 net,
                                 device,
                                 scfg,
                                 (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
                                 deadline,
-                                Some(root_mask_bits),
+                                Some(view.mask_bits),
                             );
                             if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
                                 search_dec = Some(dec);
@@ -267,12 +246,13 @@ fn run_neural_server_bot(
                         for (dst, &ok) in mask_f32.iter_mut().zip(bool_mask.iter()) {
                             *dst = if ok { 1.0 } else { 0.0 };
                         }
-                        let obs_t = Tensor::<1>::from_data(actor_obs.as_slice(), device)
-                            .reshape([1, ACTOR_OBS_DIM]);
-                        let tok_t = Tensor::<1, Int>::from_data(token_ids.as_slice(), device)
-                            .reshape([1, NUM_ENTITY_TOKENS]);
-                        let eq_t = Tensor::<1, Int>::from_data(char_equip_ids.as_slice(), device)
-                            .reshape([1, CHAR_EQUIP_SLOTS]);
+                        let obs_t = Tensor::<1>::from_data(view.actor_obs.as_slice(), device)
+                            .reshape([1, retaim_core::encoder::ACTOR_OBS_DIM]);
+                        let tok_t = Tensor::<1, Int>::from_data(view.token_ids.as_slice(), device)
+                            .reshape([1, retaim_core::encoder::NUM_ENTITY_TOKENS]);
+                        let eq_t =
+                            Tensor::<1, Int>::from_data(view.char_equip_ids.as_slice(), device)
+                                .reshape([1, retaim_core::encoder::CHAR_EQUIP_SLOTS]);
                         let msk_t = Tensor::<1>::from_data(mask_f32.as_slice(), device)
                             .reshape([1, ACTION_SPACE_SIZE]);
                         let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
@@ -319,6 +299,9 @@ fn run_neural_server_bot(
                 }
                 let _ = std::io::stdout().flush();
 
+                session
+                    .borrow_mut()
+                    .observe_own_response(state, req, chosen_idx);
                 rl_index_to_pb_response(state, my_who, req, chosen_idx)
             },
             |notif, my_who| {
@@ -326,7 +309,7 @@ fn run_neural_server_bot(
                 if notif.state.is_some() {
                     in_match.store(true, Ordering::Relaxed);
                 }
-                history.borrow_mut().observe_notification(notif, my_who);
+                session.borrow_mut().observe_notification(notif, my_who);
             },
         );
 

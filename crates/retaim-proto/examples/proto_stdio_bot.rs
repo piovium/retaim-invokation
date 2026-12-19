@@ -1,19 +1,21 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Layer 4 End-to-End Protobuf Wire Bot (`ts/src/e2e_proto/run_e2e.ts` partner):
+// Layer 4 & Layer 4.5 End-to-End Protobuf Wire Bot (`ts/src/e2e_proto/run_e2e.ts` partner):
 // Speaks line-delimited JSON `{ op: "reset" | "notify" | "rpc" | "quit" }` over stdio,
 // decoding real `@gi-tcg/core` protobuf `Notification` and `RpcRequest` frames,
-// tracking shadow `GameStateV2` + single-encoder observation encoding, and replying
-// with base64-encoded `RpcResponse` verified by `@gi-tcg/core`'s strict `verifyRpcResponse`.
+// maintaining `ShadowSession`, running single-encoder observation encoding, replying with
+// base64-encoded `RpcResponse`, and (when `truth_canonical` is supplied) comparing every
+// wire-observable canonical field + legal action mask bit-for-bit against real `@gi-tcg/core`.
 
 use std::io::{self, BufRead, Write};
 
+use retaim_core::REGISTRY_V2;
 use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+use retaim_core::v2::canonical::serialize_canonical_json;
 use retaim_proto::bridge::{
-    LiveHistoryTracker, decode_notification_b64, decode_request_b64, encode_pb_state_with_tracker,
-    encode_response_b64, rl_index_to_pb_response,
+    ShadowSession, decode_notification_b64, decode_request_b64, encode_response_b64,
+    rl_index_to_pb_response,
 };
 use retaim_proto::client::DeckPayload;
 use retaim_proto::pb;
@@ -32,20 +34,358 @@ fn pick_legal_rl_index(mask: &[bool; ACTION_SPACE_SIZE]) -> Option<usize> {
         .find(|&idx| mask[idx])
 }
 
+fn sorted_def_ids(arr: Option<&Value>) -> Vec<u64> {
+    let mut ids: Vec<u64> = arr
+        .and_then(Value::as_array)
+        .map(|xs| {
+            xs.iter()
+                .filter_map(|x| x.get("def_id").and_then(Value::as_u64))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
+}
+
+fn def_ids_in_order(arr: Option<&Value>) -> Vec<u64> {
+    arr.and_then(Value::as_array)
+        .map(|xs| {
+            xs.iter()
+                .filter_map(|x| x.get("def_id").and_then(Value::as_u64))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn conductive_counts(arr: Option<&Value>) -> Vec<i64> {
+    arr.and_then(Value::as_array)
+        .map(|xs| {
+            xs.iter()
+                .map(|card| {
+                    card.get("attachments")
+                        .and_then(Value::as_array)
+                        .map(|atts| {
+                            atts.iter()
+                                .filter(|a| a.get("def_id").and_then(Value::as_u64) == Some(300001))
+                                .filter_map(|a| {
+                                    a.get("vars")
+                                        .and_then(|v| v.get("layer"))
+                                        .and_then(Value::as_i64)
+                                })
+                                .sum::<i64>()
+                        })
+                        .unwrap_or(0)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn compare_entity_list_vars(
+    errs: &mut Vec<String>,
+    label: &str,
+    shadow_arr: Option<&Value>,
+    truth_arr: Option<&Value>,
+    check_visible_only: bool,
+) {
+    let Some(s_xs) = shadow_arr.and_then(Value::as_array) else {
+        return;
+    };
+    let Some(t_xs) = truth_arr.and_then(Value::as_array) else {
+        return;
+    };
+    if s_xs.len() != t_xs.len() {
+        errs.push(format!(
+            "{label}.len: shadow={} truth={}",
+            s_xs.len(),
+            t_xs.len()
+        ));
+        return;
+    }
+    for (i, (se, te)) in s_xs.iter().zip(t_xs.iter()).enumerate() {
+        let sd = se.get("def_id").and_then(Value::as_u64).unwrap_or(0);
+        let td = te.get("def_id").and_then(Value::as_u64).unwrap_or(0);
+        if sd != td {
+            errs.push(format!("{label}[{i}].def_id: shadow={sd} truth={td}"));
+            continue;
+        }
+        let s_vars = se.get("vars").and_then(Value::as_object);
+        let t_vars = te.get("vars").and_then(Value::as_object);
+        if !check_visible_only {
+            if s_vars != t_vars {
+                errs.push(format!(
+                    "{label}[{i}](def={sd}).vars: shadow={s_vars:?} truth={t_vars:?}"
+                ));
+            }
+            continue;
+        }
+        // Check wire-observable visible_var (plus usagePerRound/hintIcon/effect/etc. only when present in registry)
+        let Some(eidx) = REGISTRY_V2.find_entity(sd as u32) else {
+            continue;
+        };
+        let ed = &REGISTRY_V2.entities[eidx as usize];
+        if ed.visible_var != u8::MAX
+            && let Some(&vname) = REGISTRY_V2.var_names.get(ed.visible_var as usize)
+        {
+            let sv = s_vars.and_then(|m| m.get(vname));
+            let tv = t_vars.and_then(|m| m.get(vname));
+            if sv != tv {
+                errs.push(format!(
+                    "{label}[{i}](def={sd}).vars.{vname}: shadow={sv:?} truth={tv:?}"
+                ));
+            }
+        }
+    }
+}
+
+fn compare_observable_canonical(
+    shadow: &Value,
+    truth: &Value,
+    my_who: usize,
+    req: &pb::Request,
+    shadow_mask: u128,
+    pb_mask: u128,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    for key in ["phase", "round", "current_turn", "winner"] {
+        if shadow.get(key) != truth.get(key) {
+            errs.push(format!(
+                "{key}: shadow={} truth={}",
+                shadow.get(key).unwrap_or(&Value::Null),
+                truth.get(key).unwrap_or(&Value::Null)
+            ));
+        }
+    }
+
+    // Legal action mask parity (excluding SelectCard / SelectOption which carry server prompt details)
+    let is_select = matches!(
+        req.request.as_ref(),
+        Some(pb::request::Request::SelectCard(_) | pb::request::Request::SelectOption(_))
+    );
+    if !is_select && shadow_mask != pb_mask {
+        let only_shadow = shadow_mask & !pb_mask;
+        let only_pb = pb_mask & !shadow_mask;
+        errs.push(format!(
+            "mask: shadow={shadow_mask:#x} pb={pb_mask:#x} only_shadow={only_shadow:#x} only_pb={only_pb:#x}"
+        ));
+    }
+
+    // Compare players
+    if let (Some(sp_arr), Some(tp_arr)) = (
+        shadow.get("players").and_then(Value::as_array),
+        truth.get("players").and_then(Value::as_array),
+    ) && sp_arr.len() == 2
+        && tp_arr.len() == 2
+    {
+        for p in 0..2usize {
+            let sp = &sp_arr[p];
+            let tp = &tp_arr[p];
+            let is_me = p == (my_who & 1);
+            let tag = if is_me {
+                format!("p{p}(me)")
+            } else {
+                format!("p{p}(opp)")
+            };
+            for key in [
+                "active_slot",
+                "declared_end",
+                "legend_used",
+                "has_defeated",
+                "can_charged",
+                "plunging_status",
+                "skip_next_turn",
+            ] {
+                if sp.get(key) != tp.get(key) {
+                    errs.push(format!(
+                        "{tag}.{key}: shadow={} truth={}",
+                        sp.get(key).unwrap_or(&Value::Null),
+                        tp.get(key).unwrap_or(&Value::Null)
+                    ));
+                }
+            }
+
+            if is_me {
+                if sp.get("dice") != tp.get("dice") {
+                    errs.push(format!(
+                        "{tag}.dice: shadow={} truth={}",
+                        sp.get("dice").unwrap_or(&Value::Null),
+                        tp.get("dice").unwrap_or(&Value::Null)
+                    ));
+                }
+                if sp.get("initial_pile_def_ids") != tp.get("initial_pile_def_ids") {
+                    errs.push(format!(
+                        "{tag}.initial_pile_def_ids mismatch: shadow={} truth={}",
+                        sp.get("initial_pile_def_ids").unwrap_or(&Value::Null),
+                        tp.get("initial_pile_def_ids").unwrap_or(&Value::Null)
+                    ));
+                }
+                let s_hand = def_ids_in_order(sp.get("hands"));
+                let t_hand = def_ids_in_order(tp.get("hands"));
+                if s_hand != t_hand {
+                    errs.push(format!("{tag}.hands: shadow={s_hand:?} truth={t_hand:?}"));
+                }
+                let s_pile = sorted_def_ids(sp.get("pile"));
+                let t_pile = sorted_def_ids(tp.get("pile"));
+                if s_pile != t_pile {
+                    errs.push(format!(
+                        "{tag}.pile_multiset: shadow_len={} truth_len={} shadow={s_pile:?} truth={t_pile:?}",
+                        s_pile.len(),
+                        t_pile.len()
+                    ));
+                }
+            } else {
+                let s_dlen = sp.get("dice").and_then(Value::as_array).map_or(0, Vec::len);
+                let t_dlen = tp.get("dice").and_then(Value::as_array).map_or(0, Vec::len);
+                if s_dlen != t_dlen {
+                    errs.push(format!("{tag}.dice.len: shadow={s_dlen} truth={t_dlen}"));
+                }
+                let s_hlen = sp
+                    .get("hands")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let t_hlen = tp
+                    .get("hands")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if s_hlen != t_hlen {
+                    errs.push(format!("{tag}.hands.len: shadow={s_hlen} truth={t_hlen}"));
+                } else {
+                    let s_cond = conductive_counts(sp.get("hands"));
+                    let t_cond = conductive_counts(tp.get("hands"));
+                    if s_cond != t_cond {
+                        errs.push(format!(
+                            "{tag}.hands.conductive: shadow={s_cond:?} truth={t_cond:?}"
+                        ));
+                    }
+                }
+                let s_plen = sp.get("pile").and_then(Value::as_array).map_or(0, Vec::len);
+                let t_plen = tp.get("pile").and_then(Value::as_array).map_or(0, Vec::len);
+                if s_plen != t_plen {
+                    errs.push(format!("{tag}.pile.len: shadow={s_plen} truth={t_plen}"));
+                }
+            }
+
+            // Characters (exact including extra_vars!)
+            if let (Some(sc_arr), Some(tc_arr)) = (
+                sp.get("characters").and_then(Value::as_array),
+                tp.get("characters").and_then(Value::as_array),
+            ) {
+                for (ci, (sc, tc)) in sc_arr.iter().zip(tc_arr.iter()).enumerate() {
+                    for key in [
+                        "def_id",
+                        "hp",
+                        "max_hp",
+                        "alive",
+                        "energy",
+                        "max_energy",
+                        "aura",
+                        "extra_vars",
+                    ] {
+                        if sc.get(key) != tc.get(key) {
+                            errs.push(format!(
+                                "{tag}.chars[{ci}].{key}: shadow={} truth={}",
+                                sc.get(key).unwrap_or(&Value::Null),
+                                tc.get(key).unwrap_or(&Value::Null)
+                            ));
+                        }
+                    }
+                    compare_entity_list_vars(
+                        &mut errs,
+                        &format!("{tag}.chars[{ci}].entities"),
+                        sc.get("entities"),
+                        tc.get("entities"),
+                        true,
+                    );
+                }
+            }
+
+            for area in ["summons", "supports", "combat_statuses"] {
+                compare_entity_list_vars(
+                    &mut errs,
+                    &format!("{tag}.{area}"),
+                    sp.get(area),
+                    tp.get(area),
+                    true,
+                );
+            }
+
+            for log_key in ["round_skill_log", "phase_damage_log", "phase_reaction_log"] {
+                if sp.get(log_key) != tp.get(log_key) {
+                    errs.push(format!(
+                        "{tag}.{log_key}: shadow={} truth={}",
+                        sp.get(log_key).unwrap_or(&Value::Null),
+                        tp.get(log_key).unwrap_or(&Value::Null)
+                    ));
+                }
+            }
+        }
+    }
+
+    // All 12 Extensions (for 50002602 `absorbed`, check only `me` slot since opp dice are hidden)
+    if let (Some(se_arr), Some(te_arr)) = (
+        shadow.get("extensions").and_then(Value::as_array),
+        truth.get("extensions").and_then(Value::as_array),
+    ) {
+        for te in te_arr {
+            let eid = te.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let Some(se) = se_arr
+                .iter()
+                .find(|x| x.get("id").and_then(Value::as_u64) == Some(eid))
+            else {
+                errs.push(format!("ext[{eid}]: missing in shadow"));
+                continue;
+            };
+            if eid == 50002602 {
+                let s_me = se
+                    .get("state")
+                    .and_then(|s| s.get("absorbed"))
+                    .and_then(|a| a.get(my_who & 1));
+                let t_me = te
+                    .get("state")
+                    .and_then(|s| s.get("absorbed"))
+                    .and_then(|a| a.get(my_who & 1));
+                if s_me != t_me {
+                    errs.push(format!(
+                        "ext[50002602].absorbed[me]: shadow={s_me:?} truth={t_me:?}"
+                    ));
+                }
+            } else if eid == 50311308 {
+                // `NonInitialPlayedCardExtension` (`claymore.gts:243`) checks against the player's
+                // secret 30-card `initialPile`, which is genuinely hidden on the wire for `opp`.
+                let s_me = se
+                    .get("state")
+                    .and_then(|s| s.get("defIds"))
+                    .and_then(|a| a.get(my_who & 1));
+                let t_me = te
+                    .get("state")
+                    .and_then(|s| s.get("defIds"))
+                    .and_then(|a| a.get(my_who & 1));
+                if s_me != t_me {
+                    errs.push(format!(
+                        "ext[50311308].defIds[me]: shadow={s_me:?} truth={t_me:?}"
+                    ));
+                }
+            } else if se.get("state") != te.get("state") {
+                errs.push(format!(
+                    "ext[{eid}]: shadow={} truth={}",
+                    se.get("state").unwrap_or(&Value::Null),
+                    te.get("state").unwrap_or(&Value::Null)
+                ));
+            }
+        }
+    }
+
+    errs
+}
+
 fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
 
     let mut my_who: usize = 0;
-    let mut own_deck: Option<DeckPayload> = None;
-    let mut tracker = LiveHistoryTracker::new();
+    let mut session = ShadowSession::new(0, None);
     let mut last_state: Option<pb::State> = None;
-
-    let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
-    let mut token_ids = [0i32; NUM_ENTITY_TOKENS];
-    let mut char_equip_ids = [0i32; CHAR_EQUIP_SLOTS];
-    let mut mask = [false; ACTION_SPACE_SIZE];
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else {
@@ -65,7 +405,7 @@ fn main() {
         match op {
             "reset" => {
                 my_who = msg.get("who").and_then(Value::as_u64).unwrap_or(0) as usize;
-                own_deck = msg.get("deck").and_then(|d| {
+                let own_deck = msg.get("deck").and_then(|d| {
                     let characters: Vec<u32> = d
                         .get("characters")?
                         .as_array()?
@@ -80,7 +420,7 @@ fn main() {
                         .collect();
                     Some(DeckPayload { characters, cards })
                 });
-                tracker = LiveHistoryTracker::new();
+                session = ShadowSession::new(my_who, own_deck);
                 last_state = None;
                 let _ = writeln!(out, "{}", json!({ "ok": true }));
                 let _ = out.flush();
@@ -89,7 +429,7 @@ fn main() {
                 if let Some(b64) = msg.get("payload_b64").and_then(Value::as_str)
                     && let Ok(notif) = decode_notification_b64(b64)
                 {
-                    tracker.observe_notification(&notif, my_who);
+                    session.observe_notification(&notif, my_who);
                     if let Some(st) = notif.state {
                         last_state = Some(st);
                     }
@@ -100,24 +440,40 @@ fn main() {
                 let req = decode_request_b64(b64).expect("decode RpcRequest");
                 let st = last_state.as_ref().expect("state must precede rpc");
 
-                // Exercise the full single-encoder zero-skew pipeline on every live RPC!
-                encode_pb_state_with_tracker(
-                    st,
-                    my_who,
-                    Some(&req),
-                    &tracker,
-                    own_deck.as_ref(),
-                    &mut actor_obs,
-                    &mut token_ids,
-                    &mut char_equip_ids,
-                    &mut mask,
-                );
-                debug_assert!(actor_obs.iter().all(|x| x.is_finite()));
+                let view = session.prepare_decision(st, &req);
+                debug_assert!(view.actor_obs.iter().all(|x| x.is_finite()));
 
-                let chosen_idx = pick_legal_rl_index(&mask).unwrap_or(57);
+                let mut parity_errors: Vec<String> = Vec::new();
+                if let Some(truth_canon) = msg.get("truth_canonical") {
+                    if let Some(ref shadow) = view.shadow_game {
+                        let shadow_json = serialize_canonical_json(&REGISTRY_V2, shadow);
+                        let shadow_val: Value =
+                            serde_json::from_str(&shadow_json).expect("parse shadow canonical");
+                        parity_errors = compare_observable_canonical(
+                            &shadow_val,
+                            truth_canon,
+                            my_who,
+                            &req,
+                            view.shadow_mask_bits,
+                            view.mask_bits,
+                        );
+                    } else {
+                        parity_errors.push("shadow_game is None".to_string());
+                    }
+                }
+
+                let chosen_idx = pick_legal_rl_index(&view.mask_bool).unwrap_or(57);
+                session.observe_own_response(st, &req, chosen_idx);
                 let resp = rl_index_to_pb_response(st, my_who, &req, chosen_idx);
                 let resp_b64 = encode_response_b64(&resp);
-                let _ = writeln!(out, "{}", json!({ "response_b64": resp_b64 }));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({
+                        "response_b64": resp_b64,
+                        "parity_errors": parity_errors,
+                    })
+                );
                 let _ = out.flush();
             }
             "quit" => break,

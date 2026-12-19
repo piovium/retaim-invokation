@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Protobuf definitions compiled directly from `piovium/genius-invokation/proto/*.proto`
-// plus HTTP+SSE client bridge to play live matches on the existing server.
+// plus HTTP+SSE client bridge and event-sourced `ShadowSession` for live matches.
 
 pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/_.rs"));
 }
 
+pub mod action_map;
 pub mod bridge;
 pub mod client;
+pub mod codec;
+pub mod entity_vars;
+pub mod session;

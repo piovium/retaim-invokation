@@ -1739,7 +1739,8 @@ fn hidden_opponent_unspecified_dice_preserves_total_and_actor_obs_parity() {
     let shadow_hidden =
         reconstruct_shadow_game_state(&st_hidden, me, &req, &tracker).expect("hidden shadow");
     assert_eq!(shadow_hidden.state.players[opp].dice.total(), 8);
-    assert!(shadow_hidden.state.players[opp].can_charged);
+    assert!(shadow_hidden.state.players[me].can_charged);
+    assert!(!shadow_hidden.state.players[opp].can_charged);
 
     let mut obs_h = [0.0f32; ACTOR_OBS_DIM];
     let mut tok_h = [0i32; NUM_ENTITY_TOKENS];
@@ -2105,7 +2106,7 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
     // Notification 2: SkillUsed with triggered_on = Some("initiative")
     tracker.observe_notification(
         &pb::Notification {
-            state: Some(st_consume),
+            state: Some(st_consume.clone()),
             mutation: vec![pb::ExposedMutation {
                 mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
                     who: 0,
@@ -2118,9 +2119,402 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
         },
         0,
     );
+    // Before `onUseSkill` closes, shadow projection transitions Eligible -> Consumed.
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest::default())),
+    };
+    let mid = retaim_proto::bridge::reconstruct_shadow_game_state(&st_consume, 0, &req, &tracker)
+        .expect("shadow mid-skill");
+    assert_eq!(mid.state.players[0].plunging, PlungingKind::Consumed);
+    // Closing `onUseSkill` transitions Consumed -> None.
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st_consume),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onUseSkill".into(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
     assert_eq!(tracker.plunging(0), PlungingKind::None);
     assert!(!tracker.newest_first().is_empty());
     let top = tracker.newest_first()[0];
     assert_eq!(top.kind, history_kind::USE_SKILL);
     assert_eq!(top.dice_spent, 3);
+}
+
+#[test]
+fn shadow_session_single_pass_decision_view_and_entity_ledger() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::{LiveHistoryTracker, ShadowSession, encode_pb_state_with_tracker};
+    use retaim_proto::client::DeckPayload;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].dice = vec![3, 3, 4, 8];
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 501,
+        definition_id: 332004,
+        ..Default::default()
+    }];
+    st.player[0].pile_card = vec![
+        pb::EntityState {
+            id: 601,
+            definition_id: 0,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 602,
+            definition_id: 0,
+            ..Default::default()
+        },
+    ];
+    let deck = DeckPayload {
+        characters: vec![1301, 1103, 1501],
+        cards: vec![332004, 332001, 332002],
+    };
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                validity: pb::ActionValidity::Valid as i32,
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let mut session = ShadowSession::new(0, Some(deck.clone()));
+    let mut tracker = LiveHistoryTracker::new();
+
+    // Verify TransformDefinition preserves character vars and re-keys round_skill_log,
+    // and undrawn card pb_id memory retains exact def_id in own pile.
+    let mut notif_st = st.clone();
+    notif_st.player[0].character[0].id = 100;
+    notif_st.player[0].character[0].definition_id = 1211; // Furina Ousia
+    notif_st.player[0].active_character_id = Some(100);
+    let n1 = pb::Notification {
+        state: Some(notif_st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                    pb::ModifyEntityVarEm {
+                        entity_id: 100,
+                        entity_definition_id: 1211,
+                        variable_name: "activatedUsage".into(),
+                        variable_value: 0,
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::TransformDefinition(
+                    pb::TransformDefinitionEm {
+                        entity_id: 100,
+                        new_entity_definition_id: 1212,
+                    },
+                )),
+            },
+            // Card 601 returned to pile from hand: remember its def_id 332001!
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        from_who: 0,
+                        from_where: pb::EntityArea::Hand as i32,
+                        to_who: 0,
+                        to_where: pb::EntityArea::Pile as i32,
+                        reason: pb::MoveEntityReason::Switch as i32,
+                        entity: Some(pb::EntityState {
+                            id: 601,
+                            definition_id: 332001,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            },
+        ],
+    };
+    session.observe_notification(&n1, 0);
+    tracker.observe_notification(&n1, 0);
+    notif_st.player[0].character[0].definition_id = 1212;
+
+    let view = session.prepare_decision(&notif_st, &req);
+    let mut leg_obs = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+    let mut leg_tok = [0i32; retaim_core::encoder::NUM_ENTITY_TOKENS];
+    let mut leg_eq = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+    let mut leg_mask = [false; retaim_core::action::ACTION_SPACE_SIZE];
+    encode_pb_state_with_tracker(
+        &notif_st,
+        0,
+        Some(&req),
+        &tracker,
+        Some(&deck),
+        &mut leg_obs,
+        &mut leg_tok,
+        &mut leg_eq,
+        &mut leg_mask,
+    );
+    assert_eq!(view.actor_obs, leg_obs);
+    assert_eq!(view.token_ids, leg_tok);
+    assert_eq!(view.char_equip_ids, leg_eq);
+    assert_eq!(view.mask_bool, leg_mask);
+
+    let shadow = view.shadow_game.expect("shadow_game");
+    let furina_idx = REGISTRY_V2.find_char(1212).expect("furina pneuma");
+    // Preserved activatedUsage == 0 across TransformDefinition!
+    assert_eq!(shadow.state.players[0].characters[0].extra_vars[0], 0);
+    // Re-keyed round_skill_log to 1212!
+    assert!(
+        shadow.state.players[0]
+            .round_skill_log
+            .as_slice()
+            .iter()
+            .any(|e| e.char_def_idx == furina_idx)
+    );
+    // Remembered returned card 601 == 332001 in pile!
+    let c332001 = REGISTRY_V2.find_entity(332001).expect("332001");
+    assert_eq!(shadow.state.players[0].pile.as_slice()[0].def_idx, c332001);
+}
+
+#[test]
+fn shadow_session_tracks_extensions_lifo_damage_types_and_skip_next_turn() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::ShadowSession;
+    use retaim_proto::client::DeckPayload;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].dice = vec![2, 7, 8, 8];
+    st.player[1].dice = vec![3, 3, 3];
+    let p0_cid = st.player[0].character[0].id;
+    let p1_cid = st.player[1].character[0].id;
+
+    let deck = DeckPayload {
+        characters: vec![1301, 1103, 1501],
+        cards: vec![332004; 30],
+    };
+    let mut session = ShadowSession::new(0, Some(deck));
+
+    // Seed initial state
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // 1. Nested Lunar-Bloom damage (Hydro 2 outer -> onReaction -> Dendro 7 inner -> onDamageOrHeal)
+    //    must record Dendro 7 BEFORE Hydro 2, count lunar reaction on victim (p1), and ignore Physical/Piercing.
+    let n_dmg = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Physical as i32,
+                    value: 2,
+                    target_id: p1_cid,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onDamageOrHeal".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onDamageOrHeal".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Hydro as i32,
+                    value: 2,
+                    target_id: p1_cid,
+                    reaction_type: pb::ReactionType::LunarBloom as i32,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onReaction".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Dendro as i32,
+                    value: 1,
+                    target_id: p1_cid,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onDamageOrHeal".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onDamageOrHeal".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onReaction".into(),
+                    },
+                )),
+            },
+            // Azhdaha transform to Hydro (6602) records ext[50002602] absorbed[0] = [2]
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::TransformDefinition(
+                    pb::TransformDefinitionEm {
+                        entity_id: p0_cid,
+                        new_entity_definition_id: 6602,
+                    },
+                )),
+            },
+            // Fresh Wind of Freedom extra turn (300002 onDamageOrHeal) sets skip_next_turn[1] = true
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    caller_definition_id: 300002,
+                    skill_definition_id: 300002,
+                    skill_type: pb::SkillType::Triggered as i32,
+                    triggered_on: Some("onDamageOrHeal".into()),
+                    ..Default::default()
+                })),
+            },
+            // Play card 332004 twice: ext[50323006] deduplicates on onAction
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 700,
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onPlayCard".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onPlayCard".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onAction".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onAction".into(),
+                    },
+                )),
+            },
+            // Frostflake arrow used (11013) & Radiance in Flux (21052)
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    skill_definition_id: 11013,
+                    skill_type: pb::SkillType::Triggered as i32,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    skill_definition_id: 21052,
+                    skill_type: pb::SkillType::Triggered as i32,
+                    ..Default::default()
+                })),
+            },
+            // `onBeforeAction` close with even dice (p0 has 4 dice) sets can_charged[0] = true
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".into(),
+                    },
+                )),
+            },
+        ],
+    };
+    session.observe_notification(&n_dmg, 0);
+
+    let ext = session.extensions();
+    // Victim (p1) gets lunar_reaction_count = 1; attacker (p0) stays 0
+    assert_eq!(ext.lunar_reaction_count, [0, 1]);
+    // Outer Hydro (2) is still waiting on stack; only inner Dendro (7) flushed! Physical ignored!
+    assert_eq!(ext.damage_types[1].as_slice(), &[7]);
+    // Azhdaha Hydro absorption recorded
+    assert_eq!(ext.absorbed[0].as_slice(), &[2]);
+    // Card 332004 recorded in card_played & lyresong_is_first flipped to false
+    let c332004 = REGISTRY_V2.find_entity(332004).expect("332004");
+    assert_eq!(ext.card_played[0].as_slice(), &[c332004]);
+    assert!(!ext.lyresong_is_first[0]);
+    assert!(ext.frostflake_used[0]);
+    assert_eq!(ext.radiance_in_flux_count[0], 1);
+    assert!(session.skip_next_turn(1));
+    assert!(!session.skip_next_turn(0));
+
+    // SwitchTurn clears skip_next_turn[1]
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                    pb::SwitchTurnEm {},
+                )),
+            }],
+        },
+        0,
+    );
+    assert!(!session.skip_next_turn(1));
 }
