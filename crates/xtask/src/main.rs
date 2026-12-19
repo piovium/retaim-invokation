@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Workspace automation (`cargo xtask <cmd>`):
-//   - check-decks    : validate decks/meta.toml, decks/classic.toml, and static META_DECKS
+//   - check-decks    : validate decks/{meta,classic,community,focus_linnea}.toml and static META_DECKS
 //   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, and proto/ byte-parity
 //   - verify         : run fmt, clippy (-D warnings), workspace tests, check-upstream, check-decks
 //   - sync           : print (or with --apply, run) the 1-command submodule + UPSTREAM.toml + proto sync
@@ -30,7 +30,7 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/meta.toml and decks/classic.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea}}.toml via verify_deck\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, and proto/ byte-parity\n  \
            verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-upstream, check-decks\n  \
            sync [--apply] [--rev R] Print (or apply) submodule + UPSTREAM.toml + proto/ sync workflow"
@@ -70,11 +70,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate every deck in `decks/meta.toml` and `decks/classic.toml`.
+/// Validate every deck in `decks/{meta,classic,community,focus_linnea}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
 
-    for rel in ["decks/meta.toml", "decks/classic.toml"] {
+    for rel in [
+        "decks/meta.toml",
+        "decks/classic.toml",
+        "decks/community.toml",
+        "decks/focus_linnea.toml",
+    ] {
         let path = root.join(rel);
         let pool = DeckPool::from_file(&REGISTRY_V2, &path)?;
         for deck in &pool.decks {

@@ -160,3 +160,17 @@ pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/da
 mise run parity
 mise run e2e
 ```
+
+---
+
+## Acknowledgements
+
+Retaim Invokation would not be possible without the help, work, and feedback of the Genius Invokation TCG community:
+
+- **Core Simulator (`piovium/genius-invokation`)**: Special thanks to **谷雨同学** ([@guyutongxue](https://github.com/guyutongxue)) and **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)) of Piovium for building the TypeScript Genius Invokation TCG simulator [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) that powers our AOT `.gts` compilation, 4-layer parity verification, and live server protocol.
+- **RL Architecture & Training Advice**: Thanks to **Can Chang** ([@cititude](https://github.com/cititude)) for insightful RL architecture review and suggestions (including 1vN focus-deck training, entity-slot truncation analysis, and unified character-entity ordering).
+- **Curated Deck Pools**:
+  - **严傀** ([Bilibili](https://space.bilibili.com/287866398)) for curating top GI v7.3 competitive meta decks (莉邪, 月绽放, 卡维, 冰草, 冻结).
+  - **艺术派大星** ([米游社](https://www.miyoushe.com/ys/accountCenter/postList?id=359009211)) for sharing his multi-version pre-built deck collection and strategy guides (v5.2–v7.3).
+- **Live Playtesting & Feedback**: Thanks to **飞翔的蒲公英** ([@nana-nahida](https://github.com/nana-nahida)), **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)), **严傀**, **艺术派大星**, and all fellow community players who battled the AI live and provided invaluable replays and feedback.
+- **Project Name**: Thanks to **taim** ([@Taimevraiment](https://github.com/Taimevraiment)) for inspiring the name "Retaim".

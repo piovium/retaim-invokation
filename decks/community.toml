@@ -1,0 +1,1865 @@
+# Community-Curated Genshin Impact Genius Invokation TCG Deck Pool (v5.2–v7.3)
+# Curated by:
+#   - 严傀 (https://space.bilibili.com/287866398): 17 top v7.3 competitive meta decks
+#   - 艺术派大星 (https://www.miyoushe.com/ys/accountCenter/postList?id=359009211): v5.2–v7.3 pre-built decks
+# Deduplicated by canonical sorted (characters, cards); 3 overlapping decks are tagged with both authors.
+
+[[deck]]
+name = "莉邪-1 (Linnea-Columbina-HydroTulpa)"
+share_code = "J2HiBmwYIKGyin8bJ6LwA30gBzLQBMogDEKiBh0gJGJSOEUkD3JAR/QlEOIxXgMNEJAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "linnea"]
+
+[[deck]]
+name = "莉邪-2 (Linnea-Jahoda-Mualani)"
+share_code = "KKLju2IcHKPDBIAhKDPxBZghDUOhB8shDmORH9oiIuPTOUYlJXNRSPUnEKNCa4scGeEB"
+weight = 2.2
+tags = ["v7.3", "yankui", "linnea"]
+
+[[deck]]
+name = "莉邪-3 (Linnea-Columbina-Mualani)"
+share_code = "KGLjTW0ZHKLCi78hKDPzBYAhCEPRB34hJGMjHzMiIuPTOUYlJXNRSPUmEONCawcnEaEB"
+weight = 2.2
+tags = ["v7.3", "yankui", "linnea"]
+
+[[deck]]
+name = "莉邪-4 (Linnea-Lyney-Illuga)"
+share_code = "KJHi6xoPJ6PTRoAlKFHy9TQQFEMyBJQhGjMyBaAhDUOhB8shDmORa9onDqOxc+olD0EB"
+weight = 2.2
+tags = ["v7.3", "yankui", "linnea"]
+
+[[deck]]
+name = "莉邪-5 (Linnea-Illuga-Mavuika / Evil Dragon OTK 7.0)"
+share_code = "J0Hiim0YHaHhuuEbJ6LyA38gCTJxBLkgDEKgBsogDWKQONkkIXLSR0UmJKJQavQkD0AA"
+weight = 2.2
+tags = ["v7.3", "yankui", "linnea", "otk", "paidaxing"]
+
+[[deck]]
+name = "月绽放-1 (Lauma-Furina-Columbina)"
+share_code = "JFKRRWwPJkDC9EwPJGDA+X0QFhFBA2QQGzFxioQYGKFClTIhI+IiHkMWDpEgaeIlJCAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "lunar-bloom"]
+
+[[deck]]
+name = "月绽放-2 (Lauma-Furina-Columbina)"
+share_code = "JFCR9GwPJkHCAUwQJBHAA30QFjFBimQYG6JxHoQhGOJBgjooJCEwaeIWDpIigEUoJAAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "lunar-bloom"]
+
+[[deck]]
+name = "月绽放-3 (Lauma-Furina-Columbina)"
+share_code = "JFCR9GwPJkHCAUwQJBHAA30QFjFBimQYG6JxHoQhGOFCaVIWJJEw0+IdDjIiMkUjJCAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "lunar-bloom"]
+
+[[deck]]
+name = "卡维-1 (Nilou-Kaveh-HydroTulpa)"
+share_code = "AQABw28MIDGxOngaFzKAQ4YPIeAR/tEQHTERA9kdHTGS0zMlIzIyU1olJfKiX4AhKBAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "kaveh"]
+
+[[deck]]
+name = "卡维-2 (Mona-Kaveh-HydroTulpa)"
+share_code = "AKKxgG8oIAGxOngaFzKCQxEPIeAR/tEQHTERA9kdHTGQ07YlCzJiUzMlI/IyX1oLJaAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "kaveh"]
+
+[[deck]]
+name = "卡维-3 (Mona-Kaveh-HydroTulpa)"
+share_code = "AKKxWm8oIAKxgHgkFzCC/hEPIeERA9EQHTER09kdHTKQU7YlCzJgX7olI/Ay2zMTJaAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "kaveh"]
+
+[[deck]]
+name = "冰草-1 (FrostOperative-Kirara-Eula)"
+share_code = "GPDR31AOAABh4FQPFSBB9JAPFUBx9VcPGGBB9oQdIzIiajImDKEwCsMdJUEi1FAQDaAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "cryo-dendro"]
+
+[[deck]]
+name = "冰草-2 (FrostOperative-Kirara-Eula)"
+share_code = "GPDR31AOAABh4FQPFUBB9JAPFVBx9lcPGGFB04QmI6IiajIQDKEwCsMdE0Gi1FAdDTAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "cryo-dendro"]
+
+[[deck]]
+name = "冻结-1 (Mika-Aino-Columbina)"
+share_code = "ImGyAzsQJjHABn0QEmHgO5cYE6ExipMZIWLSB4EgDnIQOOEkJHJSR0UlD+JAXvQiD+AA"
+weight = 2.2
+tags = ["v7.3", "yankui", "freeze", "paidaxing"]
+
+[[deck]]
+name = "冻结-2 (Mona-Eula-Freminet)"
+share_code = "APCw3wYOGQBx4JoPGSCi8mYPCUBw9JcPE2Ax9jMTFbFxO1cZI1EilTImJaIiaoERDTAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "freeze", "paidaxing"]
+
+[[deck]]
+name = "冻结-3 (Dahlia-Escoffier-Freminet)"
+share_code = "JAGj9RYQGkFy95sQGmKjaXsZKKKji4EeKTID1HwpKCOzgx4mKTMRVOAJDoHx/uEQD9EB"
+weight = 2.2
+tags = ["v7.3", "yankui", "freeze"]
+
+[[deck]]
+name = "冻结-4 (Columbina-Escoffier-Aino)"
+share_code = "JkHCAxUQIzGwBn0QH2FBivQYH6JxBfcgIVLSOIEkDnIQR+ElJOJSXkUmJLJga/QoDyAA"
+weight = 2.2
+tags = ["v7.3", "yankui", "freeze"]
+
+[[deck]]
+name = "[v7.3] 1. 林莉叶"
+share_code = "J0Di9G0YEaGSin8bJ6HwupcgDDKgA8ogDUKQBNkgJWIiBkQhJOJSHkUjJIJiR0YkD3AA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 3. 邪龙OTK7.1"
+share_code = "J6HiimEbIKGyun8gJzLyAw4gCUJwBMogDGKgBtkhDeKSHh0jJIJSR0UkD3JAavQmGKAA"
+weight = 1.8
+tags = ["v7.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.3] 4. 早莉雅"
+share_code = "J9Di52EOFHICRX8kJ1Dx9H4PF0HhipEYIaKyAxsgDELgBs4gIWLCExwhDTKQHtkhIeAA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 5. 莉希雅"
+share_code = "KFPjRmIQHkFj9YAZKKLz3BwhImOyB7oiHDOTFB0iIuPDHyokJoMhSOolD3KRE+sVJbEB"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 6. 突角桃"
+share_code = "AZBx6dYOHKDR6i4eEpDg8ZcQHTGRA9kYKKECioAaEyKBODgjE4KRR6MkIXLSgkQoDiAA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 7. 莫卡水"
+share_code = "AAGxWm8kIDCx/ngPF+GBAdEQHRER09kdHTKQU7YlCzJgX7olC/GiozMhI9EyOoANKMAA"
+weight = 1.8
+tags = ["v7.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.3] 10. 塔罗霜"
+share_code = "G2ECNjoNGEDQ1I0NCKLQgY4NCPDg35cOFQBx4FcPGUAx9JMPIWAS9hEQCyHwAr8TE7AA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 11. 行重华"
+share_code = "AJCg2QQlACJRgUcNFPBw35cOEwAR4DEOGeAx9JMPC0Dg9r4QDCGQO8kZDFKggsooDSAA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 12. 爱丘芙"
+share_code = "GYGSOBUlFiLBgWMOFiAx4kgYFJCB9oEPGGERaLcYG6FwirYdCzFg07ooDCJAgsQWE5AA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 13. 芙芭七"
+share_code = "FkDAyQgMAJGROIATGIEBOkgoFBCB4oEOGCERaLcYG6FwirYdCzFg07ooCyKggsQWDJAA"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 14. 艾香灯"
+share_code = "AvGh1RMOJUODU2koJ0GB5pgPClFy81gQFiFy9ZQQGkIxPMIaDVMRg8spDSKhDdARDcEB"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.3] 15. 科迪调"
+share_code = "AcCR7M4PAgDw8GsPBkCx9NAPImBw9pcQCTFxA/IYIKESigEjJYIiOHwkDnKwR+smDqAA"
+weight = 1.8
+tags = ["v7.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.3] 16. 塔蓝希"
+share_code = "IxCh0ewnG7IRe7YTG6JiW3oOJyCh4p4YGaHhioQdGDFC0zIfI4EgTckWDJGQadASDbAA"
+weight = 1.8
+tags = ["v7.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.3] 17. 茜梦塔"
+share_code = "HrPSfvwQJCGi8+EQIEHi9f8QJGEz9zQRDTIxBMoaDVKRltInDqMSa0spFSOjg3weKEEB"
+weight = 1.5
+tags = ["v7.3", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 1. 艾黑团"
+share_code = "J7Bi21YlARCi52gOJ3CC6HgQFzHxA38TCbFwO5cZE1ERlZMmGaIwasoQDMGiEHsRJwAA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 2. 剑水团"
+share_code = "J0Bi9AsTA8GgPJcUCcFwTL0YI6FCijQZJ1KyA3sgITLSBFsgDkJwBucgDmKAHughD+AA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 3. 月电团"
+share_code = "JxFiA2wQJDGAlZcZGVIxBJMgJ0KyBnsgDWJgONYjJ4LSR0UkJHFQDPIQD8Eh1AEdEEAA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 4. 爱水团"
+share_code = "KLNjfBYoJ9Ej9XkQKEGD92YQCmJxTZgVJMNDazUnDaJhDccRDsIR1dIeFUKilksaKFEB"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 5. 爱雅欧"
+share_code = "JFGz82IQIyET9T8QI0JDiyUZCaIxlpgkFoNyOVglDXORSMonKKOza3weKELTBEYRJTEB"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 6. 爱林水"
+share_code = "ISBR8hkPIECx9DMPE2Ax9pMQGTEwA8YZDFJgA9EgDTIRBkogFGGiaXsWJ5Gy1H0dD0AA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 7. 莫可杜"
+share_code = "JuIANwsOATBi42YOBUAi5GcPJ0Bw9JcPCWFxAjEQEyERO5MTGbIwatQmJ6GyDHsQDcAA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 8. 少菈龙"
+share_code = "JiLCRUkkFFLyRkwkJGDA9H0PB0HSinoYJ6Gi0xwdITLCE1IhJDIwHuEhDuEQaeIWDpAA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 9. 少菈心"
+share_code = "JiDA4g0kJFKSRW4kJGLCRkwQBxHQAX0YG6FyinodJzGi03smJ6KyakMWDpEQaeEhDtAA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 10. 少菈芙"
+share_code = "JlLBRWwPJECS9EwPJJDA+X0QBxHRAWQQFjFCA3sYJ6GyikMdDjEQ0+EWDpEgaeIhJNAA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 10.5 积木OTK"
+share_code = "JkDB9GwQJDGQA30QC2HxBvQYH6FBivcgH1JyBR0hJOIwHuEjDoISR0UkJHJSXkYTD4AA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 11. 少菈爱"
+share_code = "KCLE5EsmJVS0R0ARJULi9n8SCRPTA2YWGMNETjYaJaNEjH0lKYS0OkUmEHQSSeMjENIC"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 12. 圣骸兽"
+share_code = "F0ASxCInI7LCeyUVF6Ci9D8PFEGBTEgYGKESinoZJ1Gh6FgeFYKBaoUmGKFRxcobDHAA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 13. 火基调"
+share_code = "HsHi7MgPHbHh85gQCiFy958UGrLjPEIaJVISxbodHEKR3NUeDrJD+nwgKJKxsNwaKFEB"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 14. 迪猫调"
+share_code = "AbCR9s4PHmHhivEYH6ESlXodJzGh04QfGIFA+MYgDDFiaXsWJ5Gy1FIdJ0HA3OsdDsAA"
+weight = 1.4
+tags = ["v7.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.2] 15. 邪龙OTK6.0"
+share_code = "HbDh684PA0Ax9OEQHjEQA30QB2HQBpcTE7ExTDMUC8Hwir8YG6KRA7kgIXLSB3wlDuAA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 16. 甘绫调"
+share_code = "ALIRe84NAOJQUD0NA/DQ30EOGQAx4JMPCyBQ8rUPE0Bh9DYPDFDw9c8QDSFA1NQdJ0AA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 17. 月米卡"
+share_code = "IkGyA0kQJTFCBi4QB2HROy4YCaFxipMgGXIyBx0hJeIAHusjDoKyR0UkJHJQXvQlD+AA"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.2] 少赛团"
+share_code = "KDJjBG0hHkNSB9ghKGODa3knCqJxDZgRGsIy1ZQeDUOhBcsRKBKzPXwUKMLSlgIaEVEB"
+weight = 1.2
+tags = ["v7.2", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 1. 叶少水"
+share_code = "KBLE428mIlS0R3ARKBLk83QRCULC9n4RC1Nyl5kiF2RzCFkoDaRCbMwnDvSiYeAbEFIC"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 2. 月感电"
+share_code = "JBCC8WwPIkDC9G4PJpHiii8YIqHxumMbFqIyOFIjDoJQR+UkDnJgauYmJKFSy0UcD7AA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 3. 少机芙"
+share_code = "IlLCRWwPFhDC8W4PIiDy8i8PG0By9HMPJ5Ay+TIiI6IgKt4mDqIQauEWDpEgaeIcJMAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 4. 少菈心"
+share_code = "JjDA4g0OJCKSRW4kJlLhRiskEmCy9BsPIUGyikEYJKES2xwdIbLCEykhIjKSHlIhJOAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 5. 月绽放"
+share_code = "JUBC+WwQJGGQBn0YB6HQipcdG7GR27khIeLSHkMjDoKwOOskJHJSR0UlD+IgXvQRDyAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 6. 少菈猫"
+share_code = "JFKSRmwkHmHiim4YJKHB0/EdIDHy+HMfJ4IxaoQmGKFAacYWDJFi3HUdJMIyU0UlJPAA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 7. FTK"
+share_code = "JkHCA2EQAmFiBmkTB7HQioIYCaJxBpMgGXIyBx0hJeKwHucjDoJyR0UkJHJQXvQlD+AA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 8. 若重狼"
+share_code = "AZCw1gQNEWFiOG8TJoDx2yoPEkCg9JcTCbFxijEYE6IRapMmGaEwEL4RCwHg3MkdDMAA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 9. 温糖水"
+share_code = "ArBg5yQOIHCy6HAOJoCS8mkPCCEgO5cTCbFxlTMZE1IxA5MgGTIwBsogDGKgat4mJaAA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 10. 大风车"
+share_code = "AuLQRBYOJJCi6WcOBtCS7XEPJCDQ8pcQCYFxCDETE7IRBpMgGWIxajYmE6FgDNQQDcAA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 11. 火莎暴"
+share_code = "HSDg9CIPIkDQ9pcPCWFxATUQExFQlcoZDFGgxNscJ0FA2+MdDrEwDOQQDsFAEfIRDxAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 12. 火瓦夏"
+share_code = "HkHj9woRGRKyAqwVG7KxTMsZDaKji1MaKFJBluQkD4MxOeUlD3NBSPMREMIhDfUQEGEB"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 13. 火权马"
+share_code = "FGAh5vwPESDh9P8PGkGxTKsUGMFRioUYHKGhrsoaGOFx6IceIYLSOHQjDoJQOeUjDpAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 14. 久嘉班"
+share_code = "FTDC4xYPASAw8k8PBEDw9JcPCVBx9pMPGWExA54QEzFRlTUZDFIwasMmDaGyDHQQDsAA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 15. 雅皇剑"
+share_code = "JkAQ9BoPA4Ci+GgZJlGClWQbCaFwupcdDbHi21EgDjJwA+cmDqKAaugQD6Eg1PIdD0AA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.1] 16. 久七女"
+share_code = "FaLBNhUNAPCB32oOFgCh4C8PEkDy9E4PJFDg9bMPC2Dg9r4iI6IiKjIQDKGQCskWE5AA"
+weight = 1.2
+tags = ["v7.1", "paidaxing"]
+
+[[deck]]
+name = "[v7.1] 17. 突角桃"
+share_code = "AaBx6tYeHJHRAy4QEjHgO5cYFaFxilcZHVGRltkaCyHQ+b0jJ4JSR0QkDnGQ3OkdDsAA"
+weight = 1.4
+tags = ["v7.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 1. 杜莫债（黑龙）"
+share_code = "J+MBOAwPBDFz5GcPJ0Ez5WQQCoFx+ZgRFCISBDIRFjJyPFgUGrMya5QnDqJBDdURDsEB"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 2. 杜莫债（白龙）"
+share_code = "JnAA9AsPA0FyAmYQCSFwO5cTE7IRajEmFaFxDFcQGcAxc5MmDGCg48oODTBA5N4OI0AA"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 3. 爱雅菲"
+share_code = "J1MTRjwQGkFy9ZIVGsITixwZIqKz3EIeJbMSFLoiHDOTHx0iIuPDOSokI4OTSFMlJXEB"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 4. 爱雅欧"
+share_code = "I1KyRWEPIiAS8j4PIkBC9CQYCKEwioMZCVJwOJcjFYJxR1ckC3LQaskmDKGS1FIdJEAA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 5. 水特黑"
+share_code = "JoAh8h8PJSBg9pcPCWFxBzMQE3ExO1cTFbFwlbUZC1FR28MdJbGw6uceDqFw1OgdDkAA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 6. 伊早水"
+share_code = "H/Chv0ATJmEhNkQNFKBA8YYPCBBg9I4PCEHgCJcQE4EBOzATE7IxBzMgFXJxXlclC+AA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 7. 千可娜"
+share_code = "G5FB3xclGUHB6lMPJ5Fy65APG6Fx85gQCyFB9aUQFkFy9lgUFLNiazcnDaKh1cseDkEB"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 8. 莫可债"
+share_code = "AUBg5AsPAyBy8mYPBUAi9GcQByEwA5cTFbFx21cdGbIxapMmDaHiDDcQDsEwA+MJDnAA"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 9. 火莫鳄"
+share_code = "HRDg4QsPIiAi8mYPJkBi9CUQCSFwApccGUExxJMcDLEQy8EmDKKgasoQIaHSDDcQDsAA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 10. 温幻剑"
+share_code = "AxFh8jsQIfGzAGoVIcLjiw8ZDKPTBDUhDTORBcohIkPTB1whD2Nxa+gnD6OBH+kiEOEB"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 11. 温幻黑"
+share_code = "AoBi6FYPICCy8mkPJkCS9A4QCFIQBoEgCGIgHoIhCeJwOJcjJYIiR1skDnJwaucmDqAA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 12. 艾温剑"
+share_code = "ARCg5yYOA3Ci6GgOJoCC8WkPCBEwTIMgFTJxA1chC+JAHr0mC6LRakoQFKGg1N4dJUAA"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 13. 艾温幻"
+share_code = "AaCg3iYPIBCy8WgPBkAi9GkPIGHhulcbFaJwA7QgCzJBBjUgE2JRODYjE4JhakomFKAA"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 14. 艾温芙"
+share_code = "AeCg8SYPFhDB9HUPBUBi9mgQJiGQuoMbFaJxA1cgGTIwOLQjE4JhajYmFKGh1EodDUAA"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 15. 大风车"
+share_code = "AyHT8woQAUFR9UIQB2KRA2oRCiJxBJgRFDISCTIRGoIyPJQUDLPiazcnFKJhDd8REMEB"
+weight = 1.2
+tags = ["v7.0", "paidaxing"]
+
+[[deck]]
+name = "[v7.0] 16. 双岩仆"
+share_code = "IUBx6cYOG5Ah6sgOHKCB8rUPGyBQ9I4PCEHhApMZGVEx2zUdE7JRajYmE6FhDDoQJMAA"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v7.0] 17. 圣骸兽"
+share_code = "GVMUzCQeJaLExicOGUKk4EEWFsODjEoaGqMT6oMgHYRzX7knDdTTbFooF6ODx4ceGlIC"
+weight = 1.4
+tags = ["v7.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 1. 莫奈菈（节奏）"
+share_code = "JvNDU0olATGx7H4PCLPRRpglClFy8lgQFhFy82UQFyFB9dIQDkIRPNMUDrIj3FAeJbEB"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 2. 莫奈菈（冒险）"
+share_code = "JVJCRUkPAECy9FcYIqFiiiYdIbGy2xsgG2KRE7khITLCHhwhJeIiOEMjDoKwR+skJHAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 3. 爱奈菈"
+share_code = "JVBC9EkPI0GyBj4QJWFyilcYB6LQBpchG+KRHrkjI4JSOB0kJHIwR+slDuKyXkUjJOAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 4. 月灵觉"
+share_code = "JVJSRSwkJFCC9FgPJUGCTBsWIYKxBrkgG2KRE2YhFuJiHhwjIYLBOFokI3JgR+UcDlAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 5. 那丘灵"
+share_code = "JRBR8U8PGUCS9FgPIWCy9hsUG8GRaLkZFlFhlWYgIWLCBhwhFTKgE+EhDuIQHuIcD1AA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 6. 鹿伊黑"
+share_code = "H2Ci1FYNHkDQ244lCBDg55cOCXBx6DMOE4Ax8lcPFSBx9IIPGEEgO70TC7HR1DYdE0AA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 7. 水特黑"
+share_code = "FYDh6B8PJSBh8mEPCWBw9pcQE3ExBzMTFbFxO1cdC7FQ27UeHKEy6lsRDjFw1OcdDkAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 8. 塔法鹿"
+share_code = "IxCi2wolHrDR5/AOIHDS6A0OEoCw8pcPCSBx9FcPFUBx9p0PGWHQO8MTDLEx+aEfGpAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 9. 神菈柯"
+share_code = "A7ET7UoPA8Hy8mUQFxFC85QQGiEy9awQG0Gx97YQDGJRPNURDqJBP9wUJuLB1eweD0EB"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 10. 艾柯提"
+share_code = "AWCgxjANAkDw1GwNBrLAXIMOCLAw65cOFcBx7FcTFrFBO2QQGaExDJMQC8FQPrUTDOAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 11. 九柯鸡"
+share_code = "AUDw1C8NA+LAXFsOBbCw62sOCMAw7IMPCRBw8ZcPFUBx9FcPC1BQ/LUPE8Fh1DYdDUAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 12. 神菈猫"
+share_code = "JLCQ6yEOHsDh7PEYH6ERircdGzFw+MYfDIFgackWDZEA3NAdDcIQU9ElJfIiX1wPDmAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 13. 瓦猫猫"
+share_code = "ILCR61AOHsDh7FQPH0AR9LcPG2Bw9sYfDIFg+MkWDZEAadAdDcEQ3NElJfIiX1wQDqAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 14. 刻白妲"
+share_code = "AcDA7DMOA+AS9CYPIkBi9hsUIcGx27kdG7KRBjcgIWLCExwhITLSHlwhDuGw1OsdDkAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 15. FTK"
+share_code = "JDGCBSwQAWGABn0TErHgipcYGaIxB5MgIXLQHuUhDuJSOEUkJHJQR/QlD+JBXgMREAAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] JDGCBSwQAWGABn0TErHgipcYGaIxB5MgIXLQHuUhDuJSOEUkJHJQR/QlD+JBXgMREAAA"
+share_code = "JDGCA1QQA2EQBn0TErHgipcYGaIxB5MgIXLQHushDuKyOEUkJHJQR/AlD+JAXvQREAAA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.7] 16. 莫卡水"
+share_code = "ADKxWm8lIKGxWngkFzCB/tEPHeERAdkQHRGQA7YQCzFg07odCzKhU9olHTKiXzMlI/AA"
+weight = 1.0
+tags = ["v6.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.7] 17. 水卡水"
+share_code = "AzBR3G8TIKGxWngYF4KBHdEkHTAR/tkPHeGQ07YdCzJgXbolC9KhU9olHTKiXzMlI/AA"
+weight = 1.0
+tags = ["v6.7", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 1. 芙灯机"
+share_code = "JKCC5SwOFlLCRS8kIlDy9EsPFkAx+WMPGJEhioIYDKFgCsYWDZEAadEcDcESzE8lEzAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 2. 莫灯机"
+share_code = "JECC9CwQADGyBUsTErHgO5cYE6ExijMZFWJxB1cgGXIyHh0hDuJQOOUkJHJSR0URDwAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 3. 突角灯"
+share_code = "JBGBo9YOH1Ch5S4eEpDg8pcPCSBx9FcPFUFxO9kTHbGQisYaDCFgr9EaDfER1KEdGkAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 4. 芙芭灯"
+share_code = "JECA0AkTFoHCOEshJNCx4mMOFiAx9EgPFECB9oIYGKEhircdGzFwCrYWC5GgacQlDDAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 5. 月云堇"
+share_code = "JCCC9CwPFkHhBS4TCbFxOzMYE6ExilcZFWJxB5MgIXLQHuUhDuJSOEUkJHJQR/IRDwAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.6] 6. 爱那菈（慢速）"
+share_code = "FCLyRUkkI1KyRg8kG2Bx9LcPC0EwirMYDaEA09AdDTFx+DgQE/GCTVIWJJEwaeIlDjAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 7. 爱那菈（快攻）"
+share_code = "FDHyA0kTI7GxOywYCaFxijMZE2IxB5MgGXIyHh0hDuIQOOEkJHJSR0URDwBA8vQPECAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 8. 爱那菈（变速）"
+share_code = "FBDy4UkOIyCx4lMkI1LiRUwkEmKxRisPCUDQ9J0YGKFBioQdJDLyOE8jJYIiR0MkDnAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 9. 菈芙猫"
+share_code = "JCKRQ2wYHqHhivEdHzER07cfG4Fx+IQUGNFAacYWDJFg1MkdDUEA3NAdDcIQU9ElJTAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.6] 10. 大风车"
+share_code = "JOKgRC0OA5Bw6WkPBiCS8k0PCUBw9JcPE5AR+TEQGTExA5MQC4HhOzYTE7FgDM0QDcAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.6] 11. 赛闲雷"
+share_code = "HZBR2ZgNGrJRUdcOHVBw5ZcPCUBx9DEQE4ERCFcTFbFxO5MTGdEwPcoZDFGgENcRDQAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 12. 久鹿法"
+share_code = "FRDC5woOHnDR6PAOIIDQ8pcPCSBx9FcPFUBx9p0PGWHQO8MTDLEx+aEfGpEQr9saJfAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.6] 13. 久万法"
+share_code = "FXDC5woOAoCC6A0PIEDR9EcYIaGyihsZDVEQ09EdITHC2xwdIrKSEykhDTKyHlEhDuAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 14. 伊特鹿"
+share_code = "HxChwR8THmHRNvANCEDg1I4lCSJwUZcOFXBx51cOIYAS6BEPCyBQ8rUTC7Hw278dDLAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 15. 久莱女"
+share_code = "FaLBNmsNEfBR32oOFgCh4C8PEkDy9E4PJFDg9bMPC2Di9jIQI6EgackWDJKQU9ALE+AA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 16. 九霜优"
+share_code = "AfDw3wYOGADQ4FsPBUCx9JAPCVBw9ZcPFWBx9lcPC8BQ/LUQEyFhCjYQDaHi1DYdDUAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.6] 17. 水猫猫"
+share_code = "FQDh0VANHhHh52EkFjAR9vEdHzER07cfG4Fx+IQUGNFAacYWDJFg1MkdDEKQU9AlDTAA"
+weight = 1.0
+tags = ["v6.6", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 1. 托塔蟹"
+share_code = "E0DyxDoTFaLxN2IOFjAg45wOCUDA9J0PCUDR9oIYGKEgiroZC1HR0zUdGDFB1IQdDEAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 2. 爱涅猫"
+share_code = "I1KyRSwkHmLiRi8YIqHxivEfH4ER+LcjG4JyODUkI3JQR9AUE9GBaTgWHpFy3EMdJMAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 3. 爱涅蟹"
+share_code = "I3KyNywkFVLyRS8kImLxRmIPFkAg9J0UCbHQirMYC6IwOLojI4JSRzUkE3GB1DgdHkAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 4. 圣骸兽"
+share_code = "F2ASySIMI5DC3iUPF0Ci9D8YFKGBikgeG4Fw6LofC4Ggab0WDJER1FgdFUGA3MYdDMAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.5] 5. 火基调"
+share_code = "HLDh694OHMBx7OEPHiAQ8pcPCUBx9J4PGWHhO8ETHLESxEEcJEER27kdG7GQ1NsdDkAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 6. 玛心良"
+share_code = "GxDA4g0OFSAC9A8PIUECihAYIaGwldEZDVES2xwdIbHC+CkhIjKRE+chJOIwHuERDhAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 7. 芙妮卡"
+share_code = "FpDBtm8LAWAAukwLBKHB2ngdF6KAM50jCTDRwoIMGCEiWhEkITAR/tEPHeER09kdHTAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 8. 黑狗仆"
+share_code = "IWFxNsYTG4EhOMgVHKKBRLUOCJDg6Y4OCaDQ6p0PC2Aw9rMQCyGgir0YC6Hw1MEdE0AA"
+weight = 1.0
+tags = ["v6.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.5] 9. 阿嘉钟"
+share_code = "AqCy9BYPAkHBTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dJLJAE+khDjKQHuohDuAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.5] 10. 主千蟹"
+share_code = "EUHRhKQTFaLxRKcOGjBx42IPCWHAS5wUCbHQip0YC6GglboZC1HR0zUdEzFh1DYdGEAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 11. 林狗娜"
+share_code = "EaCR2bINGJDB3o8kG0BQ6ZcOCZBx6jMOE6Ax9FcPFUBw9cEPDGEROzYTE7Fg1ModDEAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.5] 12. 火卡娜"
+share_code = "HZDh6s0OGKDB9I8PGEDw9pcPCWFxB1cQFXFwO8ATDLEB26EdGrIQHtshJOFAr+kaDvAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 13. 宁云桃"
+share_code = "AUBx9NYQFlHhCC4TCbFxOzMYFaFxilcZGWIwBL8gC0LyBh0gDmKQB+khD+IgHvIRDwAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 14. 诺安泷"
+share_code = "AqCw9BQPAkHhTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dJLJAE+khDjKQHuohDuAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 15. 希芭猫"
+share_code = "ABCQ0QIOGyAQ4j4PBGBS+QgQIGGBBrcYG6FyigIdCzHQ+MYRDBFgackWDJGQ3NAdDcAA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 16. 爱优权"
+share_code = "IWBR3x4NAPBg4JcOCQBx9VcPFVBw9sYPDGFgiskYDKGQ29AdDbEAE9ERDTEQ3N0dI8AA"
+weight = 1.0
+tags = ["v6.5", "paidaxing"]
+
+[[deck]]
+name = "[v6.5] 17. 菲心龙"
+share_code = "GUBw9A0PFGHyBSYQIlFhTJEUGcESihsYIaGxrrkaG+GS2xwdIbLBE+chDjIgHuIhD+AA"
+weight = 1.0
+tags = ["v6.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.4] 1. *芙芙猫"
+share_code = "FhHC5ywPHlDi9i8PH5ER+LcfG4FxaVgWFZGAzMYcDMFg1MkdDEGQ3NAdDcAA9NEPDUAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 2. 米兰人"
+share_code = "EWGCNisNAEDg1EoNCKAw4YMOCBDg4o4OFCFxBkcQE2IRBzEgFXFx1FcdGUIxLpMLE/AA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 3. 仆霜暴"
+share_code = "HWJiN44OI0HS1ZEOJOED5DEPCTHh5Y8RFjJyBFgkGpMyOpQRHsISDdIeDEJR1bYPFEEB"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 4. 久爱女"
+share_code = "FaLBNhUNIfBR32oOFgCg4JEPFECB9EgPI1Ai9TIPDGFg+MYQDKGQadAWDZEQ1NEME5AA"
+weight = 1.0
+tags = ["v6.4", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.4] 5. 爱丝刻"
+share_code = "IfBQ3xwOIgAC4CMPCUBw9JcPDGAQ9sEYG6GRirkdDLGQ28keE4GB6DgcIVHSxTYdDUAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 6. 芙水桃"
+share_code = "FtLANxcOFSDh4mEPFkAR9GMPFmExaEgYFKGBircfG4FwCr0WFZGBaVgdDEFg1MYUIbAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 7. 坎托蟹"
+share_code = "E0HwOg8jFXDx42IOFjAg9pwYCaHAip0ZCVHRlYIZGGEg07odCzGg1L0dE0FQhMQYDEAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 8. 邪龙OTK"
+share_code = "HTDh4xkPIECx9OETHrEQTJcUE8ExijMYG6GRurkbDKKQA8kgDDKgBMogHkJyBjcgDmAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.4] 9. 千钟爱"
+share_code = "GuBC6RUOApDA6mgOGqBx9GMPFUBx9lcbDKEQusEgEzJhODYcDMFgzMYdDEGQ1MkPDZAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.4] 10. 主克希"
+share_code = "EVDRx70MG3EROC8TEoHw550PCWHQS7MUC7FgiroYC6Gglr8aGiEBC6AdI0Ey1DMLIzAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 11. 水八债"
+share_code = "A0BQ9CEPA1Bw9XMPFGCB+FcPFZFwur0bDKJgA8YQDKGQzMkcDcEA1NEdDUER3DodD8AA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 12. 黑嘉盔"
+share_code = "IUBy9BYUA7GxTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dDrKQE+khDjKgHuohD+AA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.4] 13. 妮幻鸡"
+share_code = "AZAA0TwNIBGw50wOBBDA4ZcOFCCB4kgPGFAh9oIPIWEQir0YDKIwBsQgDGFA1MkdDEAA"
+weight = 1.0
+tags = ["v6.4", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 1. 爱丝刻："
+share_code = "IfBQ4BwOIgAC8iMPCSBw9pcPDGEQisEYG6GRlbkZDFFg28YdDLGQ6MkeIYHQ1N8dDUAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 2. 丝恰鲸："
+share_code = "I1ECw+ANGCIDiCQQCkHR9Z4RCzIxBKQZHaISi8IaDFKhlrsfDILS6TYeFMJS3YYWGaEB"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 3. 丝恰拳："
+share_code = "IqEByt8NA9CS9CMPHkAh9uIPCWFwO5cTCrFAiqQYGqGx+asfHJIRKsEiDKEQ1MEdHEAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 4. 芙欧法："
+share_code = "IpARyWwNIBCi0SQeIHHR6UgPFGGBCLcQG4FylREZIVEQacEWDJFA1MQdDEFg3MYdDMAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 5. 莫欧梦："
+share_code = "IkAR2/sPABCy8SQPIiBB8v4PHzHgO5cTCbFxlVcZFVFxDJMQGcEwPsYTDOFg1NQdDUAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 6. 那欧法："
+share_code = "ImES9woeFHHy6SQPIEDS9CYPImFhlUgfFIGB+LcgG1JwBcYcDMFgzNEdDUER1PYaH/AA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 7. 圣骸兽："
+share_code = "F0ARyXIMIpAizSUMF9Ch0XsNCRBw3psPCWCw9qQYIaESihEZDFERlTYQE6Fg1MQdDEAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 8. 双圣龙："
+share_code = "F6ARyfwMIpAizSUMItFRh3oYF3GgWpcPCUBx9FcPFWFxijUYE6FR6IUeGIFR1ModHEAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 9. 双圣爱："
+share_code = "IZBRyXINIhAi0SUhF9Cx9mMPFmEwipsYFKGBlUgZG1Fx+LcWDJFAacQdDEFg1MYYDCAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 10. 阿嘉诺："
+share_code = "AkCy9BYUArHRTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dDrKQE+khDjKgHuohD+AA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 11. 希夏心："
+share_code = "AXLSW08PHCET4ycZI5Fi90kQFWKCi4IZHKJylrgaIVIh1LcgDILR+cUSDRJCavcWIIEB"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 12. 茜凝宁："
+share_code = "ApCh6dYOHaHSBSYQIlFgTJcUIcECihAYG6GRlbkdDbES2xwhITLCEykhFeKhHqMRDgAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 13. 阿瓦绫："
+share_code = "AkDS0QkNABBQ1EENBkGQSmkNCeBx8jIQE4EhCJMTGbEyOygZIlGBlTYQE8Fg1MQdDEAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 14. 托蟹赛："
+share_code = "E2HwNh0MFUDwxFkNFtAh42IOCDDg5I4OCUDA9pwPCWHQip0YGKEhlYIZC1FA1L0dE0AA"
+weight = 1.0
+tags = ["v6.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.3] 15. 幻神人："
+share_code = "IEGwwyEOABDg4UoOBCCg4pcOCfBx75MPGRAw8bUPCyBQ8r0PC2HQlc8ZDFHw1NQdDUAA"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 16. 仆霜烟："
+share_code = "HbFi5I4PAjGC5ckPHUGB9Y8QCUHh9pgQCmFy95QRGiIyljYaFFJSDTcRFMJh1cQeDkEB"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.3] 17. 科迪调："
+share_code = "ApGSys8OAxHx0mwWB6Gx7IQPIbGD7SgQIAEi9/MQDWISljcdFMJhzcQeDUJRB8YRDWEB"
+weight = 1.0
+tags = ["v6.3", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 爱梦莎："
+share_code = "IUBR1PsNArAg8V4PHxDh8v4PCSBw9ZcPFWFxO1cTGbExDJMQDMFgPsYTDeEQutEbDaAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] 爱温龙："
+share_code = "IhFR0iciFdHy9y0QE2LBBpgRFYKCi7gZHKJyl4UeGTJB1McXDZJhasoeDcKR3dEWDrEB"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 爱林幻："
+share_code = "IdBR8RkPIBCy9BgPIUCA9pcTCbFxijMYE6ExulcbDKJgA8YgDTIQBtEgFGGhzEocDcAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] 爱希芙："
+share_code = "GNLE5BcQHSMTi2URGEIz9koRFmODjLkaHaN01QQfIjMi3bghDYPTE1oYDpNCa8YYI4IC"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /爱丘女："
+share_code = "IZBR25kNEfBQ35cOCQBw4MkPDECQ9MoPDFCg9tEPDWERAzcQEzFxTEkUFMGQ1NkdDcAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 爱诺娜："
+share_code = "ApGyTBUUGMHBio8YGaER05EdITEC2xAdG7KRE7khITIiHhwhIeHBxeccDlCg9OoPGEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 嘉音仆："
+share_code = "IjJiNx8UHWFh1YcOCUFi24APGDHx5I8PCUHh95gQCmJyPDIhFHMSCFgeFkJy1ZQPGkEB"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] 伊嘉龙："
+share_code = "H/CivxYTEWFhNioNEqCg9IYPCEBg9Y4QCIHgCJcTCbFxOzAgE3IBB1cdFUFy1BENC0AA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /伊嘉早："
+share_code = "H0CiyRYMFJAB0UQNFBBA2oYPCEBg9JcPE1AB9jAQFYFxCFcTIbEQO78dC0Hw3MQdDMAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 伊嘉黑："
+share_code = "H/CivxYTIWFwNoYNCEBh2n8PF0Dw9I4QCGHgO5cTCbJxBzMgE3Ex1FcdFUFyBhENC0AA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 赛万嘉："
+share_code = "HWBSyhYMAqCB1NcNHUBw2YYNCZBw25cPE5AR+TETFbFxO1cRGQExEJMTE+FQPsYdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] HWBSyhYMAqCB1NcNHUBw2YYNCZBw25cPE5AR+TETFbFxO1cRGQExEJMTE+FQPsYdDEAA"
+share_code = "HpFRyikOIhFi0tgOHrFx9ZgQFEEC+jEQFJIyCVgRFoJyPJQUDLLxi8AZDaJB1cUeDUEB"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 阿嘉诺："
+share_code = "AqCy9BYPAkHSSxkUGbERTJEUIcGyihsYG6GRrrkaIeHC2xwdIbLQE+khDjKQHuohDuAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] /黑希芭："
+share_code = "AUKTaBgiHNER40YPHCFD9RsQC0Eh96MQFZGC+rgaHGJz1AMeDDLREsIeFkKB3cUeDcEB"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /黑霜罗："
+share_code = "G2AC1BcNGEHRZ5ANCKDQ340NCPDg4I4OCQBw9ZcTE7ExO1cgFXJyBxEdIUER1DYTE1AA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 雷伊黑："
+share_code = "ApAB0foNIRJwHZcOCVBx5eUOHmBS5hEPISAQ8r8PC0Dx9DYPE1FgisQQDKFA1MkdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /仆霜黑："
+share_code = "HFFhNo0TIWBxw8ghHNCB9JAPCEDg9Y4PCWBw9pcQEwExADMQFSFxO1cTH7Ex1DUdE0AA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /千钟仆："
+share_code = "GpBA6iwOHKBh9MgPBkCB9acPFWBx+VcPDJEQusEbE6FhCzYQDLFgzMYcDcHg1OkdDkAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 黑卡仆："
+share_code = "HGDR28YOIZBx6cgOHKCA6o4PCEDg9JcPCWBx9lcTFbFxO5MQGbExCzUQE8FQ1MYdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] 伊霜仆："
+share_code = "H5ChzY0MHNBh0cgNCBDg3Y4PCUBx9DAPE1AB9lcPFWFyCBEQC4HwO8QTDLFA1MkdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 芙八仆："
+share_code = "FtDA8SEPHBBh8sgPHCCA+JcPCcBx/DMQEzEwA7QUHMEhTMIbDKGAusgQE6GB1DgdIUAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /芙八猫："
+share_code = "FkDA9CEbHqHh0/EfH4ER+LchGzJyExAQDKFgacYWDZEAzNEcDcES1BwdIUHB3OcdD8AA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] /双水猫："
+share_code = "FsHA5wIOGyAQ4j4YIJGCiggYFKGB00gdG7Fx+LchIDIiExAhIeIgHsQRDBFCaRwWIZAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 莱克希："
+share_code = "EZJxHb0QG1ERCC8QEoHyTBsUIcGxirkYG6GQ28kdDLKQE9EhDTISHhwhIeHA1NkdDUAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.2] 阿瓦绫："
+share_code = "AmDSxgkNAEBQ1EENBuCQ8mkPCVFwCJcTE7EROzEcE0ExxDMQGZExDJMQE8Fh1DYdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.2] 茜千蟹："
+share_code = "GkBBxF8hHdDR9KcPFkAh9mIPCZDA+ZwYCaHQip0ZFWFx01cdCzJAH70dE0FhNTYdDEAA"
+weight = 1.0
+tags = ["v6.2", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 1. 幻白妮"
+share_code = "ARAA4TMPIJGxilcYFaFxuoIbGKIgA70gDGJgBsYTDOGQPskcDcEA1NEdDUER3FodDsAA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 2. 幻神绫"
+share_code = "IECw1CEcADBQ75cOCfBx8TMPExAx8lcPFSBx9pMQCzFQA7UTC7HQO70gDGHw1M8dDUAA"
+weight = 1.0
+tags = ["v6.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.1] 3. 七幻桃"
+share_code = "ABCC0QseAXBx9GMPFkAx9UgPFGCB9rcWG4Fx+DYQE6FgacMWDJFg1MYdDEGQ3NAdDcAA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 4. 邪龙OTK4.0"
+share_code = "HUHiOwsUHMHRTOEYHqEQipcbE6ExujMgGzKRA7kgDEKABMggDGKQBskgDXGw3PQdD8AA"
+weight = 1.0
+tags = ["v6.1", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.1] 5. 伊法桃"
+share_code = "HwCi0QoNARFx52MeFpAw9JsPFECB9kgPG2FxlrcQIaEQacQWDJFA1MYdDEFg3MkdDcAA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 6. 火基法"
+share_code = "HUDi9AoPHGBw9pcTCbFxO8EcHEEQxMYfDJFg+dEgDWERPqETGuEQr9saD/Eg1PIdD0AA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 7. 伊瓦龙"
+share_code = "H/GiNgkTFGDw2n0OB1DS5Q8PCEDg9I4QCWFwBpcTE7ExO1cgFXJyBxEdIUEQ3L8dC8AA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.1] 8. 主克希"
+share_code = "EXHR570PG0AR9C8PEmDy9hAQIVEABbMaCyEw07ohCzKgE74QC7Hi1BIdIUEg3McdDMAA"
+weight = 1.0
+tags = ["v6.1", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 1. 邪龙OTK"
+share_code = "HbDh684OA7Ax9OEPHkEQTJcUGcHwisEYG6GRurkbH6JAA8kgDDKQBMogDGKhBjgdDcAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.0] HbDh684OA7Ax9OEPHkEQTJcUGcHwisEYG6GRurkbH6JAA8kgDDKQBMogDGKhBjgdDcAA"
+share_code = "HYDh27wPHEDR9L4UHsERTOEYCaFxip8bDKEQusEgGzKRA7kgH0JBBvQgDGGR3DgdE8AA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] HYDh27wPHEDR9L4UHsERTOEYCaFxip8bDKEQusEgGzKRA7kgH0JBBvQgDGGR3DgdE8AA"
+share_code = "HTDh9BkPHEHRTOEUHsEQipcYE6ExujMbC6LRA7kgGzKQBMkgDUKQBtkgHmFw3OMdDsAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 2. 久梦茜"
+share_code = "FWDBxvsNHQDR0WoNHxHh5/4PCUAR9DAPFFCB9kgfGIERabcWG5Fw1MMdDEFA3MQdDMAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 3. 久梦莫"
+share_code = "FaDB0fsNABGxSmoUH6Dh3v4OEvDx7y8PCVBw9ZcQEyFBOzQQGaEwC8YQDLFg1ModDEAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 4. 鹿伊特"
+share_code = "H6Chxx8MHnHROPATCIHgWo4OCXBx51cOFYBy6AAPC1FgiroYC6HQ1MEdDEER3NodHcAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 5. 古伊桃"
+share_code = "H5GgoxcOHzDB4y4OEkDg5JcPCUBx9FcPFWFxotkaHSGR+TYaE/Fg1MYdDEFg3MkdDMAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 6. 双龙辛"
+share_code = "H0HBh3MYFnDR3v8OFzDB43wYFaFxilcbHKERujUeE4FR6IUcGMFQ1MYdDEFg3NQdDcAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 7. 茜希心"
+share_code = "AEDRxN0TG4ERWuAOEiDB4kgPFECB9IEPG2Bx9rcdIDEg07YfC4Fg+LoRCxHQ1L0dDEAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 8. 安调山"
+share_code = "AmJCW88PH7Hi7PIQIEES9YQQGWIy+aAgDYNhBMcRDaKRasoXDpIB1dEeDkIR3dIeF8EB"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 9. 婕德OTK"
+share_code = "FpCx0ZkNHRFhSSwUCZBx1jENE2EROFcTFYFxWpMPGUAw9L4PC2HhO6ATGrEAEMkdDMAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 10. 莫妮卡"
+share_code = "AaABum8dAKGw2kwMFyCBwngYF3Hxh38VGKAh/oIPHeERAdEQHRGR09kdCzFg6LYeC4AA"
+weight = 1.0
+tags = ["v6.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.0] 11. 阿猫华"
+share_code = "AEAg1C0NAOBQ30ENBvCQ4GkOCdBw7ZcPEyAR8jEQGTExA5MQC4HgO74QE8FRDDUdDUAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing"]
+
+[[deck]]
+name = "[v6.0] 12. 草权"
+share_code = "HrDg6zEOEcDg7JcPCUBx9FcPFVBw9sYPDGFg+MkQDKGQE9ARDTEA1NEdDUEQ3N0dDsAA"
+weight = 1.0
+tags = ["v6.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v6.0] 13. 莫狗娜"
+share_code = "AGCx2bINGJDB3o8OG5BQ6ZcOCaBw6qQPCiBB9DMPE0Ax9lcTFbFwO8EgDGER1DYdE0AA"
+weight = 1.0
+tags = ["v6.0", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.8] 1. 主万蓝"
+share_code = "ERHQoygeHnDB5+8OCXAA6JEOFIBw9J0QCWHQBsUfDIFQC8YQDLFg1MkdDEGQ3NEdDcAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.8] 2. 久蓝茜"
+share_code = "FZDByewNHRDR0WoeCXAR9EgPFECB9YEPGGERaLcfG4FwacMWDJFA1MQdDEFg3MYdDMAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.8] 3. 鹿莫流"
+share_code = "AFCwySkMHpDR0fANHxAA3XwOB3DR5ywOCYBw9ZcPClFBBVcTFbFxOzYdE0Fg3MUdDMAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing"]
+
+[[deck]]
+name = "[v5.8] 4. 鹿剑权"
+share_code = "ERDg8zoPHjDR9PAPH0AA9ZcPCYBw+KQPFZBx+VcPDfDQ/+cQDqFwCugRDjGAE/EdD0AA"
+weight = 0.8
+tags = ["v5.8", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.8] 5. 久猫桃"
+share_code = "FRDB0e4eAXBx9GMPFkAw9ZsPFGGBlkgfGIER+LcQG6FwacQWDJFA1MYdDEFg3NAdDcAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing"]
+
+[[deck]]
+name = "[v5.8] 6. 久猫猫"
+share_code = "FcDB9FAPHkDh9vEPH5ER+LcfG4Fwu8YbDLFgxdEcDVERzPYcH8Fh1PcdFUGg3OwdDsAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.8] 7. 艾玛海"
+share_code = "HbDh684OEbDB7NAPHSAA9JcPCUBx9pMQGSExO6sTH7EhxPIfHJER+cEQE8FRDDUdDUAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing"]
+
+[[deck]]
+name = "[v5.8] 8. 仆霜水"
+share_code = "HBFhNo0TFWDhycgMHJGBWpAPGUAB9GEPFmEQAJ0QCQHRTPMdHzEw1LYdC0Fg3L0dDMAA"
+weight = 0.8
+tags = ["v5.8", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 1. 玛卡宁"
+share_code = "HZDh6tYOHKHQ6ZcPCWFxB1cQGnGxO6sTHrFBxOQcC0FQCrUQDKFgr8YaDfGw1OkdDkAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.7] 2. 雷提玛"
+share_code = "HRDg8TAPFSAR8n8PFzDw85cPCWFxApMQGSEwurYbC6FgCsYQDMFgDMoTDOGgPtsdD0AA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 3. 玛刻夏"
+share_code = "HZDg3RwOGDCx444OHkAw5JcPCUBx9KsPGmGxBcEYHKEQisEdDLER27kRGxGQ1MkdDEAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.7] 4. 艾玛海"
+share_code = "HTDh684OEbDB7NAPHSAA8pcPCUBx9FcPGWExApMQGiGxO6sTHLERusEQC8FQDLUdHEAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 5. 玛龙鸭"
+share_code = "HWDgxgwMEZBhySoNEhCg0ZcNCbBx9DAPFUFxCFcTHrFRO+UQE8FhDDYdDEFA3MQdDMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 6. 茜玛丘"
+share_code = "HWDh0d0NGRGRlOEaGRHBoZEeGZEQTJ0UCcHR07gdGzGB2+YdHrFhxbkcG1GQ3MYdDMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 7. 玛莫恰"
+share_code = "HVHgygsMHZDxyeEVHqAh9OIPCUFwO5cTFbFxiqsYGqGx6MEeHIEQ1LMdC0Ex3IUdGMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 8. 茜千蟹"
+share_code = "GtFBNl8THWDRxOAMGkFxWmIPFkAg9JwPCWHAip0YCaHR01cdFbFwD7QdC0Fg1LYdC8AA"
+weight = 0.8
+tags = ["v5.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.7] 9. 希茜龙"
+share_code = "HaDRxE8MG0ER57YOGyBh4kgYFJGBiYEPGEAR9LcPG2FxaJ4YC6FgirYQC7HRaVgWHZAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 10. 恰鲸莱"
+share_code = "HXHxWnAPEUBx9OIPCWHQA50QHDERTMEUC8EwirMYGKFRloUZHGGh6JQeGYFB3IcdGMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.7] 11. 辛恰蝎"
+share_code = "HVHxynEYFnHRh+IVHqAh9HoPCUFwO5cTFbFxiqsYGqGx6MEeHIEQ1LMdC0Ex3IUdGMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 12. 主克希"
+share_code = "EZDR9L0PG0AQ9pAYCaEAip0ZGGERloEaCyFg07YQC7HQC78UC9Hw1MYdDEFh3OcdGMAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.7] 13. 双龙莱伊拉"
+share_code = "FGDx2xcPEUBh9CoPEmCh9iwTErHAO5cYCaFxilceFaFxDJMdGUEx1NodHcGg3MYeDLAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 14. 水狼"
+share_code = "ApAA2Q8NAbCw5UsOBFCw5pcOCWBx9DEPE0ERAjMTGbExO5MQDMFgEMYRDAGg3ModDcAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 15. 雷狼"
+share_code = "AZCw2QQNAbDg5UAOBFAA5pcOCWBx9DEPE0ERAjMTGbExO5MQDMFgEMYRDAGg3ModDcAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 16. 重阿诺"
+share_code = "A5HR3ywPAZFB6kEPB6GR62oPCtFx7pgQFEES9TIUGrIyPJQRDcJhDcceDUKR3coeDsEB"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.7] 17. 莫妮白"
+share_code = "AxAw4gsOASAA8UwPBBDA9G8PFUBx/IIYGKEgurYbC6FgEb0cDMFg1MYdDUHg3OEdDsAA"
+weight = 0.8
+tags = ["v5.7", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 索夜雷："
+share_code = "HpFS3BkPG1FS5tgPHmFx55gQCkFy9TIQFFISA5QUGrIxPMcRDcJhDcsSDQKhEdoeDkEB"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 索闲冰："
+share_code = "HWBRypgMFKAR3dcPCSBw9JcPE0Ax9lcPFWFxApMTGbEwO7QQC8FAPrUTC+FQ1MYdDEAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 稻妻赛索斯："
+share_code = "HZBQ2SgNALDh79cOFPBx8kcPCUBw9JcPGWExApMQC2HwBr8QDMFgDMYTDOGgPsodDUAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 玛卡宁："
+share_code = "HRBh27wOHJDR6b4OHaCB6tgPCUBw9JcTFbFxO1ccDEFgxMYaDfEQr9EdDUFB3KEdGsAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 宁云宵："
+share_code = "HpFi2m8OAuFR6lIPBpES63gPCqFx9ZgQFEISA1gUFrJyPJQRGsIxEccSDQJh3coeDsEB"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 桃云宁："
+share_code = "HZBg6hcOFqDh7i4OEuDg9JcPCUFxA1cQFTFxO5MTGbEwir0QDMFgEMYRDQGw3OkdDsAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 4费鲸："
+share_code = "AEGAhSUYF1EAlEQZBEFAWmEPBkAR9HkPF+CQ/p0YCaHRitkZHWGRyzUcE7FR04QdGDAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 班龙拳："
+share_code = "AXAwxzkMEZFgOE8TEoGhWioPFUBx9FcPGGAh9oIYC6FgirYZDFEQ1MEdHUGh3NodDMAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 双草妮绽放："
+share_code = "AbAA7DEOFcAA8EwPBBDB8VQPCUBw9JcPC2Bg+bYPDJAw/MMPDMGQuskbDaHgEesdDkAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.6] 林卡娜："
+share_code = "HKDR6hkPGEDB9I8PGGHwB5cQCXFxO1cTFbFwxLYcC0Fgr8YaDPFg1NsdDkGQ3OkdDsAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 千钟心："
+share_code = "GuBA6Q0OApDA6mgOGqBw74wOFfBx9FcPGEEgisEYDKERujYWE5FgzMYcDMGQ1MkdDUAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 桃宁卡："
+share_code = "AaBx6dYOHJDR6s8OEqDg9JcPCUFxO1cTFbFxltkaDCFgr8YaDfEQ1NEdGkER3KEdFcAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 魔剑印卡："
+share_code = "AqCw6g0PAkDh9JEPGWEQTJwUCcHAip0YCaHRrq0aGuHR27kdG7GRxZQcGVFB1FodDkAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 希夏心："
+share_code = "G4ARxE4MAEHRWrYOGyBh4kgYFJGBiYEPGEAR9LcPG2FxaJ4YGaHgirYRCxFgab0WFZAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 基林艾："
+share_code = "EcCR7M4PHBBx8dAPHSAA8pcPCTBx9JMPGUAw9rQPC2FAPsMTDeFAzNscDsGw1OsdDkAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 久温桃："
+share_code = "FZDA0SYNARFxWmMPFkAw9ZsPE2AB9kgWFIGBlrcQG6FwacQWDJFA1MYdDEFg3MkdDMAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 武器辛焱："
+share_code = "FnHRkx4ZFDARtHYLF0BgvYUTCGFQNoYNCKBh9H8PF0Dx9jEPE2EROzMTE7ExDFcQFcAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 主克希："
+share_code = "EaDR9L0PG0AQ9pAWCYEAip0YCaHRloEZGGEQorYQC7FgC70RCxHwTb8dDEFg1MYdFcAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.6] 主克希（随机）："
+share_code = "EUHRWr0PG2ERii8YEqHwlpwZCWHA050dCTHR260dGrHQC8YQDLFh1DcdE0Fx3JQdGcAA"
+weight = 0.8
+tags = ["v5.6", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 1. 肘击兄弟"
+share_code = "HGDR0V4NFhCx1M8aFhERoWENErDA9pcQFXFxB1cTGbExO50QGcHQr8AaGvEA1MYdDEAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 2. 卡仆钟（测试时这套牌组出现了神秘的分享码不唯一现象，懂哥帮忙解释下感谢qwq）"
+share_code = "oZVWSUuRh8VGTk2YiwUGYFSTjSVlbyKUjuZWwM2YmTYGDwednSalkDubkBbl7kaikcWF"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 3. 卡齐脱离态？莫娜莫娜E！"
+share_code = "HJDQ2QsNArDQ6WkOBpCQ7ZcOCdFxAjEQEzERA5MQGYEwO70TDLGQiskYDKGgDMoQDcAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 4. 基林艾"
+share_code = "HcHi8sgQEhGS9dEQHkEB95gQCmJyPpQUGtIxu7YcDKJSxTYdHUIxzewdD8Kx1e0eD0EB"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 5. 托蟹艾"
+share_code = "E2DxxM4MFUDxydAMHZEBWmIOFkAg5JwPCUDA9J0PCWDR9oIQGCEgirYYC6HR1DYdE0AA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 6. 艾香海"
+share_code = "HMDg7BIPERDB8dAPHUAA9JcPCVBx9ZMPC2BQ9rUTC9HQPc8bDKHxusMQDsGwDOsdDkAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 7. 4费鲸"
+share_code = "AVGBziENGNIBW0UQBUFB9V0QBuHC/3oRGDKRBLQRDEIyBTYaFFJSzIUdGbJC1IYeGTEB"
+weight = 0.8
+tags = ["v5.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.5] 8. 双子珐"
+share_code = "EpGS2hsOFpHS3CQPF3EC6GEPCYEx6YQQCkFx9ZgRFAIyAVgRFmJyBzcUFLJh1coeDUEB"
+weight = 0.8
+tags = ["v5.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.5] 9. 莉剑散"
+share_code = "AxGR8jsQAzEx9H0QCEHB9ZgQClFx96UQC5FB+toRDiKRA94RD1JxBugRD8KB1ekeEEEB"
+weight = 0.8
+tags = ["v5.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.5] 10. 刻甘雷"
+share_code = "ArAA5QEOAVDA5pcOCWBw7pkOCeCQ8ZoPCRCg8sQPDECQ9MkPDFHAuswQDaEQCtEQDbAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 11. 归火激化"
+share_code = "AsAQ7DAPEQDA8ZcPCRBx85MPGTAw9LQPC0BQ9bUPC2DR9jUQEyFRusMQDsGw1OsdDkAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 12. 主万希"
+share_code = "EmHRxykOHBIRW2URCiIRaZIZFKICizQaFGIyl0kbGSISDIIVDNJiaqEXDZJB1cUeDUEB"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 13. 极霸剑水诺"
+share_code = "AEGQlCsYAIDR4pEOGSAQ9J0PCUDR9kgUFMGBTLcWG4FxirkYG6GQrsQaDOFAxdEcGVAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 14. 公义双水胡桃"
+share_code = "FWHgWBcMFkDBxGEYFoAR4mMOFiAw9JsPCUDR9kgWFIGBircYG6FwCrYRCxFhaTYWE5AA"
+weight = 0.8
+tags = ["v5.5", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.5] 15. 珐迪琴"
+share_code = "FWDQxhkVAqBQ6GEOFoAA8JwPCUDA9J0PCVHRioIYGKEgC8EQE7FhETYRDDFA1MQdDEAA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 16. 林温鸭"
+share_code = "EqGRyw0OA2Fh14QOCZEx2pgOCrFy9TQQFEEy91gRGiIyBpQRDGLxB8AUDbKRPMoeDUEB"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.5] 17. 千神钟"
+share_code = "GqBA6SEOApDA6mgOGqBw74wOFfBx9IIPGEAg9b0PDGEQisEYE6FhzDYcDMGQ1MkdE0AA"
+weight = 0.8
+tags = ["v5.5", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 基迪科："
+share_code = "HLBw7BkPAgDw8FUPBUBR9MkPGVAR9pEUFMGBTEgYG6GRirkaGeFBrpQQDbHgxescDlAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 基辛龙："
+share_code = "HFFxhW0YF1ExyskcF6DByXwMGpCh3jMOE7Ax61cOFcBx9KsPGkGxisEYHKERCzUcE8AA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 基林提："
+share_code = "HUFy2hoOBJEC3soPCbEx7IQPCsFx7ZgQFCEy81gQFkFy9ZQQGmEx97YRDCJRPNURDsEB"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 基玛权："
+share_code = "HBBx27wPESDg9JcPCUBx9jMPFWFxO1cTC7Fgy7YcDLFgC8YQDLGQEdERDTERr6EaGvAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 千神钟："
+share_code = "GuBA6SEOApDA6mgOGqBx76cOCPDh9FcPFUFwisEYDKEQCsYQDLFgC8kWDJGQzNEcDcAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 仆霜鹤："
+share_code = "HNBhzY0NANBx35ANGfAA4I4OCADg9JcPCUBx9VcPFVBw9rQPC2FBAjUQE6FQC8kQDLAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.4] 仆霜龙："
+share_code = "HEBhxI0MEZFhOJANGdAB9CoPEkCg9ZcPE2AB9lcQFQFxO4IYGKEgirYQC7FgC8ERDBAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 仆权冰："
+share_code = "HKBhyh4NFNAR8kUPCUBw9JcPE1Ax9VcPFWBx9pMPGZEwArQTE7FROzUQDLGQC8kQDMAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.4] 久行仆（不如胡桃）："
+share_code = "FWDAxgoNHBBg0UYUFqGhWmMPCUAQ9JcPE1AB9kgYFKGBCrcQG7FwC7QQDPFAacQWDJAA"
+weight = 0.8
+tags = ["v5.4", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 闲拉拉："
+share_code = "G0DB0ZgNABGQoUUaGRCx3kgOFCCB4oEPGEAR9LcPG2FxaJ4YGaHgirYQC7FgacQWDJAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 久万玛："
+share_code = "G5DB0VwNAhGBoWoaFhCh3UcPCUBx9DAPE1AB9TMPFGGBCEgTGbHgO8QQDLFAC8kWDJAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 克宵夜："
+share_code = "G6DRyhgNAZBQ2VENBbAR8r8PG0Dw9JcPCWFxAjETFbFxO1cQGcExDJMQDNFgEMYRDAAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 辛克夜："
+share_code = "GzDRvxgLFvHRNnYTF2BgxYMMCFAx038NF6Dx9EcPFEFxBjEQE2EROzMTE7ExDJMQGcAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 班万克："
+share_code = "GxHQNSgTAVAwyU8MBJDx2UcNFJBw25cPCUBx9FcPGGEhAoITGbExO5MQGbHgEMERDAAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 那希克（慢）："
+share_code = "FGDxxrENGxDR0SwVCaAB4kgOFCCB9oEWGIERircYG6FxC54QGbHgabYWDJFAu8QbDLAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.3] 那希克（快）："
+share_code = "FFDxxbENGxDR0SwNEjDA1IINCEAh20cOCRBw4ZcPFUBx9FcPGWExO5MTE7FhDDYQDMAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.3] 水镜菲："
+share_code = "A5BhxJcMFUDh0ZoNFhERlJEZGUERWkgOFCCB4oIUGMEhTLcYG6Fxrp4aGeHhxbkcG1AA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 久叶克："
+share_code = "FZDByqYMG6DR2b8NG5HxWkcOFFBw5ZcPCUBx9DMPE2ExAoITGLEhO5MQE6FRCzUaDPAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 神芙草："
+share_code = "AxER8jIQFyHB85gQCkFy9VgQFlFx9rUQDGFC/cMQHcIhA9McDqIiuzkRFKKBC94RELEB"
+weight = 0.8
+tags = ["v5.3", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.3] 神瑶草："
+share_code = "A7ER7TIPBMEh830QCkFx9ZgQDFFB9rUQDGHR+r4QFMFS/TYRDiKRC9oRDqLRDOwRD7EB"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 千神卢："
+share_code = "A5ERyhIOGxFB0k4OG+Fy8KgPCfFh9ZgQCkFy9jEQFFEy94MRGYIhPMIUDbJBDMURDbEB"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 千神钟："
+share_code = "GxFB3yIPA5HB6mkPG6Fx648PFPEy8DQQDUER9cIZDaJhFccSDUKRTtEVDtIBatIXDpEB"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 主蟹赛："
+share_code = "FZDxvR0MAUDQxFkcFjAh42IOCTDA5JwOCUDQ9J0PGEAh9oIPGWHhip4YC6FgEbYRCzAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 优神冰："
+share_code = "AqERZ0EWAHBh2UUNCJBg3ZcNCfBx31cOFQBx4JMPGUAx9DUPE2BR/GUPFsFQO8oQDLAA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 镜龙糖："
+share_code = "BJFiyyANA6FB3nMPCHEi6CoPCoFx6ZgQFhFy8lgQDEFB9bUQDGLRPcIUDcIRi8oZDaEB"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.3] 辛龙马："
+share_code = "FFEhhXMYFlDRw0YNF0DB1HwNGuCh8jMPEyAx9FcPGkGxA6sQHDERBMEQC0HRijUYE6AA"
+weight = 0.8
+tags = ["v5.3", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 主万希："
+share_code = "EWDQ0SgNGxEQWpEPCUAR9DMWE4ExikgYFKGBloEZGGEQD7YUGtEAacQWDJFAu8YbDLAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.2] 娜斗希："
+share_code = "GBDB0bEZAkHhlJEaGREQoZwVCaDQ6Z0OGZDh9J4PGkHBTKwUG8GBrrgaG+GRC7kQDbAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 莱龙希："
+share_code = "G4ARxE8MEUBxySwMG5FgOp0OCSDR4kgPFECB9IEPGGERaJ4YGaHgirYQC7Fgab0WFZAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 莱希芙："
+share_code = "G4ARxGsMFkDBySwMG5FgOp0OCSDR4kgPFECB9IEPGGERaJ4YGaHgirYQC7Fgab0WFZAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 女权罗："
+share_code = "G3AB2R4NEZBR3bMNG/Aw344OCADg4JcPCUBw9LQPC1DR9jUPE2FQCskQDLGRE2cRFjAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing", "starred"]
+
+[[deck]]
+name = "[v5.2] 胡七罗："
+share_code = "ABCB3bANAfBw344OFgAx4GMOFOBw9JcPCUBx9rcQGyFwAr0QDGFQBsUYDKGQC8kQDbAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 莉诺王："
+share_code = "AxEx0h4UHHIhSmAVHJFS5rYPClFy8aAQDAHR9b4QHEKSTboVDcKRi8ocDaLRu84RDrEB"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
+
+[[deck]]
+name = "[v5.2] 水莫王："
+share_code = "FZDg3gsOGxAh4WEOGyBR4rUPFUBx9FcPGJEhioIYC6FAurYQC7FgC8YQDNFgDckRDBAA"
+weight = 0.8
+tags = ["v5.2", "paidaxing"]
