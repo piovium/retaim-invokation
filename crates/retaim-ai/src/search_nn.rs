@@ -630,6 +630,9 @@ fn gumbel_sigma(q: f32, max_visits: u32) -> f32 {
 /// Maximum number of root search candidates reported in `SearchDecision`.
 pub const MAX_REPORTED_CANDIDATES: usize = 5;
 
+/// Maximum principal-variation (PV) continuation depth stored per candidate.
+pub const MAX_PV_LEN: usize = 5;
+
 /// Summary telemetry for one root candidate action explored by SO-ISMCTS.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchCandidate {
@@ -637,6 +640,51 @@ pub struct SearchCandidate {
     pub visits: u32,
     pub q: f32,
     pub prior: f32,
+    pub pv_actors: [u8; MAX_PV_LEN],
+    pub pv_actions: [u8; MAX_PV_LEN],
+    pub pv_len: u8,
+}
+
+fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MAX_PV_LEN], u8) {
+    let mut actors = [0u8; MAX_PV_LEN];
+    let mut actions = [0u8; MAX_PV_LEN];
+    let mut len = 0usize;
+    let mut node_i = tree.edges[root_edge_idx].child;
+    while len < MAX_PV_LEN && node_i >= 0 {
+        let node = &tree.nodes[node_i as usize];
+        if !node.expanded {
+            break;
+        }
+        let mut best_edge: Option<&SoEdge> = None;
+        let mut best_q = f32::NEG_INFINITY;
+        let mut ei = node.first_edge;
+        while ei >= 0 {
+            let e = &tree.edges[ei as usize];
+            if e.visits > 0 {
+                let q = e.value_sum / (e.visits as f32);
+                let better = match best_edge {
+                    None => true,
+                    Some(cur) => {
+                        e.visits > cur.visits
+                            || (e.visits == cur.visits && q.total_cmp(&best_q).is_gt())
+                    }
+                };
+                if better {
+                    best_edge = Some(e);
+                    best_q = q;
+                }
+            }
+            ei = e.next_edge;
+        }
+        let Some(be) = best_edge else {
+            break;
+        };
+        actors[len] = node.actor;
+        actions[len] = be.action_idx;
+        len += 1;
+        node_i = be.child;
+    }
+    (actors, actions, len as u8)
 }
 
 /// Detailed decision metadata returned by `belief_puct_search_detailed`.
@@ -738,6 +786,7 @@ pub fn belief_puct_search_detailed_masked(
             visits: 0,
             q: 0.0,
             prior: 1.0,
+            ..SearchCandidate::default()
         };
         return SearchDecision {
             action_idx: first_legal,
@@ -771,6 +820,7 @@ pub fn belief_puct_search_detailed_masked(
                     visits: 0,
                     q: 1.0,
                     prior: 1.0,
+                    ..SearchCandidate::default()
                 };
                 return SearchDecision {
                     action_idx: idx,
@@ -819,6 +869,7 @@ pub fn belief_puct_search_detailed_masked(
                     visits: 0,
                     q: 1.0,
                     prior: 1.0,
+                    ..SearchCandidate::default()
                 };
                 return SearchDecision {
                     action_idx: idx,
@@ -1105,11 +1156,15 @@ pub fn belief_puct_search_detailed_masked(
         } else {
             root_v_pub
         };
+        let (pv_actors, pv_actions, pv_len) = extract_pv(&tree, ei as usize);
         all_root.push(SearchCandidate {
             action_idx: e.action_idx as usize,
             visits: e.visits,
             q,
             prior: e.prior,
+            pv_actors,
+            pv_actions,
+            pv_len,
         });
         ei = e.next_edge;
     }
@@ -1357,6 +1412,10 @@ mod tests {
             assert!(c.action_idx < ACTION_SPACE_SIZE);
             assert!(c.q.is_finite());
             assert!(c.prior.is_finite());
+            assert!((c.pv_len as usize) <= MAX_PV_LEN);
+            for &pa in &c.pv_actions[..c.pv_len as usize] {
+                assert!((pa as usize) < ACTION_SPACE_SIZE);
+            }
         }
     }
 

@@ -292,6 +292,23 @@ impl StratifiedPfspPool {
         }
     }
 
+    fn tier_win_rates(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
+        fn agg<'a>(it: impl Iterator<Item = &'a PfspEntry>) -> Option<f32> {
+            let mut wins = 0.0f32;
+            let mut games = 0.0f32;
+            for e in it {
+                wins += e.self_wins;
+                games += e.games;
+            }
+            (games > 0.0).then_some(wins / games)
+        }
+        (
+            agg(self.anchors.iter()),
+            agg(self.reservoir.iter()),
+            agg(self.recent.iter()),
+        )
+    }
+
     fn get(&self, flat_idx: usize) -> &PfspEntry {
         let a = self.anchors.len();
         if flat_idx < a {
@@ -445,13 +462,13 @@ fn sync_first_param(model: &RetaimNet) {
 }
 
 /// Clip gradients by global L2 norm `max_norm` (and optional `inv_loss_scale` for AMP)
-/// entirely on-device with ZERO `.into_scalar()` syncs!
+/// entirely on-device with ZERO `.into_scalar()` syncs, returning the pre-clip unscaled norm `[1]`.
 pub fn clip_global_grad_norm_unscaled(
     model: &RetaimNet,
     grads: &mut GradientsParams,
     max_norm: f32,
     inv_loss_scale: f32,
-) {
+) -> Option<Tensor<1>> {
     struct NormSqVisitor<'a> {
         grads: &'a GradientsParams,
         total_sq: Option<Tensor<1>>,
@@ -478,14 +495,13 @@ pub fn clip_global_grad_norm_unscaled(
         total_sq: None,
     };
     model.visit(&mut pass1);
-    let Some(total_sq) = pass1.total_sq else {
-        return;
-    };
+    let total_sq = pass1.total_sq?;
+
+    let pre_clip_norm = total_sq.add_scalar(1e-12f32).sqrt();
+    let unscaled_norm = pre_clip_norm.clone().mul_scalar(inv_loss_scale).detach();
 
     // Pure on-device scale factor `[1]`: min(inv_loss_scale, max_norm / sqrt(total_sq + 1e-12))
-    let scale = total_sq
-        .add_scalar(1e-12f32)
-        .sqrt()
+    let scale = pre_clip_norm
         .recip()
         .mul_scalar(max_norm)
         .clamp_max(inv_loss_scale);
@@ -516,12 +532,13 @@ pub fn clip_global_grad_norm_unscaled(
 
     let mut pass2 = ScaleVisitor { grads, scale };
     model.visit(&mut pass2);
+    Some(unscaled_norm)
 }
 
 /// Clip gradients by global L2 norm `max_norm` entirely on-device with ZERO `.into_scalar()` syncs!
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn clip_global_grad_norm(model: &RetaimNet, grads: &mut GradientsParams, max_norm: f32) {
-    clip_global_grad_norm_unscaled(model, grads, max_norm, 1.0);
+    let _ = clip_global_grad_norm_unscaled(model, grads, max_norm, 1.0);
 }
 
 // ============================================================================
@@ -671,6 +688,54 @@ pub fn evaluate_net_with_pool(
         if vs_search { 99991 } else { 77773 },
         deck_pool.clone(),
     );
+    evaluate_net_with_env(
+        net,
+        infer_device,
+        vs_search,
+        num_games,
+        search_depth,
+        &mut env,
+    )
+}
+
+/// Evaluate an inference `RetaimNet` piloting `focus_pool` at seat `i % 2` against `opp_pool`
+/// using mirror-duplicate seeds across pairs.
+pub fn evaluate_focus_vs_pool(
+    net: &RetaimNet,
+    infer_device: &Device,
+    vs_search: bool,
+    num_games: usize,
+    search_depth: u8,
+    focus_pool: &DeckPool,
+    opp_pool: &DeckPool,
+) -> f32 {
+    if num_games == 0 {
+        return 0.0;
+    }
+    let mut env = RustBatchEnv::paired_focus_eval(
+        num_games,
+        if vs_search { 99991 } else { 77773 },
+        focus_pool,
+        opp_pool,
+    );
+    evaluate_net_with_env(
+        net,
+        infer_device,
+        vs_search,
+        num_games,
+        search_depth,
+        &mut env,
+    )
+}
+
+fn evaluate_net_with_env(
+    net: &RetaimNet,
+    infer_device: &Device,
+    vs_search: bool,
+    num_games: usize,
+    search_depth: u8,
+    env: &mut RustBatchEnv,
+) -> f32 {
     let mut step_out = StepBatchOut::new(num_games);
     env.encode_all_into(&mut step_out);
     let mut finished = vec![false; num_games];
@@ -1320,6 +1385,28 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         "amp": use_amp,
     }));
 
+    let focus_archetype_pools: Vec<(&'static str, DeckPool)> = if focus_pool.is_some() {
+        ["linnea", "lunar-bloom", "kaveh", "cryo-dendro", "freeze"]
+            .into_iter()
+            .filter_map(|tag| {
+                let subset: Vec<OwnedDeckSpec> = deck_pool
+                    .decks
+                    .iter()
+                    .filter(|d| d.tags.iter().any(|t| t == tag))
+                    .cloned()
+                    .collect();
+                if subset.is_empty() {
+                    return None;
+                }
+                DeckPool::from_owned(format!("arch:{tag}"), subset)
+                    .ok()
+                    .map(|p| (tag, p))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     for local_upd in 1..=cfg.total_updates {
         let update = start_update + local_upd;
         let should_log =
@@ -1357,6 +1444,11 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let mut prof_cpu_env_ms = 0.0f64;
         let mut prof_gpu_infer_ms = 0.0f64;
         let mut games_done = 0usize;
+        let mut rounds_sum = 0usize;
+        let mut focus_games_first = 0usize;
+        let mut focus_wins_first = 0usize;
+        let mut focus_games_second = 0usize;
+        let mut focus_wins_second = 0usize;
 
         gpu_obs_steps.clear();
         gpu_tok_steps.clear();
@@ -1446,15 +1538,39 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 rew_buf[row + half..row + n].copy_from_slice(&step_out_b.rewards);
                 done_buf[row..row + half].copy_from_slice(&step_out_a.dones);
                 done_buf[row + half..row + n].copy_from_slice(&step_out_b.dones);
-                for (i, (&done, &winner)) in step_out_a
+                for (i, (((&done, &winner), &fin_round), &fin_focus)) in step_out_a
                     .dones
                     .iter()
                     .chain(step_out_b.dones.iter())
                     .zip(step_out_a.winners.iter().chain(step_out_b.winners.iter()))
+                    .zip(
+                        step_out_a
+                            .finished_rounds
+                            .iter()
+                            .chain(step_out_b.finished_rounds.iter()),
+                    )
+                    .zip(
+                        step_out_a
+                            .finished_focus_seat
+                            .iter()
+                            .chain(step_out_b.finished_focus_seat.iter()),
+                    )
                     .enumerate()
                 {
                     if done {
                         games_done += 1;
+                        rounds_sum += usize::from(fin_round);
+                        if fin_focus == 0 {
+                            focus_games_first += 1;
+                            if winner == 0 {
+                                focus_wins_first += 1;
+                            }
+                        } else if fin_focus == 1 {
+                            focus_games_second += 1;
+                            if winner == 1 {
+                                focus_wins_second += 1;
+                            }
+                        }
                         if has_pfsp && i < pfsp_envs {
                             let slot = i % active_opps.len();
                             pfsp_opp_games[slot] += 1.0;
@@ -1518,14 +1634,28 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 }
                 rew_buf[row..row + n].copy_from_slice(&step_out.rewards);
                 done_buf[row..row + n].copy_from_slice(&step_out.dones);
-                for (i, (&done, &winner)) in step_out
+                for (i, (((&done, &winner), &fin_round), &fin_focus)) in step_out
                     .dones
                     .iter()
                     .zip(step_out.winners.iter())
+                    .zip(step_out.finished_rounds.iter())
+                    .zip(step_out.finished_focus_seat.iter())
                     .enumerate()
                 {
                     if done {
                         games_done += 1;
+                        rounds_sum += usize::from(fin_round);
+                        if fin_focus == 0 {
+                            focus_games_first += 1;
+                            if winner == 0 {
+                                focus_wins_first += 1;
+                            }
+                        } else if fin_focus == 1 {
+                            focus_games_second += 1;
+                            if winner == 1 {
+                                focus_wins_second += 1;
+                            }
+                        }
                         if has_pfsp && i < pfsp_envs {
                             let slot = i % active_opps.len();
                             pfsp_opp_games[slot] += 1.0;
@@ -1815,6 +1945,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let mut akl_acc_t: Option<Tensor<1>> = None;
         let mut clip_acc_t: Option<Tensor<1>> = None;
         let mut rkl_acc_t: Option<Tensor<1>> = None;
+        let mut vo_ev_acc_t: Option<Tensor<1>> = None;
+        let mut vp_ev_acc_t: Option<Tensor<1>> = None;
+        let mut gnorm_acc_t: Option<Tensor<1>> = None;
         let mut mb_count = 0usize;
         let mut prof_perm_ms = 0.0f64;
         let mut prof_fwd_ms = 0.0f64;
@@ -1910,8 +2043,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     .div(lm_denom.clone());
 
                 // 2. Decoupled Public Value Head (`V_pub`): 50/50 Huber distillation against sg(V_oracle) + R_t
-                let v_distill_huber = huber_elementwise(v_pub.clone() - v_oracle.detach(), 1.0);
-                let v_ret_huber = huber_elementwise(v_pub - ret_t, 1.0);
+                let v_distill_huber =
+                    huber_elementwise(v_pub.clone() - v_oracle.clone().detach(), 1.0);
+                let v_ret_huber = huber_elementwise(v_pub.clone() - ret_t.clone(), 1.0);
                 let v_pub_loss = ((v_distill_huber.mul_scalar(0.5) + v_ret_huber.mul_scalar(0.5))
                     * lm_t.clone())
                 .sum()
@@ -1991,6 +2125,41 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                             None => d,
                         });
                     };
+                    let ret_det = ret_t.detach();
+                    let lm_det = lm_t.clone().detach();
+                    let lm_den_det = lm_denom.clone().detach();
+                    let ret_mean = (ret_det.clone() * lm_det.clone())
+                        .sum()
+                        .div(lm_den_det.clone());
+                    let ret_centered = ret_det.clone() - ret_mean;
+                    let ret_var = (ret_centered.clone() * ret_centered * lm_det.clone())
+                        .sum()
+                        .div(lm_den_det.clone())
+                        .clamp_min(1e-6);
+                    let vo_err = v_oracle.detach() - ret_det.clone();
+                    let vo_err_mean = (vo_err.clone() * lm_det.clone())
+                        .sum()
+                        .div(lm_den_det.clone());
+                    let vo_err_c = vo_err - vo_err_mean;
+                    let vo_res_var = (vo_err_c.clone() * vo_err_c * lm_det.clone())
+                        .sum()
+                        .div(lm_den_det.clone());
+                    let vo_ev = vo_res_var
+                        .div(ret_var.clone())
+                        .neg()
+                        .add_scalar(1.0f32)
+                        .clamp(-5.0, 1.0);
+                    let vp_err = v_pub.detach() - ret_det;
+                    let vp_err_mean = (vp_err.clone() * lm_det.clone())
+                        .sum()
+                        .div(lm_den_det.clone());
+                    let vp_err_c = vp_err - vp_err_mean;
+                    let vp_res_var = (vp_err_c.clone() * vp_err_c * lm_det).sum().div(lm_den_det);
+                    let vp_ev = vp_res_var
+                        .div(ret_var)
+                        .neg()
+                        .add_scalar(1.0f32)
+                        .clamp(-5.0, 1.0);
                     let clip_mb = ((ratio - 1.0).abs().greater_elem(cfg.clip_coef).float() * lm_t)
                         .sum()
                         .div(lm_denom);
@@ -2007,6 +2176,8 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     if let Some(rkl) = rnad_kl_det {
                         add_acc(&mut rkl_acc_t, rkl);
                     }
+                    add_acc(&mut vo_ev_acc_t, vo_ev);
+                    add_acc(&mut vp_ev_acc_t, vp_ev);
                     mb_count += 1;
                 }
                 if profile {
@@ -2027,12 +2198,18 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 prof_bwd_ms += t_bwd0.elapsed().as_secs_f64() * 1000.0;
 
                 let t_clip0 = Instant::now();
-                clip_global_grad_norm_unscaled(
+                let grad_norm_t = clip_global_grad_norm_unscaled(
                     &model,
                     &mut grads,
                     GLOBAL_GRAD_CLIP_NORM,
                     1.0 / amp_loss_scale,
                 );
+                if should_log && let Some(gn) = grad_norm_t {
+                    gnorm_acc_t = Some(match gnorm_acc_t.take() {
+                        Some(acc) => acc + gn,
+                        None => gn,
+                    });
+                }
                 if profile {
                     sync_first_grad(&model, &grads);
                 }
@@ -2085,7 +2262,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         ent_acc_t.unwrap_or_else(|| z.clone()),
                         akl_acc_t.unwrap_or_else(|| z.clone()),
                         clip_acc_t.unwrap_or_else(|| z.clone()),
-                        rkl_acc_t.unwrap_or(z),
+                        rkl_acc_t.unwrap_or_else(|| z.clone()),
+                        vo_ev_acc_t.unwrap_or_else(|| z.clone()),
+                        vp_ev_acc_t.unwrap_or_else(|| z.clone()),
+                        gnorm_acc_t.unwrap_or(z),
                     ],
                     0,
                 );
@@ -2094,16 +2274,64 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 Vec::new()
             };
             let g = |i: usize| stats_vec.get(i).copied().unwrap_or(0.0) * inv_mb;
-            let (avg_loss, avg_pg, avg_vo, avg_vp, avg_bel, avg_ent, avg_akl, avg_clip, avg_rkl) =
-                (g(0), g(1), g(2), g(3), g(4), g(5), g(6), g(7), g(8));
+            let (
+                avg_loss,
+                avg_pg,
+                avg_vo,
+                avg_vp,
+                avg_bel,
+                avg_ent,
+                avg_akl,
+                avg_clip,
+                avg_rkl,
+                avg_vo_ev,
+                avg_vp_ev,
+                avg_gnorm,
+            ) = (
+                g(0),
+                g(1),
+                g(2),
+                g(3),
+                g(4),
+                g(5),
+                g(6),
+                g(7),
+                g(8),
+                g(9),
+                g(10),
+                g(11),
+            );
             let avg_ep_len = if games_done > 0 {
                 (batch_total as f32) / (games_done as f32)
             } else {
                 0.0
             };
+            let avg_rounds = if games_done > 0 {
+                (rounds_sum as f32) / (games_done as f32)
+            } else {
+                0.0
+            };
+            let focus_games = focus_games_first + focus_games_second;
+            let focus_wr = (focus_games > 0)
+                .then_some((focus_wins_first + focus_wins_second) as f32 / (focus_games as f32));
+            let focus_first_wr = (focus_games_first > 0)
+                .then_some(focus_wins_first as f32 / (focus_games_first as f32));
+            let focus_second_wr = (focus_games_second > 0)
+                .then_some(focus_wins_second as f32 / (focus_games_second as f32));
+            let (pfsp_a_wr, pfsp_r_wr, pfsp_n_wr) = pool.tier_win_rates();
+            let fin_opt = |x: f32| x.is_finite().then_some(x);
+            let focus_suffix = match (focus_wr, focus_first_wr, focus_second_wr) {
+                (Some(fw), f1, f2) => format!(
+                    " fwr={:.0}%({}/{})",
+                    fw * 100.0,
+                    f1.map_or("-".to_string(), |v| format!("{:.0}%", v * 100.0)),
+                    f2.map_or("-".to_string(), |v| format!("{:.0}%", v * 100.0)),
+                ),
+                _ => String::new(),
+            };
             let pm = pool.meta();
             println!(
-                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} len={avg_ep_len:4.1} | pool={} (a{} r{} n{}) | lr={cur_lr:.2e} | loss={avg_loss:.4} (pg={avg_pg:+.4} vo={avg_vo:.4} vp={avg_vp:.4} bel={avg_bel:.4} ent={avg_ent:.3} akl={avg_akl:.4} clip={avg_clip:.3} rkl={avg_rkl:.4})",
+                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} len={avg_ep_len:4.1} rnd={avg_rounds:3.1} | pool={} (a{} r{} n{}) | lr={cur_lr:.2e} | loss={avg_loss:.4} (pg={avg_pg:+.4} vo={avg_vo:.4} vp={avg_vp:.4} bel={avg_bel:.4} ent={avg_ent:.3} akl={avg_akl:.4} clip={avg_clip:.3} rkl={avg_rkl:.4} gn={avg_gnorm:.2} ev={avg_vp_ev:.2}/{avg_vo_ev:.2}){focus_suffix}",
                 pool.len(),
                 pm.num_anchors,
                 pm.num_reservoir,
@@ -2118,6 +2346,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 "opt_ms": opt_ms,
                 "games": games_done,
                 "avg_ep_len": avg_ep_len,
+                "avg_rounds": avg_rounds,
                 "pool": pool.len(),
                 "anchors": pm.num_anchors,
                 "reservoir": pm.num_reservoir,
@@ -2132,6 +2361,16 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 "approx_kl": avg_akl,
                 "clip_frac": avg_clip,
                 "rnad_kl": avg_rkl,
+                "grad_norm": fin_opt(avg_gnorm),
+                "v_oracle_ev": fin_opt(avg_vo_ev),
+                "v_pub_ev": fin_opt(avg_vp_ev),
+                "focus_games": focus_games,
+                "focus_wr": focus_wr,
+                "focus_first_wr": focus_first_wr,
+                "focus_second_wr": focus_second_wr,
+                "pfsp_anchors_wr": pfsp_a_wr,
+                "pfsp_reservoir_wr": pfsp_r_wr,
+                "pfsp_recent_wr": pfsp_n_wr,
             }));
         }
 
@@ -2140,12 +2379,30 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             let gen_rep =
                 evaluate_generalization_suite(&eval_net, infer_device, &deck_pool, 16, false, 0);
             let wr_srch = evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, &deck_pool);
-            let focus_srch = focus_pool
-                .as_ref()
-                .map(|fp| evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, fp));
+            let focus_srch = focus_pool.as_ref().map(|fp| {
+                evaluate_focus_vs_pool(&eval_net, infer_device, true, 16, 2, fp, &deck_pool)
+            });
+            let mut focus_arch_map = serde_json::Map::new();
+            let mut focus_arch_str = String::new();
+            if let Some(ref fp) = focus_pool {
+                for (tag, sub_pool) in &focus_archetype_pools {
+                    let wr =
+                        evaluate_focus_vs_pool(&eval_net, infer_device, true, 8, 2, fp, sub_pool);
+                    focus_arch_map.insert((*tag).to_string(), serde_json::json!(wr));
+                    if !focus_arch_str.is_empty() {
+                        focus_arch_str.push(' ');
+                    }
+                    focus_arch_str.push_str(&format!("{tag}={:.0}%", wr * 100.0));
+                }
+            }
             if let Some(fwr) = focus_srch {
+                let arch_part = if focus_arch_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{focus_arch_str}]")
+                };
                 println!(
-                    "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}% | Focus vs Search(d=2): {:.1}%",
+                    "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}% | Focus 1vN vs Search(d=2): {:.1}%{arch_part}",
                     gen_rep.meta_wr * 100.0,
                     gen_rep.mutated_meta_wr * 100.0,
                     gen_rep.unseen_synergy_wr * 100.0,
@@ -2170,6 +2427,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 "unseen_synergy_wr": gen_rep.unseen_synergy_wr,
                 "vs_search_d2_wr": wr_srch,
                 "focus_vs_search_d2_wr": focus_srch,
+                "focus_archetype_wr": serde_json::Value::Object(focus_arch_map),
             }));
         }
 

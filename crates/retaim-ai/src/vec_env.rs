@@ -30,6 +30,8 @@ pub struct StepBatchOut {
     pub rewards: Vec<f32>,
     pub dones: Vec<bool>,
     pub winners: Vec<u8>,
+    pub finished_rounds: Vec<u16>,
+    pub finished_focus_seat: Vec<u8>,
 }
 
 impl StepBatchOut {
@@ -44,6 +46,8 @@ impl StepBatchOut {
             rewards: vec![0.0; num_envs],
             dones: vec![false; num_envs],
             winners: vec![255; num_envs],
+            finished_rounds: vec![0; num_envs],
+            finished_focus_seat: vec![255; num_envs],
         }
     }
 }
@@ -53,6 +57,7 @@ struct EnvSlot {
     seed_counter: u32,
     matchup_idx: usize,
     legal_bits: u128,
+    focus_seat: u8,
 }
 
 impl EnvSlot {
@@ -64,13 +69,15 @@ impl EnvSlot {
         focus_pool: Option<&DeckPool>,
         focus_ratio: f32,
     ) -> Self {
-        let mut game = spawn_match(seed, matchup_idx, pool, mix_random, focus_pool, focus_ratio);
+        let (mut game, focus_seat) =
+            spawn_match(seed, matchup_idx, pool, mix_random, focus_pool, focus_ratio);
         let legal_bits = advance_forced_states(&mut game);
         Self {
             game,
             seed_counter: seed,
             matchup_idx,
             legal_bits,
+            focus_seat,
         }
     }
 
@@ -83,7 +90,7 @@ impl EnvSlot {
     ) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        self.game = spawn_match(
+        let (game, focus_seat) = spawn_match(
             self.seed_counter,
             self.matchup_idx,
             pool,
@@ -91,6 +98,8 @@ impl EnvSlot {
             focus_pool,
             focus_ratio,
         );
+        self.game = game;
+        self.focus_seat = focus_seat;
         self.legal_bits = advance_forced_states(&mut self.game);
     }
 }
@@ -130,7 +139,7 @@ fn spawn_match(
     mix_random: f32,
     focus_pool: Option<&DeckPool>,
     focus_ratio: f32,
-) -> GameV2 {
+) -> (GameV2, u8) {
     let mut rng = MinStdRng::new(
         seed.wrapping_mul(1_664_525)
             .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
@@ -148,21 +157,21 @@ fn spawn_match(
     let use_focus = focus_pool.is_some()
         && focus_ratio > 0.0
         && (focus_ratio >= 1.0 || (rng.next_u32() as f32 / 2_147_483_647.0) < focus_ratio);
-    let (c0, k0, c1, k1) = if use_focus && let Some(fp) = focus_pool {
-        let focus_seat = (rng.next_u32() & 1) as usize;
+    let (c0, k0, c1, k1, focus_seat) = if use_focus && let Some(fp) = focus_pool {
+        let fs = (rng.next_u32() & 1) as u8;
         let fd = fp.sample(&mut rng);
         let (oc, ok) = sample_general(&mut rng);
-        if focus_seat == 0 {
-            (fd.characters, fd.cards, oc, ok)
+        if fs == 0 {
+            (fd.characters, fd.cards, oc, ok, 0)
         } else {
-            (oc, ok, fd.characters, fd.cards)
+            (oc, ok, fd.characters, fd.cards, 1)
         }
     } else {
         let (a_c, a_k) = sample_general(&mut rng);
         let (b_c, b_k) = sample_general(&mut rng);
-        (a_c, a_k, b_c, b_k)
+        (a_c, a_k, b_c, b_k, 255)
     };
-    GameV2::new_game(
+    let game = GameV2::new_game(
         &REGISTRY_V2,
         c0,
         &k0,
@@ -171,7 +180,8 @@ fn spawn_match(
         GameConfigV2::default(),
         seed,
     )
-    .expect("valid deck pool")
+    .expect("valid deck pool");
+    (game, focus_seat)
 }
 
 #[inline]
@@ -285,6 +295,64 @@ impl RustBatchEnv {
         }
     }
 
+    /// Construct a paired-seat 1vN evaluation environment placing `focus_pool` at seat `i % 2`
+    /// and sampling the opposing deck from `opp_pool` with mirror-duplicate seeds across pairs.
+    pub fn paired_focus_eval(
+        num_games: usize,
+        seed: u32,
+        focus_pool: &DeckPool,
+        opp_pool: &DeckPool,
+    ) -> Self {
+        let envs = (0..num_games)
+            .map(|i| {
+                let pair_id = i / 2;
+                let model_seat = (i % 2) as u8;
+                let pair_seed =
+                    seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
+                let mut rng = MinStdRng::new(
+                    pair_seed
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add((pair_id as u32).wrapping_mul(1_013_904_223))
+                        .max(1),
+                );
+                let fd = focus_pool.sample(&mut rng);
+                let od = opp_pool.sample(&mut rng);
+                let (c0, k0, c1, k1) = if model_seat == 0 {
+                    (fd.characters, fd.cards, od.characters, od.cards)
+                } else {
+                    (od.characters, od.cards, fd.characters, fd.cards)
+                };
+                let mut game = GameV2::new_game(
+                    &REGISTRY_V2,
+                    c0,
+                    &k0,
+                    c1,
+                    &k1,
+                    GameConfigV2::default(),
+                    pair_seed,
+                )
+                .expect("valid focus eval deck pool");
+                let legal_bits = advance_forced_states(&mut game);
+                EnvSlot {
+                    game,
+                    seed_counter: pair_seed,
+                    matchup_idx: pair_id,
+                    legal_bits,
+                    focus_seat: model_seat,
+                }
+            })
+            .collect();
+        Self {
+            envs,
+            hp_shaping: 0.0,
+            gamma: 0.995,
+            deck_pool: opp_pool.clone(),
+            mix_random: 0.0,
+            focus_pool: Some(focus_pool.clone()),
+            focus_ratio: 1.0,
+        }
+    }
+
     #[inline]
     pub fn set_hp_shaping(&mut self, hp_shaping: f32) {
         self.hp_shaping = hp_shaping;
@@ -301,6 +369,8 @@ impl RustBatchEnv {
         out.rewards.fill(0.0);
         out.dones.fill(false);
         out.winners.fill(255);
+        out.finished_rounds.fill(0);
+        out.finished_focus_seat.fill(255);
         self.envs
             .par_iter_mut()
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
@@ -331,6 +401,8 @@ impl RustBatchEnv {
         out.rewards.fill(0.0);
         out.dones.fill(false);
         out.winners.fill(255);
+        out.finished_rounds.fill(0);
+        out.finished_focus_seat.fill(255);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
         let focus_pool = self.focus_pool.as_ref();
@@ -395,16 +467,30 @@ impl RustBatchEnv {
             .zip(out.rewards.par_iter_mut())
             .zip(out.dones.par_iter_mut())
             .zip(out.winners.par_iter_mut())
+            .zip(out.finished_rounds.par_iter_mut())
+            .zip(out.finished_focus_seat.par_iter_mut())
             .for_each(
                 |(
                     (
                         (
-                            (((((((slot, &act_idx), a_out), t_out), eq_out), c_out), m_out), n_act),
-                            rew,
+                            (
+                                (
+                                    (
+                                        (
+                                            (((((slot, &act_idx), a_out), t_out), eq_out), c_out),
+                                            m_out,
+                                        ),
+                                        n_act,
+                                    ),
+                                    rew,
+                                ),
+                                done,
+                            ),
+                            win_out,
                         ),
-                        done,
+                        fin_round,
                     ),
-                    win_out,
+                    fin_focus,
                 )| {
                     let actor = slot.game.state.current_actor().unwrap_or(0);
                     let phi_t = if shaping != 0.0 {
@@ -437,6 +523,8 @@ impl RustBatchEnv {
                     if outcome.terminal {
                         *done = true;
                         *win_out = outcome.winner;
+                        *fin_round = slot.game.state.round;
+                        *fin_focus = slot.focus_seat;
                         let term_r = if outcome.winner == actor {
                             1.0
                         } else if outcome.winner == (actor ^ 1) {
@@ -459,6 +547,8 @@ impl RustBatchEnv {
                         };
                         *done = false;
                         *win_out = 255;
+                        *fin_round = 0;
+                        *fin_focus = 255;
                         *rew = f_t;
                     }
 

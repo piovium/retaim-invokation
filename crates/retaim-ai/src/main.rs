@@ -159,6 +159,18 @@ fn utc_timestamp_compact() -> String {
     format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
 }
 
+fn summarize_entity(e: &pb::EntityState, include_type: bool) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("def".to_string(), json!(e.definition_id));
+    if let Some(val) = e.variable_value {
+        obj.insert("val".to_string(), json!(val));
+    }
+    if include_type {
+        obj.insert("type".to_string(), json!(e.r#type));
+    }
+    serde_json::Value::Object(obj)
+}
+
 fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json::Value {
     let active_idx = p
         .active_character_id
@@ -167,6 +179,8 @@ fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json
         .character
         .iter()
         .map(|c| {
+            let entities: Vec<serde_json::Value> =
+                c.entity.iter().map(|e| summarize_entity(e, true)).collect();
             json!({
                 "def": c.definition_id,
                 "hp": c.health,
@@ -174,10 +188,26 @@ fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json
                 "en": c.energy,
                 "max_en": c.max_energy,
                 "dead": c.defeated,
+                "aura": c.aura,
+                "entities": entities,
             })
         })
         .collect();
-    let summons: Vec<i32> = p.summon.iter().map(|s| s.definition_id).collect();
+    let summons: Vec<serde_json::Value> = p
+        .summon
+        .iter()
+        .map(|s| summarize_entity(s, false))
+        .collect();
+    let supports: Vec<serde_json::Value> = p
+        .support
+        .iter()
+        .map(|s| summarize_entity(s, false))
+        .collect();
+    let combat_statuses: Vec<serde_json::Value> = p
+        .combat_status
+        .iter()
+        .map(|s| summarize_entity(s, false))
+        .collect();
     if reveal_hand {
         let hand: Vec<i32> = p.hand_card.iter().map(|c| c.definition_id).collect();
         json!({
@@ -186,6 +216,10 @@ fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json
             "dice": p.dice,
             "hand": hand,
             "summons": summons,
+            "supports": supports,
+            "combat_statuses": combat_statuses,
+            "declared_end": p.declared_end,
+            "pile_count": p.pile_card.len(),
         })
     } else {
         json!({
@@ -194,6 +228,10 @@ fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json
             "dice_count": p.dice.len(),
             "hand_count": p.hand_card.len(),
             "summons": summons,
+            "supports": supports,
+            "combat_statuses": combat_statuses,
+            "declared_end": p.declared_end,
+            "pile_count": p.pile_card.len(),
         })
     }
 }
@@ -216,11 +254,19 @@ fn summarize_pb_state(state: &pb::State, my_who: usize) -> serde_json::Value {
         "my_dice": my_pub.as_ref().and_then(|v| v.get("dice").cloned()).unwrap_or(json!([])),
         "my_hand": my_pub.as_ref().and_then(|v| v.get("hand").cloned()).unwrap_or(json!([])),
         "my_summons": my_pub.as_ref().and_then(|v| v.get("summons").cloned()).unwrap_or(json!([])),
+        "my_supports": my_pub.as_ref().and_then(|v| v.get("supports").cloned()).unwrap_or(json!([])),
+        "my_combat_statuses": my_pub.as_ref().and_then(|v| v.get("combat_statuses").cloned()).unwrap_or(json!([])),
+        "my_declared_end": my_pub.as_ref().and_then(|v| v.get("declared_end").cloned()).unwrap_or(json!(false)),
+        "my_pile_count": my_pub.as_ref().and_then(|v| v.get("pile_count").cloned()).unwrap_or(json!(0)),
         "opp_active": opp_pub.as_ref().and_then(|v| v.get("active").cloned()).unwrap_or(serde_json::Value::Null),
         "opp_chars": opp_pub.as_ref().and_then(|v| v.get("chars").cloned()).unwrap_or(json!([])),
         "opp_dice_count": opp_pub.as_ref().and_then(|v| v.get("dice_count").cloned()).unwrap_or(json!(0)),
         "opp_hand_count": opp_pub.as_ref().and_then(|v| v.get("hand_count").cloned()).unwrap_or(json!(0)),
         "opp_summons": opp_pub.as_ref().and_then(|v| v.get("summons").cloned()).unwrap_or(json!([])),
+        "opp_supports": opp_pub.as_ref().and_then(|v| v.get("supports").cloned()).unwrap_or(json!([])),
+        "opp_combat_statuses": opp_pub.as_ref().and_then(|v| v.get("combat_statuses").cloned()).unwrap_or(json!([])),
+        "opp_declared_end": opp_pub.as_ref().and_then(|v| v.get("declared_end").cloned()).unwrap_or(json!(false)),
+        "opp_pile_count": opp_pub.as_ref().and_then(|v| v.get("pile_count").cloned()).unwrap_or(json!(0)),
     })
 }
 
@@ -259,12 +305,38 @@ fn save_official_game_log(client: &ServerBotClient, log_dir: &Path, stem: &str) 
     let _ = std::io::stdout().flush();
 }
 
+fn format_candidate_pv(c: &crate::search_nn::SearchCandidate) -> Vec<serde_json::Value> {
+    (0..c.pv_len as usize)
+        .map(|k| {
+            let idx = c.pv_actions[k] as usize;
+            let action = Action::from_index(idx, false)
+                .map(|a| format!("{a:?}"))
+                .unwrap_or_else(|| format!("idx={idx}"));
+            json!({
+                "actor": c.pv_actors[k],
+                "idx": idx,
+                "action": action,
+            })
+        })
+        .collect()
+}
+
 struct MatchThoughtLogger {
     log_dir: Option<PathBuf>,
     stem: String,
     writer: Option<BufWriter<File>>,
     started: bool,
     failed: bool,
+    total_elapsed_ms: u64,
+    rpc_logged: usize,
+    mask_drift_count: usize,
+    last_round: i32,
+    opp_chars: Vec<i32>,
+    prev_best_q: Option<f32>,
+    max_q_drop: f32,
+    max_q_drop_rpc: Option<usize>,
+    min_v_pub: f32,
+    max_v_pub: f32,
 }
 
 impl MatchThoughtLogger {
@@ -276,6 +348,66 @@ impl MatchThoughtLogger {
             writer: None,
             started: false,
             failed: false,
+            total_elapsed_ms: 0,
+            rpc_logged: 0,
+            mask_drift_count: 0,
+            last_round: 0,
+            opp_chars: Vec::new(),
+            prev_best_q: None,
+            max_q_drop: 0.0,
+            max_q_drop_rpc: None,
+            min_v_pub: f32::INFINITY,
+            max_v_pub: f32::NEG_INFINITY,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_rpc_stats(
+        &mut self,
+        rpc: usize,
+        round: i32,
+        elapsed_ms: u64,
+        mask_drift: bool,
+        state: &pb::State,
+        my_who: usize,
+        v_pub: Option<f32>,
+        best_q: Option<f32>,
+    ) {
+        self.total_elapsed_ms = self.total_elapsed_ms.saturating_add(elapsed_ms);
+        self.rpc_logged += 1;
+        if mask_drift {
+            self.mask_drift_count += 1;
+        }
+        if round > self.last_round {
+            self.last_round = round;
+        }
+        if self.opp_chars.is_empty()
+            && let Some(opp) = state.player.get(1usize.saturating_sub(my_who))
+            && !opp.character.is_empty()
+        {
+            self.opp_chars = opp.character.iter().map(|c| c.definition_id).collect();
+        }
+        if let Some(vp) = v_pub
+            && vp.is_finite()
+        {
+            if vp < self.min_v_pub {
+                self.min_v_pub = vp;
+            }
+            if vp > self.max_v_pub {
+                self.max_v_pub = vp;
+            }
+        }
+        if let Some(q) = best_q
+            && q.is_finite()
+        {
+            if let Some(prev) = self.prev_best_q {
+                let drop = prev - q;
+                if drop > self.max_q_drop {
+                    self.max_q_drop = drop;
+                    self.max_q_drop_rpc = Some(rpc);
+                }
+            }
+            self.prev_best_q = Some(q);
         }
     }
 
@@ -332,6 +464,7 @@ impl MatchThoughtLogger {
         server: &str,
         deck: &DeckPayload,
         search_cfg: Option<BeliefSearchConfig>,
+        checkpoint: Option<&str>,
     ) {
         if self.started || self.log_dir.is_none() {
             return;
@@ -353,6 +486,9 @@ impl MatchThoughtLogger {
             "my_who": my_who,
             "name": name,
             "server": server,
+            "arch": "v4.0-perceiverio-unified-entities",
+            "checkpoint": checkpoint,
+            "upstream_commit": retaim_core::v2::generated::meta::UPSTREAM_COMMIT,
             "deck": deck,
             "search": search_json,
         });
@@ -370,6 +506,8 @@ impl MatchThoughtLogger {
         if !self.started {
             return;
         }
+        let avg_elapsed_ms = (self.rpc_logged > 0)
+            .then_some((self.total_elapsed_ms as f64) / (self.rpc_logged as f64));
         let rec = json!({
             "type": "match_end",
             "room_id": room_id,
@@ -377,6 +515,14 @@ impl MatchThoughtLogger {
             "winner": winner,
             "outcome": outcome,
             "rpc_count": rpc_count,
+            "opp_chars": self.opp_chars,
+            "final_round": self.last_round,
+            "avg_elapsed_ms": avg_elapsed_ms,
+            "mask_drift_count": self.mask_drift_count,
+            "max_q_drop": self.max_q_drop,
+            "max_q_drop_rpc": self.max_q_drop_rpc,
+            "min_v_pub": self.min_v_pub.is_finite().then_some(self.min_v_pub),
+            "max_v_pub": self.max_v_pub.is_finite().then_some(self.max_v_pub),
         });
         self.write_json(&rec);
     }
@@ -391,6 +537,7 @@ fn run_neural_server_bot(
     name: &str,
     deck: &DeckPayload,
     search_cfg: Option<BeliefSearchConfig>,
+    checkpoint: Option<&str>,
     is_private: bool,
     loop_rooms: bool,
     duration_mins: Option<u64>,
@@ -499,6 +646,7 @@ fn run_neural_server_bot(
                     server_url,
                     deck,
                     search_cfg,
+                    checkpoint,
                 );
                 let t0 = Instant::now();
                 rpc_count += 1;
@@ -665,6 +813,7 @@ fn run_neural_server_bot(
                                         "visits": c.visits,
                                         "q": c.q,
                                         "prior": c.prior,
+                                        "pv": format_candidate_pv(c),
                                     })
                                 })
                                 .collect();
@@ -704,6 +853,7 @@ fn run_neural_server_bot(
                                         "visits": c.visits,
                                         "q": c.q,
                                         "prior": c.prior,
+                                        "pv": format_candidate_pv(c),
                                     })
                                 })
                                 .collect();
@@ -755,6 +905,17 @@ fn run_neural_server_bot(
                 let _ = std::io::stdout().flush();
 
                 if log_dir.is_some() {
+                    let mut lg = logger.borrow_mut();
+                    lg.record_rpc_stats(
+                        rpc_count,
+                        state.round_number,
+                        elapsed_ms as u64,
+                        mask_drift,
+                        state,
+                        my_who,
+                        search_dec.map(|d| d.root_v_pub),
+                        search_dec.map(|d| d.best_q),
+                    );
                     let timer_json = timer.map(|t| {
                         json!({
                             "current": t.current.is_finite().then_some(t.current),
@@ -780,7 +941,7 @@ fn run_neural_server_bot(
                         "state": summarize_pb_state(state, my_who),
                         "top_candidates": top_cands_json,
                     });
-                    logger.borrow_mut().write_json(&rec);
+                    lg.write_json(&rec);
                 }
 
                 session
@@ -799,6 +960,7 @@ fn run_neural_server_bot(
                         server_url,
                         deck,
                         search_cfg,
+                        checkpoint,
                     );
                 }
                 session.borrow_mut().observe_notification(notif, my_who);
@@ -1180,8 +1342,9 @@ fn main() {
                     .with_d_model(d_model)
                     .with_n_heads(n_heads)
                     .with_n_layers(n_layers);
-                let net = match arg_val(&args, "--checkpoint") {
-                    Some(ckpt) => load_checkpoint(&net_cfg, &ckpt, &device),
+                let ckpt_arg = arg_val(&args, "--checkpoint");
+                let net = match ckpt_arg.as_deref() {
+                    Some(ckpt) => load_checkpoint(&net_cfg, ckpt, &device),
                     None => net_cfg.init(&device),
                 };
                 let search_sims = arg_val(&args, "--search-sims")
@@ -1210,6 +1373,7 @@ fn main() {
                     &name,
                     &deck,
                     search_cfg,
+                    ckpt_arg.as_deref(),
                     is_private,
                     loop_rooms,
                     duration_mins,
@@ -1695,12 +1859,21 @@ mod tests {
             "approx_kl",
             "clip_frac",
             "rnad_kl",
+            "grad_norm",
+            "v_oracle_ev",
+            "v_pub_ev",
+            "avg_rounds",
         ] {
             let v = tr[key]
                 .as_f64()
                 .unwrap_or_else(|| panic!("missing finite metric {key}"));
             assert!(v.is_finite(), "metric {key} not finite: {v}");
         }
+        assert!(tr.get("focus_games").is_some(), "missing focus_games");
+        assert!(
+            tr.get("pfsp_anchors_wr").is_some(),
+            "missing pfsp_anchors_wr"
+        );
 
         let stem_str = stem.to_str().unwrap();
         for p in [
