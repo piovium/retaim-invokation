@@ -721,9 +721,10 @@ fn serialize_player(reg: &RegistryV2, state: &GameStateV2, p: &PlayerStateV2) ->
                 .characters
                 .iter()
                 .position(|c| c.uid == rec.target_uid);
-            let target_def_id = slot_opt.map_or(0, |s| {
-                reg.characters[target_p.characters[s].def_idx as usize].official_id
-            });
+            let target_def_id = reg
+                .characters
+                .get(rec.target_def_idx as usize)
+                .map_or(0, |c| c.official_id);
             CanonicalPhaseDamageLogEntry {
                 target_who: rec.target_who,
                 target_slot: slot_opt.map_or(-1, |s| s as i32),

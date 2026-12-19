@@ -495,7 +495,11 @@ impl GameV2 {
                 if game.state.phase == PhaseKind::Roll {
                     game.stack.push_frame(ContFrame::RollPhase {
                         next_who: who.saturating_add(1),
-                        rerolls_left: [remaining, remaining],
+                        rerolls_left: if who == 0 {
+                            [remaining, 1]
+                        } else {
+                            [0, remaining]
+                        },
                     });
                 } else {
                     game.stack
@@ -661,28 +665,32 @@ impl GameV2 {
                 }
 
                 let did_reroll = perform_reroll_dice(&mut self.state, who, reroll);
-                let next_rem = remaining.saturating_sub(1);
-                if did_reroll && next_rem > 0 {
-                    self.state.waiting = WaitingV2::RerollDice {
-                        who,
-                        remaining: next_rem,
-                    };
-                    return Ok(());
-                }
-
+                let next_rem = if did_reroll {
+                    remaining.saturating_sub(1)
+                } else {
+                    0
+                };
                 if let Some(ContFrame::RollPhase {
-                    next_who,
-                    rerolls_left,
+                    mut rerolls_left, ..
                 }) = self.stack.pop_frame()
                 {
-                    if next_who < 2 && rerolls_left[next_who as usize] > 0 {
+                    rerolls_left[who as usize] = next_rem;
+                    let opp = who ^ 1;
+                    let next_actor = if rerolls_left[opp as usize] > 0 {
+                        Some(opp)
+                    } else if rerolls_left[who as usize] > 0 {
+                        Some(who)
+                    } else {
+                        None
+                    };
+                    if let Some(na) = next_actor {
                         self.stack.push_frame(ContFrame::RollPhase {
-                            next_who: next_who + 1,
+                            next_who: na + 1,
                             rerolls_left,
                         });
                         self.state.waiting = WaitingV2::RerollDice {
-                            who: next_who,
-                            remaining: rerolls_left[next_who as usize],
+                            who: na,
+                            remaining: rerolls_left[na as usize],
                         };
                     } else {
                         self.change_phase(PhaseKind::Action);

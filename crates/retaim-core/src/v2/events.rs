@@ -46,7 +46,6 @@ pub struct DamageSetV2 {
     pub target_who: u8,
     pub target_slot: u8,
     pub total_value: i32,
-    pub cause_defeated: bool,
     pub dmg_types_mask: u16,
     pub reactions_mask: u32,
     pub count: u8,
@@ -61,16 +60,11 @@ impl DamageSetV2 {
         target_who: u8,
         target_slot: u8,
         hit: RecordedDamageV2,
-        old_health: i32,
-        new_health: i32,
     ) {
         self.target_uid = target_uid;
         self.target_who = target_who;
         self.target_slot = target_slot;
         self.total_value += i32::from(hit.value);
-        if old_health > 0 && new_health == 0 {
-            self.cause_defeated = true;
-        }
         self.dmg_types_mask |= 1u16 << (hit.dmg_type as u8);
         if let Some(r) = hit.reaction_kind() {
             self.reactions_mask |= reaction_to_bit(r);
@@ -129,7 +123,7 @@ pub enum CustomArgV2 {
     None,
     Int(i32),
     Uid(Uid),
-    DamageSet(DamageSetV2),
+    DamageSet(DamageSetV2, bool),
 }
 
 /// Mutable inline event state (modified directly by inline `modify*` listeners!).
@@ -303,6 +297,7 @@ pub enum QueuedEventV2 {
         heal_kind: HealKind,
         heal_via: SkillRef,
         damage_set: DamageSetV2,
+        cause_defeated: bool,
     },
     Enter {
         entity_uid: Uid,
@@ -456,6 +451,10 @@ pub struct EventBatchV2 {
     pub events_to_resolve: FixedVec<QueuedEventV2, 24>,
     /// Bitmask of character slots `(who * 3 + slot)` damaged since last `settle_boundary`.
     pub pending_damage_mask: u8,
+    /// Bitmask of character slots whose HP crossed `> 0 -> == 0` since last `settle_boundary`.
+    /// Per upstream #1232, `zeroHealth` / `causeDefeated` is scoped per boundary, NOT shared
+    /// across `eventBoundary()` calls inside `damage_by_slot`.
+    pub pending_zero_health_mask: u8,
     /// Insertion order of damaged slots since last `settle_boundary`.
     pub pending_damage_order: FixedVec<u8, 6>,
     /// Persistent per-slot damage records across explicit `eventBoundary()` calls within one skill.
@@ -474,6 +473,7 @@ impl Default for EventBatchV2 {
             pending_events: FixedVec::new(),
             events_to_resolve: FixedVec::new(),
             pending_damage_mask: 0,
+            pending_zero_health_mask: 0,
             pending_damage_order: FixedVec::new(),
             damage_by_slot: [DamageSetV2::default(); 6],
             settled_phase_log_idx: [255; 6],

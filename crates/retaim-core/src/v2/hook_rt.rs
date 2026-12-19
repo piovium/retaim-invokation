@@ -852,7 +852,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                 "who" => HVal::Int(i32::from(*who)),
                 "entity" | "caller" => HVal::Uid(*entity_uid),
                 "target" => match arg {
-                    CustomArgV2::DamageSet(d) => HVal::Uid(d.target_uid),
+                    CustomArgV2::DamageSet(d, _) => HVal::Uid(d.target_uid),
                     CustomArgV2::Uid(u) => HVal::Uid(*u),
                     _ => HVal::Uid(*entity_uid),
                 },
@@ -1120,6 +1120,12 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                 "oldValue" => HVal::Int(*old_value),
                 "newValue" => HVal::Int(*new_value),
                 "diffValue" => HVal::Int(*diff_value),
+                "info" => HVal::Obj(vec![
+                    ("entity", HVal::Uid(*entity_uid)),
+                    ("oldValue", HVal::Int(*old_value)),
+                    ("newValue", HVal::Int(*new_value)),
+                    ("diffValue", HVal::Int(*diff_value)),
+                ]),
                 _ => HVal::Null,
             },
             QueuedEventV2::DamageOrHeal {
@@ -1129,6 +1135,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                 heal_value,
                 heal_via,
                 damage_set,
+                cause_defeated,
                 ..
             } => match prop {
                 "target" | "character" => HVal::Uid(*target_uid),
@@ -1152,7 +1159,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                 } else {
                     damage_set.total_value
                 }),
-                "causeDefeated" => HVal::Bool(!*is_heal && damage_set.cause_defeated),
+                "causeDefeated" => HVal::Bool(!*is_heal && *cause_defeated),
                 "reactions" => {
                     if *is_heal {
                         HVal::List(Vec::new())
@@ -1388,7 +1395,7 @@ fn custom_arg_to_hval(ctx: &EngineCtx<'_>, arg: CustomArgV2) -> HVal {
         CustomArgV2::None => HVal::Null,
         CustomArgV2::Int(n) => HVal::Int(n),
         CustomArgV2::Uid(u) => HVal::Uid(u),
-        CustomArgV2::DamageSet(ds) => {
+        CustomArgV2::DamageSet(ds, cause_defeated) => {
             let hits = ds.hits[..ds.count as usize]
                 .iter()
                 .map(|h| {
@@ -1415,7 +1422,7 @@ fn custom_arg_to_hval(ctx: &EngineCtx<'_>, arg: CustomArgV2) -> HVal {
                 ("target", HVal::Uid(ds.target_uid)),
                 ("value", HVal::Int(ds.total_value)),
                 ("totalValue", HVal::Int(ds.total_value)),
-                ("causeDefeated", HVal::Bool(ds.cause_defeated)),
+                ("causeDefeated", HVal::Bool(cause_defeated)),
                 ("damages", HVal::List(hits)),
             ])
         }

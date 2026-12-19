@@ -405,6 +405,7 @@ pub struct PhaseDamageHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PhaseDamageRecord {
     pub target_uid: Uid,
+    pub target_def_idx: DefIdx,
     pub target_who: u8,
     /// bit0 = cause_defeated, bit1 = has_reaction
     pub flags: u8,

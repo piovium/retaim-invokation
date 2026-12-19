@@ -874,9 +874,9 @@ function serializeRoundSkillLog(
 interface DamageEventLike {
   readonly targetWho: PlayerIndex;
   readonly target: CharacterState;
+  readonly causeDefeated: boolean;
   readonly damageSet: {
     readonly totalValue: number;
-    readonly causeDefeated: boolean;
     readonly damages: readonly {
       readonly type: number;
       readonly value: number;
@@ -929,7 +929,7 @@ function serializePhaseDamageLog(
       target_slot,
       target_def_id: d.target.definition.id,
       total_value: d.damageSet.totalValue,
-      cause_defeated: d.damageSet.causeDefeated,
+      cause_defeated: d.causeDefeated,
       damages: d.damageSet.damages.map((dmg) => ({
         type: Number(dmg.type),
         value: dmg.value,

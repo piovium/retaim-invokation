@@ -7,7 +7,7 @@
 // `has_defeated`, and observable `ActionHistory` — projecting a single canonical `GameV2` per RPC
 // directly into `retaim_core::encoder::encode_actor_features` (0.0 ULP train-serve parity).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{
@@ -196,7 +196,7 @@ pub struct ShadowSession {
     pending_play_for_on_play: Option<(usize, i32, u32)>,
     pending_play_for_on_action: Option<(usize, i32, u32)>,
     pending_skill_plunging: Option<usize>,
-    pending_on_dispose: Vec<Option<(usize, i32)>>,
+    pending_on_dispose: VecDeque<Option<(usize, i32)>>,
     pending_damage_types: Vec<Option<(usize, u8)>>,
     entities: HashMap<i32, EntityRecord>,
     own_deck: OwnDeckTracker,
@@ -243,7 +243,7 @@ impl ShadowSession {
             pending_play_for_on_play: None,
             pending_play_for_on_action: None,
             pending_skill_plunging: None,
-            pending_on_dispose: Vec::new(),
+            pending_on_dispose: VecDeque::new(),
             pending_damage_types: Vec::new(),
             entities: HashMap::new(),
             own_deck: OwnDeckTracker::new(own_deck),
@@ -627,7 +627,7 @@ impl ShadowSession {
                                 }
                             }
                             "onDispose" => {
-                                if let Some(Some((w, area))) = self.pending_on_dispose.pop() {
+                                if let Some(Some((w, area))) = self.pending_on_dispose.pop_front() {
                                     if area == pb::EntityArea::Support as i32 {
                                         self.extensions.disposed_support_count[w] =
                                             self.extensions.disposed_support_count[w]
@@ -991,28 +991,25 @@ impl ShadowSession {
                             .entities
                             .get(&ent_id)
                             .is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
-                    let is_discard_or_tuning = matches!(
-                        rem.reason,
-                        x if x == pb::RemoveEntityReason::Discarded as i32
-                            || x == pb::RemoveEntityReason::ElementalTuning as i32
-                            || x == pb::RemoveEntityReason::Overflow as i32
-                    );
-                    if !is_discard_or_tuning
-                        && (rem.r#where == pb::EntityArea::Support as i32
-                            || rem.r#where == pb::EntityArea::Summon as i32)
+                    if (rem.r#where == pb::EntityArea::Support as i32
+                        || rem.r#where == pb::EntityArea::Summon as i32)
+                        && matches!(
+                            rem.reason,
+                            x if x == pb::RemoveEntityReason::Unspecified as i32
+                                || x == pb::RemoveEntityReason::TargetOfSupportPlayed as i32
+                        )
                     {
-                        self.pending_on_dispose.push(Some((w, rem.r#where)));
+                        self.pending_on_dispose.push_back(Some((w, rem.r#where)));
                     } else if matches!(
                         rem.reason,
                         x if x == pb::RemoveEntityReason::Discarded as i32
                             || x == pb::RemoveEntityReason::ElementalTuning as i32
-                            || x == pb::RemoveEntityReason::Overflow as i32
                             || x == pb::RemoveEntityReason::EquipmentReplaced as i32
-                            || x == pb::RemoveEntityReason::TargetOfSupportPlayed as i32
-                    ) || rem.r#where == pb::EntityArea::Character as i32
-                        || rem.r#where == pb::EntityArea::CombatStatus as i32
+                    ) || (rem.reason == pb::RemoveEntityReason::Unspecified as i32
+                        && (rem.r#where == pb::EntityArea::Character as i32
+                            || rem.r#where == pb::EntityArea::CombatStatus as i32))
                     {
-                        self.pending_on_dispose.push(None);
+                        self.pending_on_dispose.push_back(None);
                     }
                     if rem.reason == pb::RemoveEntityReason::ElementalTuning as i32 {
                         let def_idx = if w == me {
@@ -1892,8 +1889,14 @@ impl ShadowSession {
                     if let Some(&uid) = pb_char_to_uid.get(&rec.target_pb_id)
                         && players[p_idx].phase_damage_log.len() < MAX_PHASE_DAMAGE_LOG
                     {
+                        let target_def_idx = players[(rec.target_who & 1) as usize]
+                            .characters
+                            .iter()
+                            .find(|c| c.uid == uid)
+                            .map_or(0, |c| c.def_idx);
                         players[p_idx].phase_damage_log.push(PhaseDamageRecord {
                             target_uid: uid,
+                            target_def_idx,
                             target_who: rec.target_who,
                             flags: rec.flags,
                             dmg_types_mask: rec.dmg_types_mask,

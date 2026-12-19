@@ -611,11 +611,11 @@ pub fn eval_detailed_event(
                 is_heal: false,
                 target_uid,
                 target_area,
-                damage_set,
+                cause_defeated,
                 ..
             }),
         ) => {
-            damage_set.cause_defeated
+            *cause_defeated
                 && check_relative(caller_uid, caller_area, *target_uid, *target_area, listen)
         }
         (
@@ -1646,10 +1646,11 @@ impl<'a> EngineCtx<'a> {
             target_who,
             target_slot as u8,
             hit,
-            old_hp,
-            new_hp,
         );
         let bit = 1u8 << slot_idx;
+        if old_hp > 0 && new_hp == 0 {
+            self.batch.pending_zero_health_mask |= bit;
+        }
         if (self.batch.pending_damage_mask & bit) == 0 {
             self.batch.pending_damage_mask |= bit;
             self.batch.pending_damage_order.push(slot_idx as u8);
@@ -1933,6 +1934,7 @@ impl<'a> EngineCtx<'a> {
             heal_kind: kind,
             heal_via: self.skill_ref,
             damage_set: DamageSetV2::default(),
+            cause_defeated: false,
         });
     }
 
@@ -1947,20 +1949,25 @@ impl<'a> EngineCtx<'a> {
         let mut safe_events = FixedVec::<(u8, QueuedEventV2), 6>::new();
         let mut crit_events = FixedVec::<(u8, QueuedEventV2), 6>::new();
         let order = self.batch.pending_damage_order;
+        let zero_mask = self.batch.pending_zero_health_mask;
         self.batch.pending_damage_order.clear();
         self.batch.pending_damage_mask = 0;
+        self.batch.pending_zero_health_mask = 0;
 
         for &slot_idx in order.iter() {
             let s = slot_idx as usize;
+            let bit = 1u8 << s;
             let who = (s / 3) as u8;
             let cslot = s % 3;
             let target_uid = self.state.players[who as usize].characters[cslot].uid;
+            let target_def_idx = self.state.players[who as usize].characters[cslot].def_idx;
             let target_area = EntityArea {
                 who,
                 kind: AreaKind::Characters,
                 host_uid: Uid::NONE,
             };
-            if self.batch.damage_by_slot[s].cause_defeated {
+            let mut cause_defeated = false;
+            if (zero_mask & bit) != 0 {
                 let mut zero_arg = InlineEventArg::ModifyZeroHealth {
                     target_uid,
                     target_area,
@@ -1973,10 +1980,10 @@ impl<'a> EngineCtx<'a> {
                     _ => None,
                 };
                 if let Some(heal_v) = immune_heal {
-                    self.batch.damage_by_slot[s].cause_defeated = false;
                     self.heal_single(heal_v, target_uid, HealKind::ImmuneDefeated);
                 } else {
                     defeat_character_v2(self.reg, self.state, who, cslot);
+                    cause_defeated = true;
                     self.batch.caused_defeat = true;
                 }
             }
@@ -2001,22 +2008,28 @@ impl<'a> EngineCtx<'a> {
             }
             let rec = PhaseDamageRecord {
                 target_uid,
+                target_def_idx,
                 target_who: who,
-                flags: u8::from(dmg_set.cause_defeated) | (u8::from(dmg_set.has_reaction()) << 1),
+                flags: u8::from(cause_defeated) | (u8::from(dmg_set.has_reaction()) << 1),
                 dmg_types_mask: dmg_set.dmg_types_mask,
                 total_value: dmg_set.total_value.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
                 hits,
             };
-            // Exact upstream `EventBatch` shared `DamageRecordDraft` across `eventBoundary()`:
-            // if this slot was already settled earlier in the same skill batch, refresh the earlier
-            // `phase_damage_log` entry and earlier queued `DamageOrHeal` event in place too!
+            // Exact upstream `EventBatch` shared `DamageRecordDraft` across `eventBoundary()`,
+            // while keeping `causeDefeated` scoped strictly per boundary (#1232).
             let prev_log = self.batch.settled_phase_log_idx[s];
             if prev_log != 255
                 && let Some(slot_rec) = self.state.players[who as usize]
                     .phase_damage_log
                     .get_mut(prev_log as usize)
             {
-                *slot_rec = rec;
+                let prev_cd = slot_rec.flags & 1;
+                let prev_def = slot_rec.target_def_idx;
+                *slot_rec = PhaseDamageRecord {
+                    target_def_idx: prev_def,
+                    flags: prev_cd | (u8::from(dmg_set.has_reaction()) << 1),
+                    ..rec
+                };
             }
             let prev_ev = self.batch.settled_event_idx[s];
             if prev_ev != 255
@@ -2039,8 +2052,9 @@ impl<'a> EngineCtx<'a> {
                 heal_kind: HealKind::Normal,
                 heal_via: SkillRef::default(),
                 damage_set: dmg_set,
+                cause_defeated,
             };
-            if dmg_set.cause_defeated {
+            if cause_defeated {
                 crit_events.push((s as u8, ev));
             } else {
                 safe_events.push((s as u8, ev));
@@ -3891,8 +3905,9 @@ impl<'a> EngineCtx<'a> {
             CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: false,
                 damage_set,
+                cause_defeated,
                 ..
-            }) => CustomArgV2::DamageSet(*damage_set),
+            }) => CustomArgV2::DamageSet(*damage_set, *cause_defeated),
             CurrentEvent::Queued(QueuedEventV2::Dispose { entity_uid, .. })
             | CurrentEvent::Queued(QueuedEventV2::Enter { entity_uid, .. })
             | CurrentEvent::Queued(QueuedEventV2::EntrySettled { entity_uid, .. }) => {
