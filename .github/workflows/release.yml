@@ -1,0 +1,142 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "model/*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag name (created if missing, updated with binaries if existing)"
+        required: true
+        type: string
+      ref:
+        description: "Git ref or commit SHA to build (defaults to inputs.tag when omitted)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            artifact: retaim-ai-macos-arm64-amx
+            features: "--no-default-features --features amx"
+            rustflags: "-C target-cpu=apple-m1"
+            archive: tar.gz
+            bin: retaim-ai
+          - os: macos-14
+            artifact: retaim-ai-macos-arm64-metal
+            features: "--no-default-features --features metal"
+            rustflags: "-C target-cpu=apple-m1"
+            archive: tar.gz
+            bin: retaim-ai
+          - os: ubuntu-latest
+            artifact: retaim-ai-linux-x86_64-flex
+            features: "--no-default-features --features flex"
+            rustflags: "-C target-cpu=x86-64-v2"
+            archive: tar.gz
+            bin: retaim-ai
+          - os: ubuntu-latest
+            artifact: retaim-ai-linux-x86_64-wgpu
+            features: "--no-default-features --features wgpu"
+            rustflags: "-C target-cpu=x86-64-v2"
+            archive: tar.gz
+            bin: retaim-ai
+          - os: windows-latest
+            artifact: retaim-ai-windows-x86_64-flex
+            features: "--no-default-features --features flex"
+            rustflags: "-C target-cpu=x86-64-v2"
+            archive: zip
+            bin: retaim-ai.exe
+          - os: windows-latest
+            artifact: retaim-ai-windows-x86_64-wgpu
+            features: "--no-default-features --features wgpu"
+            rustflags: "-C target-cpu=x86-64-v2"
+            archive: zip
+            bin: retaim-ai.exe
+
+    steps:
+      - name: Checkout repository with pinned submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref || inputs.tag) || github.ref }}
+
+      - name: Install pinned Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.artifact }}
+
+      - name: Build retaim-ai (release)
+        env:
+          CARGO_BUILD_RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release -p retaim-ai ${{ matrix.features }}
+
+      - name: Package archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          cp "target/release/${{ matrix.bin }}" LICENSE README.md stage/
+          tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C stage "${{ matrix.bin }}" LICENSE README.md
+
+      - name: Package archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
+          Copy-Item "target/release/${{ matrix.bin }}", "LICENSE", "README.md" -Destination stage/
+          Compress-Archive -Path "stage/*" -DestinationPath "dist/${{ matrix.artifact }}.zip" -Force
+
+      - name: Upload built archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS-binaries.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
