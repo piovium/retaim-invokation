@@ -1082,54 +1082,102 @@ fn infer_rollout_chunk(
     });
     let (mut act_f_t, mut chosen_lp_t) = sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
 
-    // Per-env Stratified Reservoir PFSP: route each PFSP env `g_i < pfsp_envs` to its assigned opponent
-    if !active_opps.is_empty() && pfsp_envs > env_offset {
-        let num_opps = active_opps.len();
+    // Per-env Stratified Reservoir PFSP:
+    // - On single-opponent fast path (`active_opps.len() == 1`), run one constant-shape
+    //   `[0..local_lim]` forward with zero H2D uploads or scatter/gather kernels, and merge
+    //   opponent-turn rows on CPU after a single combined D2H readback.
+    // - On multi-opponent path (`n >= 512` CUDA), route each PFSP env to its assigned opponent.
+    let packed_vec: Vec<f32> = if active_opps.len() == 1 && pfsp_envs > env_offset {
         let local_lim = (pfsp_envs - env_offset).min(chunk_n);
-        for (opp_slot, &pool_idx) in active_opps.iter().enumerate() {
-            scratch.opp_indices.clear();
-            for (local_i, &next_actor) in step_out.next_actors.iter().enumerate().take(local_lim) {
-                let global_i = env_offset + local_i;
-                if global_i % num_opps == opp_slot && next_actor != (global_i % 2) as u8 {
-                    scratch.opp_indices.push(local_i as i32);
-                }
-            }
-            if scratch.opp_indices.is_empty() {
-                continue;
-            }
-            let opp_net = &pool.get(pool_idx).net;
-            let idx_t = Tensor::<1, Int>::from_data(scratch.opp_indices.as_slice(), infer_device);
-            let opp_obs = obs_t.clone().select(0, idx_t.clone());
-            let opp_tok = tok_t.clone().select(0, idx_t.clone());
-            let opp_eq = eq_t.clone().select(0, idx_t.clone());
-            let opp_msk = msk_t.clone().select(0, idx_t);
+        let any_opp_turn = step_out
+            .next_actors
+            .iter()
+            .enumerate()
+            .take(local_lim)
+            .any(|(local_i, &next_actor)| next_actor != ((env_offset + local_i) % 2) as u8);
+        if any_opp_turn {
+            let opp_net = &pool.get(active_opps[0]).net;
+            let opp_obs = obs_t.clone().slice([0..local_lim, 0..ACTOR_OBS_DIM]);
+            let opp_tok = tok_t.clone().slice([0..local_lim, 0..NUM_ENTITY_TOKENS]);
+            let opp_eq = eq_t.clone().slice([0..local_lim, 0..CHAR_EQUIP_SLOTS]);
+            let opp_msk = msk_t.clone().slice([0..local_lim, 0..ACTION_SPACE_SIZE]);
             let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_eq, opp_msk.clone());
             let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
 
-            let is_opp = &mut scratch.is_opp_host[..chunk_n];
-            let gather = &mut scratch.gather_idx[..chunk_n];
-            is_opp.fill(0.0);
-            gather.fill(0);
-            for (slot_pos, &li) in scratch.opp_indices.iter().enumerate() {
-                let uli = li as usize;
-                is_opp[uli] = 1.0;
-                gather[uli] = slot_pos as i32;
+            let self_flat = Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
+                .reshape([chunk_n * 3]);
+            let opp_flat = Tensor::cat(vec![opp_act_f, opp_lp_f], 1).reshape([local_lim * 2]);
+            let mut combined: Vec<f32> = Tensor::cat(vec![self_flat, opp_flat], 0)
+                .into_data()
+                .try_to_vec()
+                .unwrap();
+            let (self_part, opp_part) = combined.split_at_mut(chunk_n * 3);
+            for (local_i, &next_actor) in step_out.next_actors.iter().enumerate().take(local_lim) {
+                if next_actor != ((env_offset + local_i) % 2) as u8 {
+                    self_part[local_i * 3] = opp_part[local_i * 2];
+                    self_part[local_i * 3 + 1] = opp_part[local_i * 2 + 1];
+                }
             }
-            let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([chunk_n, 1]);
-            let keep_self = use_opp.clone().neg().add_scalar(1.0f32);
-            let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
-            let opp_act_full = opp_act_f.select(0, g_idx.clone());
-            let opp_lp_full = opp_lp_f.select(0, g_idx);
-
-            act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
-            chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
+            combined.truncate(chunk_n * 3);
+            combined
+        } else {
+            Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
+                .into_data()
+                .try_to_vec()
+                .unwrap()
         }
-    }
+    } else {
+        if active_opps.len() > 1 && pfsp_envs > env_offset {
+            let num_opps = active_opps.len();
+            let local_lim = (pfsp_envs - env_offset).min(chunk_n);
+            for (opp_slot, &pool_idx) in active_opps.iter().enumerate() {
+                scratch.opp_indices.clear();
+                for (local_i, &next_actor) in
+                    step_out.next_actors.iter().enumerate().take(local_lim)
+                {
+                    let global_i = env_offset + local_i;
+                    if global_i % num_opps == opp_slot && next_actor != (global_i % 2) as u8 {
+                        scratch.opp_indices.push(local_i as i32);
+                    }
+                }
+                if scratch.opp_indices.is_empty() {
+                    continue;
+                }
+                let opp_net = &pool.get(pool_idx).net;
+                let idx_t =
+                    Tensor::<1, Int>::from_data(scratch.opp_indices.as_slice(), infer_device);
+                let opp_obs = obs_t.clone().select(0, idx_t.clone());
+                let opp_tok = tok_t.clone().select(0, idx_t.clone());
+                let opp_eq = eq_t.clone().select(0, idx_t.clone());
+                let opp_msk = msk_t.clone().select(0, idx_t);
+                let (olp, _) = opp_net.forward_policy(opp_obs, opp_tok, opp_eq, opp_msk.clone());
+                let (opp_act_f, opp_lp_f) = sample_gumbel_on_device(olp, opp_msk, infer_device);
 
-    let packed_vec: Vec<f32> = Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
-        .into_data()
-        .try_to_vec()
-        .unwrap();
+                let is_opp = &mut scratch.is_opp_host[..chunk_n];
+                let gather = &mut scratch.gather_idx[..chunk_n];
+                is_opp.fill(0.0);
+                gather.fill(0);
+                for (slot_pos, &li) in scratch.opp_indices.iter().enumerate() {
+                    let uli = li as usize;
+                    is_opp[uli] = 1.0;
+                    gather[uli] = slot_pos as i32;
+                }
+                let use_opp = Tensor::<1>::from_data(&*is_opp, infer_device).reshape([chunk_n, 1]);
+                let keep_self = use_opp.clone().neg().add_scalar(1.0f32);
+                let g_idx = Tensor::<1, Int>::from_data(&*gather, infer_device);
+                let opp_act_full = opp_act_f.select(0, g_idx.clone());
+                let opp_lp_full = opp_lp_f.select(0, g_idx);
+
+                act_f_t = act_f_t * keep_self.clone() + opp_act_full * use_opp.clone();
+                chosen_lp_t = chosen_lp_t * keep_self + opp_lp_full * use_opp;
+            }
+        }
+
+        Tensor::cat(vec![act_f_t, chosen_lp_t, val_t.unsqueeze_dim(1)], 1)
+            .into_data()
+            .try_to_vec()
+            .unwrap()
+    };
 
     ChunkInferResult {
         obs_t,
@@ -1430,8 +1478,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         }
 
         let infer_net = make_infer_net(&model);
+        let max_active_opps = if n >= 512 { MAX_ACTIVE_PFSP_OPPS } else { 1 };
         let active_opps = if pfsp_envs > 0 && !pool.is_empty() {
-            pool.sample_active_opponents(MAX_ACTIVE_PFSP_OPPS, &mut rng)
+            pool.sample_active_opponents(max_active_opps, &mut rng)
         } else {
             Vec::new()
         };
