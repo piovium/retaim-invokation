@@ -6,7 +6,7 @@
 
 pub const UPSTREAM_VERSION: &str = "latest (v7.3.0)";
 pub const UPSTREAM_DATA_PKG: &str = "0.22.1+gi-7-3-0";
-pub const UPSTREAM_COMMIT: &str = "b21dfa2978c1ee0d706b3ae8d3afbcd7aef33ec1";
+pub const UPSTREAM_COMMIT: &str = "bdaeec6357be2bc0cb9c395fd3bb047ccaad1196";
 
 pub const VAR_NAMES: &[&str] = &[
     "absorbedCount",
