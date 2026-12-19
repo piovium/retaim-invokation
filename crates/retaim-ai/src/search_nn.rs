@@ -25,7 +25,7 @@ use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::{
     CardInst, DicePoolV2, GameStateV2, MAX_HANDS, MAX_PILE, RngV2, WaitingV2,
 };
-use retaim_core::v2::types::{DefIdx, DiceKind};
+use retaim_core::v2::types::{DefIdx, DiceKind, PhaseKind};
 
 use crate::model::RetaimNet;
 
@@ -447,7 +447,10 @@ fn sample_belief_determinization(
     det.state.rng = RngV2::new_exact(rng.next_u32().max(1));
 
     // 1. Sample opponent dice from Belief Head `[0..8]` (trained against `count * 0.25`) while conserving total dice count
-    let total_dice = det.state.players[opp].dice.total();
+    let mut total_dice = det.state.players[opp].dice.total();
+    if total_dice == 0 && det.state.phase == PhaseKind::Roll {
+        total_dice = 8;
+    }
     if total_dice > 0 {
         let mut weights = [0.0f32; 8];
         let mut w_sum = 0.0f32;
@@ -1355,5 +1358,33 @@ mod tests {
             assert!(c.q.is_finite());
             assert!(c.prior.is_finite());
         }
+    }
+
+    #[test]
+    fn sample_belief_det_synthesizes_eight_opp_dice_in_roll_phase() {
+        let reg = &REGISTRY_V2;
+        let cards: Vec<u32> = (0..30).map(|i| 332001 + (i % 10)).collect();
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(54321);
+
+        game.state.phase = PhaseKind::Roll;
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        let det_roll = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
+        assert_eq!(det_roll.state.players[1].dice.total(), 8);
+
+        game.state.phase = PhaseKind::Action;
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        let det_action = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
+        assert_eq!(det_action.state.players[1].dice.total(), 0);
     }
 }

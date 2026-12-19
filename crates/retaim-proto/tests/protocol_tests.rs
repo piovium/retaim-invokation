@@ -2590,3 +2590,60 @@ fn room_cleanup_handle_deletes_waiting_and_tolerates_conflict_and_404() {
         );
     }
 }
+
+#[test]
+fn shadow_roll_phase_populates_hidden_opponent_eight_dice() {
+    use retaim_core::v2::types::DiceKind;
+    use retaim_proto::bridge::ShadowSession;
+
+    for me in 0..2usize {
+        let opp = me ^ 1;
+        let mut st = sample_pb_state();
+        st.phase = pb::PhaseType::Roll as i32;
+        st.current_turn = me as i32;
+        st.player[me].dice = vec![3, 3, 3, 3, 4, 4, 8, 8]; // 4 Pyro, 2 Electro, 2 Omni
+        st.player[opp].dice = vec![]; // hidden by live server during Roll
+
+        let req = pb::Request {
+            request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+        };
+        let session = ShadowSession::new(me, None);
+        let view = session.prepare_decision(&st, &req);
+        let shadow = view.shadow_game.expect("Roll shadow game");
+        assert_eq!(shadow.state.players[me].dice.count(DiceKind::Pyro), 4);
+        assert_eq!(shadow.state.players[me].dice.count(DiceKind::Electro), 2);
+        assert_eq!(
+            shadow.state.players[me].dice.count(DiceKind::OmniOrAligned),
+            2
+        );
+        assert_eq!(
+            shadow.state.players[opp].dice.total(),
+            8,
+            "Roll phase must populate 8 hidden opponent dice for me={me}"
+        );
+        assert!(
+            (view.actor_obs[16] - 0.5).abs() < 1e-6,
+            "actor_obs[16] must reflect 8 hidden opponent dice, got {}",
+            view.actor_obs[16]
+        );
+
+        // Action phase with 0 opponent dice means the opponent actually spent all dice — keep 0!
+        st.phase = pb::PhaseType::Action as i32;
+        let act_req = pb::Request {
+            request: Some(pb::request::Request::Action(pb::ActionRequest {
+                action: vec![pb::Action {
+                    action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                    ..Default::default()
+                }],
+            })),
+        };
+        let act_view = session.prepare_decision(&st, &act_req);
+        let act_shadow = act_view.shadow_game.expect("Action shadow game");
+        assert_eq!(
+            act_shadow.state.players[opp].dice.total(),
+            0,
+            "Action phase must NOT fabricate opponent dice when truly empty (me={me})"
+        );
+        assert_eq!(act_view.actor_obs[16], 0.0);
+    }
+}

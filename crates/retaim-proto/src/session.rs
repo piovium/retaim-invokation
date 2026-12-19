@@ -1602,6 +1602,13 @@ impl ShadowSession {
             if hidden_dice > 0 {
                 pool.add(DiceKind::OmniOrAligned, hidden_dice);
             }
+            if p_idx != me && pool.total() == 0 && phase == PhaseKind::Roll {
+                // Live server sends an empty dice list for the opponent during Phase::Roll until
+                // both players finish rerolling, whereas Core (`enter_roll_phase`) always rolls 8
+                // dice for both players before either rerolls. Populate 8 placeholder dice for
+                // bit-exact train-serve `actor_obs[16]` parity and SO-ISMCTS belief determinization.
+                pool.add(DiceKind::OmniOrAligned, 8);
+            }
             ps.dice = pool;
             ps.declared_end = pb_p.declared_end;
             ps.legend_used = pb_p.legend_used;
