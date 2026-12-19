@@ -1019,6 +1019,12 @@ fn main() {
             if let Some(v) = arg_val(&args, "--decks") {
                 cfg.decks_path = Some(v);
             }
+            if let Some(v) = arg_val(&args, "--focus-decks") {
+                cfg.focus_decks_path = Some(v);
+            }
+            if let Some(v) = arg_val(&args, "--focus-ratio").and_then(|s| s.parse().ok()) {
+                cfg.focus_ratio = v;
+            }
             if let Some(v) = arg_val(&args, "--mix-random").and_then(|s| s.parse().ok()) {
                 cfg.mix_random = v;
             }
@@ -1604,6 +1610,106 @@ mod tests {
             &rnad_path,
             &state_path,
             &meta_path,
+            &format!("{}.metrics.jsonl", stem_str),
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn focus_decks_1vn_and_granular_metrics_jsonl_work() {
+        use crate::ppo::{PpoConfig, resolve_deck_pool, resolve_focus_deck_pool, run_ppo_training};
+        use retaim_core::deck_pool::DeckPool;
+
+        let classic = DeckPool::builtin_classic();
+        let focus_spec = "classic";
+        let focus_pool = resolve_focus_deck_pool(focus_spec);
+        let focus_deck = focus_pool.decks[0].clone();
+        let single_focus = DeckPool::from_owned("single_focus", vec![focus_deck.clone()]).unwrap();
+        let env = RustBatchEnv::with_focus_decks(
+            8,
+            99,
+            0.0,
+            classic.clone(),
+            0.0,
+            Some(single_focus.clone()),
+            1.0,
+        );
+        for i in 0..8 {
+            let [c0, c1] = env.seat_char_ids(i);
+            assert!(
+                c0 == focus_deck.characters || c1 == focus_deck.characters,
+                "env {i} missing focus deck on either seat: {c0:?} vs {c1:?}"
+            );
+        }
+
+        // Verify share-code resolution works too
+        let code = "J0Di9G0YHaHhiuEbJ6Hyun8gCTJxA7kgDEKgBMogDWKQBtkjIYLSR0QkJHJSakUmD6AA";
+        let from_code = resolve_focus_deck_pool(code);
+        assert_eq!(from_code.len(), 1);
+        assert_eq!(from_code.decks[0].characters, [1614, 1612, 1315]);
+
+        let device = Device::default();
+        let stem =
+            std::env::temp_dir().join(format!("retaim_v4_metrics_test_{}", std::process::id()));
+        let ckpt = stem.with_extension("mpk");
+        let metrics_path = format!("{}.metrics.jsonl", stem.to_str().unwrap());
+        let cfg = PpoConfig {
+            num_envs: 4,
+            rollout_steps: 8,
+            total_updates: 2,
+            minibatch_size: 16,
+            ppo_epochs: 1,
+            d_model: 32,
+            n_heads: 2,
+            n_layers: 1,
+            decks_path: Some("classic".to_string()),
+            focus_decks_path: Some(code.to_string()),
+            focus_ratio: 0.85,
+            mix_random: 0.1,
+            log_every: 1,
+            eval_every: 0,
+            save_every: 0,
+            save_path: ckpt.to_str().unwrap().to_string(),
+            ..PpoConfig::default()
+        };
+        let _ = resolve_deck_pool(Some("classic"));
+        run_ppo_training(&cfg, &device);
+
+        let content = std::fs::read_to_string(&metrics_path).expect("metrics.jsonl created");
+        let lines: Vec<serde_json::Value> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert!(lines.len() >= 3, "expected config + 2 train lines");
+        assert_eq!(lines[0]["type"], "config");
+        assert_eq!(lines[0]["arch"], "v4.0-perceiverio-unified-entities");
+        let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
+        for key in [
+            "loss",
+            "pg_loss",
+            "v_oracle_loss",
+            "v_pub_loss",
+            "belief_loss",
+            "entropy",
+            "approx_kl",
+            "clip_frac",
+            "rnad_kl",
+        ] {
+            let v = tr[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("missing finite metric {key}"));
+            assert!(v.is_finite(), "metric {key} not finite: {v}");
+        }
+
+        let stem_str = stem.to_str().unwrap();
+        for p in [
+            ckpt.to_str().unwrap(),
+            &format!("{stem_str}.optim.mpk"),
+            &format!("{stem_str}.rnad.mpk"),
+            &format!("{stem_str}.state.json"),
+            &format!("{stem_str}.meta.json"),
+            &metrics_path,
         ] {
             let _ = std::fs::remove_file(p);
         }

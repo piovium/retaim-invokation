@@ -79,6 +79,10 @@ pub struct PpoConfig {
     pub resume_path: Option<String>,
     /// Deck pool source (`None` / `"v7.3"` -> latest embedded `decks/meta.toml`, `"classic"` -> 8 classic Meta decks, or TOML file path).
     pub decks_path: Option<String>,
+    /// Optional asymmetric focus-deck pool (`"v7.3"`, `"classic"`, TOML path, or comma-separated 68-char share codes).
+    pub focus_decks_path: Option<String>,
+    /// Fraction `[0.0, 1.0]` of episodes that place a focus deck on a random seat against the general/opponent pool.
+    pub focus_ratio: f32,
     /// Fraction `[0.0, 1.0]` of training episodes using Synergy-Aware General Decks from all 149 verified characters.
     pub mix_random: f32,
     /// Rollout & frozen R-NaD inference precision (`BF16` / `F16` / `F32`; optimizer weights remain FP32).
@@ -133,6 +137,8 @@ impl Default for PpoConfig {
             save_path: "checkpoints/burn_latest".to_string(),
             resume_path: None,
             decks_path: None,
+            focus_decks_path: None,
+            focus_ratio: 0.85,
             mix_random: 0.30,
             infer_dtype: default_infer_dtype(),
             seed: 42,
@@ -580,6 +586,39 @@ pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
     }
 }
 
+/// Resolve an asymmetric focus-deck pool from `"v7.3"` / `"meta"` / `"classic"`, a TOML path,
+/// or comma-separated 68-char GI TCG share code(s).
+pub fn resolve_focus_deck_pool(spec: &str) -> DeckPool {
+    let trimmed = spec.trim();
+    if matches!(trimmed, "v7.3" | "latest" | "meta" | "classic")
+        || trimmed.ends_with(".toml")
+        || Path::new(trimmed).exists()
+    {
+        return resolve_deck_pool(Some(if trimmed == "meta" { "v7.3" } else { trimmed }));
+    }
+    let mut decks = Vec::new();
+    for (idx, raw_code) in trimmed.split(',').enumerate() {
+        let code = raw_code.trim();
+        if code.is_empty() {
+            continue;
+        }
+        let (chars, cards) = retaim_core::share_code::decode_share_code(&REGISTRY_V2, code)
+            .unwrap_or_else(|e| panic!("invalid --focus-decks share code #{idx}: {e}"));
+        let spec = OwnedDeckSpec {
+            name: format!("focus_{idx}"),
+            characters: chars,
+            cards,
+            weight: 1.0,
+            tags: vec!["focus".to_string()],
+        };
+        retaim_core::deck_pool::verify_deck(&REGISTRY_V2, &spec)
+            .unwrap_or_else(|e| panic!("illegal --focus-decks share code #{idx}: {e}"));
+        decks.push(spec);
+    }
+    DeckPool::from_owned("cli:focus_codes", decks)
+        .unwrap_or_else(|e| panic!("failed to build --focus-decks pool: {e}"))
+}
+
 // ============================================================================
 // Paired-Seat Evaluation & Held-Out Generalization Suite
 // ============================================================================
@@ -848,7 +887,7 @@ fn save_full_training_checkpoint(
 
     // Save full resume state (`<stem>.state.json`)
     let state_json = serde_json::json!({
-        "arch": "v3.5-perceiverio-dualbank",
+        "arch": "v4.0-perceiverio-unified-entities",
         "update": updates_done,
         "global_steps": global_steps,
         "pfsp_meta": {
@@ -873,11 +912,13 @@ fn save_full_training_checkpoint(
 
     // Maintain `.meta.json` summary alongside checkpoint
     let meta = serde_json::json!({
-        "arch": "v3.5-perceiverio-dualbank",
+        "arch": "v4.0-perceiverio-unified-entities",
         "upstream_commit": parse_upstream_field("commit"),
         "gi_version": parse_upstream_field("game_version"),
         "decks_source": pool.source,
         "num_decks": pool.len(),
+        "focus_decks": cfg.focus_decks_path,
+        "focus_ratio": if cfg.focus_decks_path.is_some() { cfg.focus_ratio } else { 0.0 },
         "mix_random": cfg.mix_random,
         "updates": updates_done,
         "global_steps": global_steps,
@@ -1041,7 +1082,9 @@ fn infer_rollout_chunk(
 // ============================================================================
 
 pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
+    use std::io::Write;
     let deck_pool = resolve_deck_pool(cfg.decks_path.as_deref());
+    let focus_pool = cfg.focus_decks_path.as_deref().map(resolve_focus_deck_pool);
     let train_device = Device::autodiff(infer_device.clone());
     let net_cfg = RetaimNetConfig::new()
         .with_vocab_size(VOCAB_SIZE)
@@ -1058,7 +1101,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
     let mut model = match cfg.resume_path.as_deref() {
         Some(path) => {
-            println!("[Retaim SOTA-v3.5 Burn-RL] Resuming full training state from {path}");
+            println!("[Retaim SOTA-v4.0 Burn-RL] Resuming full training state from {path}");
             let stem = ckpt_stem(path);
             let state_path = format!("{stem}.state.json");
             if let Ok(raw) = std::fs::read_to_string(&state_path)
@@ -1131,12 +1174,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     };
 
     let n = cfg.num_envs.max(1);
-    let mut env = RustBatchEnv::with_decks(
+    let mut env = RustBatchEnv::with_focus_decks(
         n,
         cfg.seed,
         cfg.hp_shaping,
         deck_pool.clone(),
         cfg.mix_random,
+        focus_pool.clone(),
+        cfg.focus_ratio,
     );
     env.set_gamma(cfg.gamma);
 
@@ -1201,8 +1246,19 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let start_time = Instant::now();
     let total_target_updates = start_update + cfg.total_updates;
 
+    let focus_desc = focus_pool
+        .as_ref()
+        .map(|fp| {
+            format!(
+                " | focus={} ({}, ratio={:.2})",
+                fp.source,
+                fp.len(),
+                cfg.focus_ratio
+            )
+        })
+        .unwrap_or_default();
     println!(
-        "[Retaim SOTA-v3.5 Burn-RL] PerceiverIO+DualBank | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}",
+        "[Retaim SOTA-v4.0 Burn-RL] PerceiverIO+UnifiedEntities(80) | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}{focus_desc}",
         cfg.infer_dtype,
         cfg.minibatch_size,
         cfg.d_model,
@@ -1213,6 +1269,56 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         deck_pool.len(),
         cfg.mix_random,
     );
+
+    let save_stem = ckpt_stem(&cfg.save_path);
+    let metrics_path = format!("{save_stem}.metrics.jsonl");
+    if let Some(parent) = Path::new(&metrics_path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut metrics_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(cfg.resume_path.is_some())
+        .truncate(cfg.resume_path.is_none())
+        .write(true)
+        .open(&metrics_path)
+        .ok()
+        .map(std::io::BufWriter::new);
+    let mut write_metric = |val: &serde_json::Value| {
+        if let Some(ref mut w) = metrics_file
+            && serde_json::to_writer(&mut *w, val).is_ok()
+            && w.write_all(b"\n").is_ok()
+        {
+            let _ = w.flush();
+        }
+    };
+    write_metric(&serde_json::json!({
+        "type": "config",
+        "arch": "v4.0-perceiverio-unified-entities",
+        "num_entity_tokens": NUM_ENTITY_TOKENS,
+        "actor_obs_dim": ACTOR_OBS_DIM,
+        "envs": n,
+        "rollout_steps": t_steps,
+        "minibatch": cfg.minibatch_size,
+        "epochs": cfg.ppo_epochs,
+        "lr": cfg.lr,
+        "d_model": cfg.d_model,
+        "n_heads": cfg.n_heads,
+        "n_layers": cfg.n_layers,
+        "rnad_eta": cfg.rnad_eta,
+        "rnad_sync_every": cfg.rnad_sync_every,
+        "decks_source": deck_pool.source,
+        "num_decks": deck_pool.len(),
+        "focus_decks": cfg.focus_decks_path,
+        "focus_count": focus_pool.as_ref().map_or(0, |fp| fp.len()),
+        "focus_ratio": if focus_pool.is_some() { cfg.focus_ratio } else { 0.0 },
+        "mix_random": cfg.mix_random,
+        "start_update": start_update,
+        "total_target_updates": total_target_updates,
+        "infer_dtype": format!("{:?}", cfg.infer_dtype),
+        "amp": use_amp,
+    }));
 
     for local_upd in 1..=cfg.total_updates {
         let update = start_update + local_upd;
@@ -1701,6 +1807,14 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             .reshape([batch_total, 6]);
 
         let mut loss_acc_t: Option<Tensor<1>> = None;
+        let mut pg_acc_t: Option<Tensor<1>> = None;
+        let mut vo_acc_t: Option<Tensor<1>> = None;
+        let mut vp_acc_t: Option<Tensor<1>> = None;
+        let mut bel_acc_t: Option<Tensor<1>> = None;
+        let mut ent_acc_t: Option<Tensor<1>> = None;
+        let mut akl_acc_t: Option<Tensor<1>> = None;
+        let mut clip_acc_t: Option<Tensor<1>> = None;
+        let mut rkl_acc_t: Option<Tensor<1>> = None;
         let mut mb_count = 0usize;
         let mut prof_perm_ms = 0.0f64;
         let mut prof_fwd_ms = 0.0f64;
@@ -1826,14 +1940,15 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 let ent_per_state = -(probs.clone() * safe_lp.clone())
                     .sum_dim(1)
                     .squeeze_dim::<1>(1);
-                let entropy = (ent_per_state * lm_t).sum().div(lm_denom.clone());
+                let entropy = (ent_per_state * lm_t.clone()).sum().div(lm_denom.clone());
 
-                let mut loss = pg_loss
-                    + (v_oracle_loss + v_pub_loss).mul_scalar(cfg.vf_coef)
-                    + belief_loss.mul_scalar(cfg.belief_coef)
-                    - entropy.mul_scalar(cfg.ent_coef);
+                let mut loss = pg_loss.clone()
+                    + (v_oracle_loss.clone() + v_pub_loss.clone()).mul_scalar(cfg.vf_coef)
+                    + belief_loss.clone().mul_scalar(cfg.belief_coef)
+                    - entropy.clone().mul_scalar(cfg.ent_coef);
 
                 // 5. Exact Single-Counted R-NaD step-t KL penalty (self-play only: masked by `sp_t`; `reg_inf` is pre-masked)
+                let mut rnad_kl_det: Option<Tensor<1>> = None;
                 if let Some(ref reg_lp_ep) = ep_reg_lp {
                     let mut reg_lp_t = reg_lp_ep.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
                     if reg_lp_t.dtype() != DType::F32 {
@@ -1844,25 +1959,54 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         .squeeze_dim::<1>(1);
                     let sp_denom = sp_t.clone().sum().clamp_min(1.0);
                     let kl_loss = (kl_per_state * sp_t).sum().div(sp_denom);
+                    if should_log {
+                        rnad_kl_det = Some(kl_loss.clone().detach());
+                    }
                     loss = loss + kl_loss.mul_scalar(cfg.rnad_eta);
                 }
 
                 // Track approx_kl on GPU for epoch early-stopping (no mid-epoch sync)
-                if epoch + 1 < cfg.ppo_epochs {
-                    let kl_mb = ((ratio - 1.0) - log_ratio).sum().div(lm_denom).detach();
+                let need_akl = epoch + 1 < cfg.ppo_epochs || should_log;
+                let akl_mb = need_akl.then(|| {
+                    (((ratio.clone() - 1.0) - log_ratio) * lm_t.clone())
+                        .sum()
+                        .div(lm_denom.clone())
+                        .detach()
+                });
+                if epoch + 1 < cfg.ppo_epochs
+                    && let Some(ref kl_mb) = akl_mb
+                {
                     approx_kl_acc = Some(match approx_kl_acc {
-                        Some(acc) => acc + kl_mb,
-                        None => kl_mb,
+                        Some(acc) => acc + kl_mb.clone(),
+                        None => kl_mb.clone(),
                     });
                     ep_mbs += 1;
                 }
 
                 if should_log {
-                    let detached = loss.clone().detach();
-                    loss_acc_t = Some(match loss_acc_t {
-                        Some(acc) => acc + detached,
-                        None => detached,
-                    });
+                    let add_acc = |slot: &mut Option<Tensor<1>>, val: Tensor<1>| {
+                        let d = val.detach();
+                        *slot = Some(match slot.take() {
+                            Some(acc) => acc + d,
+                            None => d,
+                        });
+                    };
+                    let clip_mb = ((ratio - 1.0).abs().greater_elem(cfg.clip_coef).float() * lm_t)
+                        .sum()
+                        .div(lm_denom);
+                    add_acc(&mut loss_acc_t, loss.clone());
+                    add_acc(&mut pg_acc_t, pg_loss);
+                    add_acc(&mut vo_acc_t, v_oracle_loss);
+                    add_acc(&mut vp_acc_t, v_pub_loss);
+                    add_acc(&mut bel_acc_t, belief_loss);
+                    add_acc(&mut ent_acc_t, entropy);
+                    if let Some(kl_mb) = akl_mb {
+                        add_acc(&mut akl_acc_t, kl_mb);
+                    }
+                    add_acc(&mut clip_acc_t, clip_mb);
+                    if let Some(rkl) = rnad_kl_det {
+                        add_acc(&mut rkl_acc_t, rkl);
+                    }
                     mb_count += 1;
                 }
                 if profile {
@@ -1928,17 +2072,67 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         if should_log {
             let elapsed = start_time.elapsed().as_secs_f64().max(1e-6);
             let sps = ((local_upd * batch_total) as f64) / elapsed;
-            let avg_loss = loss_acc_t
-                .map(|t| t.into_scalar::<f32>() / (mb_count.max(1) as f32))
-                .unwrap_or(0.0);
+            let inv_mb = 1.0 / (mb_count.max(1) as f32);
+            let stats_vec: Vec<f32> = if let Some(l_acc) = loss_acc_t {
+                let z = Tensor::<1>::zeros([1], &train_device);
+                let packed = Tensor::cat(
+                    vec![
+                        l_acc,
+                        pg_acc_t.unwrap_or_else(|| z.clone()),
+                        vo_acc_t.unwrap_or_else(|| z.clone()),
+                        vp_acc_t.unwrap_or_else(|| z.clone()),
+                        bel_acc_t.unwrap_or_else(|| z.clone()),
+                        ent_acc_t.unwrap_or_else(|| z.clone()),
+                        akl_acc_t.unwrap_or_else(|| z.clone()),
+                        clip_acc_t.unwrap_or_else(|| z.clone()),
+                        rkl_acc_t.unwrap_or(z),
+                    ],
+                    0,
+                );
+                packed.into_data().try_to_vec().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let g = |i: usize| stats_vec.get(i).copied().unwrap_or(0.0) * inv_mb;
+            let (avg_loss, avg_pg, avg_vo, avg_vp, avg_bel, avg_ent, avg_akl, avg_clip, avg_rkl) =
+                (g(0), g(1), g(2), g(3), g(4), g(5), g(6), g(7), g(8));
+            let avg_ep_len = if games_done > 0 {
+                (batch_total as f32) / (games_done as f32)
+            } else {
+                0.0
+            };
             let pm = pool.meta();
             println!(
-                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} | pool={} (a{} r{} n{}) | lr={cur_lr:.2e} | loss={avg_loss:.4}",
+                "upd={update:05} | steps={global_steps:9} | sps={sps:7.0} | roll={roll_ms:5.0}ms opt={opt_ms:5.0}ms | games={games_done:4} len={avg_ep_len:4.1} | pool={} (a{} r{} n{}) | lr={cur_lr:.2e} | loss={avg_loss:.4} (pg={avg_pg:+.4} vo={avg_vo:.4} vp={avg_vp:.4} bel={avg_bel:.4} ent={avg_ent:.3} akl={avg_akl:.4} clip={avg_clip:.3} rkl={avg_rkl:.4})",
                 pool.len(),
                 pm.num_anchors,
                 pm.num_reservoir,
                 pm.num_recent,
             );
+            write_metric(&serde_json::json!({
+                "type": "train",
+                "update": update,
+                "steps": global_steps,
+                "sps": sps,
+                "roll_ms": roll_ms,
+                "opt_ms": opt_ms,
+                "games": games_done,
+                "avg_ep_len": avg_ep_len,
+                "pool": pool.len(),
+                "anchors": pm.num_anchors,
+                "reservoir": pm.num_reservoir,
+                "recent": pm.num_recent,
+                "lr": cur_lr,
+                "loss": avg_loss,
+                "pg_loss": avg_pg,
+                "v_oracle_loss": avg_vo,
+                "v_pub_loss": avg_vp,
+                "belief_loss": avg_bel,
+                "entropy": avg_ent,
+                "approx_kl": avg_akl,
+                "clip_frac": avg_clip,
+                "rnad_kl": avg_rkl,
+            }));
         }
 
         if cfg.eval_every > 0 && update.is_multiple_of(cfg.eval_every) {
@@ -1946,13 +2140,37 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             let gen_rep =
                 evaluate_generalization_suite(&eval_net, infer_device, &deck_pool, 16, false, 0);
             let wr_srch = evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, &deck_pool);
-            println!(
-                "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}%",
-                gen_rep.meta_wr * 100.0,
-                gen_rep.mutated_meta_wr * 100.0,
-                gen_rep.unseen_synergy_wr * 100.0,
-                wr_srch * 100.0
-            );
+            let focus_srch = focus_pool
+                .as_ref()
+                .map(|fp| evaluate_net_with_pool(&eval_net, infer_device, true, 16, 2, fp));
+            if let Some(fwr) = focus_srch {
+                println!(
+                    "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}% | Focus vs Search(d=2): {:.1}%",
+                    gen_rep.meta_wr * 100.0,
+                    gen_rep.mutated_meta_wr * 100.0,
+                    gen_rep.unseen_synergy_wr * 100.0,
+                    wr_srch * 100.0,
+                    fwr * 100.0
+                );
+            } else {
+                println!(
+                    "  >>> [Burn Eval @ upd={update}] vs Random (meta={:.1}% | mut={:.1}% | unseen={:.1}%) | vs Search(d=2): {:.1}%",
+                    gen_rep.meta_wr * 100.0,
+                    gen_rep.mutated_meta_wr * 100.0,
+                    gen_rep.unseen_synergy_wr * 100.0,
+                    wr_srch * 100.0
+                );
+            }
+            write_metric(&serde_json::json!({
+                "type": "eval",
+                "update": update,
+                "steps": global_steps,
+                "meta_wr": gen_rep.meta_wr,
+                "mutated_meta_wr": gen_rep.mutated_meta_wr,
+                "unseen_synergy_wr": gen_rep.unseen_synergy_wr,
+                "vs_search_d2_wr": wr_srch,
+                "focus_vs_search_d2_wr": focus_srch,
+            }));
         }
 
         if cfg.save_every > 0 && update.is_multiple_of(cfg.save_every) {
@@ -1980,7 +2198,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         global_steps,
     );
     println!(
-        "[Retaim SOTA-v3.5 Burn-RL] Saved final checkpoint to {} (+ .optim.mpk, .rnad.mpk, .state.json, .meta.json)",
+        "[Retaim SOTA-v4.0 Burn-RL] Saved final checkpoint to {} (+ .optim.mpk, .rnad.mpk, .state.json, .meta.json, .metrics.jsonl)",
         cfg.save_path
     );
 }

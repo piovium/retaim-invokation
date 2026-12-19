@@ -56,8 +56,15 @@ struct EnvSlot {
 }
 
 impl EnvSlot {
-    fn new(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> Self {
-        let mut game = spawn_match(seed, matchup_idx, pool, mix_random);
+    fn new(
+        seed: u32,
+        matchup_idx: usize,
+        pool: &DeckPool,
+        mix_random: f32,
+        focus_pool: Option<&DeckPool>,
+        focus_ratio: f32,
+    ) -> Self {
+        let mut game = spawn_match(seed, matchup_idx, pool, mix_random, focus_pool, focus_ratio);
         let legal_bits = advance_forced_states(&mut game);
         Self {
             game,
@@ -67,10 +74,23 @@ impl EnvSlot {
         }
     }
 
-    fn reset(&mut self, pool: &DeckPool, mix_random: f32) {
+    fn reset(
+        &mut self,
+        pool: &DeckPool,
+        mix_random: f32,
+        focus_pool: Option<&DeckPool>,
+        focus_ratio: f32,
+    ) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        self.game = spawn_match(self.seed_counter, self.matchup_idx, pool, mix_random);
+        self.game = spawn_match(
+            self.seed_counter,
+            self.matchup_idx,
+            pool,
+            mix_random,
+            focus_pool,
+            focus_ratio,
+        );
         self.legal_bits = advance_forced_states(&mut self.game);
     }
 }
@@ -103,28 +123,44 @@ fn advance_forced_states(game: &mut GameV2) -> u128 {
 }
 
 #[inline]
-fn spawn_match(seed: u32, matchup_idx: usize, pool: &DeckPool, mix_random: f32) -> GameV2 {
+fn spawn_match(
+    seed: u32,
+    matchup_idx: usize,
+    pool: &DeckPool,
+    mix_random: f32,
+    focus_pool: Option<&DeckPool>,
+    focus_ratio: f32,
+) -> GameV2 {
     let mut rng = MinStdRng::new(
         seed.wrapping_mul(1_664_525)
             .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
             .max(1),
     );
-    let use_rand = |r: &mut MinStdRng| -> bool {
-        mix_random > 0.0 && (r.next_u32() as f32 / 2_147_483_647.0) < mix_random
+    let sample_general = |r: &mut MinStdRng| {
+        if mix_random > 0.0 && (r.next_u32() as f32 / 2_147_483_647.0) < mix_random {
+            let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, r);
+            (d.characters, d.cards)
+        } else {
+            let d = pool.sample(r);
+            (d.characters, d.cards)
+        }
     };
-    let (c0, k0) = if use_rand(&mut rng) {
-        let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng);
-        (d.characters, d.cards)
+    let use_focus = focus_pool.is_some()
+        && focus_ratio > 0.0
+        && (focus_ratio >= 1.0 || (rng.next_u32() as f32 / 2_147_483_647.0) < focus_ratio);
+    let (c0, k0, c1, k1) = if use_focus && let Some(fp) = focus_pool {
+        let focus_seat = (rng.next_u32() & 1) as usize;
+        let fd = fp.sample(&mut rng);
+        let (oc, ok) = sample_general(&mut rng);
+        if focus_seat == 0 {
+            (fd.characters, fd.cards, oc, ok)
+        } else {
+            (oc, ok, fd.characters, fd.cards)
+        }
     } else {
-        let d = pool.sample(&mut rng);
-        (d.characters, d.cards)
-    };
-    let (c1, k1) = if use_rand(&mut rng) {
-        let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng);
-        (d.characters, d.cards)
-    } else {
-        let d = pool.sample(&mut rng);
-        (d.characters, d.cards)
+        let (a_c, a_k) = sample_general(&mut rng);
+        let (b_c, b_k) = sample_general(&mut rng);
+        (a_c, a_k, b_c, b_k)
     };
     GameV2::new_game(
         &REGISTRY_V2,
@@ -159,6 +195,8 @@ pub struct RustBatchEnv {
     gamma: f32,
     deck_pool: DeckPool,
     mix_random: f32,
+    focus_pool: Option<DeckPool>,
+    focus_ratio: f32,
 }
 
 impl RustBatchEnv {
@@ -167,6 +205,7 @@ impl RustBatchEnv {
         Self::with_decks(num_envs, seed, hp_shaping, DeckPool::builtin_v73(), 0.0)
     }
 
+    #[cfg(test)]
     pub fn with_decks(
         num_envs: usize,
         seed: u32,
@@ -174,7 +213,20 @@ impl RustBatchEnv {
         deck_pool: DeckPool,
         mix_random: f32,
     ) -> Self {
+        Self::with_focus_decks(num_envs, seed, hp_shaping, deck_pool, mix_random, None, 0.0)
+    }
+
+    pub fn with_focus_decks(
+        num_envs: usize,
+        seed: u32,
+        hp_shaping: f32,
+        deck_pool: DeckPool,
+        mix_random: f32,
+        focus_pool: Option<DeckPool>,
+        focus_ratio: f32,
+    ) -> Self {
         let mix = mix_random.clamp(0.0, 1.0);
+        let f_ratio = focus_ratio.clamp(0.0, 1.0);
         let envs = (0..num_envs)
             .map(|i| {
                 EnvSlot::new(
@@ -182,6 +234,8 @@ impl RustBatchEnv {
                     i,
                     &deck_pool,
                     mix,
+                    focus_pool.as_ref(),
+                    f_ratio,
                 )
             })
             .collect();
@@ -191,7 +245,22 @@ impl RustBatchEnv {
             gamma: 0.995,
             deck_pool,
             mix_random: mix,
+            focus_pool,
+            focus_ratio: f_ratio,
         }
+    }
+
+    #[cfg(test)]
+    pub fn seat_char_ids(&self, env_idx: usize) -> [[u32; 3]; 2] {
+        let g = &self.envs[env_idx].game.state;
+        let get = |p: usize| -> [u32; 3] {
+            let mut out = [0u32; 3];
+            for (k, ch) in g.players[p].characters.iter().enumerate() {
+                out[k] = REGISTRY_V2.characters[usize::from(ch.def_idx)].official_id;
+            }
+            out
+        };
+        [get(0), get(1)]
     }
 
     /// Construct a paired-seat duplicate evaluation environment: games `(2*k, 2*k+1)` share the
@@ -202,7 +271,7 @@ impl RustBatchEnv {
                 let pair_id = i / 2;
                 let pair_seed =
                     seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
-                EnvSlot::new(pair_seed, pair_id, &deck_pool, 0.0)
+                EnvSlot::new(pair_seed, pair_id, &deck_pool, 0.0, None, 0.0)
             })
             .collect();
         Self {
@@ -211,6 +280,8 @@ impl RustBatchEnv {
             gamma: 0.995,
             deck_pool,
             mix_random: 0.0,
+            focus_pool: None,
+            focus_ratio: 0.0,
         }
     }
 
@@ -262,6 +333,8 @@ impl RustBatchEnv {
         out.winners.fill(255);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
+        let focus_pool = self.focus_pool.as_ref();
+        let focus_ratio = self.focus_ratio;
 
         self.envs[range]
             .par_iter_mut()
@@ -273,7 +346,7 @@ impl RustBatchEnv {
             .zip(out.next_actors.par_iter_mut())
             .for_each(
                 |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
-                    slot.reset(pool, mix);
+                    slot.reset(pool, mix, focus_pool, focus_ratio);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     slot.legal_bits = encode_observation_f32_mask(
                         &REGISTRY_V2,
@@ -307,6 +380,8 @@ impl RustBatchEnv {
         let gamma = self.gamma;
         let pool = &self.deck_pool;
         let mix = self.mix_random;
+        let focus_pool = self.focus_pool.as_ref();
+        let focus_ratio = self.focus_ratio;
 
         self.envs[range]
             .par_iter_mut()
@@ -371,7 +446,7 @@ impl RustBatchEnv {
                         };
                         // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
                         *rew = term_r - phi_t;
-                        slot.reset(pool, mix);
+                        slot.reset(pool, mix, focus_pool, focus_ratio);
                     } else {
                         let f_t = if shaping != 0.0 {
                             let next_actor = slot.game.state.current_actor().unwrap_or(0);

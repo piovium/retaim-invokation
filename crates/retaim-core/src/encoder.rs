@@ -6,8 +6,8 @@
 // Decoupled Public Value, and Asymmetric Oracle Critic.
 //
 // Outputs:
-// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (1072 = 48 globals + 64 x 16 entity tokens)
-// - `token_ids`:      [i32; NUM_ENTITY_TOKENS]  (64 embedding IDs in 0..VOCAB_SIZE)
+// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (1328 = 48 globals + 80 x 16 entity tokens)
+// - `token_ids`:      [i32; NUM_ENTITY_TOKENS]  (80 embedding IDs in 0..VOCAB_SIZE)
 // - `char_equip_ids`: [i32; CHAR_EQUIP_SLOTS]   (24 = 6 chars x [weapon, artifact, talent, technique])
 // - `critic_priv`:    [f32; PRIVILEGED_DIM]     (64 permutation-invariant opponent belief targets)
 // - `action_mask`:    [bool; ACTION_SPACE_SIZE] or [f32; ACTION_SPACE_SIZE]
@@ -47,9 +47,10 @@ pub const GLOBAL_FEAT_DIM: usize = 48;
 /// - `[20..28]` My 4 + Opp 4 summons
 /// - `[28..36]` My 4 + Opp 4 supports
 /// - `[36..46]` My 5 + Opp 5 combat statuses
-/// - `[46..56]` My 5 + Opp 5 character statuses
-/// - `[56..64]` Recent 8 observable action history tokens
-pub const NUM_ENTITY_TOKENS: usize = 64;
+/// - `[46..59]` My 13 unified character entities (statuses + equipment in trigger order)
+/// - `[59..72]` Opp 13 unified character entities (statuses + equipment in trigger order)
+/// - `[72..80]` Recent 8 observable action history tokens
+pub const NUM_ENTITY_TOKENS: usize = 80;
 /// Per-token numeric feature dimension (excluding entity embedding ID).
 pub const TOKEN_FEAT_DIM: usize = 16;
 /// Number of character equipment sidecar embedding slots: 6 chars x 4 slots [weapon, artifact, talent, technique].
@@ -69,9 +70,10 @@ pub const OPP_SUPPORTS_TOK_START: usize = 32;
 pub const MY_COMBAT_STATUS_TOK_START: usize = 36;
 pub const OPP_COMBAT_STATUS_TOK_START: usize = 41;
 pub const MY_CHAR_STATUS_TOK_START: usize = 46;
-pub const OPP_CHAR_STATUS_TOK_START: usize = 51;
-pub const HISTORY_TOK_START: usize = 56;
+pub const OPP_CHAR_STATUS_TOK_START: usize = 59;
+pub const HISTORY_TOK_START: usize = 72;
 pub const MAX_ENCODED_STATUSES_PER_SIDE: usize = 5;
+pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize = 13;
 pub const MAX_ENCODED_HANDS: usize = 10;
 
 /// Embedding namespace bases.
@@ -87,7 +89,7 @@ const _: () = assert!(CHAR_ID_BASE as usize + NUM_V2_CHARS < ENTITY_ID_BASE as u
 const _: () = assert!(ENTITY_ID_BASE as usize + NUM_V2_ENTITIES < SKILL_ID_BASE as usize);
 const _: () = assert!(SKILL_ID_BASE as usize + NUM_V2_SKILLS < VOCAB_SIZE);
 
-/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM` = `1072`.
+/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM` = `1328`.
 pub const ACTOR_OBS_DIM: usize = GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM;
 
 /// Permutation-invariant privileged opponent features for Asymmetric Oracle Critic & Belief Head:
@@ -925,7 +927,7 @@ pub fn encode_actor_features(
         OPP_COMBAT_STATUS_TOK_START,
     );
 
-    // 2g. My 5 + Opp 5 character statuses [46..56]
+    // 2g. My 13 + Opp 13 unified character entities (statuses + equipment in trigger order) [46..72]
     encode_char_statuses(
         reg,
         p_me,
@@ -945,7 +947,7 @@ pub fn encode_actor_features(
         OPP_CHAR_STATUS_TOK_START,
     );
 
-    // 2h. Recent 8 observable action history tokens [56..64]
+    // 2h. Recent 8 observable action history tokens [72..80]
     encode_history(
         history,
         me as u8,
@@ -1428,12 +1430,9 @@ fn encode_char_statuses(
     'outer: for s in slot_order {
         let ch = &p.characters[s];
         let is_act = f32::from(u8::from(ch.uid == p.active_char_uid && ch.uid.is_some()));
-        for ce in ch.entities.as_slice() {
+        for (ent_idx, ce) in ch.entities.as_slice().iter().enumerate() {
             let ed = &reg.entities[ce.def_idx as usize];
-            if ed.kind == EntityKind::Equipment {
-                continue;
-            }
-            if written >= MAX_ENCODED_STATUSES_PER_SIDE {
+            if written >= MAX_ENCODED_CHAR_ENTITIES_PER_SIDE {
                 break 'outer;
             }
             let tok = tok_start + written;
@@ -1441,6 +1440,7 @@ fn encode_char_statuses(
             token_ids_out[tok] = ENTITY_ID_BASE + i32::from(ce.def_idx);
             let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
             let vis = read_visible_var(&ce.vars, pk[9]);
+            let is_equip = f32::from(u8::from(ed.kind == EntityKind::Equipment));
             let row: [f32; TOKEN_FEAT_DIM] = [
                 1.0,
                 side,
@@ -1456,14 +1456,14 @@ fn encode_char_statuses(
                 (s as f32) * INV_3,
                 is_act,
                 norm_var(ce.vars[0]),
-                (written as f32) * INV_5,
-                0.0,
+                (ent_idx as f32) * INV_12,
+                is_equip,
             ];
             actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
             written += 1;
         }
     }
-    for i in written..MAX_ENCODED_STATUSES_PER_SIDE {
+    for i in written..MAX_ENCODED_CHAR_ENTITIES_PER_SIDE {
         let tok = tok_start + i;
         token_ids_out[tok] = 0;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
@@ -1711,5 +1711,111 @@ mod tests {
             &mut mask,
         );
         assert!(actor.iter().all(|v| v.is_finite() && v.abs() <= 16.0));
+    }
+
+    #[test]
+    fn unified_char_entities_preserve_trigger_order_equipment_vars_and_capacity() {
+        use crate::v2::state::CharEntityInst;
+        use crate::v2::types::{EntryStatusKind, Uid};
+
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            [1101, 1103, 1501],
+            &cards,
+            [1201, 1401, 1601],
+            &cards,
+            GameConfigV2::default(),
+            123,
+        )
+        .unwrap();
+        let status_def = REGISTRY_V2
+            .entities
+            .iter()
+            .position(|e| e.kind == EntityKind::Status)
+            .expect("status exists") as u16;
+        let equip_def = REGISTRY_V2
+            .entities
+            .iter()
+            .position(|e| e.kind == EntityKind::Equipment)
+            .expect("equipment exists") as u16;
+
+        game.state.players[0].active_char_uid = game.state.players[0].characters[1].uid;
+        let c1 = &mut game.state.players[0].characters[1].entities;
+        c1.clear();
+        c1.push(CharEntityInst {
+            uid: Uid(101),
+            def_idx: status_def,
+            entry_status: EntryStatusKind::Settled,
+            vars: [1, 0, 0],
+        });
+        c1.push(CharEntityInst {
+            uid: Uid(102),
+            def_idx: equip_def,
+            entry_status: EntryStatusKind::Settled,
+            vars: [2, 1, 0],
+        });
+        c1.push(CharEntityInst {
+            uid: Uid(103),
+            def_idx: status_def,
+            entry_status: EntryStatusKind::Settled,
+            vars: [3, 0, 0],
+        });
+        c1.push(CharEntityInst {
+            uid: Uid(104),
+            def_idx: equip_def,
+            entry_status: EntryStatusKind::Settled,
+            vars: [4, 0, 0],
+        });
+
+        let c2 = &mut game.state.players[0].characters[2].entities;
+        c2.clear();
+        for k in 0..5u16 {
+            c2.push(CharEntityInst {
+                uid: Uid(200 + k),
+                def_idx: status_def,
+                entry_status: EntryStatusKind::Settled,
+                vars: [1, 0, 0],
+            });
+        }
+        game.state.players[0].characters[0].entities.clear();
+
+        let mut actor = [0.0f32; ACTOR_OBS_DIM];
+        let mut tids = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            &[],
+            0,
+            &mut actor,
+            &mut tids,
+            &mut eq,
+        );
+
+        let st_id = ENTITY_ID_BASE + i32::from(status_def);
+        let eq_id = ENTITY_ID_BASE + i32::from(equip_def);
+        let expected = [
+            st_id, eq_id, st_id, eq_id, st_id, st_id, st_id, st_id, st_id,
+        ];
+        assert_eq!(
+            &tids[MY_CHAR_STATUS_TOK_START..MY_CHAR_STATUS_TOK_START + 9],
+            &expected
+        );
+        assert_eq!(tids[MY_CHAR_STATUS_TOK_START + 9], 0);
+
+        for i in 0..4usize {
+            let base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + i) * TOKEN_FEAT_DIM;
+            let expected_is_eq = if i % 2 == 1 { 1.0 } else { 0.0 };
+            assert_eq!(actor[base + 15], expected_is_eq, "is_equipment at slot {i}");
+            assert!(
+                (actor[base + 14] - (i as f32) * INV_12).abs() < 1e-6,
+                "trigger order at slot {i}"
+            );
+            assert!(actor[base + 13] > 0.0, "vars[0] preserved at slot {i}");
+        }
+        let eq1_base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + 1) * TOKEN_FEAT_DIM;
+        let eq2_base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + 3) * TOKEN_FEAT_DIM;
+        assert!(actor[eq2_base + 13] > actor[eq1_base + 13]);
     }
 }

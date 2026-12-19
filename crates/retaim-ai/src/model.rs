@@ -1,10 +1,10 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v3.5 Pure-Rust PerceiverIO + Dual-Bank Entity-Pointer Actor-Critic (`RetaimNetV3_5` / `RetaimNet`):
-// - Shared multi-ID entity embedding (`VOCAB_SIZE = 5400`) across 64 entity tokens + 24 character
+// SOTA v4.0 Pure-Rust PerceiverIO + Dual-Bank Entity-Pointer Actor-Critic (`RetaimNet`):
+// - Shared multi-ID entity embedding (`VOCAB_SIZE = 5400`) across 80 unified entity tokens + 24 character
 //   equipment sidecar slots (`equip_slot_emb [4, 32]` fused into character tokens `[0..6]`).
-// - Perceiver Cross-Encode (`64 -> M`, `M = 8` for `d <= 128`, `M = 12` for `d > 128`) with
+// - Perceiver Cross-Encode (`80 -> M`, `M = 8` for `d <= 128`, `M = 12` for `d > 128`) with
 //   contiguous pre-swap QK-Norm (`RmsNorm(head_dim)` before `.swap_dims(1, 2)` for Burn 0.22 CubeCL
 //   `line_size = 4` fusion) and FP32-safe attention softmax when `w_dtype == F16`.
 // - `L` Latent Reasoning Blocks (`M x M` QK-Norm self-attention + Pre-RmsNorm + fused SwiGLU).
@@ -405,7 +405,7 @@ impl RetaimNet {
         }
     }
 
-    /// Encode `[B, 1072]` + `[B, 64]` token IDs + `[B, 24]` char equip IDs into
+    /// Encode `[B, 1328]` + `[B, 80]` token IDs + `[B, 24]` char equip IDs into
     /// `(ctx [B, D], dec_tok [B, 20, D], hand_is_opp_target [B, 10, 1])`.
     fn encode_backbone_perceiver_io(
         &self,
