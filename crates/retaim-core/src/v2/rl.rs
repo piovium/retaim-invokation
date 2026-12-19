@@ -247,7 +247,7 @@ impl GameV2 {
             }
             WaitingV2::Action { who } => {
                 let mut bits = 0u128;
-                let mut legal = FixedVec::<LegalActionV2, 64>::new();
+                let mut legal = FixedVec::<LegalActionV2, 128>::new();
                 self.legal_actions_into(reg, &mut legal);
                 for la in legal.as_slice() {
                     if let Some(idx) = legal_action_v2_to_rl_index(&self.state, who, la) {
@@ -358,7 +358,7 @@ impl GameV2 {
                     });
                     CoreActionV2::DeclareEnd
                 } else {
-                    let mut legal = FixedVec::<LegalActionV2, 64>::new();
+                    let mut legal = FixedVec::<LegalActionV2, 128>::new();
                     self.legal_actions_into(reg, &mut legal);
                     let target_idx = action.to_index().unwrap_or(IDX_DECLARE_END);
                     let chosen = legal
@@ -437,18 +437,23 @@ impl GameV2 {
                                 }
                                 _ => {
                                     let useful = p.useful_elem_mask(reg);
-                                    let sorted = p.dice.to_sorted_vec(useful);
-                                    sorted
-                                        .as_slice()
-                                        .iter()
-                                        .rev()
-                                        .copied()
-                                        .find(|&dk| {
-                                            allow_tuning_any_dice
-                                                || (dk != DiceKind::OmniOrAligned
-                                                    && dk != target_dice)
+                                    let active_elem_mask = p
+                                        .active_slot()
+                                        .map(|s| {
+                                            let cdef =
+                                                &reg.characters[p.characters[s].def_idx as usize];
+                                            let e = tag_bit::element_from_tags(cdef.tags) as u8;
+                                            if (1..=7).contains(&e) { 1u8 << e } else { 0 }
                                         })
-                                        .unwrap_or(DiceKind::Void)
+                                        .unwrap_or(0);
+                                    super::game::pick_auto_tuning_die(
+                                        p.dice,
+                                        target_dice,
+                                        allow_tuning_any_dice,
+                                        useful,
+                                        active_elem_mask,
+                                    )
+                                    .unwrap_or(DiceKind::Void)
                                 }
                             };
                             self.history.push_front(HistoryEntry {
@@ -553,13 +558,14 @@ impl GameV2 {
             }
             p.listen_dirty = true;
         }
-        // Also randomize own pile order (hidden to both players)
+        // Also randomize own pile order (hidden to both players) and reseed RNG
         let my_p = &mut self.state.players[(observer & 1) as usize];
         let my_pile = my_p.pile.as_mut_slice();
         for i in (1..my_pile.len()).rev() {
             let j = rng.next_bound(i + 1);
             my_pile.swap(i, j);
         }
+        self.state.rng = super::state::RngV2::new_exact(rng.next_u32().max(1));
     }
 }
 

@@ -15,6 +15,9 @@ mod search_nn;
 mod vec_env;
 
 use std::env;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use burn::prelude::*;
@@ -30,14 +33,16 @@ use retaim_proto::bridge::{
     LiveHistoryTracker, choose_heuristic_response, encode_pb_state_with_tracker,
     reconstruct_shadow_game_state_with_deck, rl_index_to_pb_response,
 };
-use retaim_proto::client::{DeckPayload, ServerBotClient};
+use retaim_proto::client::{CreateRoomOptions, DeckPayload, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
     PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool, load_checkpoint,
     parse_precision_dtype, resolve_deck_pool, run_ppo_training,
 };
-use crate::search_nn::{BeliefSearchConfig, belief_puct_search, belief_puct_search_with_deadline};
+use crate::search_nn::{
+    BeliefSearchConfig, belief_puct_search, belief_puct_search_detailed_masked,
+};
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -84,6 +89,7 @@ fn resolve_bot_deck(deck_code: Option<&str>, decks_arg: Option<&str>) -> DeckPay
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_neural_server_bot(
     net: &RetaimNet,
     device: &Device,
@@ -92,25 +98,82 @@ fn run_neural_server_bot(
     name: &str,
     deck: &DeckPayload,
     search_cfg: Option<BeliefSearchConfig>,
+    is_private: bool,
+    loop_rooms: bool,
+    duration_mins: Option<u64>,
 ) {
-    let client = match room_id {
-        Some(rid) => {
-            println!("[RetaimAI] Joining room {rid} on {server_url}...");
-            ServerBotClient::join_room(server_url, rid, name, deck).expect("failed to join room")
-        }
-        None => {
-            let (c, rid) = ServerBotClient::create_room(server_url, name, deck)
-                .expect("failed to create room");
-            println!("[RetaimAI] Created room {rid} on {server_url}, waiting for opponent...");
-            c
-        }
-    };
+    let in_match = Arc::new(AtomicBool::new(false));
+    let stop_at = duration_mins.filter(|&m| m > 0).map(|mins| {
+        let secs = mins * 60;
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        let in_match_bg = Arc::clone(&in_match);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs));
+            while in_match_bg.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            println!("[RetaimAI] Reached {mins}m duration while idle; exiting cleanly.");
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(Duration::from_millis(500));
+            std::process::exit(0);
+        });
+        deadline
+    });
 
-    let mut rpc_count = 0usize;
-    let history = std::cell::RefCell::new(LiveHistoryTracker::new());
-    let winner = client
-        .run_match_full(
+    let mut match_no = 0usize;
+    loop {
+        if stop_at.is_some_and(|t| Instant::now() >= t) {
+            println!("[RetaimAI] Reached configured duration; stopping.");
+            let _ = std::io::stdout().flush();
+            break;
+        }
+        match_no += 1;
+        let client = match room_id {
+            Some(rid) => {
+                println!("[RetaimAI] Joining room {rid} on {server_url}...");
+                let _ = std::io::stdout().flush();
+                ServerBotClient::join_room(server_url, rid, name, deck)
+                    .expect("failed to join room")
+            }
+            None => {
+                let opts = CreateRoomOptions {
+                    watchable: Some(true),
+                    private: is_private.then_some(true),
+                    ..CreateRoomOptions::default()
+                };
+                match ServerBotClient::create_room_with_options(server_url, name, deck, &opts) {
+                    Ok((c, rid)) => {
+                        let vis = if is_private {
+                            "private+watchable"
+                        } else {
+                            "public+watchable"
+                        };
+                        println!(
+                            "[RetaimAI] Match #{match_no}: created room {rid} ({vis}) on {server_url}, waiting for opponent..."
+                        );
+                        let _ = std::io::stdout().flush();
+                        c
+                    }
+                    Err(e) if loop_rooms => {
+                        println!("[RetaimAI] create_room failed ({e}); retrying in 5s...");
+                        let _ = std::io::stdout().flush();
+                        std::thread::sleep(Duration::from_secs(5));
+                        continue;
+                    }
+                    Err(e) => panic!("failed to create room: {e}"),
+                }
+            }
+        };
+
+        in_match.store(false, Ordering::Relaxed);
+        let mut rpc_count = 0usize;
+        let last_my_who = std::cell::Cell::new(None::<usize>);
+        let history = std::cell::RefCell::new(LiveHistoryTracker::new());
+        let match_res = client.run_match_full(
             |state, my_who, req, timer| {
+                in_match.store(true, Ordering::Relaxed);
+                last_my_who.set(Some(my_who));
+                let t0 = Instant::now();
                 rpc_count += 1;
                 let hist = history.borrow();
                 let mut actor_obs = [0.0f32; ACTOR_OBS_DIM];
@@ -129,35 +192,73 @@ fn run_neural_server_bot(
                     &mut bool_mask,
                 );
 
+                let is_select_prompt = matches!(
+                    req.request.as_ref(),
+                    Some(
+                        retaim_proto::pb::request::Request::SelectCard(_)
+                            | retaim_proto::pb::request::Request::SelectOption(_)
+                    )
+                );
                 let any_valid = bool_mask.iter().any(|&b| b);
+                let mut search_dec = None;
                 let chosen_idx = if any_valid {
-                    let search_choice = search_cfg.and_then(|scfg| {
-                        let shadow = reconstruct_shadow_game_state_with_deck(
-                            state,
-                            my_who,
-                            req,
-                            &hist,
-                            Some(deck),
-                        )?;
-                        let deadline = timer
-                            .map(|t| {
-                                Instant::now() + t.safe_budget(2.0).min(Duration::from_secs(10))
-                            })
-                            .or_else(|| {
-                                scfg.deadline_ms
-                                    .map(|ms| Instant::now() + Duration::from_millis(ms))
-                            });
-                        let idx = belief_puct_search_with_deadline(
-                            &REGISTRY_V2,
-                            &shadow,
-                            net,
-                            device,
-                            scfg,
-                            (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
-                            deadline,
-                        );
-                        (idx < ACTION_SPACE_SIZE && bool_mask[idx]).then_some(idx)
-                    });
+                    let search_choice = if is_select_prompt {
+                        None
+                    } else {
+                        search_cfg.and_then(|scfg| {
+                            let shadow = reconstruct_shadow_game_state_with_deck(
+                                state,
+                                my_who,
+                                req,
+                                &hist,
+                                Some(deck),
+                            )?;
+                            if matches!(
+                                shadow.state.waiting,
+                                retaim_core::v2::state::WaitingV2::SelectCard { .. }
+                                    | retaim_core::v2::state::WaitingV2::SelectOption { .. }
+                            ) {
+                                return None;
+                            }
+                            let deadline = timer
+                                .map(|t| {
+                                    let per_move_cap = if t.total.is_finite() {
+                                        (t.total / 7.5).clamp(0.5, 6.0)
+                                    } else {
+                                        5.0
+                                    };
+                                    Instant::now()
+                                        + t.safe_budget(2.5)
+                                            .min(Duration::from_secs_f64(per_move_cap))
+                                })
+                                .or_else(|| {
+                                    scfg.deadline_ms
+                                        .map(|ms| Instant::now() + Duration::from_millis(ms))
+                                });
+                            let mut root_mask_bits = 0u128;
+                            for (bi, &ok) in bool_mask.iter().enumerate() {
+                                if ok {
+                                    root_mask_bits |= 1u128 << bi;
+                                }
+                            }
+                            let dec = belief_puct_search_detailed_masked(
+                                &REGISTRY_V2,
+                                &shadow,
+                                net,
+                                device,
+                                scfg,
+                                (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
+                                deadline,
+                                Some(root_mask_bits),
+                            );
+                            if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
+                                search_dec = Some(dec);
+                                Some(dec.action_idx)
+                            } else {
+                                None
+                            }
+                        })
+                    };
 
                     if let Some(idx) = search_choice {
                         idx
@@ -182,15 +283,88 @@ fn run_neural_server_bot(
                     999
                 };
 
+                let elapsed_ms = t0.elapsed().as_millis();
+                let is_choose = matches!(
+                    req.request.as_ref(),
+                    Some(retaim_proto::pb::request::Request::ChooseActive(_))
+                );
+                let act_desc = Action::from_index(chosen_idx, is_choose)
+                    .map(|a| format!("{a:?}"))
+                    .unwrap_or_else(|| format!("idx={chosen_idx}"));
+                match search_dec {
+                    Some(dec) if dec.used_lethal => {
+                        println!(
+                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | LETHAL ({elapsed_ms}ms)"
+                        );
+                    }
+                    Some(dec) => {
+                        let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
+                        println!(
+                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | SO-ISMCTS({} sims, {} nodes, {elapsed_ms}ms) | V_pub={:+.2} (win~{wp:.0}%) Q={:+.2}",
+                            dec.sims_used, dec.unique_evals, dec.root_v_pub, dec.best_q
+                        );
+                    }
+                    None => {
+                        let tag = if is_select_prompt {
+                            " (select-prompt)"
+                        } else if search_cfg.is_some() && any_valid {
+                            " [shadow-fallback]"
+                        } else {
+                            ""
+                        };
+                        println!(
+                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | policy ({elapsed_ms}ms){tag}"
+                        );
+                    }
+                }
+                let _ = std::io::stdout().flush();
+
                 rl_index_to_pb_response(state, my_who, req, chosen_idx)
             },
             |notif, my_who| {
+                last_my_who.set(Some(my_who));
+                if notif.state.is_some() {
+                    in_match.store(true, Ordering::Relaxed);
+                }
                 history.borrow_mut().observe_notification(notif, my_who);
             },
-        )
-        .expect("match error");
+        );
 
-    println!("[RetaimAI] Match finished after {rpc_count} neural RPCs! Winner: {winner:?}");
+        in_match.store(false, Ordering::Relaxed);
+        match match_res {
+            Ok(winner) => {
+                let outcome = match (last_my_who.get(), winner) {
+                    (Some(me), Some(w)) if w == me as i32 => "WIN",
+                    (Some(_), Some(_)) => "LOSS",
+                    _ => "DRAW/UNKNOWN",
+                };
+                println!(
+                    "[RetaimAI] Match finished after {rpc_count} neural RPCs! my_who={:?} Winner: {winner:?} ({outcome})",
+                    last_my_who.get()
+                );
+                let _ = std::io::stdout().flush();
+            }
+            Err(e) if loop_rooms && room_id.is_none() => {
+                println!("[RetaimAI] Room closed/reclaimed ({e}); recreating room in 3s...");
+                let _ = std::io::stdout().flush();
+                if stop_at.is_some_and(|t| Instant::now() >= t) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            Err(e) => panic!("match error: {e}"),
+        }
+        if !loop_rooms || room_id.is_some() {
+            break;
+        }
+        if stop_at.is_some_and(|t| Instant::now() >= t) {
+            println!("[RetaimAI] Reached configured duration; stopping.");
+            let _ = std::io::stdout().flush();
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 fn evaluate_belief_puct_vs_search(
@@ -369,6 +543,9 @@ fn main() {
             let search_worlds = arg_val(&args, "--search-worlds")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8usize);
+            let search_max_actions = arg_val(&args, "--search-max-actions")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(BeliefSearchConfig::default().max_considered_actions);
             let net_cfg = RetaimNetConfig::new()
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
@@ -380,6 +557,7 @@ fn main() {
                 let scfg = BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
+                    max_considered_actions: search_max_actions,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -461,12 +639,30 @@ fn main() {
                 let search_worlds = arg_val(&args, "--search-worlds")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(8usize);
+                let search_max_actions = arg_val(&args, "--search-max-actions")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(12usize);
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
+                    max_considered_actions: search_max_actions,
                     ..BeliefSearchConfig::default()
                 });
-                run_neural_server_bot(&net, &device, &server, room_id, &name, &deck, search_cfg);
+                let is_private = args.iter().any(|a| a == "--private");
+                let loop_rooms = args.iter().any(|a| a == "--loop");
+                let duration_mins: Option<u64> = parse_arg(&args, "--duration-mins");
+                run_neural_server_bot(
+                    &net,
+                    &device,
+                    &server,
+                    room_id,
+                    &name,
+                    &deck,
+                    search_cfg,
+                    is_private,
+                    loop_rooms,
+                    duration_mins,
+                );
             }
         }
         _ => {

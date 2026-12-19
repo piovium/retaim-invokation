@@ -82,10 +82,20 @@ struct ActionResponseBody {
 }
 
 /// Server-sent RPC countdown timer (`{ current, total }` in seconds).
+/// Server JS `Infinity` serializes as JSON `null`; deserialize `null` as `f64::INFINITY`.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
 pub struct RpcTimer {
+    #[serde(deserialize_with = "deserialize_opt_inf")]
     pub current: f64,
+    #[serde(deserialize_with = "deserialize_opt_inf")]
     pub total: f64,
+}
+
+fn deserialize_opt_inf<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::INFINITY))
 }
 
 impl RpcTimer {
@@ -322,11 +332,14 @@ impl ServerBotClient {
         );
         let mut my_who = 0usize;
         let mut latest_state = pb::State::default();
+        let mut last_notif_b64: Option<String> = None;
+        let mut last_answered_rpc_id: i64 = -1;
         let mut last_err = "SSE stream closed before GameEnd".to_string();
+        let mut consecutive_failures = 0usize;
 
-        for attempt in 0..=MAX_SSE_RECONNECTS {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(50 * attempt as u64));
+        while consecutive_failures <= MAX_SSE_RECONNECTS {
+            if consecutive_failures > 0 {
+                std::thread::sleep(Duration::from_millis(50 * consecutive_failures as u64));
             }
             let response = match self
                 .sse_http
@@ -343,12 +356,14 @@ impl ServerBotClient {
                         Ok(ok) => ok,
                         Err(e) => {
                             last_err = e.to_string();
+                            consecutive_failures += 1;
                             continue;
                         }
                     }
                 }
                 Err(e) => {
                     last_err = e.to_string();
+                    consecutive_failures += 1;
                     continue;
                 }
             };
@@ -380,11 +395,16 @@ impl ServerBotClient {
                         continue;
                     }
                 };
+                consecutive_failures = 0;
                 match ev {
                     SseEvent::Initialized { who } => {
                         my_who = who;
                     }
                     SseEvent::Notification { data } => {
+                        if last_notif_b64.as_deref() == Some(data.as_str()) {
+                            continue;
+                        }
+                        last_notif_b64 = Some(data.clone());
                         let notif = decode_notification_b64(&data)?;
                         on_notification(&notif, my_who);
                         if let Some(st) = notif.state {
@@ -395,9 +415,13 @@ impl ServerBotClient {
                         }
                     }
                     SseEvent::Rpc { data: Some(rpc) } => {
+                        if rpc.id <= last_answered_rpc_id {
+                            continue;
+                        }
                         let req = decode_request_b64(&rpc.request)?;
                         let pb_resp = decide(&latest_state, my_who, &req, rpc.timer);
                         self.post_action_response(rpc.id, &pb_resp)?;
+                        last_answered_rpc_id = rpc.id;
                     }
                     SseEvent::Error { message } => {
                         return Err(format!("Server error: {message}"));
@@ -412,6 +436,7 @@ impl ServerBotClient {
             if !stream_had_io_err {
                 last_err = "SSE stream closed before GameEnd".to_string();
             }
+            consecutive_failures += 1;
         }
         Err(last_err)
     }

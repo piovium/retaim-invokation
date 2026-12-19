@@ -1608,3 +1608,519 @@ fn hardened_sse_client_timer_404_unknown_event_options_and_room_controls() {
         vec!["giveUp".to_string(), "deleteRoom".to_string()]
     );
 }
+
+#[test]
+fn shadow_state_init_hands_init_actives_and_roll_work_for_both_seats() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::Action;
+    use retaim_core::v2::types::DiceKind;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    let tracker = LiveHistoryTracker::new();
+
+    // 1. InitHands (SwitchHands) for both me=0 and me=1
+    for me in 0..2usize {
+        let mut st = sample_pb_state();
+        st.phase = pb::PhaseType::InitHands as i32;
+        st.current_turn = me as i32;
+        for p in &mut st.player {
+            p.active_character_id = None;
+        }
+        let req = pb::Request {
+            request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
+        };
+        let mut shadow =
+            reconstruct_shadow_game_state(&st, me, &req, &tracker).expect("InitHands shadow");
+        let _ = shadow.step_rl(&REGISTRY_V2, Action::SwitchHands(0));
+        if !shadow.state.is_terminal() {
+            let bits = shadow.legal_action_bits(&REGISTRY_V2);
+            assert_ne!(
+                bits, 0,
+                "me={me} InitHands next state must have legal moves"
+            );
+            let first = bits.trailing_zeros() as usize;
+            let is_choose = shadow.state.waiting.is_choose_active();
+            let act = Action::from_index(first, is_choose).unwrap();
+            let _ = shadow.step_rl(&REGISTRY_V2, act);
+        }
+    }
+
+    // 2. InitActives (ChooseActive) for both me=0 and me=1 (regression for chosen[0] == 255 panic!)
+    for me in 0..2usize {
+        let mut st = sample_pb_state();
+        st.phase = pb::PhaseType::InitActives as i32;
+        st.current_turn = me as i32;
+        for p in &mut st.player {
+            p.active_character_id = None;
+        }
+        let cand_ids: Vec<i32> = st.player[me].character.iter().map(|c| c.id).collect();
+        let req = pb::Request {
+            request: Some(pb::request::Request::ChooseActive(
+                pb::ChooseActiveRequest {
+                    candidate_ids: cand_ids,
+                },
+            )),
+        };
+        let mut shadow =
+            reconstruct_shadow_game_state(&st, me, &req, &tracker).expect("InitActives shadow");
+        let _ = shadow.step_rl(&REGISTRY_V2, Action::ChooseActive(1));
+        if !shadow.state.is_terminal() {
+            let bits = shadow.legal_action_bits(&REGISTRY_V2);
+            assert_ne!(
+                bits, 0,
+                "me={me} InitActives next state must have legal moves"
+            );
+            let first = bits.trailing_zeros() as usize;
+            let is_choose = shadow.state.waiting.is_choose_active();
+            let act = Action::from_index(first, is_choose).unwrap();
+            let _ = shadow.step_rl(&REGISTRY_V2, act);
+        }
+    }
+
+    // 3. Roll phase (RerollDice) for both me=0 and me=1: preserve exact live server dice!
+    for me in 0..2usize {
+        let mut st = sample_pb_state();
+        st.phase = pb::PhaseType::Roll as i32;
+        st.current_turn = me as i32;
+        st.player[me].dice = vec![3, 3, 3, 3, 4, 4, 8, 8]; // 4 Pyro, 2 Electro, 2 Omni
+        let req = pb::Request {
+            request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+        };
+        let mut shadow =
+            reconstruct_shadow_game_state(&st, me, &req, &tracker).expect("Roll shadow");
+        assert_eq!(shadow.state.players[me].dice.count(DiceKind::Pyro), 4);
+        assert_eq!(shadow.state.players[me].dice.count(DiceKind::Electro), 2);
+        assert_eq!(
+            shadow.state.players[me].dice.count(DiceKind::OmniOrAligned),
+            2
+        );
+        let _ = shadow.step_rl(&REGISTRY_V2, Action::RerollKeepMask(0xFF));
+        if !shadow.state.is_terminal() {
+            let bits = shadow.legal_action_bits(&REGISTRY_V2);
+            assert_ne!(bits, 0, "me={me} Roll next state must have legal moves");
+            let first = bits.trailing_zeros() as usize;
+            let is_choose = shadow.state.waiting.is_choose_active();
+            let act = Action::from_index(first, is_choose).unwrap();
+            let _ = shadow.step_rl(&REGISTRY_V2, act);
+        }
+    }
+}
+
+#[test]
+fn hidden_opponent_unspecified_dice_preserves_total_and_actor_obs_parity() {
+    use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+    use retaim_proto::bridge::{
+        LiveHistoryTracker, encode_pb_state_with_tracker, reconstruct_shadow_game_state,
+    };
+
+    let tracker = LiveHistoryTracker::new();
+    let me = 1usize;
+    let opp = 0usize;
+
+    let mut st_hidden = sample_pb_state();
+    st_hidden.phase = pb::PhaseType::Action as i32;
+    st_hidden.current_turn = me as i32;
+    st_hidden.player[me].dice = vec![3, 3, 4, 4, 8, 8, 1, 2];
+    st_hidden.player[opp].dice = vec![pb::DiceType::Unspecified as i32; 8];
+
+    let mut st_explicit = st_hidden.clone();
+    st_explicit.player[opp].dice = vec![1, 2, 3, 4, 5, 6, 7, 8];
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                validity: pb::ActionValidity::Valid as i32,
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let shadow_hidden =
+        reconstruct_shadow_game_state(&st_hidden, me, &req, &tracker).expect("hidden shadow");
+    assert_eq!(shadow_hidden.state.players[opp].dice.total(), 8);
+    assert!(shadow_hidden.state.players[opp].can_charged);
+
+    let mut obs_h = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok_h = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq_h = [0i32; CHAR_EQUIP_SLOTS];
+    let mut mask_h = [false; ACTION_SPACE_SIZE];
+    encode_pb_state_with_tracker(
+        &st_hidden,
+        me,
+        Some(&req),
+        &tracker,
+        None,
+        &mut obs_h,
+        &mut tok_h,
+        &mut eq_h,
+        &mut mask_h,
+    );
+
+    let mut obs_e = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok_e = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq_e = [0i32; CHAR_EQUIP_SLOTS];
+    let mut mask_e = [false; ACTION_SPACE_SIZE];
+    encode_pb_state_with_tracker(
+        &st_explicit,
+        me,
+        Some(&req),
+        &tracker,
+        None,
+        &mut obs_e,
+        &mut tok_e,
+        &mut eq_e,
+        &mut mask_e,
+    );
+
+    assert_eq!(obs_h[16], 8.0 * 0.0625);
+    assert_eq!(
+        obs_h.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        obs_e.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "hidden Unspecified opponent dice must yield 0.0 ULP identical actor_obs to explicit dice"
+    );
+    assert_eq!(tok_h, tok_e);
+    assert_eq!(eq_h, eq_e);
+    assert_eq!(mask_h, mask_e);
+
+    // Also verify capping/no-overflow when hidden_dice == 16
+    let mut st_16 = st_hidden.clone();
+    st_16.player[opp].dice = vec![pb::DiceType::Unspecified as i32; 16];
+    let shadow_16 = reconstruct_shadow_game_state(&st_16, me, &req, &tracker).expect("16 shadow");
+    assert_eq!(shadow_16.state.players[opp].dice.total(), 16);
+}
+
+#[test]
+fn shadow_state_defeated_choose_active_advances_to_action_phase() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::Action;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    let tracker = LiveHistoryTracker::new();
+    for me in 0..2usize {
+        let opp = me ^ 1;
+        let mut st = sample_pb_state();
+        st.phase = pb::PhaseType::Action as i32;
+        st.current_turn = opp as i32;
+        let dead_id = st.player[me].character[0].id;
+        st.player[me].character[0].defeated = true;
+        st.player[me].character[0].health = 0;
+        st.player[me].active_character_id = Some(dead_id);
+        let cand_ids = vec![st.player[me].character[1].id, st.player[me].character[2].id];
+        let req = pb::Request {
+            request: Some(pb::request::Request::ChooseActive(
+                pb::ChooseActiveRequest {
+                    candidate_ids: cand_ids,
+                },
+            )),
+        };
+        let mut shadow =
+            reconstruct_shadow_game_state(&st, me, &req, &tracker).expect("ChooseActive shadow");
+        let _ = shadow.step_rl(&REGISTRY_V2, Action::ChooseActive(1));
+        assert_eq!(
+            shadow.state.waiting,
+            WaitingV2::Action { who: me as u8 },
+            "defeated ChooseActive for me={me} must advance cleanly to Action phase"
+        );
+        assert_ne!(
+            shadow.legal_action_bits(&REGISTRY_V2),
+            0,
+            "resulting Action state for me={me} must have legal actions"
+        );
+    }
+}
+
+#[test]
+fn shadow_state_restores_summon_hint_text_and_hint_icon_vars() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    let tracker = LiveHistoryTracker::new();
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+
+    let mut fd_dict = std::collections::HashMap::new();
+    fd_dict.insert("[GCG_TOKEN_HINT_TEXT]".to_string(), "5".to_string());
+    let mut capy_dict = std::collections::HashMap::new();
+    capy_dict.insert("[GCG_TOKEN_HINT_TEXT]".to_string(), "3".to_string());
+
+    st.player[1].summon = vec![
+        pb::EntityState {
+            id: 5001,
+            definition_id: 303245,
+            variable_name: Some("usage".into()),
+            variable_value: Some(4),
+            hint_icon: Some(2),
+            description_dictionary: fd_dict,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 5002,
+            definition_id: 116140,
+            variable_name: Some("usage".into()),
+            variable_value: Some(1),
+            description_dictionary: capy_dict,
+            ..Default::default()
+        },
+    ];
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                validity: pb::ActionValidity::Valid as i32,
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let shadow = reconstruct_shadow_game_state(&st, 0, &req, &tracker).expect("shadow");
+    let reg = &REGISTRY_V2;
+    let get_var = |def_idx: u16, vars: &[i32; 4], name: &str| -> i32 {
+        let vid = reg.find_var_id(name).expect("var id exists");
+        let slot = reg.entities[def_idx as usize]
+            .var_configs
+            .iter()
+            .position(|vc| vc.var_id == vid)
+            .expect("var slot exists");
+        vars[slot]
+    };
+
+    let fd = &shadow.state.players[1].summons.as_slice()[0];
+    assert_eq!(get_var(fd.def_idx, &fd.vars, "usage"), 4);
+    assert_eq!(get_var(fd.def_idx, &fd.vars, "effect"), 5);
+    assert_eq!(get_var(fd.def_idx, &fd.vars, "hintIcon"), 2);
+
+    let capy = &shadow.state.players[1].summons.as_slice()[1];
+    assert_eq!(get_var(capy.def_idx, &capy.vars, "usage"), 1);
+    assert_eq!(get_var(capy.def_idx, &capy.vars, "ferocity"), 3);
+}
+
+#[test]
+fn shadow_state_restores_char_extra_vars_hand_counters_and_initial_pile() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::primitives::is_core_char_var_id;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state_with_deck};
+    use retaim_proto::client::DeckPayload;
+
+    let reg = &REGISTRY_V2;
+    let mut tracker = LiveHistoryTracker::new();
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    st.round_number = 1;
+    // Set player 0 char 0 to Skirk (1116) and char 1 to Linnea (1614)
+    st.player[0].character[0].definition_id = 1116;
+    st.player[0].character[0].id = -101;
+    st.player[0].character[1].definition_id = 1614;
+    st.player[0].character[1].id = -102;
+    st.player[0].active_character_id = Some(-101);
+
+    // Put Fell Dragon's Awakening (332051) in own hand with supports=3, summons=4
+    let mut dict = std::collections::HashMap::new();
+    dict.insert("[GCG_TOKEN_COUNTER]".to_string(), "3".to_string());
+    dict.insert("[GCG_TOKEN_COUNTER_2]".to_string(), "4".to_string());
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 7001,
+        definition_id: 332051,
+        description_dictionary: dict,
+        ..Default::default()
+    }];
+
+    // Mutate Skirk's canE -> 0, then verify tracker propagates it
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                    pb::ModifyEntityVarEm {
+                        entity_id: -101,
+                        entity_definition_id: 1116,
+                        variable_name: "canE".into(),
+                        variable_value: 0,
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+
+    let deck = DeckPayload {
+        characters: vec![1116, 1614, 1301],
+        cards: vec![332051; 2]
+            .into_iter()
+            .chain(vec![332004; 28])
+            .collect(),
+    };
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                validity: pb::ActionValidity::Valid as i32,
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let shadow = reconstruct_shadow_game_state_with_deck(&st, 0, &req, &tracker, Some(&deck))
+        .expect("shadow");
+    assert_eq!(shadow.state.players[0].initial_pile_defs.len(), 30);
+
+    let char_extra = |c: &retaim_core::v2::state::CharInst, name: &str| -> i32 {
+        let vid = reg.find_var_id(name).expect("var exists");
+        let cdef = &reg.characters[c.def_idx as usize];
+        let mut idx = 0usize;
+        for vc in cdef.var_configs {
+            if !is_core_char_var_id(vc.var_id) {
+                if vc.var_id == vid {
+                    return c.extra_vars[idx];
+                }
+                idx += 1;
+            }
+        }
+        panic!("extra var {name} not found");
+    };
+    assert_eq!(
+        char_extra(&shadow.state.players[0].characters[0], "canE"),
+        0
+    );
+    assert_eq!(
+        char_extra(&shadow.state.players[0].characters[1], "usagePerRound1"),
+        1
+    );
+
+    let hand_card = &shadow.state.players[0].hands.as_slice()[0];
+    let get_card_var = |name: &str| -> i32 {
+        let vid = reg.find_var_id(name).expect("var exists");
+        let slot = reg.entities[hand_card.def_idx as usize]
+            .var_configs
+            .iter()
+            .position(|vc| vc.var_id == vid)
+            .expect("slot exists");
+        hand_card.vars[slot]
+    };
+    assert_eq!(get_card_var("supports"), 3);
+    assert_eq!(get_card_var("summons"), 4);
+
+    // ResetVariablesEM should restore usagePerRound1 on Linnea after it was zeroed
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                        pb::ModifyEntityVarEm {
+                            entity_id: -102,
+                            entity_definition_id: 1614,
+                            variable_name: "usagePerRound1".into(),
+                            variable_value: 0,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetVariables(
+                        pb::ResetVariablesEm {
+                            entity_id: -102,
+                            entity_definition_id: 1614,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let shadow2 = reconstruct_shadow_game_state_with_deck(&st, 0, &req, &tracker, Some(&deck))
+        .expect("shadow2");
+    assert_eq!(
+        char_extra(&shadow2.state.players[0].characters[1], "usagePerRound1"),
+        1
+    );
+}
+
+#[test]
+fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null() {
+    use retaim_core::v2::rl::history_kind;
+    use retaim_core::v2::types::PlungingKind;
+    use retaim_proto::bridge::LiveHistoryTracker;
+    use retaim_proto::client::RpcTimer;
+
+    // 1. RpcTimer null deserialization -> f64::INFINITY
+    let t: RpcTimer = serde_json::from_str(r#"{"current":null,"total":null}"#).expect("null timer");
+    assert!(!t.current.is_finite() && t.current.is_sign_positive());
+    assert!(!t.total.is_finite() && t.total.is_sign_positive());
+
+    // 2. LiveHistoryTracker: Round 0->1 preserves plunging; Consume persists across notifications;
+    //    triggered_on="initiative" records USE_SKILL and clears plunging.
+    let mut tracker = LiveHistoryTracker::new();
+    let mut st = sample_pb_state();
+    st.round_number = 0;
+    st.player[0].dice = vec![3, 3, 3, 4, 4, 8, 8, 8];
+
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchActive(
+                        pb::SwitchActiveEm {
+                            who: 0,
+                            from_action: pb::SwitchActiveFromAction::None as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                        pb::StepRoundEm {},
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(tracker.plunging(0), PlungingKind::Eligible);
+
+    // Notification 1: ResetDice(Consume) 8 -> 5 dice
+    let mut st_consume = st.clone();
+    st_consume.round_number = 1;
+    st_consume.player[0].dice = vec![3, 4, 8, 8, 8];
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st_consume.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                    who: 0,
+                    reason: pb::ResetDiceReason::Consume as i32,
+                    dice: vec![3, 4, 8, 8, 8],
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+
+    // Notification 2: SkillUsed with triggered_on = Some("initiative")
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st_consume),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    skill_definition_id: 13012,
+                    skill_type: pb::SkillType::Elemental as i32,
+                    triggered_on: Some("initiative".into()),
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+    assert_eq!(tracker.plunging(0), PlungingKind::None);
+    assert!(!tracker.newest_first().is_empty());
+    let top = tracker.newest_first()[0];
+    assert_eq!(top.kind, history_kind::USE_SKILL);
+    assert_eq!(top.dice_spent, 3);
+}

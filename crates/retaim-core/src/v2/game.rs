@@ -408,6 +408,109 @@ impl GameV2 {
         game
     }
 
+    /// Wrap a reconstructed live-server shadow `GameStateV2` aligned strictly to `waiting`
+    /// WITHOUT re-running phase-entry hooks (`enter_roll_phase` / `enter_action_phase`) that
+    /// would overwrite actual server-rolled dice or emit duplicate round-begin triggers.
+    pub fn from_shadow_state(reg: &RegistryV2, mut state: GameStateV2, waiting: WaitingV2) -> Self {
+        state.players[0].listen_dirty = true;
+        state.players[1].listen_dirty = true;
+        ensure_listen_masks(reg, &mut state);
+        let always_omni = state.config.always_omni;
+        let mut game = Self {
+            state,
+            stack: ContStack::new(),
+            always_omni_per_player: [always_omni; 2],
+            allow_tuning_any_dice: [false; 2],
+            history: super::rl::HistoryBuf::new(),
+        };
+        game.state.waiting = waiting;
+        match waiting {
+            WaitingV2::SwitchHands { who } => {
+                if game.state.phase == PhaseKind::InitHands {
+                    game.stack.push_frame(ContFrame::InitHands {
+                        next_who: who.saturating_add(1),
+                    });
+                } else {
+                    game.stack
+                        .push_deferred(DeferredStep::FinishActionTurn { fast: true });
+                    game.stack.pending_request = Some(PendingRequestCtx::SwitchHands { who });
+                }
+            }
+            WaitingV2::ChooseActive { who, is_init: true } => {
+                if who == 0 {
+                    game.stack.push_frame(ContFrame::InitActives {
+                        chosen: [255, 255],
+                        next_who: 1,
+                    });
+                } else {
+                    let p0_slot = game.state.players[0]
+                        .active_slot()
+                        .or_else(|| {
+                            game.state.players[0]
+                                .characters
+                                .iter()
+                                .position(|c| c.alive)
+                        })
+                        .unwrap_or(0) as u8;
+                    game.stack.push_frame(ContFrame::InitActives {
+                        chosen: [p0_slot, 255],
+                        next_who: 2,
+                    });
+                }
+            }
+            WaitingV2::ChooseActive {
+                who,
+                is_init: false,
+            } => {
+                let mut pending_mask = 1u8 << who;
+                game.state.players[who as usize].defeated_switching = true;
+                let opp = (who ^ 1) as usize;
+                let opp_active_dead = game.state.players[opp]
+                    .active_slot()
+                    .is_some_and(|s| !game.state.players[opp].characters[s].alive);
+                if opp_active_dead && game.state.players[opp].alive_count() > 0 {
+                    game.state.players[opp].defeated_switching = true;
+                    pending_mask |= 1u8 << opp;
+                }
+                match game.state.phase {
+                    PhaseKind::End => {
+                        game.stack.push_frame(ContFrame::EndPhase { step: 1 });
+                    }
+                    PhaseKind::Roll => {
+                        game.stack.push_deferred(DeferredStep::AfterRoundBegin);
+                    }
+                    _ => {
+                        game.stack
+                            .push_deferred(DeferredStep::FinishActionTurn { fast: false });
+                    }
+                }
+                game.stack.push_frame(ContFrame::PostSkillDefeated {
+                    caused_defeat: true,
+                    saved_flags: 0,
+                    pending_mask,
+                    chosen_slot: [255, 255],
+                });
+            }
+            WaitingV2::RerollDice { who, remaining } => {
+                if game.state.phase == PhaseKind::Roll {
+                    game.stack.push_frame(ContFrame::RollPhase {
+                        next_who: who.saturating_add(1),
+                        rerolls_left: [remaining, remaining],
+                    });
+                } else {
+                    game.stack
+                        .push_deferred(DeferredStep::FinishActionTurn { fast: true });
+                    game.stack.pending_request = Some(PendingRequestCtx::Reroll { who, remaining });
+                }
+            }
+            WaitingV2::Action { .. }
+            | WaitingV2::SelectCard { .. }
+            | WaitingV2::SelectOption { .. }
+            | WaitingV2::GameOver => {}
+        }
+        game
+    }
+
     /// Advance the game by applying one player action corresponding to `self.state.waiting`.
     pub fn step(&mut self, reg: &RegistryV2, action: CoreActionV2) -> Result<(), &'static str> {
         if self.state.is_terminal() {
@@ -477,13 +580,31 @@ impl GameV2 {
                                 is_init: true,
                             };
                         } else {
-                            let c0_uid = self.state.players[0].characters[chosen[0] as usize].uid;
+                            let c0_slot = if (chosen[0] as usize) < MAX_CHARS {
+                                chosen[0] as usize
+                            } else {
+                                self.state.players[0]
+                                    .characters
+                                    .iter()
+                                    .position(|c| c.alive)
+                                    .unwrap_or(0)
+                            };
+                            let c0_uid = self.state.players[0].characters[c0_slot].uid;
+                            let c1_slot = if (chosen[1] as usize) < MAX_CHARS {
+                                chosen[1]
+                            } else {
+                                self.state.players[1]
+                                    .characters
+                                    .iter()
+                                    .position(|c| c.alive)
+                                    .unwrap_or(0) as u8
+                            };
                             self.stack
                                 .push_deferred(DeferredStep::AfterInitActivesSwitch);
                             self.stack
                                 .push_deferred(DeferredStep::SwitchActiveImmediate {
                                     who: 1,
-                                    slot: chosen[1],
+                                    slot: c1_slot,
                                     fast: None,
                                 });
                             run_switch_active_immediate(
@@ -649,13 +770,13 @@ impl GameV2 {
     /// Compute all legal actions for the active player when `self.state.waiting == WaitingV2::Action`,
     /// in exact upstream `Game::availableActions` order (`game.ts:1002-1203`).
     pub fn legal_actions(&self, reg: &RegistryV2) -> Vec<LegalActionV2> {
-        let mut buf = FixedVec::<LegalActionV2, 64>::new();
+        let mut buf = FixedVec::<LegalActionV2, 128>::new();
         self.legal_actions_into(reg, &mut buf);
         buf.as_slice().to_vec()
     }
 
     /// Zero-allocation stack version of `legal_actions`, writing directly into `out`.
-    pub fn legal_actions_into(&self, reg: &RegistryV2, out: &mut FixedVec<LegalActionV2, 64>) {
+    pub fn legal_actions_into(&self, reg: &RegistryV2, out: &mut FixedVec<LegalActionV2, 128>) {
         out.clear();
         let WaitingV2::Action { who } = self.state.waiting else {
             return;
@@ -1657,8 +1778,21 @@ impl GameV2 {
                     }
                     burn_die
                 } else {
-                    pick_auto_tuning_die(p.dice, target_dice, allow_any, useful_mask)
-                        .ok_or("no tunable die available")?
+                    let active_elem =
+                        tag_bit::element_from_tags(reg.characters[active_ch.def_idx as usize].tags);
+                    let active_elem_mask = if (active_elem as u8) >= 1 && (active_elem as u8) <= 7 {
+                        1u8 << (active_elem as u8)
+                    } else {
+                        0
+                    };
+                    pick_auto_tuning_die(
+                        p.dice,
+                        target_dice,
+                        allow_any,
+                        useful_mask,
+                        active_elem_mask,
+                    )
+                    .ok_or("no tunable die available")?
                 };
 
                 let mut tune_cost = ExactCost::ZERO;
@@ -2433,19 +2567,36 @@ fn can_afford_tuning(
     pool.auto_select(cost, useful_mask).is_some()
 }
 
-fn pick_auto_tuning_die(
+pub(crate) fn pick_auto_tuning_die(
     pool: DicePoolV2,
     target_dice: DiceKind,
     allow_any: bool,
     useful_mask: u8,
+    active_elem_mask: u8,
 ) -> Option<DiceKind> {
-    let sorted = pool.to_sorted_vec(useful_mask);
-    sorted
-        .as_slice()
-        .iter()
-        .rev()
-        .copied()
-        .find(|&dk| allow_any || (dk != DiceKind::OmniOrAligned && dk != target_dice))
+    let mut allowed = pool;
+    if !allow_any {
+        let omni_c = allowed.count(DiceKind::OmniOrAligned);
+        allowed.remove(DiceKind::OmniOrAligned, omni_c);
+        if target_dice != DiceKind::Void && target_dice != DiceKind::OmniOrAligned {
+            let tgt_c = allowed.count(target_dice);
+            allowed.remove(target_dice, tgt_c);
+        }
+    }
+    let mut one_void = ExactCost::ZERO;
+    one_void.add(DiceKind::Void, 1);
+    let used = allowed.auto_select_with_target(one_void, useful_mask, active_elem_mask)?;
+    for e in 1..=7u8 {
+        let dk = DiceKind::from_u8(e);
+        if used.count(dk) > 0 {
+            return Some(dk);
+        }
+    }
+    if used.count(DiceKind::OmniOrAligned) > 0 {
+        Some(DiceKind::OmniOrAligned)
+    } else {
+        None
+    }
 }
 
 /// Run `modifyAction0..4` phases synchronously, listener-gated per phase.
