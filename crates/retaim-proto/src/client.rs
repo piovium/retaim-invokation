@@ -143,6 +143,44 @@ struct SseRpcData {
     timer: Option<RpcTimer>,
 }
 
+/// Cloneable handle used to safely reclaim an empty waiting room (`DELETE /api/rooms/:roomId`)
+/// from signal handlers, duration watchdogs, or reconnect loops.
+#[derive(Debug, Clone)]
+pub struct RoomCleanupHandle {
+    base_url: String,
+    access_token: String,
+    room_id: i64,
+}
+
+impl RoomCleanupHandle {
+    pub fn room_id(&self) -> i64 {
+        self.room_id
+    }
+
+    /// Delete the room only if it is still in `waiting` state and owned by our guest host.
+    /// Returns `Ok(true)` if deleted, `Ok(false)` if already closed (`404`) or already playing (`409`).
+    pub fn delete_if_waiting(&self) -> Result<bool, String> {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|e| format!("failed to build cleanup HTTP client: {e}"))?;
+        let url = format!("{}/rooms/{}", self.base_url, self.room_id);
+        let resp = http
+            .delete(&url)
+            .bearer_auth(&self.access_token)
+            .send()
+            .map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if matches!(status, StatusCode::NOT_FOUND | StatusCode::CONFLICT) {
+            Ok(false)
+        } else {
+            Err(format!("DELETE {url} returned HTTP {status}"))
+        }
+    }
+}
+
 pub struct ServerBotClient {
     http: Client,
     /// Separate timeout-free client for the long-lived SSE notification stream (avoids reqwest's 30s default timeout).
@@ -254,6 +292,15 @@ impl ServerBotClient {
 
     pub fn player_id(&self) -> &str {
         &self.player_id
+    }
+
+    /// Return a cloneable handle capable of reclaiming this room while it is still `waiting`.
+    pub fn cleanup_handle(&self) -> RoomCleanupHandle {
+        RoomCleanupHandle {
+            base_url: self.base_url.clone(),
+            access_token: self.access_token.clone(),
+            room_id: self.room_id,
+        }
     }
 
     /// Concede the current match (`POST /api/rooms/:roomId/players/:playerId/giveUp`).

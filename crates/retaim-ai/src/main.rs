@@ -16,8 +16,8 @@ mod vec_env;
 
 use std::env;
 use std::io::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use burn::prelude::*;
@@ -29,7 +29,7 @@ use retaim_core::share_code::decode_share_code;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
-use retaim_proto::client::{CreateRoomOptions, DeckPayload, ServerBotClient};
+use retaim_proto::client::{CreateRoomOptions, DeckPayload, RoomCleanupHandle, ServerBotClient};
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
@@ -85,6 +85,46 @@ fn resolve_bot_deck(deck_code: Option<&str>, decks_arg: Option<&str>) -> DeckPay
     }
 }
 
+fn try_reclaim_empty_room(active_room: &Arc<Mutex<Option<RoomCleanupHandle>>>, reason: &str) {
+    let handle = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = handle {
+        let rid = h.room_id();
+        match h.delete_if_waiting() {
+            Ok(true) => {
+                println!("[RetaimAI] {reason}; deleted empty waiting room {rid}.");
+            }
+            Ok(false) => {
+                println!("[RetaimAI] {reason}; room {rid} already closed or playing.");
+            }
+            Err(e) => {
+                println!("[RetaimAI] {reason}; failed to delete room {rid}: {e}");
+            }
+        }
+        let _ = std::io::stdout().flush();
+    }
+}
+
+fn install_room_cleanup_handler(
+    active_room: Arc<Mutex<Option<RoomCleanupHandle>>>,
+    in_match: Arc<AtomicBool>,
+    shutdown_requested: Arc<AtomicBool>,
+) {
+    let _ = ctrlc::set_handler(move || {
+        if shutdown_requested.swap(true, Ordering::SeqCst) {
+            std::process::exit(130);
+        }
+        if !in_match.load(Ordering::Relaxed) {
+            try_reclaim_empty_room(&active_room, "Shutdown signal received");
+            std::process::exit(0);
+        } else {
+            println!(
+                "[RetaimAI] Shutdown signal received during active match; will exit after match ends (signal again to force exit)."
+            );
+            let _ = std::io::stdout().flush();
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_neural_server_bot(
     net: &RetaimNet,
@@ -99,18 +139,34 @@ fn run_neural_server_bot(
     duration_mins: Option<u64>,
 ) {
     let in_match = Arc::new(AtomicBool::new(false));
+    let shutdown_requested = Arc::new(AtomicBool::new(false));
+    let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
+    if room_id.is_none() {
+        install_room_cleanup_handler(
+            Arc::clone(&active_room),
+            Arc::clone(&in_match),
+            Arc::clone(&shutdown_requested),
+        );
+    }
     let stop_at = duration_mins.filter(|&m| m > 0).map(|mins| {
         let secs = mins * 60;
         let deadline = Instant::now() + Duration::from_secs(secs);
         let in_match_bg = Arc::clone(&in_match);
+        let active_room_bg = Arc::clone(&active_room);
+        let shutdown_bg = Arc::clone(&shutdown_requested);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs));
+            shutdown_bg.store(true, Ordering::SeqCst);
             while in_match_bg.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(5));
             }
+            try_reclaim_empty_room(
+                &active_room_bg,
+                &format!("Reached {mins}m duration while idle"),
+            );
             println!("[RetaimAI] Reached {mins}m duration while idle; exiting cleanly.");
             let _ = std::io::stdout().flush();
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(200));
             std::process::exit(0);
         });
         deadline
@@ -118,6 +174,11 @@ fn run_neural_server_bot(
 
     let mut match_no = 0usize;
     loop {
+        if shutdown_requested.load(Ordering::Relaxed) {
+            println!("[RetaimAI] Shutdown requested; stopping.");
+            let _ = std::io::stdout().flush();
+            break;
+        }
         if stop_at.is_some_and(|t| Instant::now() >= t) {
             println!("[RetaimAI] Reached configured duration; stopping.");
             let _ = std::io::stdout().flush();
@@ -139,6 +200,8 @@ fn run_neural_server_bot(
                 };
                 match ServerBotClient::create_room_with_options(server_url, name, deck, &opts) {
                     Ok((c, rid)) => {
+                        *active_room.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(c.cleanup_handle());
                         let vis = if is_private {
                             "private+watchable"
                         } else {
@@ -313,7 +376,8 @@ fn run_neural_server_bot(
             },
         );
 
-        in_match.store(false, Ordering::Relaxed);
+        let was_in_match = in_match.swap(false, Ordering::Relaxed);
+        let stale_handle = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
         match match_res {
             Ok(winner) => {
                 let outcome = match (last_my_who.get(), winner) {
@@ -328,17 +392,37 @@ fn run_neural_server_bot(
                 let _ = std::io::stdout().flush();
             }
             Err(e) if loop_rooms && room_id.is_none() => {
-                println!("[RetaimAI] Room closed/reclaimed ({e}); recreating room in 3s...");
-                let _ = std::io::stdout().flush();
-                if stop_at.is_some_and(|t| Instant::now() >= t) {
+                if !was_in_match && let Some(h) = stale_handle {
+                    let rid = h.room_id();
+                    match h.delete_if_waiting() {
+                        Ok(true) => {
+                            println!(
+                                "[RetaimAI] Idle SSE drop; deleted old waiting room {rid} before recreating."
+                            );
+                        }
+                        Ok(false) => {}
+                        Err(de) => {
+                            println!(
+                                "[RetaimAI] Idle SSE drop; failed to delete old room {rid}: {de}"
+                            );
+                        }
+                    }
+                }
+                if shutdown_requested.load(Ordering::Relaxed)
+                    || stop_at.is_some_and(|t| Instant::now() >= t)
+                {
+                    println!("[RetaimAI] Stopping after room disconnect ({e}).");
+                    let _ = std::io::stdout().flush();
                     break;
                 }
+                println!("[RetaimAI] Room closed/reclaimed ({e}); recreating room in 3s...");
+                let _ = std::io::stdout().flush();
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             }
             Err(e) => panic!("match error: {e}"),
         }
-        if !loop_rooms || room_id.is_some() {
+        if !loop_rooms || room_id.is_some() || shutdown_requested.load(Ordering::Relaxed) {
             break;
         }
         if stop_at.is_some_and(|t| Instant::now() >= t) {
@@ -590,6 +674,10 @@ fn main() {
                 arg_val(&args, "--decks").as_deref(),
             );
             if args.iter().any(|a| a == "--heuristic") {
+                let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
+                let in_match = Arc::new(AtomicBool::new(false));
+                let shutdown_requested = Arc::new(AtomicBool::new(false));
+                let is_private = args.iter().any(|a| a == "--private");
                 let client = match room_id {
                     Some(rid) => {
                         println!("[RetaimAI] Joining room {rid} on {server} (heuristic)...");
@@ -597,15 +685,40 @@ fn main() {
                             .expect("failed to join room")
                     }
                     None => {
-                        let (c, rid) = ServerBotClient::create_room(&server, &name, &deck)
-                            .expect("failed to create room");
+                        install_room_cleanup_handler(
+                            Arc::clone(&active_room),
+                            Arc::clone(&in_match),
+                            Arc::clone(&shutdown_requested),
+                        );
+                        let opts = CreateRoomOptions {
+                            watchable: Some(true),
+                            private: is_private.then_some(true),
+                            ..CreateRoomOptions::default()
+                        };
+                        let (c, rid) =
+                            ServerBotClient::create_room_with_options(&server, &name, &deck, &opts)
+                                .expect("failed to create room");
+                        *active_room.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(c.cleanup_handle());
                         println!("[RetaimAI] Created room {rid} on {server} (heuristic)...");
+                        let _ = std::io::stdout().flush();
                         c
                     }
                 };
                 let winner = client
-                    .run_match(choose_heuristic_response)
+                    .run_match_full(
+                        |st, who, req, _timer| {
+                            in_match.store(true, Ordering::Relaxed);
+                            choose_heuristic_response(st, who, req)
+                        },
+                        |notif, _| {
+                            if notif.state.is_some() {
+                                in_match.store(true, Ordering::Relaxed);
+                            }
+                        },
+                    )
                     .expect("match error");
+                *active_room.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 println!("[RetaimAI] Match finished! Winner: {winner:?}");
             } else {
                 let net_cfg = RetaimNetConfig::new()

@@ -2518,3 +2518,75 @@ fn shadow_session_tracks_extensions_lifo_damage_types_and_skip_next_turn() {
     );
     assert!(!session.skip_next_turn(1));
 }
+
+#[test]
+fn room_cleanup_handle_deletes_waiting_and_tolerates_conflict_and_404() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let addr = listener.local_addr().expect("local addr");
+    let srv = thread::spawn(move || {
+        let responses = [
+            ("200 OK", r#"{"ok":true}"#),
+            ("409 Conflict", r#"{"message":"room playing"}"#),
+            ("404 Not Found", r#"{"message":"not found"}"#),
+        ];
+        // First request creates the room, next three test DELETE responses
+        let (mut stream, _) = listener.accept().expect("accept create");
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let body = r#"{"accessToken":"tok-clean","playerId":"p-host","room":{"id":77}}"#;
+        let resp = format!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).expect("write create");
+
+        let mut saw_requests = Vec::new();
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().expect("accept delete");
+            let mut req_buf = [0u8; 4096];
+            let n = stream.read(&mut req_buf).expect("read delete");
+            let req_str = String::from_utf8_lossy(&req_buf[..n]).to_string();
+            saw_requests.push(req_str);
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).expect("write delete");
+        }
+        saw_requests
+    });
+
+    let deck = DeckPayload {
+        characters: vec![1301, 1103, 1501],
+        cards: vec![332004; 30],
+    };
+    let (client, rid) =
+        ServerBotClient::create_room(&format!("http://{addr}"), "CleanupBot", &deck)
+            .expect("create room");
+    assert_eq!(rid, 77);
+    let handle = client.cleanup_handle();
+    assert_eq!(handle.room_id(), 77);
+
+    assert!(handle.delete_if_waiting().expect("200 ok"));
+    assert!(!handle.delete_if_waiting().expect("409 ok"));
+    assert!(!handle.delete_if_waiting().expect("404 ok"));
+
+    let reqs = srv.join().expect("server thread");
+    for r in reqs {
+        let lower = r.to_ascii_lowercase();
+        assert!(
+            r.starts_with("DELETE /api/rooms/77 "),
+            "unexpected req: {r}"
+        );
+        assert!(
+            lower.contains("authorization: bearer tok-clean"),
+            "missing bearer auth: {r}"
+        );
+    }
+}
