@@ -15,10 +15,12 @@ mod search_nn;
 mod vec_env;
 
 use std::env;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
@@ -30,6 +32,8 @@ use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
 use retaim_proto::client::{CreateRoomOptions, DeckPayload, RoomCleanupHandle, ServerBotClient};
+use retaim_proto::pb;
+use serde_json::json;
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
@@ -125,6 +129,259 @@ fn install_room_cleanup_handler(
     });
 }
 
+/// Convert days since Unix epoch (1970-01-01) to UTC `(year, month, day)` via
+/// Howard Hinnant's civil-from-days algorithm.
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn utc_timestamp_compact() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
+}
+
+fn summarize_player_public(p: &pb::PlayerState, reveal_hand: bool) -> serde_json::Value {
+    let active_idx = p
+        .active_character_id
+        .and_then(|aid| p.character.iter().position(|c| c.id == aid));
+    let chars: Vec<serde_json::Value> = p
+        .character
+        .iter()
+        .map(|c| {
+            json!({
+                "def": c.definition_id,
+                "hp": c.health,
+                "max_hp": c.max_health,
+                "en": c.energy,
+                "max_en": c.max_energy,
+                "dead": c.defeated,
+            })
+        })
+        .collect();
+    let summons: Vec<i32> = p.summon.iter().map(|s| s.definition_id).collect();
+    if reveal_hand {
+        let hand: Vec<i32> = p.hand_card.iter().map(|c| c.definition_id).collect();
+        json!({
+            "active": active_idx,
+            "chars": chars,
+            "dice": p.dice,
+            "hand": hand,
+            "summons": summons,
+        })
+    } else {
+        json!({
+            "active": active_idx,
+            "chars": chars,
+            "dice_count": p.dice.len(),
+            "hand_count": p.hand_card.len(),
+            "summons": summons,
+        })
+    }
+}
+
+fn summarize_pb_state(state: &pb::State, my_who: usize) -> serde_json::Value {
+    let opp_who = 1usize.saturating_sub(my_who);
+    let my_pub = state
+        .player
+        .get(my_who)
+        .map(|p| summarize_player_public(p, true));
+    let opp_pub = state
+        .player
+        .get(opp_who)
+        .map(|p| summarize_player_public(p, false));
+    json!({
+        "round": state.round_number,
+        "phase": state.phase,
+        "my_active": my_pub.as_ref().and_then(|v| v.get("active").cloned()).unwrap_or(serde_json::Value::Null),
+        "my_chars": my_pub.as_ref().and_then(|v| v.get("chars").cloned()).unwrap_or(json!([])),
+        "my_dice": my_pub.as_ref().and_then(|v| v.get("dice").cloned()).unwrap_or(json!([])),
+        "my_hand": my_pub.as_ref().and_then(|v| v.get("hand").cloned()).unwrap_or(json!([])),
+        "my_summons": my_pub.as_ref().and_then(|v| v.get("summons").cloned()).unwrap_or(json!([])),
+        "opp_active": opp_pub.as_ref().and_then(|v| v.get("active").cloned()).unwrap_or(serde_json::Value::Null),
+        "opp_chars": opp_pub.as_ref().and_then(|v| v.get("chars").cloned()).unwrap_or(json!([])),
+        "opp_dice_count": opp_pub.as_ref().and_then(|v| v.get("dice_count").cloned()).unwrap_or(json!(0)),
+        "opp_hand_count": opp_pub.as_ref().and_then(|v| v.get("hand_count").cloned()).unwrap_or(json!(0)),
+        "opp_summons": opp_pub.as_ref().and_then(|v| v.get("summons").cloned()).unwrap_or(json!([])),
+    })
+}
+
+fn save_official_game_log(client: &ServerBotClient, log_dir: &Path, stem: &str) {
+    if let Err(e) = fs::create_dir_all(log_dir) {
+        println!(
+            "[RetaimAI] Warning: failed to create log dir {}: {e}",
+            log_dir.display()
+        );
+        let _ = std::io::stdout().flush();
+        return;
+    }
+    let out_path = log_dir.join(format!("{stem}.json"));
+    match client.fetch_game_log() {
+        Ok(body) => {
+            let bytes = body.len();
+            if let Err(e) = fs::write(&out_path, body) {
+                println!(
+                    "[RetaimAI] Warning: failed to write game log {}: {e}",
+                    out_path.display()
+                );
+            } else {
+                println!(
+                    "[RetaimAI] Saved official game log -> {} ({bytes} bytes)",
+                    out_path.display()
+                );
+            }
+        }
+        Err(e) => {
+            println!(
+                "[RetaimAI] Warning: failed to fetch official gameLog for room {}: {e}",
+                client.room_id()
+            );
+        }
+    }
+    let _ = std::io::stdout().flush();
+}
+
+struct MatchThoughtLogger {
+    log_dir: Option<PathBuf>,
+    stem: String,
+    writer: Option<BufWriter<File>>,
+    started: bool,
+    failed: bool,
+}
+
+impl MatchThoughtLogger {
+    fn new(log_dir: Option<&Path>, room_id: i64) -> Self {
+        let ts = utc_timestamp_compact();
+        Self {
+            log_dir: log_dir.map(Path::to_path_buf),
+            stem: format!("{ts}_room{room_id}"),
+            writer: None,
+            started: false,
+            failed: false,
+        }
+    }
+
+    fn ensure_open(&mut self) -> Option<&mut BufWriter<File>> {
+        if self.failed {
+            return None;
+        }
+        if self.writer.is_none() {
+            let dir = self.log_dir.as_ref()?;
+            if let Err(e) = fs::create_dir_all(dir) {
+                println!(
+                    "[RetaimAI] Warning: failed to create log dir {}: {e}",
+                    dir.display()
+                );
+                let _ = std::io::stdout().flush();
+                self.failed = true;
+                return None;
+            }
+            let path = dir.join(format!("{}.think.jsonl", self.stem));
+            match File::create(&path) {
+                Ok(f) => {
+                    self.writer = Some(BufWriter::new(f));
+                }
+                Err(e) => {
+                    println!(
+                        "[RetaimAI] Warning: failed to create thought log {}: {e}",
+                        path.display()
+                    );
+                    let _ = std::io::stdout().flush();
+                    self.failed = true;
+                    return None;
+                }
+            }
+        }
+        self.writer.as_mut()
+    }
+
+    fn write_json(&mut self, value: &serde_json::Value) {
+        if let Some(w) = self.ensure_open() {
+            if serde_json::to_writer(&mut *w, value).is_ok() && w.write_all(b"\n").is_ok() {
+                let _ = w.flush();
+            } else {
+                self.failed = true;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_started(
+        &mut self,
+        room_id: i64,
+        my_who: usize,
+        name: &str,
+        server: &str,
+        deck: &DeckPayload,
+        search_cfg: Option<BeliefSearchConfig>,
+    ) {
+        if self.started || self.log_dir.is_none() {
+            return;
+        }
+        self.started = true;
+        let search_json = search_cfg.map(|sc| {
+            json!({
+                "num_worlds": sc.num_worlds,
+                "sims_per_world": sc.sims_per_world,
+                "max_considered_actions": sc.max_considered_actions,
+                "c_puct": sc.c_puct,
+                "deadline_ms": sc.deadline_ms,
+            })
+        });
+        let rec = json!({
+            "type": "match_start",
+            "room_id": room_id,
+            "timestamp": utc_timestamp_compact(),
+            "my_who": my_who,
+            "name": name,
+            "server": server,
+            "deck": deck,
+            "search": search_json,
+        });
+        self.write_json(&rec);
+    }
+
+    fn finish(
+        &mut self,
+        room_id: i64,
+        my_who: Option<usize>,
+        winner: Option<i32>,
+        outcome: &str,
+        rpc_count: usize,
+    ) {
+        if !self.started {
+            return;
+        }
+        let rec = json!({
+            "type": "match_end",
+            "room_id": room_id,
+            "my_who": my_who,
+            "winner": winner,
+            "outcome": outcome,
+            "rpc_count": rpc_count,
+        });
+        self.write_json(&rec);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_neural_server_bot(
     net: &RetaimNet,
@@ -137,6 +394,7 @@ fn run_neural_server_bot(
     is_private: bool,
     loop_rooms: bool,
     duration_mins: Option<u64>,
+    log_dir: Option<&Path>,
 ) {
     let in_match = Arc::new(AtomicBool::new(false));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -228,10 +486,20 @@ fn run_neural_server_bot(
         let mut rpc_count = 0usize;
         let last_my_who = std::cell::Cell::new(None::<usize>);
         let session = std::cell::RefCell::new(ShadowSession::new(0, Some(deck.clone())));
+        let logger = std::cell::RefCell::new(MatchThoughtLogger::new(log_dir, client.room_id()));
+        let cur_room_id = client.room_id();
         let match_res = client.run_match_full(
             |state, my_who, req, timer| {
                 in_match.store(true, Ordering::Relaxed);
                 last_my_who.set(Some(my_who));
+                logger.borrow_mut().ensure_started(
+                    cur_room_id,
+                    my_who,
+                    name,
+                    server_url,
+                    deck,
+                    search_cfg,
+                );
                 let t0 = Instant::now();
                 rpc_count += 1;
                 session.borrow_mut().set_my_who(my_who);
@@ -243,10 +511,10 @@ fn run_neural_server_bot(
                             | retaim_proto::pb::request::Request::SelectOption(_)
                     )
                 );
-                if !is_select_prompt
+                let mask_drift = !is_select_prompt
                     && view.shadow_game.is_some()
-                    && view.shadow_mask_bits != view.mask_bits
-                {
+                    && view.shadow_mask_bits != view.mask_bits;
+                if mask_drift {
                     println!(
                         "[mask-drift] RPC #{rpc_count:03} shadow={:#x} pb={:#x}",
                         view.shadow_mask_bits, view.mask_bits
@@ -255,6 +523,7 @@ fn run_neural_server_bot(
                 let bool_mask = view.mask_bool;
                 let any_valid = view.mask_bits != 0;
                 let mut search_dec = None;
+                let mut policy_top: Vec<(usize, f32)> = Vec::new();
                 let chosen_idx = if any_valid {
                     let search_choice = if is_select_prompt {
                         None
@@ -320,7 +589,51 @@ fn run_neural_server_bot(
                             .reshape([1, ACTION_SPACE_SIZE]);
                         let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
                         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-                        ppo::argmax_masked(&lp_vec, &mask_f32)
+                        let best = ppo::argmax_masked(&lp_vec, &mask_f32);
+                        let max_lp = lp_vec
+                            .iter()
+                            .zip(mask_f32.iter())
+                            .filter(|&(_, &m)| m > 0.5)
+                            .map(|(&lp, _)| lp)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let sum_exp: f32 = lp_vec
+                            .iter()
+                            .zip(mask_f32.iter())
+                            .filter(|&(_, &m)| m > 0.5)
+                            .map(|(&lp, _)| {
+                                if lp.is_finite() && max_lp.is_finite() {
+                                    (lp - max_lp).exp()
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .sum();
+                        let mut legal_probs: Vec<(usize, f32)> = lp_vec
+                            .iter()
+                            .zip(mask_f32.iter())
+                            .enumerate()
+                            .filter(|&(_, (_, &m))| m > 0.5)
+                            .map(|(i, (&lp, _))| {
+                                let p = if sum_exp.is_finite()
+                                    && sum_exp > 0.0
+                                    && lp.is_finite()
+                                    && max_lp.is_finite()
+                                {
+                                    (lp - max_lp).exp() / sum_exp
+                                } else {
+                                    0.0
+                                };
+                                (i, p)
+                            })
+                            .collect();
+                        legal_probs.sort_by(|a, b| {
+                            (b.0 == best)
+                                .cmp(&(a.0 == best))
+                                .then_with(|| b.1.total_cmp(&a.1))
+                        });
+                        legal_probs.truncate(crate::search_nn::MAX_REPORTED_CANDIDATES);
+                        policy_top = legal_probs;
+                        best
                     }
                 } else {
                     999
@@ -334,33 +647,141 @@ fn run_neural_server_bot(
                 let act_desc = Action::from_index(chosen_idx, is_choose)
                     .map(|a| format!("{a:?}"))
                     .unwrap_or_else(|| format!("idx={chosen_idx}"));
-                match search_dec {
-                    Some(dec) if dec.used_lethal => {
-                        println!(
-                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | LETHAL ({elapsed_ms}ms)"
-                        );
-                    }
-                    Some(dec) => {
-                        let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
-                        println!(
-                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | SO-ISMCTS({} sims, {} nodes, {elapsed_ms}ms) | V_pub={:+.2} (win~{wp:.0}%) Q={:+.2}",
-                            dec.sims_used, dec.unique_evals, dec.root_v_pub, dec.best_q
-                        );
-                    }
-                    None => {
-                        let tag = if is_select_prompt {
-                            " (select-prompt)"
-                        } else if search_cfg.is_some() && any_valid {
-                            " [shadow-fallback]"
-                        } else {
-                            ""
-                        };
-                        println!(
-                            "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | policy ({elapsed_ms}ms){tag}"
-                        );
-                    }
-                }
+                let (mode, v_pub_json, best_q_json, sims_used, nodes_used, top_cands_json) =
+                    match search_dec {
+                        Some(dec) if dec.used_lethal => {
+                            println!(
+                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | LETHAL ({elapsed_ms}ms)"
+                            );
+                            let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
+                                .iter()
+                                .map(|c| {
+                                    let desc = Action::from_index(c.action_idx, is_choose)
+                                        .map(|a| format!("{a:?}"))
+                                        .unwrap_or_else(|| format!("idx={}", c.action_idx));
+                                    json!({
+                                        "idx": c.action_idx,
+                                        "action": desc,
+                                        "visits": c.visits,
+                                        "q": c.q,
+                                        "prior": c.prior,
+                                    })
+                                })
+                                .collect();
+                            (
+                                "lethal",
+                                json!(dec.root_v_pub),
+                                json!(dec.best_q),
+                                dec.sims_used,
+                                dec.unique_evals,
+                                json!(cands),
+                            )
+                        }
+                        Some(dec) => {
+                            let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
+                            let runner_up = if dec.top_len >= 2 {
+                                let c2 = &dec.top_candidates[1];
+                                let desc2 = Action::from_index(c2.action_idx, is_choose)
+                                    .map(|a| format!("{a:?}"))
+                                    .unwrap_or_else(|| format!("idx={}", c2.action_idx));
+                                format!(" | #2: {desc2} (Q={:+.2}, v={})", c2.q, c2.visits)
+                            } else {
+                                String::new()
+                            };
+                            println!(
+                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | SO-ISMCTS({} sims, {} nodes, {elapsed_ms}ms) | V_pub={:+.2} (win~{wp:.0}%) Q={:+.2}{runner_up}",
+                                dec.sims_used, dec.unique_evals, dec.root_v_pub, dec.best_q
+                            );
+                            let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
+                                .iter()
+                                .map(|c| {
+                                    let desc = Action::from_index(c.action_idx, is_choose)
+                                        .map(|a| format!("{a:?}"))
+                                        .unwrap_or_else(|| format!("idx={}", c.action_idx));
+                                    json!({
+                                        "idx": c.action_idx,
+                                        "action": desc,
+                                        "visits": c.visits,
+                                        "q": c.q,
+                                        "prior": c.prior,
+                                    })
+                                })
+                                .collect();
+                            (
+                                "so_ismcts",
+                                json!(dec.root_v_pub),
+                                json!(dec.best_q),
+                                dec.sims_used,
+                                dec.unique_evals,
+                                json!(cands),
+                            )
+                        }
+                        None => {
+                            let (mode_str, tag) = if is_select_prompt {
+                                ("policy_select", " (select-prompt)")
+                            } else if search_cfg.is_some() && any_valid {
+                                ("policy_fallback", " [shadow-fallback]")
+                            } else {
+                                ("policy", "")
+                            };
+                            println!(
+                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | policy ({elapsed_ms}ms){tag}"
+                            );
+                            let cands: Vec<serde_json::Value> = policy_top
+                                .iter()
+                                .map(|&(idx, prob)| {
+                                    let desc = Action::from_index(idx, is_choose)
+                                        .map(|a| format!("{a:?}"))
+                                        .unwrap_or_else(|| format!("idx={idx}"));
+                                    json!({
+                                        "idx": idx,
+                                        "action": desc,
+                                        "visits": 0,
+                                        "q": serde_json::Value::Null,
+                                        "prior": prob,
+                                    })
+                                })
+                                .collect();
+                            (
+                                mode_str,
+                                serde_json::Value::Null,
+                                serde_json::Value::Null,
+                                0usize,
+                                0usize,
+                                json!(cands),
+                            )
+                        }
+                    };
                 let _ = std::io::stdout().flush();
+
+                if log_dir.is_some() {
+                    let timer_json = timer.map(|t| {
+                        json!({
+                            "current": t.current.is_finite().then_some(t.current),
+                            "total": t.total.is_finite().then_some(t.total),
+                        })
+                    });
+                    let rec = json!({
+                        "type": "rpc",
+                        "rpc": rpc_count,
+                        "round": state.round_number,
+                        "phase": state.phase,
+                        "my_who": my_who,
+                        "elapsed_ms": elapsed_ms as u64,
+                        "mode": mode,
+                        "chosen_idx": chosen_idx,
+                        "chosen_action": act_desc,
+                        "v_pub": v_pub_json,
+                        "best_q": best_q_json,
+                        "sims": sims_used,
+                        "nodes": nodes_used,
+                        "mask_drift": mask_drift,
+                        "timer": timer_json,
+                        "state": summarize_pb_state(state, my_who),
+                        "top_candidates": top_cands_json,
+                    });
+                    logger.borrow_mut().write_json(&rec);
+                }
 
                 session
                     .borrow_mut()
@@ -371,6 +792,14 @@ fn run_neural_server_bot(
                 last_my_who.set(Some(my_who));
                 if notif.state.is_some() {
                     in_match.store(true, Ordering::Relaxed);
+                    logger.borrow_mut().ensure_started(
+                        cur_room_id,
+                        my_who,
+                        name,
+                        server_url,
+                        deck,
+                        search_cfg,
+                    );
                 }
                 session.borrow_mut().observe_notification(notif, my_who);
             },
@@ -390,6 +819,14 @@ fn run_neural_server_bot(
                     last_my_who.get()
                 );
                 let _ = std::io::stdout().flush();
+                let stem = {
+                    let mut lg = logger.borrow_mut();
+                    lg.finish(cur_room_id, last_my_who.get(), winner, outcome, rpc_count);
+                    lg.stem.clone()
+                };
+                if let Some(dir) = log_dir {
+                    save_official_game_log(&client, dir, &stem);
+                }
             }
             Err(e) if loop_rooms && room_id.is_none() => {
                 if !was_in_match && let Some(h) = stale_handle {
@@ -673,6 +1110,14 @@ fn main() {
                 arg_val(&args, "--deck-code").as_deref(),
                 arg_val(&args, "--decks").as_deref(),
             );
+            let no_match_logs = args.iter().any(|a| a == "--no-match-logs");
+            let log_dir: Option<PathBuf> = if no_match_logs {
+                None
+            } else {
+                Some(PathBuf::from(
+                    arg_val(&args, "--log-dir").unwrap_or_else(|| "runs/matches".to_string()),
+                ))
+            };
             if args.iter().any(|a| a == "--heuristic") {
                 let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
                 let in_match = Arc::new(AtomicBool::new(false));
@@ -720,6 +1165,10 @@ fn main() {
                     .expect("match error");
                 *active_room.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 println!("[RetaimAI] Match finished! Winner: {winner:?}");
+                if let Some(dir) = log_dir.as_deref() {
+                    let stem = format!("{}_room{}", utc_timestamp_compact(), client.room_id());
+                    save_official_game_log(&client, dir, &stem);
+                }
             } else {
                 let net_cfg = RetaimNetConfig::new()
                     .with_d_model(d_model)
@@ -758,6 +1207,7 @@ fn main() {
                     is_private,
                     loop_rooms,
                     duration_mins,
+                    log_dir.as_deref(),
                 );
             }
         }
@@ -1448,6 +1898,22 @@ mod tests {
             let (_, v3, _, _) = m3.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
             let c: Vec<f32> = v3.into_data().try_to_vec().unwrap();
             assert!(c.iter().all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn civil_from_days_and_utc_timestamp_compact_format() {
+        use super::{civil_from_days, utc_timestamp_compact};
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_806), (2026, 12, 19));
+        let ts = utc_timestamp_compact();
+        assert_eq!(ts.len(), 15, "unexpected timestamp: {ts}");
+        let bytes = ts.as_bytes();
+        assert_eq!(bytes[8], b'-', "unexpected separator in {ts}");
+        for (i, &b) in bytes.iter().enumerate() {
+            if i != 8 {
+                assert!(b.is_ascii_digit(), "non-digit byte in {ts} at {i}");
+            }
         }
     }
 }

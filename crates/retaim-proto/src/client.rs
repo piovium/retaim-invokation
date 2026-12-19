@@ -332,6 +332,38 @@ impl ServerBotClient {
         Ok(())
     }
 
+    /// Fetch the official full-fidelity match log JSON (`GET /api/rooms/:roomId/gameLog`)
+    /// right after the match transitions to `Finished`. Retries briefly on HTTP 409 Conflict
+    /// or transient network/5xx errors; fails immediately on non-retryable 4xx (401/403/404).
+    pub fn fetch_game_log(&self) -> Result<String, String> {
+        const RETRY_DELAYS_MS: [u64; 6] = [150, 250, 400, 600, 800, 1000];
+        let url = format!("{}/rooms/{}/gameLog", self.base_url, self.room_id);
+        let mut last_err = String::new();
+        for attempt in 0..=RETRY_DELAYS_MS.len() {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt - 1]));
+            }
+            match self.http.get(&url).bearer_auth(&self.access_token).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return resp.text().map_err(|e| e.to_string());
+                    }
+                    if status == StatusCode::CONFLICT || status.is_server_error() {
+                        last_err = format!("GET gameLog failed with HTTP {status}");
+                        continue;
+                    }
+                    return Err(format!("GET gameLog failed with HTTP {status}"));
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
     /// Subscribe to the room's SSE stream and respond to every RPC using `decide`.
     pub fn run_match<F>(&self, mut decide: F) -> Result<Option<i32>, String>
     where

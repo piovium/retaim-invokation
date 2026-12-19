@@ -624,6 +624,18 @@ fn gumbel_sigma(q: f32, max_visits: u32) -> f32 {
     (GUMBEL_C_VISIT + max_visits as f32) * GUMBEL_C_SCALE * q
 }
 
+/// Maximum number of root search candidates reported in `SearchDecision`.
+pub const MAX_REPORTED_CANDIDATES: usize = 5;
+
+/// Summary telemetry for one root candidate action explored by SO-ISMCTS.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SearchCandidate {
+    pub action_idx: usize,
+    pub visits: u32,
+    pub q: f32,
+    pub prior: f32,
+}
+
 /// Detailed decision metadata returned by `belief_puct_search_detailed`.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchDecision {
@@ -633,6 +645,8 @@ pub struct SearchDecision {
     pub sims_used: usize,
     pub unique_evals: usize,
     pub used_lethal: bool,
+    pub top_candidates: [SearchCandidate; MAX_REPORTED_CANDIDATES],
+    pub top_len: usize,
 }
 
 /// Run Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS search,
@@ -709,10 +723,19 @@ pub fn belief_puct_search_detailed_masked(
             sims_used: 0,
             unique_evals: 0,
             used_lethal: false,
+            top_candidates: [SearchCandidate::default(); MAX_REPORTED_CANDIDATES],
+            top_len: 0,
         };
     }
     let first_legal = root_bits.trailing_zeros() as usize;
     if legal_count == 1 {
+        let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+        top_candidates[0] = SearchCandidate {
+            action_idx: first_legal,
+            visits: 0,
+            q: 0.0,
+            prior: 1.0,
+        };
         return SearchDecision {
             action_idx: first_legal,
             root_v_pub: 0.0,
@@ -720,6 +743,8 @@ pub fn belief_puct_search_detailed_masked(
             sims_used: 0,
             unique_evals: 0,
             used_lethal: false,
+            top_candidates,
+            top_len: 1,
         };
     }
 
@@ -737,6 +762,13 @@ pub fn belief_puct_search_detailed_masked(
             game.clone_into(&mut probe);
             let out = probe.step_rl(reg, act);
             if out.terminal && out.winner == observer {
+                let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+                top_candidates[0] = SearchCandidate {
+                    action_idx: idx,
+                    visits: 0,
+                    q: 1.0,
+                    prior: 1.0,
+                };
                 return SearchDecision {
                     action_idx: idx,
                     root_v_pub: 1.0,
@@ -744,6 +776,8 @@ pub fn belief_puct_search_detailed_masked(
                     sims_used: 0,
                     unique_evals: 0,
                     used_lethal: true,
+                    top_candidates,
+                    top_len: 1,
                 };
             }
         }
@@ -776,6 +810,13 @@ pub fn belief_puct_search_detailed_masked(
                 }
             }
             if probe.state.is_terminal() && probe.state.winner == observer {
+                let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+                top_candidates[0] = SearchCandidate {
+                    action_idx: idx,
+                    visits: 0,
+                    q: 1.0,
+                    prior: 1.0,
+                };
                 return SearchDecision {
                     action_idx: idx,
                     root_v_pub: 1.0,
@@ -783,6 +824,8 @@ pub fn belief_puct_search_detailed_masked(
                     sims_used: 0,
                     unique_evals: 0,
                     used_lethal: true,
+                    top_candidates,
+                    top_len: 1,
                 };
             }
         }
@@ -1050,6 +1093,34 @@ pub fn belief_puct_search_detailed_masked(
             (a, q)
         })
         .unwrap_or((first_legal, root_v_pub));
+    let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(legal_count);
+    let mut ei = tree.nodes[0].first_edge;
+    while ei >= 0 {
+        let e = &tree.edges[ei as usize];
+        let q = if e.visits > 0 {
+            (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
+        } else {
+            root_v_pub
+        };
+        all_root.push(SearchCandidate {
+            action_idx: e.action_idx as usize,
+            visits: e.visits,
+            q,
+            prior: e.prior,
+        });
+        ei = e.next_edge;
+    }
+    all_root.sort_by(|a, b| {
+        (b.action_idx == action_idx)
+            .cmp(&(a.action_idx == action_idx))
+            .then_with(|| b.visits.cmp(&a.visits))
+            .then_with(|| b.q.total_cmp(&a.q))
+            .then_with(|| b.prior.total_cmp(&a.prior))
+    });
+    let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+    let top_len = all_root.len().min(MAX_REPORTED_CANDIDATES);
+    top_candidates[..top_len].copy_from_slice(&all_root[..top_len]);
+
     SearchDecision {
         action_idx,
         root_v_pub,
@@ -1057,6 +1128,8 @@ pub fn belief_puct_search_detailed_masked(
         sims_used,
         unique_evals: eval_cache.len(),
         used_lethal: false,
+        top_candidates,
+        top_len,
     }
 }
 
@@ -1243,5 +1316,44 @@ mod tests {
         assert_eq!(tree.edges[e0_after].visits, 7);
         assert_eq!(tree.edges[e2].visits, 0);
         assert_eq!(tree.nodes[0].seen_bits, 0b0111);
+    }
+
+    #[test]
+    fn search_decision_reports_ordered_top_candidates() {
+        use crate::model::RetaimNetConfig;
+
+        let reg = &REGISTRY_V2;
+        let cards: Vec<u32> = (0..30).map(|i| 332001 + (i % 10)).collect();
+        let game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            7,
+        )
+        .expect("valid test game");
+        let device = Device::default();
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let cfg = BeliefSearchConfig {
+            num_worlds: 2,
+            sims_per_world: 4,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_detailed(&REGISTRY_V2, &game, &net, &device, cfg, 11, None);
+        assert!(dec.top_len >= 1);
+        assert!(dec.top_len <= MAX_REPORTED_CANDIDATES);
+        assert_eq!(dec.top_candidates[0].action_idx, dec.action_idx);
+        for c in &dec.top_candidates[..dec.top_len] {
+            assert!(c.action_idx < ACTION_SPACE_SIZE);
+            assert!(c.q.is_finite());
+            assert!(c.prior.is_finite());
+        }
     }
 }
