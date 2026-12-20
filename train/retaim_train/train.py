@@ -785,8 +785,35 @@ def run_training(cfg: TrainConfig) -> None:
         with torch.no_grad():
             return infer_net.forward_bootstrap(obs_h, tok_h, eq_h, priv_h)
 
+    def _rollout_infer_save_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h):
+        with torch.no_grad():
+            lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h)
+            acts, clp = _sample_gumbel_argmax(lp)
+            safe_old = torch.where(msk_h > 0.5, lp, 0.0).to(reg_gpu_dtype)
+            return acts, clp, v, pw, safe_old
+
+    def _rollout_infer_with_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask):
+        with torch.no_grad():
+            lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h)
+            lp_o, _ = opp_net.forward_policy(
+                obs_h[:pfsp_half_lim],
+                tok_h[:pfsp_half_lim],
+                eq_h[:pfsp_half_lim],
+                msk_h[:pfsp_half_lim],
+            )
+            acts_l, clp_l = _sample_gumbel_argmax(lp_l)
+            acts_o, clp_o = _sample_gumbel_argmax(lp_o)
+            acts = acts_l.clone()
+            clp = clp_l.clone()
+            acts[:pfsp_half_lim] = torch.where(opp_mask, acts_o, acts_l[:pfsp_half_lim])
+            clp[:pfsp_half_lim] = torch.where(opp_mask, clp_o, clp_l[:pfsp_half_lim])
+            safe_old = torch.where(msk_h > 0.5, lp_l, 0.0).to(reg_gpu_dtype)
+            return acts, clp, v, pw, safe_old
+
     rollout_infer = _maybe_compile(_rollout_infer_raw, cfg.compile_mode, device)
     rollout_infer_pfsp = _maybe_compile(_rollout_infer_pfsp_raw, cfg.compile_mode, device)
+    rollout_infer_save_old = _maybe_compile(_rollout_infer_save_old_lp_raw, cfg.compile_mode, device)
+    rollout_infer_pfsp_save_old = _maybe_compile(_rollout_infer_with_old_lp_raw, cfg.compile_mode, device)
     rnad_chunk = _maybe_compile(_rnad_chunk_raw, cfg.compile_mode, device)
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
@@ -806,7 +833,7 @@ def run_training(cfg: TrainConfig) -> None:
             opt.step()
         if cfg.simba_proj:
             apply_simba_projection_(trunk_2d)
-        return metrics, gnorm.detach()
+        return metrics.clone(), gnorm.detach().clone()
 
     # Use non-cudagraph mode for backward+optimizer if reduce-overhead conflicts with multiple optimizers
     ppo_compile_mode = cfg.compile_mode
@@ -978,34 +1005,6 @@ def run_training(cfg: TrainConfig) -> None:
                 dst_gpu.copy_(na == pfsp_opp_seats_cpu, non_blocking=use_cuda)
                 return dst_gpu
 
-            def _rollout_infer_with_old_lp(obs_h, tok_h, eq_h, priv_h, msk_h, om):
-                with torch.no_grad():
-                    lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h)
-                    if om is not None:
-                        lp_o, _ = opp_net.forward_policy(
-                            obs_h[:pfsp_half_lim],
-                            tok_h[:pfsp_half_lim],
-                            eq_h[:pfsp_half_lim],
-                            msk_h[:pfsp_half_lim],
-                        )
-                        acts_l, clp_l = _sample_gumbel_argmax(lp_l)
-                        acts_o, clp_o = _sample_gumbel_argmax(lp_o)
-                        acts = acts_l.clone()
-                        clp = clp_l.clone()
-                        acts[:pfsp_half_lim] = torch.where(om, acts_o, acts_l[:pfsp_half_lim])
-                        clp[:pfsp_half_lim] = torch.where(om, clp_o, clp_l[:pfsp_half_lim])
-                    else:
-                        acts, clp = _sample_gumbel_argmax(lp_l)
-                    safe_old = torch.where(msk_h > 0.5, lp_l, 0.0).to(reg_gpu_dtype)
-                    return acts, clp, v, pw, safe_old
-
-            def _rollout_infer_save_old_lp(obs_h, tok_h, eq_h, priv_h, msk_h):
-                with torch.no_grad():
-                    lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h)
-                    acts, clp = _sample_gumbel_argmax(lp)
-                    safe_old = torch.where(msk_h > 0.5, lp, 0.0).to(reg_gpu_dtype)
-                    return acts, clp, v, pw, safe_old
-
             def _run_half_infer(t: int, sl: slice, om):
                 if gpu_old_lp is None:
                     if om is None:
@@ -1016,11 +1015,11 @@ def run_training(cfg: TrainConfig) -> None:
                         gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om
                     )
                 if om is None:
-                    acts, clp, v, pw, old_lp_s = _rollout_infer_save_old_lp(
+                    acts, clp, v, pw, old_lp_s = rollout_infer_save_old(
                         gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl]
                     )
                 else:
-                    acts, clp, v, pw, old_lp_s = _rollout_infer_with_old_lp(
+                    acts, clp, v, pw, old_lp_s = rollout_infer_pfsp_save_old(
                         gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om
                     )
                 gpu_old_lp[t, sl].copy_(old_lp_s)
@@ -1114,6 +1113,8 @@ def run_training(cfg: TrainConfig) -> None:
                 buf_a["eq"].to(device, non_blocking=use_cuda),
                 buf_a["priv"].to(device, non_blocking=use_cuda),
             )
+            nv_a = nv_a.clone()
+            npw_a = npw_a.clone()
             h_boot_actor[sl_a].copy_(buf_a["next_actors"])
             h_boot_round[sl_a].copy_(buf_a["cur_rounds"])
             h_boot_hp[sl_a].copy_(buf_a["cur_hp_diff"])
@@ -1126,6 +1127,8 @@ def run_training(cfg: TrainConfig) -> None:
                     buf_b["eq"].to(device, non_blocking=use_cuda),
                     buf_b["priv"].to(device, non_blocking=use_cuda),
                 )
+                nv_b = nv_b.clone()
+                npw_b = npw_b.clone()
                 h_boot_actor[sl_b].copy_(buf_b["next_actors"])
                 h_boot_round[sl_b].copy_(buf_b["cur_rounds"])
                 h_boot_hp[sl_b].copy_(buf_b["cur_hp_diff"])

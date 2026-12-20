@@ -114,6 +114,12 @@ class ForwardAllOut(NamedTuple):
     aux_char_surv: torch.Tensor    # [B, 6]   FP32
 
 
+def _compute_dtype(x: torch.Tensor, fallback_weight: torch.Tensor) -> torch.dtype:
+    if x.is_cuda and torch.is_autocast_enabled("cuda"):
+        return torch.get_autocast_dtype("cuda")
+    return fallback_weight.dtype
+
+
 def rms_norm(x: torch.Tensor, eps: float = RMS_EPS) -> torch.Tensor:
     return F.rms_norm(x, (x.shape[-1],), weight=None, eps=eps)
 
@@ -339,7 +345,7 @@ class RetaimNet(nn.Module):
         need_policy_tensors: bool,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
         bsz = actor_obs.shape[0]
-        w_dtype = self.token_fc.weight.dtype
+        w_dtype = _compute_dtype(actor_obs, self.token_fc.weight)
         obs = actor_obs.to(w_dtype) if actor_obs.dtype != w_dtype else actor_obs
 
         g_feat = obs[:, :GLOBAL_FEAT_DIM]
@@ -411,7 +417,7 @@ class RetaimNet(nn.Module):
         action_mask: torch.Tensor,
     ) -> torch.Tensor:
         bsz = ctx.shape[0]
-        w_dtype = self.ptr_card_q.weight.dtype
+        w_dtype = _compute_dtype(ctx, self.ptr_card_q.weight)
 
         my_chars = core_out[:, MY_CHARS_TOK_START : MY_CHARS_TOK_START + MY_CHARS_LEN, :]
         opp_chars = core_out[:, OPP_CHARS_TOK_START : OPP_CHARS_TOK_START + OPP_CHARS_LEN, :]
