@@ -581,7 +581,7 @@ fn warmup_inference_net(net: &RetaimNet, device: &Device) {
         let (lp, val, _bel) = net.forward_search_with_belief(obs, tok, eq, mask);
         // Materialize outputs so lazy GPU/CubeCL kernels compile before RPC #1.
         let _ = lp.slice([0..1, 0..1]).into_data();
-        let _ = val.slice([0..1, 0..1]).into_data();
+        let _ = val.slice(0..1).into_data();
     }
     println!(
         "[RetaimAI] Inference warmup complete (B=1,16,32) in {}ms.",
@@ -2595,5 +2595,16 @@ mod tests {
                 assert!(b.is_ascii_digit(), "non-digit byte in {ts} at {i}");
             }
         }
+    }
+
+    #[test]
+    fn warmup_inference_net_runs_cleanly() {
+        let device = Device::default();
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        super::warmup_inference_net(&net, &device);
     }
 }
