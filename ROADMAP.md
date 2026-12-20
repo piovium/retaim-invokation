@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.2 (2026-12-20)**
-> Updated after: (1) Wave 3A/3B Blackwell `sm_120` `v5.0` profiling & 50-update A/B (`6,015 → 22,620 sps`, `--relu-sq` swept SwiGLU: `87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`, `-4.64 GiB` VRAM), (2) 5-agent 2025–2026 framework/compiler evaluation proving Burn 0.22.1 plateaus at `6.7%` MFU (`33.5 TFLOPS`) due to missing FlashAttn backward, CUDA Graphs, and cuBLASLt epilogue fusion, and (3) landing the **split Blackwell training stack (`crates/retaim-env` + `crates/retaim-py` PyO3 + `train/` PyTorch 2.9+ + pure-Rust `SafetensorsStore` `verify-parity`)**.
+> **Living Document — v2.3 (2026-12-20)**
+> Updated after **Wave 4 PyTorch Blackwell (`sm_120`) validation & A/B** (`f34860d`, `torch=2.11.0+cu128`, CUTLASS `EFFICIENT_ATTENTION` + full BF16 `autocast` + compiled rollout + zero-copy GIL-free `PyO3`): **`49,340 sps`** @ `d=256` (**`2.18×` Burn `7a3410a`, `8.20×` `d2ab75b`, `-19.0 GiB` VRAM**), **`33,999 sps`** @ `d=384 h=6 L=4`, **`18,526 sps`** @ `d=512 h=8 L=6` (`5.4×` FLOPs), **`10⁻⁷` `verify-parity`** on both `ReLU²` & `SwiGLU`, and end-to-end pure-Rust `retaim-ai eval` load verified.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -31,7 +31,10 @@
   | Blackwell `bc80b1f` | `K=512` | `16,893 sps` | `3.76×` |
   | **Blackwell `57365c6` (`lto="fat"`, v4.0)** | `4096×64, mb=16384, K=512, INFER_K=2048, TARGET_M=128` | **`30,236 sps`** (`roll=1,477ms + opt=7,193ms`) | **`6.72×`** |
   | Blackwell `d2ab75b` (v5.0 raw) | `4096×64, mb=16384, 64 MiB Split-K cap` | `6,015 sps` | `1.34×` |
-  | Blackwell `7a3410a` (v5.0 `--relu-sq`, 2-hop) | `4096×64, mb=16384, 256 MiB Split-K, BF16` | **`22,620 sps`** (`6.7% MFU`, `44.5 GiB`) | **`5.03×`** |
+  | Blackwell `7a3410a` (Burn v5.0 `--relu-sq`, 2-hop) | `4096×64, mb=16384, 256 MiB Split-K, BF16` | `22,620 sps` (`6.7% MFU`, `44.5 GiB`) | `5.03×` |
+  | **Blackwell `f34860d` (PyTorch `d=256 h=8 L=4 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, BF16` | **`49,340 sps`** (`25.5 GiB`, `97.2%` GPU eff.) | **`10.97×`** |
+  | **Blackwell `f34860d` (PyTorch `d=384 h=6 L=4 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, Muon` | **`33,999 sps`** (`35.4 GiB`, `2.2×` FLOPs) | **`7.56×`** |
+  | **Blackwell `f34860d` (PyTorch `d=512 h=8 L=6 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, Muon` | **`18,526 sps`** (`61.1 GiB`, `5.4×` FLOPs) | **`4.12×`** |
 - **Local Apple Silicon**: M4 Mac (`metal` for local training, `amx` for low-latency bot/search). M4 Mac mini `d=128` 1vN run (`m4_v4_linnea_1vn`) serves as the Phase 1/2 baseline.
 
 ### Verified Strengths
@@ -179,3 +182,4 @@
 | v2.0 | 2026-12-20 | Full rewrite grounded in Blackwell `sm_120` empirical profiling (`4,497 → 30,236 sps`, `6.72×`), 3 ruthless red-team audits, and Burn 0.22.1 Moonshot memo: Wave 1 landed, `v5.0` design finalized. |
 | **v2.1** | **2026-12-20** | **Wave 2 (`v5.0`) implemented & verified locally**: `vocab_registry.json` (`8192`, `VOCAB_HASH=0x78f5556c2678aa70`) + GPU-only `STATIC_SEM`, `122`-action 5-bank pointer (`MAX_LEGAL_ACTIONS=80`), `Compact Core 32 + Context 64 (L=4)` (`ACTOR_OBS_DIM=2368`), HL-Gauss 31-bin `V_oracle` + `oracle_win_logit` + `p_win_logit` (`vf_coef=0.18`), 3 KataGo EOR aux heads, `--relu-sq`, `--grad-checkpoint`, FP32 EMA (`.ema.bpk`), 1vN Exploiter slot (`--exploiter-ratio`), and `load_meta_arch_cfg`. Verified: `85/85` tests, `typecheck`, `bridge-parity` `28/28` (`3,614` RPCs, `210,122` notifs, `0` errors). |
 | **v2.2** | **2026-12-20** | **Wave 3A/3B + Split PyTorch Blackwell Stack**: `f715cfc`+`7a3410a` jumped Burn `v5.0` from `6,015 → 22,620 sps`; `--relu-sq` swept SwiGLU in 50-upd A/B. Extracted zero-`burn` `crates/retaim-env`, added excluded `crates/retaim-py` (PyO3 zero-copy pinned buffers + GIL-free Rayon + Rust GAE/EOR/HL-Gauss), built `train/` (PyTorch 2.9+ `cu128`, `torch.compile`, SDPA/`FlexAttention`, native `Muon`, optional `SimBaV2`/`torchao` FP8), and added `burn::store::SafetensorsStore` + fail-closed `vocab_hash` + `verify-parity` in `retaim-ai`. |
+| **v2.3** | **2026-12-20** | **Wave 4 PyTorch Blackwell Validation (`aa5a0dd`→`f34860d`)**: `verify-parity` passed at **`10⁻⁷`** (`argmax=100%`, both `ReLU²` & `SwiGLU`). Empirical SDPA showdown showed CUTLASS `EFFICIENT_ATTENTION` beats `FLASH` (`2.18×`) & `CUDNN` (`1.17–1.52×`) at `S=32/64`. Steady throughput: **`49,340 sps`** (`d=256`, `25.5 GiB`), **`33,999 sps`** (`d=384`, `35.4 GiB`), **`18,526 sps`** (`d=512 L=6`, `61.1 GiB`; FP8 `16,903 sps` / `48.9 GiB`). 50-upd A/B (`wave4_pytorch_blackwell.log`): `AdamW` `300s` (`87.5%/93.8%/81.2% \| 25.0%`), `Muon` `283s` (`93.8%/93.8%/81.2% \| 18.8%`, lower `bel=0.298` vs `0.307` / Burn `0.308`), pure-Rust `retaim-ai eval` loaded `w4d_muon.ema.safetensors` cleanly (`100%/100%/75% \| 25.0%`). |

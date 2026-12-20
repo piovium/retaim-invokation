@@ -77,9 +77,13 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec
   - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
   - Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
   - Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
-- **v4.0 / v5.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, Burn CUDA + BF16, `4096×64, mb=16384`)**:
-  - `v4.0` (`57365c6`, `d=256 h=8 L=5`, `lto="fat"`): **`30,236 steps/s`** (**`6.72×`** Spot L4 baseline `4,497 steps/s`; `roll=1,477 ms + opt=7,193 ms`)
-  - `v5.0` (`7a3410a`, `d=256 h=8 L=4 --relu-sq`, 2-hop cross-attn): **`22,620 steps/s`** steady (`6.7%` MFU, `44.5 GiB` VRAM); won Wave 3B 50-update A/B vs SwiGLU (`87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`). Replaced by the split PyTorch Blackwell trainer (`train/`) to unlock `sm_120` cuBLASLt/SDPA/CUDA Graphs/Muon/FP8.
+- **v4.0 / v5.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, `4096×64, mb=16384, BF16`)**:
+  - **PyTorch `2.11+cu128` + zero-copy PyO3 (`f34860d`, `EFFICIENT_ATTENTION`, `ReLU²`)**:
+    - `d=256 h=8 L=4`: **`49,340 steps/s`** (`25.5 GiB` VRAM, **`2.18×` Burn `v5.0`**, **`10.97×` Spot L4**) · `10⁻⁷` `verify-parity`
+    - `d=384 h=6 L=4` (`Muon`, `2.2×` FLOPs): **`33,999 steps/s`** (`35.4 GiB` VRAM — **`1.50×` faster than Burn `d=256`**)
+    - `d=512 h=8 L=6` (`Muon`, `5.4×` FLOPs): **`18,526 steps/s`** (`61.1 GiB` VRAM; `--fp8` `16,903 sps` / `48.9 GiB`)
+  - Burn `v5.0` (`7a3410a`, `d=256 h=8 L=4 --relu-sq`, 2-hop cross-attn): `22,620 steps/s` steady (`44.5 GiB` VRAM); won Wave 3B 50-update A/B vs SwiGLU (`87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`).
+  - Burn `v4.0` (`57365c6`, `d=256 h=8 L=5`, `lto="fat"`): `30,236 steps/s` (`6.72×` Spot L4 baseline `4,497 steps/s`).
 - **v4.0 End-to-End RL Training (Apple M4 10-core GPU, Metal + FP16 AMP, `d=128 h=4 L=3`, 80-token unified encoder, `128 envs × 64`, `mb=1024`)**:
   - Steady-state throughput (with 20-slot Stratified PFSP active): **~3,640–4,170 steps/s** (`cpu_env ≈ 16–22 ms`, `opt ≈ 1,395 ms`)
   - L1d encoder LUTs: compile-time guarded **≤ 28 KiB** (`TOTAL_LUT_BYTES`)
