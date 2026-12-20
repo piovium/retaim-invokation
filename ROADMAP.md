@@ -1,6 +1,6 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v1.2 (2026-12-20)**
+> **Living Document — v1.3 (2026-12-20)**
 > Synthesized from a 3-pass multi-model audit: (1) 4-specialist codebase/log cross-challenge, (2) independent `Gemini Helium (XHigh)` fact-check & red-team review, and (3) fresh-context `inherit`-model source verification grounded directly in the v4.0 codebase and 24 live human matches on `play.piovium.org`.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
@@ -8,6 +8,13 @@
 **North Star**: Build an open-source, patch-resilient Genius Invokation TCG AI ecosystem that consistently defeats strong tournament players across top meta archetypes *and* plays arbitrary community decks at low latency—on single-GPU cloud budgets (GCP Spot L4 / RTX 4090–5090) and Apple Silicon desktops.
 
 **Status Legend**: `[x]` Done · `[~]` In Progress · `[ ]` Planned · `[-]` Explicitly Rejected
+
+> [!IMPORTANT]
+> **Working Hypotheses — Verify Against Reality, Not Authority**
+> - Every milestone, diagnosis, numeric gate, and rejected trap in this document (including Section 6) is a **falsifiable working hypothesis**, not a fixed prescription.
+> - **Empirical results always override this roadmap**: live human match logs (`runs/matches/`), paired Arena Elo / BayesElo deltas, `RETAIM_PROFILE=1` measurements, and new GI patch behavior take precedence over any written assumption.
+> - **Challenge before executing**: future agents and contributors should re-verify the current code, hardware/framework capabilities (e.g., Burn/CubeCL updates), and actual failure modes before building a phase—and should freely drop planned items, change ordering, or revive ideas from Section 6 whenever new evidence supports it.
+> - **Close the loop**: update checkboxes and append a short note to the [Revision Log](#revision-log) whenever experiments confirm, falsify, or reprioritize a hypothesis.
 
 ---
 
@@ -160,3 +167,4 @@ Decisions reached in the 4-specialist cross-challenge to keep engineering focuse
 | v1.0 | 2026-12-20 | Initial living roadmap from 4-specialist codebase, metrics, and 24-match live log cross-challenge audit. |
 | v1.1 | 2026-12-20 | Upgraded after independent `Gemini Helium (XHigh)` fact-check: fixed 8 code/log inaccuracies (`focus_vs_search_d2_wr`, `room8678`, `332004 = Strategize`, `TOTAL_LUT_BYTES = 27,461 → 20,421 B`, `tag_bit = 52/64`, Huber/1vN diagnosis, `search_nn.rs` RerollDice target, `HashSet` `opp_seen_initial_defs`), added 3 missed blind spots (deadline-abort stale pick, CPU/AMX `F16` load trap, `opp.pile` belief mismatch), tightened Foundation gates (400 games + Linnea H2H + `n ≥ 100` Brier skill score), and moved same-turn deterministic fast-action reuse into Phase 2. |
 | v1.2 | 2026-12-20 | Verified by 3rd-pass `inherit`-model source audit: corrected two false Helium claims (`.bpk` saves F32 master weights, only `.rnad.mpk` is F16; `search_nn.rs:999` break falls through to `L1112` re-sort), added silent `ckpt_stem` `.bpk` `--resume` bug (`ppo.rs:899`), specified cross-rollout deferred `z ∈ {0,1}` labeling + wiring `2·σ(win_logit)-1` into `forward_search`, and refreshed `m4_v4_linnea_1vn` baseline to `upd ~19,900` (`16` consecutive `100%` evals). |
+| v1.3 | 2026-12-20 | Added explicit working-hypothesis disclaimer so future agents and engineers continuously revise (or overturn) planned items, gates, and rejected traps based on real empirical tests. |
