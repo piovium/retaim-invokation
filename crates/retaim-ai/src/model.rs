@@ -732,7 +732,7 @@ pub struct ForwardAllOut {
     pub p_win_logit: Tensor<1>,      // [B]      FP32 public win logit off ctx
     pub belief_pred: Tensor<2>,      // [B, 64]  FP32
     pub aux_eor_hp: Tensor<1>,       // [B]      FP32 EOR HP delta prediction
-    pub aux_eor_ko: Tensor<2>,       // [B, 2]   FP32 EOR KO logits [we_ko_opp, opp_ko_us]
+    pub aux_eor_ko: Tensor<2>,       // [B, 2]   FP32 EOR KO logits [opp_ko_us, we_ko_opp]
     pub aux_char_surv: Tensor<2>, // [B, 6]   FP32 6-char EOR survival logits off core_out[:, 0..6, :]
 }
 

@@ -110,7 +110,7 @@ class ForwardAllOut(NamedTuple):
     p_win_logit: torch.Tensor      # [B]      FP32
     belief_pred: torch.Tensor      # [B, 64]  FP32
     aux_eor_hp: torch.Tensor       # [B]      FP32
-    aux_eor_ko: torch.Tensor       # [B, 2]   FP32
+    aux_eor_ko: torch.Tensor       # [B, 2]   FP32 [opp_ko_us, we_ko_opp]
     aux_char_surv: torch.Tensor    # [B, 6]   FP32
 
 

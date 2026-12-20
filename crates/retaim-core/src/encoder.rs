@@ -36,8 +36,8 @@ use crate::v2::state::{
     GameStateV2, MAX_CHARS, MAX_SUMMONS, MAX_SUPPORTS, PlayerStateV2, WaitingV2,
 };
 use crate::v2::types::{
-    DiceKind, EntityKind, INVALID_DEF, INVALID_SKILL, MODIFY_ACTION_BITS, PlungingKind, SkillKind,
-    TriggerOn, common_id, lunar_bit, tag_bit,
+    DiceKind, EntityKind, INVALID_DEF, INVALID_SKILL, MODIFY_ACTION_BITS, PhaseKind, PlungingKind,
+    SkillKind, TriggerOn, common_id, lunar_bit, tag_bit,
 };
 
 pub use crate::v2::generated::vocab::{
@@ -920,7 +920,14 @@ pub fn encode_actor_features(
     }
     actor_out[14] = p_me.dice.count_lane(0) as f32 * 0.125;
     actor_out[15] = p_me.dice.total() as f32 * 0.0625;
-    actor_out[16] = p_opp.dice.total() as f32 * 0.0625;
+    let opp_dice_total = if state.phase == PhaseKind::Roll
+        && matches!(state.waiting, WaitingV2::RerollDice { .. })
+    {
+        8u8
+    } else {
+        p_opp.dice.total()
+    };
+    actor_out[16] = opp_dice_total as f32 * 0.0625;
     actor_out[17] = p_me.hands.len() as f32 * INV_10;
     actor_out[18] = p_opp.hands.len() as f32 * INV_10;
     actor_out[19] = p_me.pile.len() as f32 * INV_30;
@@ -1270,7 +1277,7 @@ pub fn encode_actor_features(
         HISTORY_TOK_START,
     );
 
-    // 3h. Opp deck summary [95] (strictly public: pile len, legend_used, removed_entities — NO hidden pile peek!)
+    // 3h. Opp deck summary [95] (strictly public: pile len & legend_used — NO hidden pile/removed peek!)
     encode_deck_summary(
         reg,
         p_opp,
@@ -2034,7 +2041,8 @@ fn encode_char_statuses(
 
 /// Encode deck summary token (`MY_DECK_TOK_IDX` or `OPP_DECK_TOK_IDX`).
 /// Zero hidden-info leak: for `is_me == false`, NEVER inspects `p.pile` card identities or
-/// `p.initial_pile_defs` — only pile length, `legend_used`, and publicly removed entities!
+/// `p.initial_pile_defs` — only pile length and `legend_used`.
+/// Also never inspects `p.removed_entities` (absent in live `ShadowSession` and contains secret tuned/discarded IDs).
 #[inline]
 fn encode_deck_summary(
     reg: &RegistryV2,
@@ -2105,37 +2113,8 @@ fn encode_deck_summary(
         };
     }
 
-    // Both sides: public removed-entity counts (exclude non-zero secret cards)
-    let mut rem_total = 0u32;
-    let mut rem_event = 0u32;
-    let mut rem_equip = 0u32;
-    let mut rem_supp = 0u32;
-    let mut rem_food = 0u32;
-    let mut rem_legend = 0u32;
-    for rem in p.removed_entities.as_slice() {
-        rem_total += 1;
-        if rem.def_idx == INVALID_DEF || usize::from(rem.def_idx) >= reg.entities.len() {
-            continue;
-        }
-        let pk = entity_packed(reg, is_v2_reg, rem.def_idx);
-        match pk[4] & KIND_MASK {
-            1 => rem_event += 1,
-            5 => rem_supp += 1,
-            _ => rem_equip += 1,
-        }
-        if (pk[3] & EF_FOOD) != 0 {
-            rem_food += 1;
-        }
-        if (pk[3] & EF_LEGEND) != 0 {
-            rem_legend += 1;
-        }
-    }
-    row[14] = rem_total.min(40) as f32 * INV_30;
-    row[15] = rem_event.min(30) as f32 * INV_30;
-    row[16] = rem_equip.min(30) as f32 * INV_30;
-    row[17] = rem_supp.min(30) as f32 * INV_30;
-    row[18] = rem_food.min(12) as f32 * INV_10;
-    row[19] = rem_legend.min(2) as f32;
+    // Note: row[14..20] remain 0.0 — `p.removed_entities` is never populated by live
+    // `ShadowSession` and holds real `def_idx` for hidden tuned/discarded cards.
     actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
 }
 
@@ -2641,5 +2620,198 @@ mod tests {
                 "trigger order at slot {i}"
             );
         }
+    }
+
+    #[test]
+    fn actor_obs_invariant_to_all_hidden_and_non_wire_fields() {
+        use crate::v2::rl::{HistoryEntry, history_kind};
+        use crate::v2::state::{DicePoolV2, RemovedInst, RngV2, SupportInst};
+        use crate::v2::types::{DiceKind, EntryStatusKind, Uid};
+
+        let reg = &REGISTRY_V2;
+        let strategize = reg.find_entity(332004).expect("332004 exists");
+        let paimon = reg.find_entity(322001).expect("322001 exists");
+        let sweet_madame = reg.find_entity(333005).expect("333005 exists");
+        let vanarana = reg.find_entity(321011).expect("321011 exists");
+        let legend_def = reg
+            .entities
+            .iter()
+            .position(|e| (e.tags & tag_bit::LEGEND) != 0)
+            .expect("legend card exists") as u16;
+        let cards = [332004u32; 30];
+        let mut base = GameV2::new_game(
+            reg,
+            [1101, 1103, 1501],
+            &cards,
+            [1201, 1401, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        base.state.phase = PhaseKind::Action;
+        base.state.waiting = WaitingV2::Action { who: 0 };
+        base.state.players[0].active_char_uid = base.state.players[0].characters[0].uid;
+        base.state.players[1].active_char_uid = base.state.players[1].characters[0].uid;
+        base.state.players[0].dice = DicePoolV2::EMPTY;
+        base.state.players[0].dice.add(DiceKind::Cryo, 4);
+        base.state.players[1].dice = DicePoolV2::EMPTY;
+        base.state.players[1].dice.add(DiceKind::Pyro, 2);
+        base.state.players[1].dice.add(DiceKind::Hydro, 3);
+        // Vanarana (321011): var[0] is visible counter; vars[1..3] are hidden stored dice d1/d2
+        base.state.players[1].supports.push(SupportInst {
+            uid: Uid(801),
+            def_idx: vanarana,
+            entry_status: EntryStatusKind::Settled,
+            vars: [0, 1, 2, 0],
+        });
+        let base_hist = [HistoryEntry {
+            kind: history_kind::ELEMENTAL_TUNING,
+            actor: 1,
+            def_idx: strategize,
+            param: 1,
+            dice_spent: 1,
+        }];
+
+        let encode = |st: &GameStateV2, hist: &[HistoryEntry]| {
+            let mut a = [0.0f32; ACTOR_OBS_DIM];
+            let mut t = [0i32; NUM_ENTITY_TOKENS];
+            let mut e = [0i32; CHAR_EQUIP_SLOTS];
+            encode_actor_features(reg, st, hist, 0, &mut a, &mut t, &mut e);
+            (a, t, e)
+        };
+
+        let (a0, t0, e0) = encode(&base.state, &base_hist);
+
+        let mut mut_st = base.state;
+        // 1. Both players' removed_entities (Item #1)
+        mut_st.players[0].removed_entities.push(RemovedInst {
+            uid: Uid(901),
+            def_idx: legend_def,
+            not_initial: false,
+            ..RemovedInst::default()
+        });
+        mut_st.players[1].removed_entities.push(RemovedInst {
+            uid: Uid(902),
+            def_idx: sweet_madame,
+            not_initial: false,
+            ..RemovedInst::default()
+        });
+        mut_st.players[1].removed_entities.push(RemovedInst {
+            uid: Uid(903),
+            def_idx: legend_def,
+            not_initial: false,
+            ..RemovedInst::default()
+        });
+        // 2. Opponent hand card def_idx / not_initial / uninit_vars / vars (keep len & attachments)
+        if let Some(hc) = mut_st.players[1].hands.as_mut_slice().first_mut() {
+            hc.def_idx = legend_def;
+            hc.not_initial = !hc.not_initial;
+            hc.uninit_vars = !hc.uninit_vars;
+            hc.vars = [7, 8, 9];
+        }
+        // 3. Opponent pile card def_idx / not_initial / uninit_vars / vars + initial_pile_defs
+        if let Some(pc) = mut_st.players[1].pile.as_mut_slice().first_mut() {
+            pc.def_idx = paimon;
+            pc.not_initial = !pc.not_initial;
+            pc.uninit_vars = !pc.uninit_vars;
+            pc.vars = [3, 4, 5];
+        }
+        mut_st.players[1].initial_pile_defs.clear();
+        mut_st.players[1].initial_pile_defs.push(sweet_madame);
+        // 4. Own hand vars/uninit_vars & own pile permutation
+        if let Some(hc) = mut_st.players[0].hands.as_mut_slice().first_mut() {
+            hc.uninit_vars = !hc.uninit_vars;
+            hc.vars = [5, 6, 7];
+        }
+        if mut_st.players[0].pile.len() >= 2 {
+            mut_st.players[0].pile.as_mut_slice().swap(0, 1);
+        }
+        // 5. Opponent dice element breakdown in Action phase (fixed total = 5)
+        mut_st.players[1].dice = DicePoolV2::EMPTY;
+        mut_st.players[1].dice.add(DiceKind::Dendro, 5);
+        // 6. ext.non_initial_played[opp]
+        mut_st.extensions.non_initial_played[1].push(888);
+        // 7. Non-visible vars[1..3] on non-character entity (Vanarana d1/d2)
+        mut_st.players[1].supports.as_mut_slice()[0].vars[1] = 6;
+        mut_st.players[1].supports.as_mut_slice()[0].vars[2] = 7;
+        // 8. rng, next_uid, step_count, opp can_charged
+        mut_st.rng = RngV2::new_exact(999_999);
+        mut_st.next_uid = 42_000;
+        mut_st.step_count = 77;
+        mut_st.players[1].can_charged = !mut_st.players[1].can_charged;
+
+        // 9. Opponent ElementalTuning history entry def_idx
+        let mut_hist = [HistoryEntry {
+            kind: history_kind::ELEMENTAL_TUNING,
+            actor: 1,
+            def_idx: legend_def,
+            param: 1,
+            dice_spent: 1,
+        }];
+
+        let (a1, t1, e1) = encode(&mut_st, &mut_hist);
+        assert_eq!(a0, a1, "actor_obs leaked hidden/non-wire field");
+        assert_eq!(t0, t1, "token_ids leaked hidden/non-wire field");
+        assert_eq!(e0, e1, "char_equip_ids leaked hidden/non-wire field");
+
+        // 10. SelectCard.kind invariance
+        let mut sel0 = base.state;
+        sel0.waiting = WaitingV2::SelectCard {
+            who: 0,
+            kind: 0,
+            candidates: [strategize, paimon, INVALID_DEF, INVALID_DEF, INVALID_DEF],
+            count: 2,
+        };
+        let mut sel1 = sel0;
+        sel1.waiting = WaitingV2::SelectCard {
+            who: 0,
+            kind: 3,
+            candidates: [strategize, paimon, INVALID_DEF, INVALID_DEF, INVALID_DEF],
+            count: 2,
+        };
+        assert_eq!(encode(&sel0, &[]), encode(&sel1, &[]));
+
+        // 11. Roll+RerollDice: opp dice total (0, 1, 9, 16) and remaining must be invariant (8 -> 0.5)
+        let mut roll_ref = base.state;
+        roll_ref.phase = PhaseKind::Roll;
+        roll_ref.waiting = WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1,
+        };
+        roll_ref.players[1].dice = DicePoolV2::EMPTY;
+        roll_ref.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+        let r_ref = encode(&roll_ref, &[]);
+        assert!((r_ref.0[16] - 0.5).abs() < 1e-6);
+        for (cnt, rem) in [(0u8, 1u8), (1, 2), (9, 3), (16, 1)] {
+            let mut st = roll_ref;
+            st.waiting = WaitingV2::RerollDice {
+                who: 0,
+                remaining: rem,
+            };
+            st.players[1].dice = DicePoolV2::EMPTY;
+            st.players[1].dice.add(DiceKind::Pyro, cnt);
+            assert_eq!(
+                encode(&st, &[]),
+                r_ref,
+                "Roll+RerollDice cnt={cnt} rem={rem}"
+            );
+        }
+
+        // 12. Action+RerollDice (Toss-Up) MUST still expose exact opponent dice count
+        let mut act_reroll = base.state;
+        act_reroll.phase = PhaseKind::Action;
+        act_reroll.waiting = WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1,
+        };
+        act_reroll.players[1].dice = DicePoolV2::EMPTY;
+        act_reroll.players[1].dice.add(DiceKind::Hydro, 3);
+        let (ar, _, _) = encode(&act_reroll, &[]);
+        assert!(
+            (ar[16] - 3.0 * 0.0625).abs() < 1e-6,
+            "Action+RerollDice must expose exact opp dice total (got {})",
+            ar[16]
+        );
     }
 }

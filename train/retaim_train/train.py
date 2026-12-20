@@ -653,6 +653,7 @@ def run_training(cfg: TrainConfig) -> None:
             if "pfsp_pool" in st:
                 pfsp_pool.load_from_state(stem, st["pfsp_pool"])
         train_pt = Path(f"{stem}.train.pt")
+        ema_restored = False
         if train_pt.exists():
             ck = torch.load(train_pt, map_location=device, weights_only=False)
             for opt, osd in zip(optimizers, ck["optimizers"]):
@@ -661,8 +662,12 @@ def run_training(cfg: TrainConfig) -> None:
             if ema_params is not None and ck.get("ema_params") is not None:
                 for dst, src in zip(ema_params, ck["ema_params"]):
                     dst.copy_(src.to(device=device, dtype=torch.float32))
+                ema_restored = True
         else:
             copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
+        if ema_params is not None and not ema_restored:
+            for dst, src in zip(ema_params, model.parameters()):
+                dst.copy_(src.detach().float())
         print(f"[Retaim-PT] Resumed from {stem} (update={start_update}, global_steps={global_steps})")
     else:
         copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
@@ -1285,7 +1290,8 @@ def run_training(cfg: TrainConfig) -> None:
             if ema_params is not None:
                 with torch.no_grad():
                     cur_params = [p.detach().float() for p in raw_model.parameters()]
-                    torch._foreach_lerp_(ema_params, cur_params, 1.0 - cfg.ema_decay)
+                    eff_decay = min(cfg.ema_decay, float(update + 1) / float(update + 10))
+                    torch._foreach_lerp_(ema_params, cur_params, 1.0 - eff_decay)
 
             global_steps += batch_total
             done_upd = upd + 1

@@ -411,7 +411,18 @@ impl GameV2 {
     /// Wrap a reconstructed live-server shadow `GameStateV2` aligned strictly to `waiting`
     /// WITHOUT re-running phase-entry hooks (`enter_roll_phase` / `enter_action_phase`) that
     /// would overwrite actual server-rolled dice or emit duplicate round-begin triggers.
-    pub fn from_shadow_state(reg: &RegistryV2, mut state: GameStateV2, waiting: WaitingV2) -> Self {
+    pub fn from_shadow_state(reg: &RegistryV2, state: GameStateV2, waiting: WaitingV2) -> Self {
+        Self::from_shadow_state_with_fast(reg, state, waiting, false)
+    }
+
+    /// Variant of [`Self::from_shadow_state`] preserving whether the initiating action that
+    /// triggered a mid-Action `ChooseActive` defeat was a fast action (`FinishActionTurn { fast }`).
+    pub fn from_shadow_state_with_fast(
+        reg: &RegistryV2,
+        mut state: GameStateV2,
+        waiting: WaitingV2,
+        choose_active_fast: bool,
+    ) -> Self {
         state.players[0].listen_dirty = true;
         state.players[1].listen_dirty = true;
         ensure_listen_masks(reg, &mut state);
@@ -480,8 +491,9 @@ impl GameV2 {
                         game.stack.push_deferred(DeferredStep::AfterRoundBegin);
                     }
                     _ => {
-                        game.stack
-                            .push_deferred(DeferredStep::FinishActionTurn { fast: false });
+                        game.stack.push_deferred(DeferredStep::FinishActionTurn {
+                            fast: choose_active_fast,
+                        });
                     }
                 }
                 game.stack.push_frame(ContFrame::PostSkillDefeated {

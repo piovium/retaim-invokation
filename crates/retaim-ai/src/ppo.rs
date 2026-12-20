@@ -1314,23 +1314,20 @@ pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> Re
     cfg.init(device).load_file(path)
 }
 
-/// Load a checkpoint for live inference (`eval` / `bot`), casting to `F16` on GPU backends
-/// and defensively keeping `F32` on `flex`/`amx` (preventing scalar `f16` loops if an `F16`
-/// checkpoint such as `.rnad.mpk` is ever passed).
+/// Load a checkpoint for live inference (`eval` / `bot`), casting to `BF16` on `cuda`, `F16` on
+/// `metal`/`wgpu`, and defensively keeping `F32` on `flex`/`amx` (preventing scalar half-float
+/// loops if a low-precision checkpoint such as `.rnad.mpk` is ever passed).
 pub fn load_checkpoint_for_inference(
     cfg: &RetaimNetConfig,
     path: &str,
     device: &Device,
 ) -> RetaimNet {
-    let target_dtype = {
-        #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
-        {
-            FloatDType::F16
-        }
-        #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
-        {
-            FloatDType::F32
-        }
+    let target_dtype = if cfg!(feature = "cuda") {
+        FloatDType::BF16
+    } else if cfg!(any(feature = "metal", feature = "wgpu")) {
+        FloatDType::F16
+    } else {
+        FloatDType::F32
     };
     let st_path = if path.ends_with(".safetensors") {
         Some(path.to_string())
@@ -3033,7 +3030,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         if let Some(ref mut ema) = ema_model {
             let src_f32 = model.valid().to_device(infer_device);
-            ema.update_ema_from(&src_f32, cfg.ema_decay);
+            let eff_decay = cfg
+                .ema_decay
+                .min((update + 1) as f32 / (update + 10) as f32);
+            ema.update_ema_from(&src_f32, eff_decay);
         }
 
         if cfg.pfsp_pool_size > 0

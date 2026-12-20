@@ -873,6 +873,19 @@ fn run_neural_server_bot(
                                 json!(cands),
                             )
                         }
+                        Some(dec) if dec.unique_evals == 0 && !dec.used_lethal => {
+                            println!(
+                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | forced ({elapsed_ms}ms)"
+                            );
+                            (
+                                "forced",
+                                serde_json::Value::Null,
+                                serde_json::Value::Null,
+                                0usize,
+                                0usize,
+                                json!([]),
+                            )
+                        }
                         Some(dec) => {
                             let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
                             let runner_up = if dec.top_len >= 2 {
@@ -953,6 +966,7 @@ fn run_neural_server_bot(
 
                 if log_dir.is_some() {
                     let mut lg = logger.borrow_mut();
+                    let eval_dec = search_dec.filter(|d| d.unique_evals > 0 || d.used_lethal);
                     lg.record_rpc_stats(
                         rpc_count,
                         state.round_number,
@@ -960,8 +974,8 @@ fn run_neural_server_bot(
                         mask_drift,
                         state,
                         my_who,
-                        search_dec.map(|d| d.root_v_pub),
-                        search_dec.map(|d| d.best_q),
+                        eval_dec.map(|d| d.root_v_pub),
+                        eval_dec.map(|d| d.best_q),
                     );
                     let timer_json = timer.map(|t| {
                         json!({
