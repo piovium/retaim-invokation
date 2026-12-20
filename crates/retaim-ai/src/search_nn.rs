@@ -1179,18 +1179,37 @@ fn sample_belief_determinization_with_pool(
     det
 }
 
-/// Bounded-prior Sequential Halving ranking score.
+/// Bounded-prior Sequential Halving ranking score with phase-aware prior floor.
 /// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
-/// so collapsed priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
+/// so collapsed Action priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
+/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.015` prior floor
+/// so tiny-prior actions cannot win on MC sampling noise alone.
 #[inline]
-fn halving_score(rel_lp: f32, q: f32, visits: u32, max_visits: u32) -> f32 {
+fn halving_score_with_phase(
+    rel_lp: f32,
+    q: f32,
+    visits: u32,
+    max_visits: u32,
+    stochastic_root: bool,
+) -> f32 {
     let bounded_lp = rel_lp.clamp(-4.0, 0.0);
     if visits == 0 {
         return q + 0.1 * bounded_lp;
     }
-    let prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
+    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
+    let prior_w = if stochastic_root {
+        base_prior_w.max(0.015)
+    } else {
+        base_prior_w
+    };
     let lcb = 0.12 / (visits as f32).sqrt();
     q - lcb + prior_w * bounded_lp
+}
+
+#[cfg(test)]
+#[inline]
+fn halving_score(rel_lp: f32, q: f32, visits: u32, max_visits: u32) -> f32 {
+    halving_score_with_phase(rel_lp, q, visits, max_visits, false)
 }
 
 #[inline]
@@ -2047,8 +2066,71 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         };
         l2.total_cmp(&l1)
     });
-    let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
-    candidates.truncate(m_init);
+    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
+    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
+    let is_stochastic_root = is_mulligan || is_reroll;
+    if is_stochastic_root {
+        let max_lp = candidates
+            .iter()
+            .map(|&(a, _)| root_lp[a])
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let sum_exp: f32 = candidates
+            .iter()
+            .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
+            .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+            .sum();
+        let min_prob = if is_mulligan { 0.02 } else { 0.01 };
+        let max_m =
+            (if is_mulligan { 4usize } else { 6usize }).min(cfg.max_considered_actions.max(2));
+        let mut filtered: Vec<(usize, usize)> = Vec::with_capacity(max_m);
+        for (i, &(a, ei)) in candidates.iter().enumerate() {
+            if filtered.len() >= max_m {
+                break;
+            }
+            if i == 0 {
+                filtered.push((a, ei));
+                continue;
+            }
+            let prob = if sum_exp.is_finite()
+                && sum_exp > 0.0
+                && root_lp[a].is_finite()
+                && max_lp.is_finite()
+            {
+                (root_lp[a] - max_lp).exp() / sum_exp
+            } else {
+                0.0
+            };
+            if prob >= min_prob {
+                filtered.push((a, ei));
+            }
+        }
+        candidates = filtered;
+        if candidates.len() == 1 {
+            let (only_a, only_ei) = candidates[0];
+            let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+            top_candidates[0] = SearchCandidate {
+                action_idx: only_a,
+                visits: 0,
+                q: root_v_pub,
+                prior: tree.edges[only_ei].prior,
+                ..SearchCandidate::default()
+            };
+            return SearchDecision {
+                action_idx: only_a,
+                root_v_pub,
+                best_q: root_v_pub,
+                sims_used: 0,
+                unique_evals: eval_cache.len(),
+                used_lethal: false,
+                top_candidates,
+                top_len: 1,
+            };
+        }
+    } else {
+        let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
+        candidates.truncate(m_init);
+    }
 
     // Compute root top-1 softmax probability across candidate actions for live early stopping.
     let (top_prior_action, p_max) = {
@@ -2390,8 +2472,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 -4.0
             };
-            let s1 = halving_score(rel1, q1, e1.visits, max_visits);
-            let s2 = halving_score(rel2, q2, e2.visits, max_visits);
+            let s1 = halving_score_with_phase(rel1, q1, e1.visits, max_visits, is_stochastic_root);
+            let s2 = halving_score_with_phase(rel2, q2, e2.visits, max_visits, is_stochastic_root);
             s2.total_cmp(&s1)
         });
         let keep = m_cur.div_ceil(2).max(1);
@@ -2445,7 +2527,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                     } else {
                         -4.0
                     };
-                    let score = q + 1e-4 * rel;
+                    let final_prior_w = if is_stochastic_root { 0.015 } else { 1e-4 };
+                    let score = q + final_prior_w * rel;
                     if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
                         best_finalist = Some((a, q, score));
                     }
@@ -2810,6 +2893,25 @@ mod tests {
         assert!(
             better_8858 > worse_8858,
             "room8858 rpc 28 regression: {better_8858} <= {worse_8858}"
+        );
+    }
+
+    #[test]
+    fn stochastic_root_preserves_prior_floor_against_mc_noise() {
+        // room4083 rpc 1: tiny-prior mulligan (rel_lp=-12.5) with +0.0008 MC noise must NOT beat top prior
+        let noise_pick = halving_score_with_phase(-12.5, 0.5495, 898, 898, true);
+        let top_prior_pick = halving_score_with_phase(0.0, 0.5487, 898, 898, true);
+        assert!(
+            top_prior_pick > noise_pick,
+            "stochastic mulligan noise regression: {top_prior_pick} <= {noise_pick}"
+        );
+
+        // A genuine +0.08 Q advantage CAN still override a mildly lower prior (rel_lp=-1.5)
+        let strong_alt = halving_score_with_phase(-1.5, 0.62, 898, 898, true);
+        let weaker_top = halving_score_with_phase(0.0, 0.54, 898, 898, true);
+        assert!(
+            strong_alt > weaker_top,
+            "expected genuine +0.08 Q edge to beat mildly lower prior: {strong_alt} <= {weaker_top}"
         );
     }
 
