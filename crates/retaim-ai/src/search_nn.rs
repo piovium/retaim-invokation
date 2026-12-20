@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use burn::prelude::*;
+use rayon::prelude::*;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOP_32_STAPLE_IDS,
@@ -22,6 +23,7 @@ use retaim_core::encoder::{
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
 use retaim_core::v2::game::GameV2;
+use retaim_core::v2::rl::{reroll_keep_mask_to_pool, reroll_preset_to_keep_mask_v2};
 use retaim_core::v2::state::{
     CardInst, DicePoolV2, GameStateV2, MAX_HANDS, MAX_PILE, RngV2, WaitingV2,
 };
@@ -30,8 +32,6 @@ use retaim_core::v2::types::{DefIdx, DiceKind, PhaseKind};
 use crate::model::RetaimNet;
 
 const FPU_REDUCTION: f32 = 0.25;
-const GUMBEL_C_VISIT: f32 = 50.0;
-const GUMBEL_C_SCALE: f32 = 0.05;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
 const MAX_WAVE_LEAVES: usize = 64;
 
@@ -489,19 +489,25 @@ fn sample_belief_determinization(
     let pile_len = det.state.players[opp].pile.len();
     let total = hand_len + pile_len;
     let fallback_card = reg.find_entity(332004).unwrap_or(0);
+    let mut unattached_count = 0usize;
+    let mut all_unattached_placeholder = true;
+    {
+        let p_opp = &det.state.players[opp];
+        for c in p_opp.hands.as_slice().iter().chain(p_opp.pile.as_slice()) {
+            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == c.uid);
+            if !has_att {
+                unattached_count += 1;
+                if c.def_idx != fallback_card {
+                    all_unattached_placeholder = false;
+                    break;
+                }
+            }
+        }
+    }
     let all_placeholder = (total >= 3
         || (total >= 1 && det.state.players[opp].initial_pile_defs.is_empty()))
-        && det.state.players[opp].attachments.is_empty()
-        && det.state.players[opp]
-            .hands
-            .as_slice()
-            .iter()
-            .all(|c| c.def_idx == fallback_card)
-        && det.state.players[opp]
-            .pile
-            .as_slice()
-            .iter()
-            .all(|c| c.def_idx == fallback_card);
+        && unattached_count > 0
+        && all_unattached_placeholder;
     if all_placeholder {
         let mut cands = [(0.0f32, 0 as DefIdx); 70];
         let mut n_cands = 0usize;
@@ -536,20 +542,29 @@ fn sample_belief_determinization(
         }
         if n_cands > 0 {
             cands[..n_cands].sort_by(|a, b| a.0.total_cmp(&b.0));
+            let p_opp = &mut det.state.players[opp];
+            let mut hand_attached = [false; MAX_HANDS];
+            let mut pile_attached = [false; MAX_PILE];
+            for (i, hc) in p_opp.hands.as_slice().iter().enumerate() {
+                hand_attached[i] = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
+            }
+            for (i, pc) in p_opp.pile.as_slice().iter().enumerate() {
+                pile_attached[i] = p_opp.attachments.iter().any(|a| a.host_uid == pc.uid);
+            }
             let mut k = 0usize;
-            for hc in det.state.players[opp].hands.as_mut_slice() {
-                if k < n_cands {
+            for (i, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
+                if !hand_attached[i] && k < n_cands {
                     hc.def_idx = cands[k].1;
                     k += 1;
                 }
             }
-            for pc in det.state.players[opp].pile.as_mut_slice() {
-                if k < n_cands {
+            for (i, pc) in p_opp.pile.as_mut_slice().iter_mut().enumerate() {
+                if !pile_attached[i] && k < n_cands {
                     pc.def_idx = cands[k].1;
                     k += 1;
                 }
             }
-            det.state.players[opp].listen_dirty = true;
+            p_opp.listen_dirty = true;
         }
     } else if hand_len > 0 && pile_len > 0 && total <= MAX_HANDS + MAX_PILE {
         // Preserve cards hosting attachments in their current zone so attached UIDs never teleport.
@@ -622,9 +637,244 @@ fn sample_belief_determinization(
     det
 }
 
+/// Bounded-prior Sequential Halving ranking score.
+/// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
+/// so collapsed priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
 #[inline]
-fn gumbel_sigma(q: f32, max_visits: u32) -> f32 {
-    (GUMBEL_C_VISIT + max_visits as f32) * GUMBEL_C_SCALE * q
+fn halving_score(rel_lp: f32, q: f32, visits: u32, max_visits: u32) -> f32 {
+    let bounded_lp = rel_lp.clamp(-4.0, 0.0);
+    if visits == 0 {
+        return q + 0.1 * bounded_lp;
+    }
+    let prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
+    let lcb = 0.12 / (visits as f32).sqrt();
+    q - lcb + prior_w * bounded_lp
+}
+
+#[inline]
+fn reroll_pool_key(pool: DicePoolV2) -> [u8; 7] {
+    [
+        pool.count_lane(1),
+        pool.count_lane(2),
+        pool.count_lane(3),
+        pool.count_lane(4),
+        pool.count_lane(5),
+        pool.count_lane(6),
+        pool.count_lane(7),
+    ]
+}
+
+fn log_sum_exp(lps: &[f32]) -> f32 {
+    let max_lp = lps
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    if !max_lp.is_finite() {
+        return f32::NEG_INFINITY;
+    }
+    let sum: f32 = lps
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| (v - max_lp).exp())
+        .sum();
+    if sum > 0.0 && sum.is_finite() {
+        max_lp + sum.ln()
+    } else {
+        max_lp
+    }
+}
+
+/// Collapse equivalent `RerollDice` presets (`90..104`) that reroll the exact same `DicePoolV2`,
+/// retaining the highest-logit representative and aggregating log-prob (LSE) and edge prior mass.
+fn dedup_reroll_candidates(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_lp: &mut [f32; ACTION_SPACE_SIZE],
+    tree: &mut SoTree,
+    candidates: &mut Vec<(usize, usize)>,
+) {
+    let obs_dice = game.state.players[(observer & 1) as usize].dice;
+    let mut groups: HashMap<[u8; 7], Vec<(usize, usize)>> = HashMap::new();
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(candidates.len());
+
+    for &(a, ei) in candidates.iter() {
+        if (90..104).contains(&a) {
+            let keep_mask =
+                reroll_preset_to_keep_mask_v2(reg, &game.state, observer, (a - 90) as u8);
+            let key = reroll_pool_key(reroll_keep_mask_to_pool(obs_dice, keep_mask));
+            groups.entry(key).or_default().push((a, ei));
+        } else {
+            kept.push((a, ei));
+        }
+    }
+
+    for (_key, group) in groups {
+        if group.len() == 1 {
+            kept.push(group[0]);
+            continue;
+        }
+        let mut best_a = group[0].0;
+        let mut best_ei = group[0].1;
+        let mut best_lp = if root_lp[best_a].is_finite() {
+            root_lp[best_a]
+        } else {
+            f32::NEG_INFINITY
+        };
+        let mut prior_sum = 0.0f32;
+        let mut lps = Vec::with_capacity(group.len());
+        for &(a, ei) in &group {
+            let lp = if root_lp[a].is_finite() {
+                root_lp[a]
+            } else {
+                f32::NEG_INFINITY
+            };
+            lps.push(lp);
+            prior_sum += tree.edges[ei].prior;
+            if lp > best_lp {
+                best_lp = lp;
+                best_a = a;
+                best_ei = ei;
+            }
+        }
+        root_lp[best_a] = log_sum_exp(&lps);
+        tree.edges[best_ei].prior = prior_sum;
+        kept.push((best_a, best_ei));
+    }
+
+    *candidates = kept;
+}
+
+#[inline]
+fn lethal_dfs_priority(action_idx: usize) -> u8 {
+    match action_idx {
+        3..=6 | 109 => 0,
+        7..=46 => 1,
+        47..=56 => 2,
+        0..=2 => 3,
+        _ => 4,
+    }
+}
+
+/// Deterministic bounded DFS over zero-RNG, zero-draw, observer-only fast actions
+/// ending in a guaranteed combat kill. Never peeks opponent hidden state or RNG draws.
+fn fast_action_lethal_dfs(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    max_depth: usize,
+    max_nodes: usize,
+    time_cap: Instant,
+) -> Option<usize> {
+    if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
+        return None;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dfs(
+        reg: &RegistryV2,
+        cur: &GameV2,
+        observer: u8,
+        depth: usize,
+        max_depth: usize,
+        nodes_left: &mut usize,
+        time_cap: Instant,
+    ) -> Option<usize> {
+        if *nodes_left == 0 || depth >= max_depth || Instant::now() >= time_cap {
+            return None;
+        }
+        let bits = cur.legal_action_bits(reg);
+        let mut acts = Vec::with_capacity(bits.count_ones() as usize);
+        let mut scan = bits;
+        while scan != 0 {
+            let idx = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            if idx == 57 {
+                continue; // skip DeclareEnd
+            }
+            acts.push(idx);
+        }
+        acts.sort_by_key(|&a| lethal_dfs_priority(a));
+
+        let p0_pile = cur.state.players[0].pile.len();
+        let p1_pile = cur.state.players[1].pile.len();
+        let rng_before = cur.state.rng;
+        let mut next = *cur;
+
+        for idx in acts {
+            if *nodes_left == 0 || Instant::now() >= time_cap {
+                return None;
+            }
+            let Some(act) = Action::from_index(idx, cur.state.waiting.is_choose_active()) else {
+                continue;
+            };
+            *nodes_left -= 1;
+            cur.clone_into(&mut next);
+            let _ = next.step_rl(reg, act);
+            if next.state.players[0].pile.len() != p0_pile
+                || next.state.players[1].pile.len() != p1_pile
+                || next.state.rng != rng_before
+            {
+                continue;
+            }
+            let mut valid = true;
+            for _ in 0..4 {
+                if next.state.is_terminal() {
+                    break;
+                }
+                if !matches!(next.state.waiting, WaitingV2::ChooseActive { .. }) {
+                    break;
+                }
+                let cb = next.legal_action_bits(reg);
+                if cb.count_ones() != 1 {
+                    break;
+                }
+                let only = cb.trailing_zeros() as usize;
+                let Some(ca) = Action::from_index(only, true) else {
+                    valid = false;
+                    break;
+                };
+                next.step_rl(reg, ca);
+                if next.state.players[0].pile.len() != p0_pile
+                    || next.state.players[1].pile.len() != p1_pile
+                    || next.state.rng != rng_before
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid {
+                continue;
+            }
+            if next.state.is_terminal() {
+                if next.state.winner == observer {
+                    return Some(idx);
+                }
+                continue;
+            }
+            if depth + 1 < max_depth
+                && matches!(next.state.waiting, WaitingV2::Action { who } if who == observer)
+                && dfs(
+                    reg,
+                    &next,
+                    observer,
+                    depth + 1,
+                    max_depth,
+                    nodes_left,
+                    time_cap,
+                )
+                .is_some()
+            {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    let mut nodes_left = max_nodes;
+    dfs(reg, game, observer, 0, max_depth, &mut nodes_left, time_cap)
 }
 
 /// Maximum number of root search candidates reported in `SearchDecision`.
@@ -885,6 +1135,35 @@ pub fn belief_puct_search_detailed_masked(
         }
     }
 
+    // Pass 3: deterministic multi-ply fast-action lethal DFS (zero-RNG, zero-draw, observer-only).
+    if let Some(lethal_idx) = fast_action_lethal_dfs(
+        reg,
+        game,
+        observer,
+        4,
+        128,
+        Instant::now() + Duration::from_millis(4),
+    ) {
+        let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+        top_candidates[0] = SearchCandidate {
+            action_idx: lethal_idx,
+            visits: 0,
+            q: 1.0,
+            prior: 1.0,
+            ..SearchCandidate::default()
+        };
+        return SearchDecision {
+            action_idx: lethal_idx,
+            root_v_pub: 1.0,
+            best_q: 1.0,
+            sims_used: 0,
+            unique_evals: 0,
+            used_lethal: true,
+            top_candidates,
+            top_len: 1,
+        };
+    }
+
     let total_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
     let mut rng = MinStdRng::new(seed.max(1));
 
@@ -945,6 +1224,37 @@ pub fn belief_puct_search_detailed_masked(
             candidates.push((a, ei));
         }
     }
+    if matches!(game.state.waiting, WaitingV2::RerollDice { .. }) {
+        dedup_reroll_candidates(
+            reg,
+            game,
+            observer,
+            &mut root_lp,
+            &mut tree,
+            &mut candidates,
+        );
+        if candidates.len() == 1 {
+            let (only_a, only_ei) = candidates[0];
+            let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
+            top_candidates[0] = SearchCandidate {
+                action_idx: only_a,
+                visits: 0,
+                q: root_v_pub,
+                prior: tree.edges[only_ei].prior,
+                ..SearchCandidate::default()
+            };
+            return SearchDecision {
+                action_idx: only_a,
+                root_v_pub,
+                best_q: root_v_pub,
+                sims_used: 0,
+                unique_evals: eval_cache.len(),
+                used_lethal: false,
+                top_candidates,
+                top_len: 1,
+            };
+        }
+    }
     candidates.sort_by(|&(a1, _), &(a2, _)| {
         let l1 = if root_lp[a1].is_finite() {
             root_lp[a1]
@@ -958,8 +1268,31 @@ pub fn belief_puct_search_detailed_masked(
         };
         l2.total_cmp(&l1)
     });
-    let m_init = legal_count.min(cfg.max_considered_actions.max(2));
+    let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
     candidates.truncate(m_init);
+
+    // Compute root top-1 softmax probability across candidate actions for live early stopping.
+    let (top_prior_action, p_max) = {
+        let mut max_lp = f32::NEG_INFINITY;
+        let mut best_a = candidates.first().map_or(first_legal, |&(a, _)| a);
+        for &(a, _) in &candidates {
+            if root_lp[a].is_finite() && root_lp[a] > max_lp {
+                max_lp = root_lp[a];
+                best_a = a;
+            }
+        }
+        let sum_exp: f32 = candidates
+            .iter()
+            .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
+            .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+            .sum();
+        let pm = if sum_exp.is_finite() && sum_exp > 0.0 {
+            1.0 / sum_exp
+        } else {
+            0.0
+        };
+        (best_a, pm)
+    };
 
     let num_phases = (candidates.len() as f32).log2().ceil().max(1.0) as usize;
     let sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
@@ -972,6 +1305,24 @@ pub fn belief_puct_search_detailed_masked(
         batch_slot: usize,
     }
 
+    struct ToEncode {
+        leaf_node: Option<usize>,
+        leaf_state: GameV2,
+        leaf_actor: u8,
+        path: Vec<(usize, usize)>,
+    }
+
+    struct EncodedLeaf {
+        obs: [f32; ACTOR_OBS_DIM],
+        tok: [i32; NUM_ENTITY_TOKENS],
+        eq: [i32; CHAR_EQUIP_SLOTS],
+        mask: [f32; ACTION_SPACE_SIZE],
+        bits: u128,
+        hash: u64,
+    }
+
+    let mut tasks: Vec<(usize, u32)> = Vec::with_capacity(MAX_WAVE_LEAVES);
+    let mut to_encode: Vec<ToEncode> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut pending: Vec<PendingLeaf> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut batch_hashes: Vec<u64> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut batch_obs = Vec::with_capacity(MAX_WAVE_LEAVES * ACTOR_OBS_DIM);
@@ -981,7 +1332,7 @@ pub fn belief_puct_search_detailed_masked(
     let mut path_scratch: Vec<(usize, usize)> = Vec::with_capacity(24);
     let mut sims_used = 0usize;
 
-    // 4. Zero-VL Root Waves across Sequential Halving phases
+    // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     for _phase in 0..num_phases {
         if candidates.len() <= 1 || sims_used >= total_budget {
             break;
@@ -1002,77 +1353,180 @@ pub fn belief_puct_search_detailed_masked(
             let reps = (MAX_WAVE_LEAVES / m_cur).clamp(1, visits_per_cand - cand_done);
             cand_done += reps;
 
+            // Stage 1: build task seeds & sample determinizations (rayon-parallel for >= 16 leaves)
+            tasks.clear();
+            for &(_act_idx, root_ei) in &candidates {
+                for _ in 0..reps {
+                    tasks.push((root_ei, rng.next_u32().max(1)));
+                }
+            }
+            let dets: Vec<(usize, GameV2)> = if tasks.len() >= 16 {
+                tasks
+                    .par_iter()
+                    .map(|&(root_ei, task_seed)| {
+                        let mut local_rng = MinStdRng::new(task_seed);
+                        let det = sample_belief_determinization(
+                            reg,
+                            game,
+                            observer,
+                            &root_belief,
+                            &mut local_rng,
+                        );
+                        (root_ei, det)
+                    })
+                    .collect()
+            } else {
+                tasks
+                    .iter()
+                    .map(|&(root_ei, task_seed)| {
+                        let mut local_rng = MinStdRng::new(task_seed);
+                        let det = sample_belief_determinization(
+                            reg,
+                            game,
+                            observer,
+                            &root_belief,
+                            &mut local_rng,
+                        );
+                        (root_ei, det)
+                    })
+                    .collect()
+            };
+
+            // Stage 2: sequential tree descent with inner-wave deadline check
+            to_encode.clear();
+            for (root_ei, det) in dets {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    break;
+                }
+                sims_used += 1;
+                let (leaf_node, leaf_state, leaf_actor, term_opt) =
+                    tree.descend_from_root_edge(reg, det, root_ei, cfg.c_puct, &mut path_scratch);
+                if let Some(tval) = term_opt {
+                    tree.backup(&path_scratch, leaf_actor, tval);
+                    continue;
+                }
+                tree.apply_virtual_loss(&path_scratch);
+                to_encode.push(ToEncode {
+                    leaf_node,
+                    leaf_state,
+                    leaf_actor,
+                    path: path_scratch.clone(),
+                });
+            }
+
+            if to_encode.is_empty() {
+                continue;
+            }
+
+            // Stage 3: encode & hash non-terminal leaves (rayon-parallel for >= 16 leaves)
+            let encode_one = |item: &ToEncode| -> EncodedLeaf {
+                let mut obs = [0.0f32; ACTOR_OBS_DIM];
+                let mut tok = [0i32; NUM_ENTITY_TOKENS];
+                let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+                let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+                let bits = encode_actor_f32_mask(
+                    reg,
+                    &item.leaf_state,
+                    &mut obs,
+                    &mut tok,
+                    &mut eq,
+                    &mut mask,
+                );
+                let hash = hash_public_obs(&obs, &tok, &eq, bits);
+                EncodedLeaf {
+                    obs,
+                    tok,
+                    eq,
+                    mask,
+                    bits,
+                    hash,
+                }
+            };
+            let encoded: Vec<EncodedLeaf> = if to_encode.len() >= 16 {
+                to_encode.par_iter().map(encode_one).collect()
+            } else {
+                to_encode.iter().map(encode_one).collect()
+            };
+
+            // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
             pending.clear();
             batch_hashes.clear();
             batch_obs.clear();
             batch_tok.clear();
             batch_eq.clear();
             batch_mask.clear();
-
-            for &(_act_idx, root_ei) in &candidates {
-                for _ in 0..reps {
-                    sims_used += 1;
-                    let det =
-                        sample_belief_determinization(reg, game, observer, &root_belief, &mut rng);
-                    let (leaf_node, leaf_state, leaf_actor, term_opt) = tree
-                        .descend_from_root_edge(reg, det, root_ei, cfg.c_puct, &mut path_scratch);
-
-                    if let Some(tval) = term_opt {
-                        tree.backup(&path_scratch, leaf_actor, tval);
-                        continue;
+            for (item, enc) in to_encode.drain(..).zip(encoded) {
+                if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
+                    if let Some(ln) = item.leaf_node {
+                        tree.expand_node(ln, item.leaf_actor, cached_lp, enc.bits, *cached_val);
                     }
-
-                    let bits = encode_actor_f32_mask(
-                        reg,
-                        &leaf_state,
-                        &mut tmp_obs,
-                        &mut tmp_tok,
-                        &mut tmp_eq,
-                        &mut tmp_mask,
-                    );
-                    let hash = hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, bits);
-                    if let Some((cached_lp, cached_val)) = eval_cache.get(&hash) {
-                        if let Some(ln) = leaf_node {
-                            tree.expand_node(ln, leaf_actor, cached_lp, bits, *cached_val);
-                        }
-                        tree.backup(&path_scratch, leaf_actor, *cached_val);
-                        continue;
-                    }
-                    let batch_slot =
-                        if let Some(existing) = batch_hashes.iter().position(|&eh| eh == hash) {
-                            existing
-                        } else {
-                            let slot = batch_hashes.len();
-                            batch_hashes.push(hash);
-                            batch_obs.extend_from_slice(&tmp_obs);
-                            batch_tok.extend_from_slice(&tmp_tok);
-                            batch_eq.extend_from_slice(&tmp_eq);
-                            batch_mask.extend_from_slice(&tmp_mask);
-                            slot
-                        };
-                    pending.push(PendingLeaf {
-                        leaf_node,
-                        leaf_actor,
-                        path: path_scratch.clone(),
-                        bits,
-                        batch_slot,
-                    });
-                    tree.apply_virtual_loss(&path_scratch);
+                    tree.revert_virtual_loss(&item.path);
+                    tree.backup(&item.path, item.leaf_actor, *cached_val);
+                    continue;
                 }
+                let batch_slot =
+                    if let Some(existing) = batch_hashes.iter().position(|&eh| eh == enc.hash) {
+                        existing
+                    } else {
+                        let slot = batch_hashes.len();
+                        batch_hashes.push(enc.hash);
+                        batch_obs.extend_from_slice(&enc.obs);
+                        batch_tok.extend_from_slice(&enc.tok);
+                        batch_eq.extend_from_slice(&enc.eq);
+                        batch_mask.extend_from_slice(&enc.mask);
+                        slot
+                    };
+                pending.push(PendingLeaf {
+                    leaf_node: item.leaf_node,
+                    leaf_actor: item.leaf_actor,
+                    path: item.path,
+                    bits: enc.bits,
+                    batch_slot,
+                });
             }
 
             if batch_hashes.is_empty() {
                 continue;
             }
             let bsz = batch_hashes.len();
-            let obs_t =
-                Tensor::<1>::from_data(batch_obs.as_slice(), device).reshape([bsz, ACTOR_OBS_DIM]);
+            // Stage 5: GPU-only fixed batch bucketing (16 / 32 / 64) to avoid kernel recompiles.
+            let padded_bsz = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
+                if bsz <= 16 {
+                    16
+                } else if bsz <= 32 {
+                    32
+                } else if bsz <= 64 {
+                    64
+                } else {
+                    bsz
+                }
+            } else {
+                bsz
+            };
+            if padded_bsz > bsz {
+                let last_obs = batch_obs[(bsz - 1) * ACTOR_OBS_DIM..bsz * ACTOR_OBS_DIM].to_vec();
+                let last_tok =
+                    batch_tok[(bsz - 1) * NUM_ENTITY_TOKENS..bsz * NUM_ENTITY_TOKENS].to_vec();
+                let last_eq =
+                    batch_eq[(bsz - 1) * CHAR_EQUIP_SLOTS..bsz * CHAR_EQUIP_SLOTS].to_vec();
+                let last_mask =
+                    batch_mask[(bsz - 1) * ACTION_SPACE_SIZE..bsz * ACTION_SPACE_SIZE].to_vec();
+                for _ in bsz..padded_bsz {
+                    batch_obs.extend_from_slice(&last_obs);
+                    batch_tok.extend_from_slice(&last_tok);
+                    batch_eq.extend_from_slice(&last_eq);
+                    batch_mask.extend_from_slice(&last_mask);
+                }
+            }
+
+            let obs_t = Tensor::<1>::from_data(batch_obs.as_slice(), device)
+                .reshape([padded_bsz, ACTOR_OBS_DIM]);
             let tok_t = Tensor::<1, Int>::from_data(batch_tok.as_slice(), device)
-                .reshape([bsz, NUM_ENTITY_TOKENS]);
+                .reshape([padded_bsz, NUM_ENTITY_TOKENS]);
             let eq_t = Tensor::<1, Int>::from_data(batch_eq.as_slice(), device)
-                .reshape([bsz, CHAR_EQUIP_SLOTS]);
+                .reshape([padded_bsz, CHAR_EQUIP_SLOTS]);
             let msk_t = Tensor::<1>::from_data(batch_mask.as_slice(), device)
-                .reshape([bsz, ACTION_SPACE_SIZE]);
+                .reshape([padded_bsz, ACTION_SPACE_SIZE]);
 
             // Zero-covariate-shift `V_pub` evaluation!
             let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
@@ -1080,6 +1534,7 @@ pub fn belief_puct_search_detailed_masked(
             let packed_vec: Vec<f32> = packed.into_data().try_to_vec().unwrap();
             let stride = ACTION_SPACE_SIZE + 1;
 
+            // Stage 6: cache & backpropagate only real entries `0..bsz`
             for (bi, &h) in batch_hashes.iter().enumerate() {
                 let row = &packed_vec[bi * stride..(bi + 1) * stride];
                 let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
@@ -1108,12 +1563,17 @@ pub fn belief_puct_search_detailed_masked(
             }
         }
 
-        // Halve surviving root candidates using Gumbel completed-Q score: `logit(a) + sigma(Q(a))`
+        // Halve surviving root candidates with bounded-prior score (prevents collapsed-prior veto).
         let max_visits = candidates
             .iter()
             .map(|&(_, ei)| tree.edges[ei].visits)
             .max()
             .unwrap_or(0);
+        let max_cand_lp = candidates
+            .iter()
+            .map(|&(a, _)| root_lp[a])
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
         candidates.sort_by(|&(a1, ei1), &(a2, ei2)| {
             let e1 = &tree.edges[ei1];
             let e2 = &tree.edges[ei2];
@@ -1127,26 +1587,96 @@ pub fn belief_puct_search_detailed_masked(
             } else {
                 root_v_pub
             };
-            let s1 = root_lp[a1] + gumbel_sigma(q1, max_visits);
-            let s2 = root_lp[a2] + gumbel_sigma(q2, max_visits);
+            let rel1 = if root_lp[a1].is_finite() && max_cand_lp.is_finite() {
+                root_lp[a1] - max_cand_lp
+            } else {
+                -4.0
+            };
+            let rel2 = if root_lp[a2].is_finite() && max_cand_lp.is_finite() {
+                root_lp[a2] - max_cand_lp
+            } else {
+                -4.0
+            };
+            let s1 = halving_score(rel1, q1, e1.visits, max_visits);
+            let s2 = halving_score(rel2, q2, e2.visits, max_visits);
             s2.total_cmp(&s1)
         });
         let keep = m_cur.div_ceil(2).max(1);
         candidates.truncate(keep);
+
+        // Live-deadline early stopping when top-1 decisively leads top-2.
+        if deadline.is_some() && candidates.len() >= 2 {
+            let (a0, ei0) = candidates[0];
+            let (_a1, ei1) = candidates[1];
+            let e0 = &tree.edges[ei0];
+            let e1 = &tree.edges[ei1];
+            if e0.visits >= 32 && e1.visits >= 16 {
+                let q0 = e0.value_sum / (e0.visits as f32);
+                let q1 = e1.value_sum / (e1.visits as f32);
+                let q_gap = q0 - q1;
+                if q_gap > 0.40 || (q_gap > 0.25 && p_max > 0.95 && a0 == top_prior_action) {
+                    break;
+                }
+            }
+        }
     }
 
-    let (action_idx, best_q) = candidates
-        .first()
-        .map(|&(a, ei)| {
-            let e = &tree.edges[ei];
-            let q = if e.visits > 0 {
-                (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
-            } else {
-                root_v_pub
-            };
+    // Final selection: among well-visited finalists (`visits >= 64 && visits >= max_visits / 2`),
+    // pick strictly by empirical `Q + 1e-4 * clamp(rel_lp, -4, 0)` so priors never override Q.
+    let (action_idx, best_q) = {
+        let mut root_max_v = 0u32;
+        let mut root_max_lp = f32::NEG_INFINITY;
+        let mut ei = tree.nodes[0].first_edge;
+        while ei >= 0 {
+            let e = &tree.edges[ei as usize];
+            if e.visits > root_max_v {
+                root_max_v = e.visits;
+            }
+            let a = e.action_idx as usize;
+            if root_lp[a].is_finite() && root_lp[a] > root_max_lp {
+                root_max_lp = root_lp[a];
+            }
+            ei = e.next_edge;
+        }
+        let min_finalist_visits = (root_max_v / 2).max(64);
+        let mut best_finalist: Option<(usize, f32, f32)> = None;
+        if root_max_v >= 64 {
+            let mut ei = tree.nodes[0].first_edge;
+            while ei >= 0 {
+                let e = &tree.edges[ei as usize];
+                if e.visits >= min_finalist_visits {
+                    let a = e.action_idx as usize;
+                    let q = (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0);
+                    let rel = if root_lp[a].is_finite() && root_max_lp.is_finite() {
+                        (root_lp[a] - root_max_lp).clamp(-4.0, 0.0)
+                    } else {
+                        -4.0
+                    };
+                    let score = q + 1e-4 * rel;
+                    if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
+                        best_finalist = Some((a, q, score));
+                    }
+                }
+                ei = e.next_edge;
+            }
+        }
+        if let Some((a, q, _)) = best_finalist {
             (a, q)
-        })
-        .unwrap_or((first_legal, root_v_pub));
+        } else {
+            candidates
+                .first()
+                .map(|&(a, ei)| {
+                    let e = &tree.edges[ei];
+                    let q = if e.visits > 0 {
+                        (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
+                    } else {
+                        root_v_pub
+                    };
+                    (a, q)
+                })
+                .unwrap_or((first_legal, root_v_pub))
+        }
+    };
     let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(legal_count);
     let mut ei = tree.nodes[0].first_edge;
     while ei >= 0 {
@@ -1445,5 +1975,205 @@ mod tests {
         game.state.players[1].dice = DicePoolV2::EMPTY;
         let det_action = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
         assert_eq!(det_action.state.players[1].dice.total(), 0);
+    }
+
+    #[test]
+    fn halving_score_does_not_veto_higher_q_under_collapsed_prior() {
+        // room162 rpc 88: q=-0.527 must beat q=-0.543 even with collapsed prior rel_lp = -18.0
+        let better_162 = halving_score(-18.0, -0.527, 2000, 2000);
+        let worse_162 = halving_score(0.0, -0.543, 2000, 2000);
+        assert!(
+            better_162 > worse_162,
+            "room162 rpc 88 regression: {better_162} <= {worse_162}"
+        );
+
+        // room8858 rpc 28: q=-0.563 must beat q=-0.625 even with collapsed prior rel_lp = -18.0
+        let better_8858 = halving_score(-18.0, -0.563, 2000, 2000);
+        let worse_8858 = halving_score(0.0, -0.625, 2000, 2000);
+        assert!(
+            better_8858 > worse_8858,
+            "room8858 rpc 28 regression: {better_8858} <= {worse_8858}"
+        );
+    }
+
+    #[test]
+    fn sample_belief_det_synthesizes_unattached_placeholders_when_hand_has_attachment() {
+        use retaim_core::v2::state::AttachmentInst;
+        use retaim_core::v2::types::Uid;
+
+        let reg = &REGISTRY_V2;
+        let fallback = reg.find_entity(332004).expect("332004 exists");
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+
+        let opp = 1usize;
+        game.state.players[opp].hands.clear();
+        for i in 0..5 {
+            game.state.players[opp].hands.push(CardInst {
+                uid: Uid(500 + i),
+                def_idx: fallback,
+                ..CardInst::default()
+            });
+        }
+        game.state.players[opp].pile.clear();
+        for i in 0..10 {
+            game.state.players[opp].pile.push(CardInst {
+                uid: Uid(600 + i),
+                def_idx: fallback,
+                ..CardInst::default()
+            });
+        }
+        // Attach a status to hand card UID 500 so opp.attachments is non-empty.
+        game.state.players[opp].attachments.push(AttachmentInst {
+            uid: Uid(900),
+            def_idx: reg.common_defs.conductive,
+            host_uid: Uid(500),
+            ..AttachmentInst::default()
+        });
+
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        belief[32] = 2.0;
+        let mut rng = MinStdRng::new(777);
+        let det = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
+
+        // Attached card 500 must stay pinned in place with its original def_idx.
+        assert_eq!(det.state.players[opp].hands.as_slice()[0].uid, Uid(500));
+        assert_eq!(det.state.players[opp].hands.as_slice()[0].def_idx, fallback);
+        // Unattached placeholders must be synthesized into diverse cards.
+        let unattached_defs: HashSet<DefIdx> = det.state.players[opp]
+            .hands
+            .as_slice()
+            .iter()
+            .skip(1)
+            .chain(det.state.players[opp].pile.as_slice().iter())
+            .map(|c| c.def_idx)
+            .collect();
+        assert!(
+            unattached_defs.len() > 1,
+            "expected unattached placeholders to be synthesized even when one card has attachment, got {:?}",
+            unattached_defs
+        );
+    }
+
+    #[test]
+    fn reroll_dedup_collapses_equivalent_presets_and_sums_priors() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1601, 1602, 1603],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Roll;
+        game.state.waiting = WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1,
+        };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::Geo, 6);
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 2);
+
+        let mut root_lp = [-10.0f32; ACTION_SPACE_SIZE];
+        root_lp[90] = -1.0; // keep all
+        root_lp[91] = -2.0; // keep active (Geo) -> identical keep pool (none rerolled)
+        root_lp[92] = -3.0; // keep team (Geo) -> identical keep pool
+        let mut bits = 0u128;
+        bits |= (1u128 << 90) | (1u128 << 91) | (1u128 << 92);
+
+        let mut tree = SoTree::new(0, 4);
+        tree.expand_node(0, 0, &root_lp, bits, 0.0);
+        let p_before: f32 = (90..=92)
+            .map(|a| tree.edges[tree.find_root_edge(a).unwrap()].prior)
+            .sum();
+
+        let mut candidates = vec![
+            (90, tree.find_root_edge(90).unwrap()),
+            (91, tree.find_root_edge(91).unwrap()),
+            (92, tree.find_root_edge(92).unwrap()),
+        ];
+        dedup_reroll_candidates(reg, &game, 0, &mut root_lp, &mut tree, &mut candidates);
+        assert_eq!(candidates.len(), 1);
+        let (kept_a, kept_ei) = candidates[0];
+        assert_eq!(kept_a, 90);
+        assert!((tree.edges[kept_ei].prior - p_before).abs() < 1e-5);
+        assert!(root_lp[kept_a] > -1.0);
+    }
+
+    #[test]
+    fn fast_action_lethal_dfs_finds_multi_ply_tuning_then_skill_kill() {
+        use crate::model::RetaimNetConfig;
+
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        // Set up Action phase for player 0: opponent has only 1 active alive char at 1 HP.
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[1].characters[0].hp = 1;
+        game.state.players[1].characters[1].hp = 0;
+        game.state.players[1].characters[1].alive = false;
+        game.state.players[1].characters[2].hp = 0;
+        game.state.players[1].characters[2].alive = false;
+
+        // Give player 0 only 3 wrong-element dice (Pyro) so they must tune 1 card into Cryo
+        // before casting Ganyu's (1101) Normal Attack (1 Cryo + 2 Void = 3 dice) for lethal.
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::Pyro, 3);
+        assert!(!game.state.players[0].hands.is_empty());
+
+        // Make sure no 1-ply direct lethal skill is legal right now.
+        let bits = game.legal_action_bits(reg);
+        assert_eq!((bits >> 3) & 1, 0, "Normal attack should need 1 Cryo die");
+        assert_ne!(
+            (bits >> 47) & 1,
+            0,
+            "Elemental tuning hand card 0 should be legal"
+        );
+
+        let device = Device::default();
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let cfg = BeliefSearchConfig {
+            num_worlds: 2,
+            sims_per_world: 2,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_detailed(&REGISTRY_V2, &game, &net, &device, cfg, 11, None);
+        assert!(dec.used_lethal, "expected DFS to find tune -> kill lethal");
+        assert!(
+            (47..57).contains(&dec.action_idx),
+            "expected tuning action (47..57), got {}",
+            dec.action_idx
+        );
     }
 }

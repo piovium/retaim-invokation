@@ -3,7 +3,8 @@
 //
 // Workspace automation (`cargo xtask <cmd>`):
 //   - check-decks    : validate decks/{meta,classic,community,focus_linnea}.toml and static META_DECKS
-//   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, and proto/ byte-parity
+//   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs
+//   - regen-share-ids: regenerate crates/retaim-core/src/generated_share_ids.rs from vendor share_id.json
 //   - verify         : run fmt, clippy (-D warnings), workspace tests, check-upstream, check-decks
 //   - sync           : print (or with --apply, run) the 1-command submodule + UPSTREAM.toml + proto sync
 
@@ -31,7 +32,8 @@ fn print_usage() {
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
            check-decks              Validate decks/{{meta,classic,community,focus_linnea}}.toml via verify_deck\n  \
-           check-upstream           Verify UPSTREAM.toml, submodule HEAD, and proto/ byte-parity\n  \
+           check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
+           regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
            verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-upstream, check-decks\n  \
            sync [--apply] [--rev R] Print (or apply) submodule + UPSTREAM.toml + proto/ sync workflow"
     );
@@ -48,6 +50,7 @@ fn main() -> ExitCode {
     let res = match cmd {
         "check-decks" => check_decks(&root),
         "check-upstream" => check_upstream(&root),
+        "regen-share-ids" => regen_share_ids(&root),
         "verify" => run_verify(&root),
         "sync" => run_sync(&root, &args[1..]),
         "-h" | "--help" | "help" => {
@@ -250,6 +253,115 @@ fn check_upstream(root: &Path) -> Result<(), String> {
         );
     }
 
+    let share_ids_path = root.join("crates/retaim-core/src/generated_share_ids.rs");
+    let share_ids_src = fs::read_to_string(&share_ids_path)
+        .map_err(|e| format!("failed to read {}: {e}", share_ids_path.display()))?;
+    let share_commit = parse_generated_share_commit(&share_ids_src).ok_or_else(|| {
+        format!(
+            "{} missing `// Upstream commit: <sha>` header",
+            share_ids_path.display()
+        )
+    })?;
+    if share_commit != commit.as_str() {
+        return Err(format!(
+            "generated_share_ids.rs commit `{share_commit}` does not match UPSTREAM.toml commit `{commit}` (run `cargo xtask regen-share-ids`)"
+        ));
+    }
+
+    Ok(())
+}
+
+fn parse_generated_share_commit(src: &str) -> Option<&str> {
+    src.lines()
+        .find_map(|line| line.strip_prefix("// Upstream commit: ").map(str::trim))
+}
+
+fn render_generated_share_ids_rs(
+    share_json: &str,
+    upstream_commit: &str,
+) -> Result<String, String> {
+    let raw: BTreeMap<String, u32> = serde_json::from_str(share_json)
+        .map_err(|e| format!("failed to parse share_id.json: {e}"))?;
+    let mut pairs: Vec<(u16, u32)> = Vec::with_capacity(raw.len());
+    for (k, official_id) in raw {
+        let share_id: u16 = k
+            .parse()
+            .map_err(|e| format!("invalid share_id key `{k}`: {e}"))?;
+        pairs.push((share_id, official_id));
+    }
+    pairs.sort_by_key(|&(s, _)| s);
+    let mut by_official: Vec<(u32, u16)> = pairs.iter().map(|&(s, o)| (o, s)).collect();
+    by_official.sort_by_key(|&(o, _)| o);
+
+    let mut out = String::with_capacity(pairs.len() * 48 + 512);
+    out.push_str(&format!(
+        "// Copyright (C) 2026 Piovium Labs\n\
+         // SPDX-License-Identifier: AGPL-3.0-or-later\n\
+         //\n\
+         // AUTO-GENERATED from `piovium/genius-invokation` `packages/assets-manager/src/data/share_id.json`.\n\
+         // Upstream commit: {upstream_commit}\n\
+         // Sorted lookup tables for O(log N) 68-char deck share code encoding/decoding.\n\n\
+         use crate::types::OfficialId;\n\n\
+         pub static SHARE_ID_TO_OFFICIAL: &[(u16, OfficialId)] = &[\n"
+    ));
+    for &(s, o) in &pairs {
+        out.push_str(&format!("    ({s}, {o}),\n"));
+    }
+    out.push_str("];\n\npub static OFFICIAL_TO_SHARE_ID: &[(OfficialId, u16)] = &[\n");
+    for &(o, s) in &by_official {
+        out.push_str(&format!("    ({o}, {s}),\n"));
+    }
+    out.push_str(
+        "];\n\n\
+         /// Look up official card/character ID from an official 12-bit share ID.\n\
+         #[inline]\n\
+         pub fn share_id_to_official(share_id: u16) -> Option<OfficialId> {\n    \
+             SHARE_ID_TO_OFFICIAL\n        \
+                 .binary_search_by_key(&share_id, |&(s, _)| s)\n        \
+                 .ok()\n        \
+                 .map(|i| SHARE_ID_TO_OFFICIAL[i].1)\n\
+         }\n\n\
+         /// Look up official 12-bit share ID from an official card/character ID.\n\
+         #[inline]\n\
+         pub fn official_to_share_id(official_id: OfficialId) -> Option<u16> {\n    \
+             OFFICIAL_TO_SHARE_ID\n        \
+                 .binary_search_by_key(&official_id, |&(o, _)| o)\n        \
+                 .ok()\n        \
+                 .map(|i| OFFICIAL_TO_SHARE_ID[i].1)\n\
+         }\n",
+    );
+    Ok(out)
+}
+
+fn write_share_ids_atomic(root: &Path, upstream_commit: &str) -> Result<(), String> {
+    let share_json_path =
+        root.join("vendor/genius-invokation/packages/assets-manager/src/data/share_id.json");
+    let share_json = fs::read_to_string(&share_json_path)
+        .map_err(|e| format!("failed to read {}: {e}", share_json_path.display()))?;
+    let rendered = render_generated_share_ids_rs(&share_json, upstream_commit)?;
+    let dst = root.join("crates/retaim-core/src/generated_share_ids.rs");
+    let tmp = root.join("crates/retaim-core/src/generated_share_ids.rs.tmp");
+    fs::write(&tmp, rendered).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &dst).map_err(|e| {
+        format!(
+            "failed to rename {} -> {}: {e}",
+            tmp.display(),
+            dst.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn regen_share_ids(root: &Path) -> Result<(), String> {
+    let upstream_path = root.join("UPSTREAM.toml");
+    let content = fs::read_to_string(&upstream_path)
+        .map_err(|e| format!("failed to read {}: {e}", upstream_path.display()))?;
+    let fields = parse_upstream_toml(&content);
+    let commit = fields
+        .get("commit")
+        .ok_or_else(|| "UPSTREAM.toml missing `commit`".to_string())?;
+    write_share_ids_atomic(root, commit)?;
+    println!("[regen-share-ids] OK updated generated_share_ids.rs to commit {commit}");
     Ok(())
 }
 
@@ -426,7 +538,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     fs::write(&upstream_path, updated)
         .map_err(|e| format!("failed to write UPSTREAM.toml: {e}"))?;
 
-    // Regenerate v2 GTS-compiled Rust tables from updated upstream submodule
+    // Regenerate v2 GTS-compiled Rust tables into a staging directory before swapping atomically
     let ir_path = root.join("target/gts_ir.json");
     if let Some(parent) = ir_path.parent() {
         fs::create_dir_all(parent)
@@ -438,6 +550,14 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
         "node",
         &["ts/src/compiler/export_gts_ir.ts", &sub_str, &ir_str],
     )?;
+    let staging_dir = root.join("target/v2_generated_staging");
+    if staging_dir.exists() {
+        fs::remove_dir_all(&staging_dir)
+            .map_err(|e| format!("failed to clear {}: {e}", staging_dir.display()))?;
+    }
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("failed to create {}: {e}", staging_dir.display()))?;
+    let staging_str = staging_dir.to_string_lossy().to_string();
     run_step(
         root,
         "node",
@@ -445,9 +565,41 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             "ts/src/compiler/emit_registry.ts",
             &ir_str,
             &sub_str,
-            "crates/retaim-core/src/v2/generated",
+            &staging_str,
         ],
     )?;
+    let staged_registry = staging_dir.join("registry.rs");
+    let staged_meta = fs::metadata(&staged_registry).map_err(|e| {
+        format!(
+            "staged registry.rs missing at {}: {e}",
+            staged_registry.display()
+        )
+    })?;
+    if staged_meta.len() == 0 {
+        return Err("staged registry.rs is empty; aborting swap".to_string());
+    }
+    let generated_dir = root.join("crates/retaim-core/src/v2/generated");
+    let backup_dir = root.join("target/v2_generated_backup");
+    if backup_dir.exists() {
+        fs::remove_dir_all(&backup_dir)
+            .map_err(|e| format!("failed to clear {}: {e}", backup_dir.display()))?;
+    }
+    fs::rename(&generated_dir, &backup_dir).map_err(|e| {
+        format!(
+            "failed to move {} to backup {}: {e}",
+            generated_dir.display(),
+            backup_dir.display()
+        )
+    })?;
+    if let Err(e) = fs::rename(&staging_dir, &generated_dir) {
+        let _ = fs::rename(&backup_dir, &generated_dir);
+        return Err(format!(
+            "failed to swap staged generated dir into place: {e}"
+        ));
+    }
+    let _ = fs::remove_dir_all(&backup_dir);
+
+    write_share_ids_atomic(root, &new_commit)?;
 
     check_upstream(root)?;
     check_decks(root)?;
@@ -493,5 +645,15 @@ previous_commit = \"0000000000000000000000000000000000000000\"
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(parsed["game_version"], "v7.3.0");
+    }
+
+    #[test]
+    fn render_generated_share_ids_sorts_both_tables_and_embeds_commit() {
+        let sample = r#"{"10": 1202, "1": 1101, "2": 1102}"#;
+        let commit = "bdaeec6357be2bc0cb9c395fd3bb047ccaad1196";
+        let rendered = render_generated_share_ids_rs(sample, commit).expect("render must succeed");
+        assert_eq!(parse_generated_share_commit(&rendered), Some(commit));
+        assert!(rendered.contains("    (1, 1101),\n    (2, 1102),\n    (10, 1202),"));
+        assert!(rendered.contains("    (1101, 1),\n    (1102, 2),\n    (1202, 10),"));
     }
 }

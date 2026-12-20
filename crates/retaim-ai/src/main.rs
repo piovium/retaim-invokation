@@ -30,15 +30,18 @@ use retaim_core::search::search_best_action;
 use retaim_core::share_code::decode_share_code;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
+use retaim_core::v2::types::PhaseKind;
 use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
-use retaim_proto::client::{CreateRoomOptions, DeckPayload, RoomCleanupHandle, ServerBotClient};
+use retaim_proto::client::{
+    CreateRoomOptions, DeckPayload, RoomCleanupHandle, RpcTimer, ServerBotClient,
+};
 use retaim_proto::pb;
 use serde_json::json;
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
-    PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool, load_checkpoint,
-    parse_precision_dtype, resolve_deck_pool, run_ppo_training,
+    PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool,
+    load_checkpoint_for_inference, parse_precision_dtype, resolve_deck_pool, run_ppo_training,
 };
 use crate::search_nn::{
     BeliefSearchConfig, belief_puct_search, belief_puct_search_detailed_masked,
@@ -528,6 +531,39 @@ impl MatchThoughtLogger {
     }
 }
 
+/// Compute an adaptive per-move wall-clock search budget from remaining bank time,
+/// game phase, round number, and legal action branching factor.
+fn compute_adaptive_move_cap(
+    timer: RpcTimer,
+    phase: PhaseKind,
+    round: u16,
+    legal_count: usize,
+) -> Duration {
+    let base_secs: f64 = if timer.current.is_finite() {
+        if timer.current < 15.0 {
+            1.2
+        } else if timer.current < 30.0 {
+            2.5
+        } else if timer.current < 50.0 {
+            4.5
+        } else {
+            7.0
+        }
+    } else {
+        5.0
+    };
+    let phase_mul = match phase {
+        PhaseKind::Roll | PhaseKind::InitHands => 0.45,
+        PhaseKind::Action if round >= 2 => 1.2,
+        _ => 1.0,
+    };
+    let branch_mul = if legal_count <= 2 { 0.5 } else { 1.0 };
+    let cap_secs = (base_secs * phase_mul * branch_mul).clamp(0.4, 9.0);
+    timer
+        .safe_budget(2.5)
+        .min(Duration::from_secs_f64(cap_secs))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_neural_server_bot(
     net: &RetaimNet,
@@ -685,16 +721,16 @@ fn run_neural_server_bot(
                             ) {
                                 return None;
                             }
+                            let legal_count = view.mask_bits.count_ones() as usize;
                             let deadline = timer
                                 .map(|t| {
-                                    let per_move_cap = if t.total.is_finite() {
-                                        (t.total / 7.5).clamp(0.5, 6.0)
-                                    } else {
-                                        5.0
-                                    };
                                     Instant::now()
-                                        + t.safe_budget(2.5)
-                                            .min(Duration::from_secs_f64(per_move_cap))
+                                        + compute_adaptive_move_cap(
+                                            t,
+                                            shadow.state.phase,
+                                            shadow.state.round,
+                                            legal_count,
+                                        )
                                 })
                                 .or_else(|| {
                                     scfg.deadline_ms
@@ -1222,7 +1258,7 @@ fn main() {
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
                 .with_n_layers(n_layers);
-            let net = load_checkpoint(&net_cfg, &ckpt, &device);
+            let net = load_checkpoint_for_inference(&net_cfg, &ckpt, &device);
             let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
             let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
             if search_sims > 0 {
@@ -1344,7 +1380,7 @@ fn main() {
                     .with_n_layers(n_layers);
                 let ckpt_arg = arg_val(&args, "--checkpoint");
                 let net = match ckpt_arg.as_deref() {
-                    Some(ckpt) => load_checkpoint(&net_cfg, ckpt, &device),
+                    Some(ckpt) => load_checkpoint_for_inference(&net_cfg, ckpt, &device),
                     None => net_cfg.init(&device),
                 };
                 let search_sims = arg_val(&args, "--search-sims")
@@ -1921,6 +1957,25 @@ mod tests {
         assert_eq!(parse_precision_dtype("bf16"), FloatDType::BF16);
         assert_eq!(parse_precision_dtype("f32"), FloatDType::F32);
         assert_eq!(parse_precision_dtype("unknown"), FloatDType::F32);
+
+        // Adaptive move cap scales by bank time, phase, round, and branching factor.
+        let t_rich = crate::RpcTimer {
+            current: 90.0,
+            total: 90.0,
+        };
+        let t_low = crate::RpcTimer {
+            current: 10.0,
+            total: 90.0,
+        };
+        let cap_r2 = crate::compute_adaptive_move_cap(t_rich, crate::PhaseKind::Action, 2, 12);
+        let cap_roll = crate::compute_adaptive_move_cap(t_rich, crate::PhaseKind::Roll, 2, 12);
+        let cap_trivial = crate::compute_adaptive_move_cap(t_rich, crate::PhaseKind::Action, 2, 2);
+        let cap_low = crate::compute_adaptive_move_cap(t_low, crate::PhaseKind::Action, 2, 12);
+        assert!(cap_r2 > cap_roll);
+        assert!(cap_r2 > cap_trivial);
+        assert!(cap_r2 > cap_low);
+        assert!(cap_r2 <= std::time::Duration::from_secs(9));
+        assert!(cap_low <= std::time::Duration::from_secs_f64(1.5));
 
         assert_eq!(resolve_deck_pool(None).len(), 20);
         assert_eq!(resolve_deck_pool(Some("v7.3")).len(), 20);

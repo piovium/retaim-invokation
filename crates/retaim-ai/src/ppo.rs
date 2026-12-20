@@ -904,6 +904,12 @@ fn ckpt_stem(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+fn atomic_write_bytes(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
 pub fn save_checkpoint(net: &RetaimNet, path: &str) {
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
@@ -914,9 +920,19 @@ pub fn save_checkpoint(net: &RetaimNet, path: &str) {
             parent.display()
         );
     }
+    let (tmp_file, final_file) = if let Some(stem) = path.strip_suffix(".bpk") {
+        (format!("{stem}.tmp.bpk"), path.to_string())
+    } else if let Some(stem) = path.strip_suffix(".mpk") {
+        (format!("{stem}.tmp.mpk"), path.to_string())
+    } else {
+        (format!("{path}.tmp.bpk"), format!("{path}.bpk"))
+    };
     net.clone()
-        .save_file(path)
+        .save_file(&tmp_file)
         .expect("failed to save Burn checkpoint");
+    std::fs::rename(&tmp_file, &final_file).unwrap_or_else(|e| {
+        panic!("failed to atomically rename checkpoint {tmp_file} -> {final_file}: {e}")
+    });
 }
 
 fn parse_upstream_field(key: &str) -> String {
@@ -944,10 +960,13 @@ fn save_full_training_checkpoint(
     save_checkpoint(model_infer, &cfg.save_path);
     let stem = ckpt_stem(&cfg.save_path);
 
-    // Save AdamW optimizer moments (`<stem>.optim.mpk`)
+    // Save AdamW optimizer moments atomically (`<stem>.optim.mpk`)
+    let optim_tmp = format!("{stem}.optim.tmp.mpk");
     let optim_path = format!("{stem}.optim.mpk");
-    if let Err(e) = optim.save(&optim_path) {
-        eprintln!("[warn] failed to save optimizer state {optim_path}: {e}");
+    if let Err(e) = optim.save(&optim_tmp) {
+        eprintln!("[warn] failed to save optimizer state {optim_tmp}: {e}");
+    } else if let Err(e) = std::fs::rename(&optim_tmp, &optim_path) {
+        eprintln!("[warn] failed to rename optimizer state {optim_tmp} -> {optim_path}: {e}");
     }
 
     // Save R-NaD reference policy (`<stem>.rnad.mpk`)
@@ -974,7 +993,7 @@ fn save_full_training_checkpoint(
     });
     let state_path = format!("{stem}.state.json");
     if let Ok(pretty) = serde_json::to_string_pretty(&state_json)
-        && let Err(e) = std::fs::write(&state_path, pretty)
+        && let Err(e) = atomic_write_bytes(&state_path, pretty.as_bytes())
     {
         eprintln!("[warn] failed to write training state {state_path}: {e}");
     }
@@ -998,7 +1017,7 @@ fn save_full_training_checkpoint(
     });
     let meta_path = format!("{stem}.meta.json");
     if let Ok(pretty) = serde_json::to_string_pretty(&meta)
-        && let Err(e) = std::fs::write(&meta_path, pretty)
+        && let Err(e) = atomic_write_bytes(&meta_path, pretty.as_bytes())
     {
         eprintln!("[warn] failed to write checkpoint metadata {meta_path}: {e}");
     }
@@ -1006,6 +1025,25 @@ fn save_full_training_checkpoint(
 
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
     cfg.init(device).load_file(path)
+}
+
+/// Load a checkpoint for live inference (`eval` / `bot`), casting to `F16` on GPU backends
+/// and defensively keeping `F32` on `flex`/`amx` (preventing scalar `f16` loops if an `F16`
+/// checkpoint such as `.rnad.mpk` is ever passed).
+pub fn load_checkpoint_for_inference(
+    cfg: &RetaimNetConfig,
+    path: &str,
+    device: &Device,
+) -> RetaimNet {
+    let net = load_checkpoint(cfg, path, device);
+    #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
+    {
+        net.cast_float_dtype(FloatDType::F16)
+    }
+    #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
+    {
+        net.cast_float_dtype(FloatDType::F32)
+    }
 }
 
 // ============================================================================
@@ -2579,4 +2617,38 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         "[Retaim SOTA-v4.0 Burn-RL] Saved final checkpoint to {} (+ .optim.mpk, .rnad.mpk, .state.json, .meta.json, .metrics.jsonl)",
         cfg.save_path
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_save_checkpoint_roundtrip_leaves_no_tmp() {
+        let device = Device::default();
+        let net_cfg = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1);
+        let net = net_cfg.init(&device);
+        let dir = std::env::temp_dir().join(format!("retaim_atomic_ckpt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = dir.join("model");
+        let stem_str = stem.to_str().unwrap();
+
+        save_checkpoint(&net, stem_str);
+        assert!(dir.join("model.bpk").exists());
+        assert!(!dir.join("model.tmp.bpk").exists());
+        let _reloaded = load_checkpoint(&net_cfg, stem_str, &device);
+
+        let rnad_path = dir.join("model.rnad.mpk");
+        let rnad_str = rnad_path.to_str().unwrap();
+        save_checkpoint(&net, rnad_str);
+        assert!(rnad_path.exists());
+        assert!(!dir.join("model.rnad.tmp.mpk").exists());
+        let _reloaded_rnad = load_checkpoint(&net_cfg, rnad_str, &device);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

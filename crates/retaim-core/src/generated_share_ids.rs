@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// AUTO-GENERATED from `piovium/genius-invokation` `packages/assets-manager/src/share_id.json`.
-// Upstream commit: b21dfa2978c1ee0d706b3ae8d3afbcd7aef33ec1
+// AUTO-GENERATED from `piovium/genius-invokation` `packages/assets-manager/src/data/share_id.json`.
+// Upstream commit: bdaeec6357be2bc0cb9c395fd3bb047ccaad1196
 // Sorted lookup tables for O(log N) 68-char deck share code encoding/decoding.
 
 use crate::types::OfficialId;

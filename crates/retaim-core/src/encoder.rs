@@ -168,7 +168,7 @@ const EF2_ELEM_MASK: u8 = 0x0F;
 const EF2_OPP_TARGET: u8 = 1 << 4;
 const EF2_DISABLE_TUNING: u8 = 1 << 5;
 
-// Packed skill flag bits (`SKILL_PACKED_LUT[i][3]`)
+// Packed skill flag bits (bits `9..15` of `SKILL_PACKED_LUT[i]: u16`)
 const SKF_SPECIAL_ENERGY: u8 = 1 << 0;
 const SKF_ONCE_PER_ROUND: u8 = 1 << 1;
 const SKF_GAIN_ENERGY: u8 = 1 << 2;
@@ -368,7 +368,12 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
     ]
 }
 
-const fn pack_skill_const(sk: &SkillDefV2) -> [u8; 4] {
+/// Pack a skill definition into 15 bits of a `u16`:
+/// - bits `0..3`: `dice_total` (0..=7)
+/// - bits `3..6`: `energy_cost` (0..=7)
+/// - bits `6..9`: `skill_kind` (0..=7)
+/// - bits `9..15`: `flags` (6 bits)
+const fn pack_skill_const(sk: &SkillDefV2) -> u16 {
     let mut dice_total = 0u8;
     let mut energy_cost = 0u8;
     let mut flags = 0u8;
@@ -397,7 +402,15 @@ const fn pack_skill_const(sk: &SkillDefV2) -> [u8; 4] {
     if sk.usage_per_round_var != u8::MAX {
         flags |= SKF_ONCE_PER_ROUND;
     }
-    [dice_total, energy_cost, sk.skill_kind as u8, flags]
+    let skind = sk.skill_kind as u8;
+    assert!(dice_total < 8, "SKILL_PACKED_LUT dice_total overflow");
+    assert!(energy_cost < 8, "SKILL_PACKED_LUT energy_cost overflow");
+    assert!(skind < 8, "SKILL_PACKED_LUT skill_kind overflow");
+    assert!((flags & !0x3F) == 0, "SKILL_PACKED_LUT flags overflow");
+    (dice_total as u16)
+        | ((energy_cost as u16) << 3)
+        | ((skind as u16) << 6)
+        | ((flags as u16) << 9)
 }
 
 /// Packed 10-byte entity LUT (`1220 x 10 = 12,200 B`, 11.9 KiB in L1d).
@@ -411,9 +424,9 @@ static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
     table
 };
 
-/// Packed 4-byte skill LUT (`3520 x 4 = 14,080 B`, 13.75 KiB in L1d).
-static SKILL_PACKED_LUT: [[u8; 4]; NUM_V2_SKILLS] = {
-    let mut table = [[0u8; 4]; NUM_V2_SKILLS];
+/// Packed 2-byte skill LUT (`3520 x 2 = 7,040 B`, 6.9 KiB in L1d).
+static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
+    let mut table = [0u16; NUM_V2_SKILLS];
     let mut i = 0;
     while i < NUM_V2_SKILLS {
         table[i] = pack_skill_const(&REGISTRY_V2.skills[i]);
@@ -481,7 +494,7 @@ pub const TOTAL_LUT_BYTES: usize = core::mem::size_of_val(&ENTITY_PACKED_LUT)
     + core::mem::size_of_val(&HISTORY_ROW_LUT)
     + core::mem::size_of_val(&NIBBLE_F32_LUT);
 
-const _: () = assert!(TOTAL_LUT_BYTES <= 28 * 1024);
+const _: () = assert!(TOTAL_LUT_BYTES <= 21 * 1024);
 
 /// Hand slot index normalized by `INV_10`.
 const HAND_SLOT_LUT: [f32; MAX_ENCODED_HANDS] = [
@@ -526,7 +539,7 @@ fn entity_packed(reg: &RegistryV2, is_v2_reg: bool, def_idx: u16) -> [u8; 10] {
 }
 
 #[inline(always)]
-fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> [u8; 4] {
+fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> u16 {
     if is_v2_reg {
         SKILL_PACKED_LUT[skill_idx as usize]
     } else {
@@ -1246,12 +1259,14 @@ fn encode_active_skills(
         }
         token_ids_out[tok] = SKILL_ID_BASE + i32::from(sidx);
         let pk = skill_packed(reg, is_v2_reg, sidx);
-        let flags = pk[3];
-        let skind = pk[2];
+        let dice_total = (pk & 0x7) as u8;
+        let energy_cost = ((pk >> 3) & 0x7) as u8;
+        let skind = ((pk >> 6) & 0x7) as u8;
+        let flags = ((pk >> 9) & 0x3F) as u8;
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
-            pk[0] as f32 * INV_5,
-            pk[1] as f32 * INV_3,
+            dice_total as f32 * INV_5,
+            energy_cost as f32 * INV_3,
             f32::from(u8::from(((legal_bits >> (3 + s)) & 1) != 0)),
             f32::from(u8::from(skind == SkillKind::Normal as u8)),
             f32::from(u8::from(skind == SkillKind::Elemental as u8)),

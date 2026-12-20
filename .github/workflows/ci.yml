@@ -29,7 +29,25 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace
+      - name: Cargo check GPU backend (wgpu)
+        run: cargo check -p retaim-ai --no-default-features --features wgpu
       - name: Verify upstream metadata & decks
         run: |
           cargo xtask check-upstream
           cargo xtask check-decks
+
+  ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: node pnpm
+      - name: Install & build upstream GI packages
+        run: |
+          pnpm --dir vendor/genius-invokation install --frozen-lockfile
+          pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
+      - name: TypeScript typecheck
+        run: npm --prefix ts run typecheck
