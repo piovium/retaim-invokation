@@ -58,6 +58,26 @@ from .pfsp import (
 
 PPO_TARGET_KL = 0.025
 GLOBAL_GRAD_CLIP_NORM = 0.5
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_deck_spec(spec: str | None) -> str | None:
+    if spec is None or spec in ("v7.3", "latest", "classic", "meta"):
+        return spec
+    if Path(spec).exists():
+        return spec
+    cand = _REPO_ROOT / spec
+    return str(cand) if cand.exists() else spec
+
+
+def _same_deck_pool(a: str | None, b: str | None) -> bool:
+    if a == b:
+        return True
+    if a in (None, "v7.3", "latest") and b in (None, "v7.3", "latest"):
+        return True
+    if a is not None and b is not None and Path(a).exists() and Path(b).exists():
+        return Path(a).resolve() == Path(b).resolve()
+    return False
 HP_SHAPING_DECAY_STEPS = 25_000_000
 Z_LOSS_COEF = 1e-4
 AUX_EOR_HP_COEF = 0.10
@@ -730,6 +750,9 @@ def run_training(cfg: TrainConfig) -> None:
     obs_gpu_dtype = torch.bfloat16 if is_bf16_buf else torch.float32
     reg_gpu_dtype = torch.float32
 
+    cfg.decks_path = _resolve_deck_spec(cfg.decks_path)
+    cfg.focus_decks_path = _resolve_deck_spec(cfg.focus_decks_path)
+
     env = native.PyBatchEnv(
         n,
         cfg.seed,
@@ -997,7 +1020,7 @@ def run_training(cfg: TrainConfig) -> None:
         return done_cnt, rounds_sum, focus_wins, focus_cnt, pfsp_cnt, pfsp_wins, pfsp_f_cnt, pfsp_f_wins
 
     last_done_upd = start_update
-    active_opp_idx: int | None = None
+    active_opp_id: int | None = None
     try:
         for upd in range(start_update, total_target_updates):
             if stop_requested:
@@ -1042,16 +1065,18 @@ def run_training(cfg: TrainConfig) -> None:
 
             # Keep active PFSP opponent sticky for `pfsp_switch_every` updates so >85% of games
             # finish against the same opponent without mid-game hot-swap contamination.
+            active_entry = pfsp_pool.find_by_id(active_opp_id) if active_opp_id is not None else None
             switch_due = (
-                active_opp_idx is None
-                or active_opp_idx >= len(pfsp_pool)
+                active_entry is None
                 or (upd - start_update) % max(1, cfg.pfsp_switch_every) == 0
             )
             if not pfsp_pool.is_empty() and switch_due:
-                active_opp_idx = pfsp_pool.sample_opponent(py_rng, cfg.exploiter_ratio, use_focus)
-                if active_opp_idx is not None:
-                    copy_state_into_net_(opp_net, pfsp_pool.get(active_opp_idx).cpu_state)
-            opp_idx = active_opp_idx
+                sampled_idx = pfsp_pool.sample_opponent(py_rng, cfg.exploiter_ratio, use_focus)
+                if sampled_idx is not None:
+                    active_entry = pfsp_pool.get(sampled_idx)
+                    active_opp_id = active_entry.entry_id
+                    copy_state_into_net_(opp_net, active_entry.cpu_state)
+            opp_idx = active_opp_id
 
             ep_done_cnt = 0
             ep_rounds_sum = 0
@@ -1184,8 +1209,8 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_pfsp_f_cnt += pfc
                     ep_pfsp_f_wins += pfw
 
-            if opp_idx is not None and ep_pfsp_cnt > 0:
-                pfsp_pool.get(opp_idx).record_batch(
+            if active_entry is not None and ep_pfsp_cnt > 0:
+                active_entry.record_batch(
                     ep_pfsp_cnt, ep_pfsp_wins, ep_pfsp_f_cnt, ep_pfsp_f_wins
                 )
 
@@ -1452,13 +1477,14 @@ def run_training(cfg: TrainConfig) -> None:
                 else:
                     sd_eval = {name: p.detach() for name, p in raw_model.named_parameters()}
                 eval_net.load_state_dict(sd_eval, strict=False)
-                rep = evaluate_generalization_suite(eval_net, device, cfg.decks_path, 16, amp_dtype)
-                meta_eval_path = "decks/meta.toml" if Path("decks/meta.toml").exists() else cfg.decks_path
+                meta_cand = _resolve_deck_spec("decks/meta.toml")
+                meta_eval_path = meta_cand if (meta_cand is not None and Path(meta_cand).exists()) else "v7.3"
+                rep = evaluate_generalization_suite(eval_net, device, meta_eval_path, 16, amp_dtype)
                 wr_d2 = evaluate_pool(eval_net, device, meta_eval_path, "meta", cfg.eval_games, True, 2, amp_dtype)
-                unseen_d2 = evaluate_pool(eval_net, device, cfg.decks_path, "unseen", cfg.eval_games, True, 2, amp_dtype)
+                unseen_d2 = evaluate_pool(eval_net, device, None, "unseen", cfg.eval_games, True, 2, amp_dtype)
                 pool_d2 = (
                     evaluate_pool(eval_net, device, cfg.decks_path, "meta", cfg.eval_games, True, 2, amp_dtype)
-                    if (cfg.decks_path is not None and cfg.decks_path != meta_eval_path)
+                    if (cfg.decks_path is not None and not _same_deck_pool(cfg.decks_path, meta_eval_path))
                     else wr_d2
                 )
                 extra = ""

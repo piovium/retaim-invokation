@@ -139,6 +139,12 @@ class StratifiedPfspPool:
             return self.reservoir[flat_idx - a]
         return self.recent[flat_idx - a - r]
 
+    def find_by_id(self, entry_id: int) -> PfspEntry | None:
+        for e in self._all_entries():
+            if e.entry_id == entry_id:
+                return e
+        return None
+
     def tier_win_rates(self) -> tuple[float | None, float | None, float | None]:
         def agg(entries: list[PfspEntry]) -> float | None:
             scored = [e.ema_wr for e in entries if e.games > 0.0]

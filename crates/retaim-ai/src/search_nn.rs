@@ -54,10 +54,10 @@ const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
 const OUTCOME_BUCKETS: usize = 4;
 const EMPTY_OUTCOME_KEY: u16 = u16::MAX;
 
-// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx, 3-bit target_slot, and threat-bucket bounds at compile time.
-const _: () = assert!(REGISTRY_V2.entities.len() < 4096);
-const _: () = assert!(REGISTRY_V2.skills.len() < 4096);
-const _: () = assert!(REGISTRY_V2.characters.len() < 4096);
+// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
+const _: () = assert!(REGISTRY_V2.entities.len() < 4095);
+const _: () = assert!(REGISTRY_V2.skills.len() < 4095);
+const _: () = assert!(REGISTRY_V2.characters.len() < 4095);
 const _: () = assert!(PLAY_TARGETS_PER_CARD <= 8);
 const _: () = assert!(32 + NUM_THREAT_BUCKETS == PRIVILEGED_DIM);
 
@@ -638,12 +638,15 @@ impl SoTree {
                 } else {
                     fpu
                 };
-                let norm_prior =
-                    if legal_prior_sum > 0.0 && edge.prior.is_finite() && edge.prior > 0.0 {
+                let norm_prior = if legal_prior_sum > 0.0 {
+                    if edge.prior.is_finite() && edge.prior > 0.0 {
                         edge.prior / legal_prior_sum
                     } else {
-                        1.0 / (n_reps.max(1) as f32)
-                    };
+                        0.0
+                    }
+                } else {
+                    1.0 / (n_reps.max(1) as f32)
+                };
                 let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
                 let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
                 let score = q + u;

@@ -356,6 +356,9 @@ fn import_manifest(root: &Path, args: &[String]) -> Result<(), String> {
         "# Unified Universal Generalist Deck Pool (v7.3 Meta + Community + Curated Tiers S/A/D)\n",
     );
     out.push_str(
+        "# Curated tiered S/A/D dataset provided by 橘远是真的 (@CherryC9H13N, Piovium).\n",
+    );
+    out.push_str(
         "# Anonymized share codes verified against REGISTRY_V2; no player IDs or raw logs.\n",
     );
     out.push_str("# Mass split: v7.3 top 25% | S 25% | A 25% | v7.3 other 10% | D 15%.\n\n");

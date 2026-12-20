@@ -77,7 +77,7 @@ def _run_eval_env(
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * num_games
     chosen = torch.full((num_games,), 67, dtype=torch.int64)
-    wins = 0
+    wins = 0.0
     rng = random.Random(12345)
 
     for _ in range(1200):

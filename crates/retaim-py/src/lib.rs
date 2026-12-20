@@ -325,10 +325,12 @@ impl PyBatchEnv {
         decks_path: Option<String>,
         split: &str,
     ) -> PyResult<Self> {
-        let base_pool = resolve_deck_pool(decks_path.as_deref());
         let pool = match split {
-            "meta" => base_pool,
-            "mutated" => build_mutated_meta_pool(&base_pool, 314_159),
+            "meta" => resolve_deck_pool(decks_path.as_deref()),
+            "mutated" => {
+                let base_pool = resolve_deck_pool(decks_path.as_deref());
+                build_mutated_meta_pool(&base_pool, 314_159)
+            }
             "unseen" => build_unseen_synergy_pool(16, 271_828),
             other => {
                 return Err(PyValueError::new_err(format!(

@@ -2127,14 +2127,13 @@ fn encode_deck_summary(
                 team_elem_mask |= 1u8 << elem;
             }
         }
-        let active_slot = p.active_slot().unwrap_or(0).min(2);
         let mut off_team = 0u8;
         for lane in 1..=7usize {
             if (team_elem_mask & (1u8 << lane)) == 0 {
                 off_team = off_team.saturating_add(p.dice.count_lane(lane));
             }
         }
-        row[14] = char_match[active_slot] as f32 * 0.125;
+        row[14] = p.active_slot().map_or(0, |s| char_match[s.min(2)]) as f32 * 0.125;
         row[15] = char_match[0] as f32 * 0.125;
         row[16] = char_match[1] as f32 * 0.125;
         row[17] = char_match[2] as f32 * 0.125;

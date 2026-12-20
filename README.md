@@ -39,14 +39,14 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | Crate / Dir | Role |
 | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 4 verified TOML deck pools (`decks/{meta,classic,community,focus_linnea}.toml`, 339 decks total) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`, dedicated Technique slot `121`), Alpha-Beta search |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 5 verified TOML deck pools (`decks/{meta,classic,community,focus_linnea,universal}.toml`, 11,599 decks total) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`, dedicated Technique slot `121`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
 | `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python) exposing GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, and static LUTs to `train/` |
 | `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, native `torch.optim.Muon`, optional `SimBaV2`/`torchao` FP8), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
 | `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v5.0 `RetaimNet`** serving/inference (`SafetensorsStore` + `PyTorchToBurnAdapter` auto-transposing PyTorch `.safetensors`, `verify-parity` CLI, legacy Burn trainer), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + universal blind Bayesian determinization (`OppDeckEvidence`) + 6-ply lethal DFS**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
-| `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 189 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
+| `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 190 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
 | `ts/` | TypeScript compiler, canonical snapshot serializer, strict TS oracle worker, Vitest trace capture, and Layer 4 / 4.5 Live Protobuf Wire E2E runner (`ts/src/e2e_proto/run_e2e.ts`) |
 
@@ -54,19 +54,19 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 ## Verified Multi-Layer 100.000% Upstream Parity (GI v7.3.0)
 
-Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec6357be2bc0cb9c395fd3bb047ccaad1196`):
+Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `6f79204904bfc70ecd39061f2ac23b896a11e3d2`):
 
 1. **Layer 1 — Pure-Rust Workspace & Invariant Suite (`cargo xtask verify`)**:
    - `cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings)
-   - **85/85 workspace tests** across all 6 crates (`retaim-core` 24, `retaim-proto` 24, `retaim-ai` 32, `retaim-bench` 2, `retaim-diff` 0+3 ignored, `xtask` 3), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 122-action 5-bank bijection, Core-32+Context-64 hybrid fwd/bwd (`SwiGLU` & `ReLU²`), HL-Gauss targets, EMA blend, 4-skill + Technique separation (Ganyu), 2-stage Split-K fwd/bwd parity, IEEE RNE BF16 packing, PFSP EMA + `.pfsp/` `--resume` persistence, `ShadowSession` stolen/Lyresong/hidden-removal/queued-target parity, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS (`∀` `ChooseActive`), 1vN focus-deck metrics, and train-serve feature parity
-   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (**339/339** TOML decks verified across `meta.toml` (20), `classic.toml` (8), `community.toml` (310), and `focus_linnea.toml` (1))
+   - **91/91 workspace tests** across all 6 crates (`retaim-core` 25, `retaim-proto` 26, `retaim-ai` 35, `retaim-bench` 2, `retaim-diff` 0+3 ignored, `xtask` 3), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 122-action 5-bank bijection, Core-32+Context-64 hybrid fwd/bwd (`SwiGLU` & `ReLU²`), HL-Gauss targets, EMA blend, 4-skill + Technique separation (Ganyu), 2-stage Split-K fwd/bwd parity, IEEE RNE BF16 packing, PFSP EMA + `.pfsp/` `--resume` persistence, `ShadowSession` stolen/Lyresong/hidden-removal/queued-target/fast-action-kill/Roll-dice parity, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS (`∀` `ChooseActive`), 1vN focus-deck metrics, hidden-info invariance, and train-serve feature parity
+   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (**11,599/11,599** TOML decks verified across `meta.toml` (20), `classic.toml` (8), `community.toml` (310), `focus_linnea.toml` (1), and `universal.toml` (11,260))
 2. **Layer 2 — Official Upstream Vitest Trace Parity (`v2-upstream --fail-on-diff`)**:
-   - **`189/189 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
+   - **`190/190 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
 3. **Layer 3 — Strict Zero-Sync Live `@gi-tcg/core` Oracle Fuzzing (`v2-fuzz --fail-on-diff`)**:
-   - **`50/50 PASSED (0 failed)`** in `--real-dice` mode (**ZERO ignored fields**)
-   - **`30/30 PASSED (0 failed)`** in `--always-omni` mode (**ZERO ignored fields**)
+   - **`50/50 PASSED (0 failed)`** in `--real-dice` mode (7,284 steps verified, **ZERO ignored fields**)
+   - **`30/30 PASSED (0 failed)`** in `--always-omni` mode (4,015 steps verified, **ZERO ignored fields**)
 4. **Layer 4 & 4.5 — Live `@gi-tcg/core` Protobuf Wire E2E & ShadowSession Parity (`mise run e2e` / `mise run bridge-parity`)**:
-   - **`28/28 games PASSED`** across all **28 v7.3.0 `meta.toml` + `classic.toml` decks** over real Protobuf `Notification` / `RpcRequest` / `RpcResponse` wire frames (**3,614 live RPCs · 210,122 notifications · `0 GiTcgIoError` · `0 parity_errors`**)
+   - **`28/28 games PASSED`** across all **28 v7.3.0 `meta.toml` + `classic.toml` decks** over real Protobuf `Notification` / `RpcRequest` / `RpcResponse` wire frames (**3,840 live RPCs · 222,272 notifications · `0 GiTcgIoError` · `0 parity_errors`**)
 
 ---
 
@@ -173,7 +173,7 @@ Pre-built release binaries for 6 targets (`macos-arm64-{amx,metal}`, `linux-x86_
 git clone --recursive https://github.com/piovium/retaim-invokation.git
 mise install
 
-# Run all pure-Rust checks (fmt, clippy -D warnings, 85 tests, UPSTREAM.toml & 339 decks)
+# Run all pure-Rust checks (fmt, clippy -D warnings, 91 tests, UPSTREAM.toml & 11,599 decks)
 mise run verify   # or: cargo xtask verify
 
 # Typecheck TypeScript compiler/oracle/E2E harness
@@ -199,8 +199,9 @@ Retaim Invokation would not be possible without the help, work, and feedback of 
 - **Core Simulator (`piovium/genius-invokation`)**: Special thanks to **谷雨同学** ([@guyutongxue](https://github.com/guyutongxue)) and **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)) of Piovium for building the TypeScript Genius Invokation TCG simulator [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) that powers our AOT `.gts` compilation, 4-layer parity verification, and live server protocol.
 - **RL Architecture & Training Advice**: Thanks to **Can Chang** ([@cititude](https://github.com/cititude)) for insightful RL architecture review and suggestions (including 1vN focus-deck training, entity-slot truncation analysis, and unified character-entity ordering).
 - **Curated Deck Pools**:
+  - **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N), Piovium) for curating and sharing the multi-source tiered S/A/D deck dataset powering `decks/universal.toml` (11,260 verified decks covering 149/149 starting characters and 493/493 action cards).
   - **严傀** ([Bilibili](https://space.bilibili.com/287866398)) for curating top GI v7.3 competitive meta decks (莉邪, 月绽放, 卡维, 冰草, 冻结).
   - **就是艺术派大星** ([米游社](https://www.miyoushe.com/ys/accountCenter/postList?id=359009211)) for sharing his multi-version pre-built deck collection and strategy guides (v5.2–v7.3).
-- **Live Playtesting & Feedback**: Thanks to **飞翔的蒲公英** ([@nana-nahida](https://github.com/nana-nahida)), **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)), **严傀**, **就是艺术派大星**, and all fellow community players who battled the AI live and provided invaluable replays and feedback.
+- **Live Playtesting & Feedback**: Thanks to **飞翔的蒲公英** ([@nana-nahida](https://github.com/nana-nahida)), **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)), **[@Meowrium](https://github.com/Meowrium)**, **自古二楼君** ([Bilibili](https://space.bilibili.com/8322668)), **严傀**, **就是艺术派大星**, and all fellow community players who battled the AI live and provided invaluable replays and feedback.
 - **Project Name**: Thanks to **taim** ([@Taimevraiment](https://github.com/Taimevraiment)) for inspiring the name "Retaim".
 - **AI Engineering Collaborator**: **Antigravity (Google DeepMind)** for collaborating on the v2 GTS AOT compiler, SOTA v4.0 PerceiverIO + R-NaD RL stack, 4-layer zero-diff parity harness, live server integration, and engineering roadmap.

@@ -3743,7 +3743,7 @@ fn untimed_timer_tuning_param_switching_skill_and_bounced_generated_equip() {
         current: f64::INFINITY,
         total: f64::INFINITY,
     };
-    assert_eq!(untimed.safe_budget(2.5), Duration::MAX);
+    assert_eq!(untimed.safe_budget(2.5), Duration::from_secs(3600));
 
     // 2. RemoveEntity(ElementalTuning) BEFORE ResetDice(hint) patches param in place
     let st = sample_pb_state();

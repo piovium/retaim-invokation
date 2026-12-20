@@ -106,8 +106,10 @@ impl RpcTimer {
         let avail = self.current.min(self.total);
         if avail.is_finite() {
             Duration::from_secs_f64((avail - reserve_secs).max(0.05))
+        } else if avail.is_infinite() && avail.is_sign_positive() {
+            Duration::from_secs(3600)
         } else {
-            Duration::MAX
+            Duration::from_secs_f64(0.05)
         }
     }
 }

@@ -1121,7 +1121,9 @@ impl ShadowSession {
                     };
                     let is_non_initial = matches!(
                         prev_origin,
-                        CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                        CardOrigin::Generated { .. }
+                            | CardOrigin::StolenFromOther
+                            | CardOrigin::ReturnedGeneratedToInitial
                     );
                     if (rem.r#where == pb::EntityArea::Support as i32
                         || rem.r#where == pb::EntityArea::Summon as i32)
@@ -1273,7 +1275,9 @@ impl ShadowSession {
                     };
                     let is_non_initial = matches!(
                         prev_origin,
-                        CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                        CardOrigin::Generated { .. }
+                            | CardOrigin::StolenFromOther
+                            | CardOrigin::ReturnedGeneratedToInitial
                     );
                     if ent_id != 0 && did != 0 {
                         let rec = self.entities.entry(ent_id).or_default();
@@ -1821,7 +1825,9 @@ impl ShadowSession {
                         let is_non_initial = rec_opt.is_some_and(|r| {
                             matches!(
                                 r.origin,
-                                CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                                CardOrigin::Generated { .. }
+                                    | CardOrigin::StolenFromOther
+                                    | CardOrigin::ReturnedGeneratedToInitial
                             )
                         });
                         if p_idx == me && !is_non_initial {
@@ -1991,7 +1997,9 @@ impl ShadowSession {
                     let is_non_initial = rec_opt.is_some_and(|r| {
                         matches!(
                             r.origin,
-                            CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                            CardOrigin::Generated { .. }
+                                | CardOrigin::StolenFromOther
+                                | CardOrigin::ReturnedGeneratedToInitial
                         )
                     });
                     if p_idx == me && !is_non_initial {
