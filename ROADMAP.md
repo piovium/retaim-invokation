@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v1.0 (2026-12-20)**
-> Synthesized from a 4-specialist audit and cross-challenge review (RL & Architecture, Search & Live Play, Systems & Compute Economics, and Adversarial Red-Team / Evaluation & Patch Lifecycle) grounded directly in the v4.0 codebase and 24 live human matches on `play.piovium.org`.
+> **Living Document — v1.1 (2026-12-20)**
+> Synthesized from a 4-specialist audit and cross-challenge review (RL & Architecture, Search & Live Play, Systems & Compute Economics, and Adversarial Red-Team / Evaluation & Patch Lifecycle), then fact-checked and red-teamed by an independent `Gemini Helium (XHigh)` review grounded directly in the v4.0 codebase and 24 live human matches on `play.piovium.org`.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -21,18 +21,22 @@
 - `[~]` **M4 Metal `d=128` 1vN overnight run (`m4_v4_linnea_1vn`)**: ~160M+ steps (`upd ~19,500 / 30,000`), `v_pub_ev ≈ 0.94`, `100%` vs `Search(d=2)` across all 5 top archetypes.
 
 ### Honest Audit Gaps (Why We Need This Roadmap)
-1. **Live human gap masked by saturated evals**: `Search(d=2)` has been pegged at `100%` for 14+ consecutive evals (`16` games / `8` per archetype, fixed seeds), while across 24 completed live human games on `play.piovium.org`, the bot stands at **14W–10L** (**11W–10L / 52.4%** excluding 3 instant forfeits with `≤ 5` RPCs).
-2. **Gumbel prior-collapse veto (urgent live-play bug)**: Action logits collapse to `0.9999996 vs 1e-7` (`Δroot_lp ≈ 15–20`), overpowering `gumbel_sigma(Q)` even after 4,000+ sims (`room162` rpc 88 chose `q=-0.543` over `-0.527`; `room8858` rpc 28 chose `q=-0.625` over `-0.563`).
-3. **`V_pub` OOD overconfidence**: 32 live RPCs show `|best_q - v_pub| > 0.6` (e.g., `room4889` rpc 32–33: `v_pub = +0.97 / +0.95` while search crashed to `best_q = -0.94 / -0.98`), driven by Huber slope saturation near `±1` and 1vN training's ~90% win-rate bias.
+1. **Live human gap masked by saturated evals**: `focus_vs_search_d2_wr` has been pegged at `100%` for 15 consecutive evals (`16000..19500`), while general `vs_search_d2_wr` still swings `0.75–1.0` and `focus_archetype_wr` dips to `0.75` (`linnea` / `kaveh`) due to 16-game / 8-game noise. Meanwhile across 24 completed live human games on `play.piovium.org`, the bot stands at **14W–10L** (**11W–10L / 52.4%** excluding 3 instant forfeits with `≤ 5` RPCs).
+2. **Gumbel prior-collapse veto & deadline-abort stale pick (urgent live-play bugs)**:
+   - Action logits collapse to `0.9999996 vs 1e-7` (`Δroot_lp ≈ 15–20`, 221/772 live `so_ismcts` RPCs have top prior `> 0.99`), overpowering `gumbel_sigma(Q)` even after 4,000+ sims (`room162` rpc 88 chose `q=-0.543` over `-0.527`; `room8858` rpc 28 chose `q=-0.625` over `-0.563`).
+   - On mid-phase deadline abort (`search_nn.rs:989–1000, 1117–1138`), breaking skips the `gumbel_sigma` re-sort so `candidates.first()` silently returns the stale prior leader even after thousands of sims tank its Q.
+3. **`V_pub` OOD overconfidence**: 32 live RPCs show `|best_q - v_pub| > 0.6` (e.g., `room4889` rpc 32–33: `v_pub = +0.97 / +0.95` while search crashed to `best_q = -0.94 / -0.98`). Root cause: `huber_elementwise(diff, 1.0)` is exact MSE for `|diff| ≤ 1.0`, so overconfidence stems from 1vN training's **~91.2% focus win-rate base rate** plus `V_pub` distilling mixed discounted `ret_t` (outcomes + `hp_shaping` + `-eta·k_t`).
 4. **Search & serving blind spots**:
-   - `all_placeholder` skips opponent hand synthesis whenever the opponent has *any* hand attachment (`crates/retaim-ai/src/search_nn.rs:494`), leaving `Changing Shifts` (`332004`) placeholders.
-   - `RerollDice` does not deduplicate presets producing identical `dice_to_reroll` (`crates/retaim-proto/src/action_map.rs:83`), burning `10,676` sims on duplicate moves in `room3206` RPC #3.
+   - `all_placeholder` skips opponent hand synthesis whenever the opponent has *any* hand attachment (`crates/retaim-ai/src/search_nn.rs:494`), leaving `Strategize` (`332004`) placeholders.
+   - `root_belief[32..64]` is trained only on `opp.hands` (`encoder.rs:982–1025`), not `opp.pile`, and live synthesis ignores already-played copies (resampling exhausted staples).
+   - `RerollDice` does not deduplicate presets producing identical `dice_to_reroll` (`crates/retaim-ai/src/search_nn.rs:939–962`), burning `10,676` sims on duplicate Geo-keep moves in `room3206` RPC #3.
    - `SelectCard`/`SelectOption` candidates are never encoded (`crates/retaim-core/src/encoder.rs:708`: only `actor_out[6] = -1.0`), forcing blind guesses.
-   - Static per-move cap (`main.rs:688`) wastes 3–4s on trivial `prior > 0.98` moves while slamming the `6.0s` cap mid-halving on critical turns (`room8678`: 10 timeouts).
-   - `ShadowSession` card-counting (`opp_seen_initial_defs`) and `root_belief[8..32]` hand/pile bag features are unused during determinization.
-5. **Imminent 6-week GI patch cliffs (v7.3 → v7.4+)**:
+   - Static per-move cap (`main.rs:688`) wastes 3–4s on trivial `prior > 0.98` moves while letting critical turns run right up to the `6.0s` cap (`room8678`: 10 RPCs `≥ 5.5s`, 1 hit the `6.0s` cap at `rpc 16`: `6001ms`, while `t.current = 92–186s`).
+   - `ShadowSession.opp_seen_initial_defs` (`session.rs:203`) is a `HashSet<u32>` (cannot count `2 - seen` copies) and is unused during determinization, along with `root_belief[8..32]`.
+5. **CPU/AMX `F16` checkpoint trap**: Metal saves `id_emb` and compute weights in `F16` (`ppo.rs:1004, 1271`), so `flex`/`amx` loads `F16` without casting to `F32`—triggering `pure_f16_infer = true` and `burn-flex`'s unvectorized scalar `f16` loops.
+6. **Imminent 6-week GI patch cliffs (v7.3 → v7.4+)**:
    - `emit_registry.ts` sorts `chars/entities/skills` numerically by `official_id`, so adding one card mid-range shifts `def_idx` and **silently scrambles `id_emb` rows on `--resume`**.
-   - Headroom is tight: `TOTAL_LUT_BYTES` is `26,437 / 28,672 B` (~2–3 patches), `ENTITIES` `1220/1400`, `SKILLS` `3520/3800`, `TAG_MAP` `53/64` bits.
+   - Headroom is tight: `TOTAL_LUT_BYTES` is `27,461 / 28,672 B` (includes `HISTORY_ROW_LUT` + `NIBBLE_F32_LUT`, ~2–3 patches left), `ENTITIES` `1220/1400`, `SKILLS` `3520/3800`, `TAG_MAP` `52/64` bits.
    - `crates/retaim-core/src/generated_share_ids.rs` (`b21dfa29`) is already stale relative to `UPSTREAM.toml` (`bdaeec63`) because `xtask sync` does not regenerate it.
    - `--resume` drops the 20-slot `StratifiedPfspPool`, Spot preemption lacks a `SIGTERM` atomic save handler, and Metal FP16 static `amp_loss_scale = 128.0` lacks a finite-grad guard.
 
@@ -43,23 +47,23 @@
 > **Target**: Weeks 1–2 · **Zero retraining & zero checkpoint format break**
 
 ### 1A. Search & Live-Play Correctness
-- [ ] **Fix Gumbel prior-collapse veto** (`crates/retaim-ai/src/search_nn.rs`): smooth & floor root prior logits during halving (`lp_eff[a] = (root_lp[a] / 2.5).max(-4.0)`), and select finalists with `visits >= 128` by pure empirical `Q` (or mild LCB `Q - 0.1 / sqrt(N)`).
+- [ ] **Fix Gumbel prior-collapse veto & deadline-abort fallback** (`crates/retaim-ai/src/search_nn.rs:626, 989–1000, 1117–1138`): use budget-invariant halving (scale prior weight relative to `gumbel_sigma` or drop priors from Phase 2+ ranking, using priors only for `m_init` & tiebreaks), and always fall back to **best empirical `Q` among visited finalists** on deadline abort instead of returning stale `candidates[0]`.
 - [ ] **Fix `all_placeholder` attachment bug** (`crates/retaim-ai/src/search_nn.rs:494`): synthesize unattached opponent hand/pile placeholders individually while preserving attached UIDs (e.g., Conductive).
-- [ ] **Collapse duplicate `RerollDice` presets** (`crates/retaim-proto/src/action_map.rs:83`): deduplicate root candidates yielding identical `dice_to_reroll` masks and sum their priors (reclaims ~50–70% Phase 2 search budget).
+- [ ] **Collapse duplicate `RerollDice` presets** (`crates/retaim-ai/src/search_nn.rs:939–962`): deduplicate root candidates via `reroll_preset_to_keep_mask_v2` / `reroll_keep_mask_to_pool` **before** `candidates.truncate(m_init)` and sum their priors (reclaims ~50–70% Phase 2 compute both live and offline).
 - [ ] **Adaptive time budgeting & early stopping** (`crates/retaim-ai/src/main.rs:688`): scale per-move cap by `t.current` bank time, phase, legal branching, policy entropy, and Q-margin (`<200ms` on trivial `prior > 0.98` moves; `8–12s` on critical round-2/3 turns).
 - [ ] **Deterministic multi-ply Fast-Action Lethal DFS** (`crates/retaim-ai/src/search_nn.rs:808`): bounded DFS (depth `≤ 5`, `<5ms`) over zero-opponent-response fast actions + final combat kill (`observer == current_actor`).
-- [ ] **`rayon` parallel wave descent + GPU-only FP16/bucketing**: parallelize CPU tree descent/encoding across the wave on all backends; enable `F16` live inference and fixed batch buckets (`16/32/64`) strictly on `metal`/`cuda`/`wgpu`—keep **`F32`** on `flex`/`amx` (verified in `burn-flex-0.22.1`: non-GEMM ops fall back to scalar `f16 -> f32 -> f16` loops). Benchmark `amx` vs `flex` wave latency before locking bot defaults.
+- [ ] **`rayon` parallel wave descent + explicit `F16 → F32` cast on CPU/AMX**: parallelize CPU tree descent/encoding across the wave on all backends; cast loaded `F16` checkpoints to **`F32` on `flex`/`amx`** (preventing scalar `f16` loops in `burn-flex-0.22.1`); enable `F16` live inference and fixed batch buckets (`16/32/64`) strictly on `metal`/`cuda`/`wgpu`. Benchmark `amx` vs `flex` wave latency before locking bot defaults.
 
 ### 1B. Honest Evaluation & Post-Mortem Tooling
-- [ ] **`retaim-ai arena` (offline Elo ladder)**: maintain 5–6 immutable anchor checkpoints per patch + a frozen 20-deck stratified benchmark pool (top 5 archetypes). Run **200 paired mirror games** per pairing (95% Wilson CI `≈ ±6.8%` / `±45 Elo`), compute **Bradley-Terry / BayesElo**, and enforce a mandatory **Search-Delta Gate (`Search vs Raw > +50 Elo`)**.
+- [ ] **`retaim-ai arena` (offline Elo ladder)**: maintain 5–6 immutable anchor checkpoints per patch + a frozen 20-deck stratified benchmark pool (top 5 archetypes). Run **400 paired mirror games** per pairing (95% Wilson CI `≈ ±34 Elo`), compute **Bradley-Terry / BayesElo**, and enforce a mandatory **Search-Delta Gate (`Search vs Raw > +50 Elo`)**.
 - [ ] **Decouple in-loop eval** (`crates/retaim-ai/src/ppo.rs`): drop saturated 16-game `Search(d=2)` from the GPU hot loop; run 32 paired GPU-batched games vs 1 frozen anchor every 1,000 updates + **windowed (last-500-game)** PFSP win-rates.
 - [ ] **`retaim-ai analyze` blunder CLI + PII sanitizer**: resolve `official_id → EN/ZH` names via `REGISTRY_V2`, flag top Q-cliffs (`|Δbest_q| > 0.35`) and critic hallucinations (`|best_q - v_pub| > 0.5`) with PV, and strip room/player identifiers before sharing logs publicly.
-- [ ] **`retaim-ai eval-replays`**: score `v_pub` and policy against human matches (`runs/matches/*.json`) — report **Brier score, 10-bin ECE, and top-1 human action agreement**.
+- [ ] **`retaim-ai eval-replays`**: score win-probability calibration against held-out matches (`runs/matches/*.json` or frozen bot-vs-anchor games) — report **Brier skill score, 10-bin ECE (gated at `n ≥ 100` matches), and top-1 human action agreement**.
 
 ### 1C. Cloud Spot Resilience, Patch-Cliff Buffer & CI
 - [ ] **Spot-safe atomic checkpoints + PFSP resume + FP16 guard**: handle `SIGTERM`, write `<stem>.tmp` → atomic `rename`, persist the 20-slot `StratifiedPfspPool` weights/stats and RNG state on `--resume`, and skip `optim.step` if gradients contain `Inf`/`NaN` on Metal FP16.
 - [ ] **Atomic `cargo xtask sync --apply`**: stage `v2/generated/`, `generated_share_ids.rs`, and `game_version` in a temp dir before swapping; make `check-upstream` fail CI if `generated_share_ids.rs` commit header drifts from `UPSTREAM.toml`.
-- [ ] **Extend compile-time headroom**: shrink `SKILL_PACKED_LUT` from `[u8; 4]` to `u16` (15 used bits → `TOTAL_LUT_BYTES` drops from `26.4 → 19.4 KiB`, ~15+ patches headroom) and widen `tag_bit` from `u64 → u128`.
+- [ ] **Extend compile-time headroom**: shrink `SKILL_PACKED_LUT` from `[u8; 4]` to `u16` (15 used bits → `TOTAL_LUT_BYTES` drops from `27,461 → 20,421 B` / `19.9 KiB`, ~15+ patches headroom) with **compile-time `const` assertions** for `max_dice < 8`, `max_energy < 8`, and `≤ 6` flags, and widen `tag_bit` from `u64 → u128`.
 - [ ] **CI & Release hardening**: add Linux `cuda` archive to `.github/workflows/release.yml`; add `wgpu`/`amx` compile checks and TS `typecheck` to `.github/workflows/ci.yml`.
 
 ### Phase 1 Exit Criteria
@@ -74,7 +78,8 @@
 
 > **Target**: Weeks 3–5 · **Zero or minimal retraining**
 
-- [ ] **Bayesian opponent card-counting & archetype deck posterior**: track exact remaining copy counts (`2 - seen`) in `ShadowSession` (`opp_seen_initial_defs`), infer deck posterior from `(3 opp chars, seen cards)` over `decks/*.toml` + meta archetypes, and consume `root_belief[8..64]` (including hand/pile bag `[8..32]`) inside `sample_belief_determinization`.
+- [ ] **Bayesian opponent card-counting & archetype deck posterior**: upgrade `ShadowSession.opp_seen_initial_defs` from `HashSet<u32>` to `HashMap<u32, u8>` to track exact remaining copy counts (`2 - seen`), exclude exhausted copies from synthesis, infer deck posterior from `(3 opp chars, seen cards)` over `decks/*.toml` + meta archetypes, and consume `root_belief[8..64]` (including hand/pile bag `[8..32]`) inside `sample_belief_determinization`.
+- [ ] **Same-turn deterministic fast-action subtree reuse**: re-root `SoTree` across consecutive own deterministic fast actions (fast `Switch`, `Food`, `Weapon`/`Artifact`, `Tuning`, non-draw events—zero opponent move, dice roll, or draw) to cut live latency with 100% subtree validity.
 - [ ] **Live-only Post-Search Dice-Payment Optimizer**: after choosing an action, score legal non-default `used_dice` subsets (from `pb::Action` cost) via 1-step lookahead of remaining playable hand/skill/charged-attack lines—keeps the RL action space compact at 110.
 - [ ] **Multi-Deck Bot Router & Reproducible Model Cards**: manifest mapping deck character-triple / archetype → specialist or generalist `.bpk` + search budget; rotate curated decks with versioned lobby names (e.g., `Retaim v4.5-1vN (莉邪)`) and adaptive `≤ 2.5s` avg RPC latency; commit reproducible `arena` Elo tables with every `model/*` release.
 
@@ -98,7 +103,7 @@
   - Refresh `PRIVILEGED_DIM` staple list from legacy 32 to data-driven **top-64 current-meta cards**.
   - Scale `RetaimNet` to **`d=256, h=8, L=5, M=16`** latents + cross-FFN.
 - [ ] **Calibration & League upgrades**:
-  - Switch `V_pub` head from Huber to **BCE / WDL win-probability** (proper scoring rule eliminating `+0.97` hallucinated confidence).
+  - Add a **separate undiscounted win-outcome BCE head (`z ∈ {0, 1}`)** (keeping discounted `ret_t` on `V_oracle`/`V_pub` for GAE/RL consistency so BCE is never fed shaped or KL-regularized returns).
   - Add legal-action **logit z-loss** (`1e-4 * mean(logits^2)`) to prevent unbounded Action-phase logit ratcheting under `rnad_sync`.
   - Switch `PfspEntry` win-rates to **EMA (`α=0.05`)** so opponent priorities stay fresh.
 - [ ] **Full 2-phase Ping-Pong + Async Eval**: overlap Half-B CPU step with `t+1` Half-A GPU inference; unlock Ping-Pong for `n >= 256` on M4/M5 Pro/Max; move periodic anchor eval off the GPU critical path.
@@ -107,9 +112,10 @@
 - [ ] Train `d=256, h=8, L=5` Foundation with stratified curriculum (**70% top-25 meta / 20% community tail (310 decks) / 10% synergy-random**) for ~500M–800M steps (~15–24h on Spot L4 ≈ `$7–11`, or ~2–4h on RTX 4090/5090).
 
 #### Hard Foundation Branching Gate (MUST pass before spawning specialists)
-1. **`≥ +150 Elo`** (95% CI lower bound `> +100`) over `m4_v4_linnea_1vn` on the frozen 20-deck `arena` benchmark.
-2. **`≥ 50%` win-rate on both seats** across all 5 top archetypes (`莉邪` / `月绽放` / `卡维` / `冰草` / `冻结`).
-3. Human-replay `v_pub` calibration: **Brier `≤ 0.22`** and **ECE `≤ 0.08`**.
+1. **`≥ +150 Elo`** (95% CI lower bound `> +100` on **400 paired games**) over `m4_v4_linnea_1vn` on the frozen 20-deck `arena` benchmark.
+2. **Dedicated Linnea-only head-to-head parity/win gate** vs `m4_v4_linnea_1vn` (prevents earning a free `+150 Elo` solely from the 4 non-Linnea decks).
+3. **`≥ 50%` win-rate on both seats** across all 5 top archetypes (`莉邪` / `月绽放` / `卡维` / `冰草` / `冻结`).
+4. Win-probability head calibration on **`n ≥ 100` held-out matches**: positive **Brier skill score** and **ECE `≤ 0.06`**.
 
 ### 3C. KL-Anchored Meta Specialists & 6-Week Patch Playbook
 - [ ] Warm-start Top-5 meta specialists from Foundation via `--resume` + R-NaD KL anchor + **cross-specialist PFSP + 25% mirror self-play** (~50M–100M steps ≈ 2–3h / `~$1` per deck on Spot L4).
@@ -141,7 +147,7 @@ Decisions reached in the 4-specialist cross-challenge to keep engineering focuse
 | Dense `80×80` Transformer or `d ≥ 512` today | `[-]` | ~20× attention cost wrecks MCTS leaf latency; current ceiling is features & value calibration, not width. |
 | MuZero / learned latent world model | `[-]` | We have a bit-exact, zero-alloc, microsecond Rust simulator (`GameV2`); latent rollouts only add compounding error. |
 | Multi-GPU DDP / IMPALA distributed RL or GPU port of `GameV2` | `[-]` | Staleness breaks exact R-NaD KL and 2,266 GTS hooks catastrophically warp-diverge; scale horizontally across independent seeds/specialists on single GPUs. |
-| Cross-turn subtree reuse / opponent-turn pondering | `[-]` | Opponent actions and dice rolls invalidate `>90%` of subtrees; defer to `v6.0+`. |
+| Cross-turn / stochastic subtree reuse & opponent-turn pondering | `[-]` | Opponent actions, dice rolls, and draws invalidate `>90%` of subtrees; **same-turn deterministic fast-action reuse** is kept in Phase 2 instead. |
 | Custom standalone Web replay frontend or hosted leaderboard server | `[-]` | Maintenance/ops sink. Use `retaim-ai analyze` CLI + existing `genius-invokation` viewer + git-tracked Arena Elo tables. |
 
 ---
@@ -151,3 +157,4 @@ Decisions reached in the 4-specialist cross-challenge to keep engineering focuse
 | Version | Date | Summary |
 | --- | --- | --- |
 | v1.0 | 2026-12-20 | Initial living roadmap from 4-specialist codebase, metrics, and 24-match live log cross-challenge audit. |
+| v1.1 | 2026-12-20 | Upgraded after independent `Gemini Helium (XHigh)` fact-check: fixed 8 code/log inaccuracies (`focus_vs_search_d2_wr`, `room8678`, `332004 = Strategize`, `TOTAL_LUT_BYTES = 27,461 → 20,421 B`, `tag_bit = 52/64`, Huber/1vN diagnosis, `search_nn.rs` RerollDice target, `HashSet` `opp_seen_initial_defs`), added 3 missed blind spots (deadline-abort stale pick, CPU/AMX `F16` load trap, `opp.pile` belief mismatch), tightened Foundation gates (400 games + Linnea H2H + `n ≥ 100` Brier skill score), and moved same-turn deterministic fast-action reuse into Phase 2. |
