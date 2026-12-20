@@ -10,9 +10,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::action::{
-    ACTION_SPACE_SIZE, IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
-};
+use retaim_core::action::{ACTION_SPACE_SIZE, IDX_PLAY_BASE, IDX_TUNE_BASE};
+use retaim_core::deck_pool::is_obtainable_action_card;
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
 };
@@ -47,6 +46,9 @@ pub enum CardOrigin {
     Generated {
         uninit_vars: bool,
     },
+    /// Moved across players (e.g. `332024` / `332030` / `332049` steal effects).
+    /// Excluded from both `OwnDeckTracker` and opponent initial-deck evidence.
+    StolenFromOther,
 }
 
 /// Persistent per-server-entity metadata keyed by authoritative `pb_id`.
@@ -121,7 +123,13 @@ impl OwnDeckTracker {
     }
 
     fn record_initial_seen(&mut self, pb_id: i32, def_id: u32, origin: CardOrigin) {
-        if pb_id != 0 && def_id != 0 && !matches!(origin, CardOrigin::Generated { .. }) {
+        if pb_id != 0
+            && def_id != 0
+            && !matches!(
+                origin,
+                CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+            )
+        {
             self.initial_seen_by_pb_id.entry(pb_id).or_insert(def_id);
         }
     }
@@ -198,9 +206,11 @@ pub struct ShadowSession {
     pending_skill_plunging: Option<usize>,
     pending_on_dispose: VecDeque<Option<(usize, i32)>>,
     pending_damage_types: Vec<Option<(usize, u8)>>,
+    pending_own_play_target: VecDeque<(i32, u8)>,
     entities: HashMap<i32, EntityRecord>,
     own_deck: OwnDeckTracker,
-    opp_seen_initial_defs: HashSet<u32>,
+    opp_seen_initial_by_pb_id: HashMap<i32, u32>,
+    opp_hidden_initial_removed: u8,
     extensions: ExtensionsState,
     round_skill_log: [FixedVec<RoundSkillEntry, MAX_ROUND_SKILL_LOG>; 2],
     phase_damage_log: [Vec<TrackedDamageRecord>; 2],
@@ -245,9 +255,11 @@ impl ShadowSession {
             pending_skill_plunging: None,
             pending_on_dispose: VecDeque::new(),
             pending_damage_types: Vec::new(),
+            pending_own_play_target: VecDeque::new(),
             entities: HashMap::new(),
             own_deck: OwnDeckTracker::new(own_deck),
-            opp_seen_initial_defs: HashSet::new(),
+            opp_seen_initial_by_pb_id: HashMap::new(),
+            opp_hidden_initial_removed: 0,
             extensions: ExtensionsState::default(),
             round_skill_log: [FixedVec::new(), FixedVec::new()],
             phase_damage_log: [Vec::new(), Vec::new()],
@@ -298,6 +310,63 @@ impl ShadowSession {
 
     pub fn extensions(&self) -> &ExtensionsState {
         &self.extensions
+    }
+
+    /// Aggregated `(def_id, count)` pairs for revealed opponent initial-deck cards
+    /// (deduplicated by `pb_id`, sorted ascending by `def_id`), plus the count of
+    /// hidden opponent initial-deck cards removed without revealing their `def_id`.
+    pub fn opp_seen_initial_counts(&self) -> (Vec<(u32, u8)>, u8) {
+        let mut counts: HashMap<u32, u8> = HashMap::new();
+        for &def_id in self.opp_seen_initial_by_pb_id.values() {
+            if def_id != 0 {
+                let c = counts.entry(def_id).or_insert(0);
+                *c = c.saturating_add(1);
+            }
+        }
+        let mut pairs: Vec<(u32, u8)> = counts.into_iter().collect();
+        pairs.sort_unstable_by_key(|&(def_id, _)| def_id);
+        (pairs, self.opp_hidden_initial_removed)
+    }
+
+    #[inline]
+    fn is_non_initial_origin(&self, pb_id: i32) -> bool {
+        pb_id != 0
+            && self.entities.get(&pb_id).is_some_and(|r| {
+                matches!(
+                    r.origin,
+                    CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                )
+            })
+    }
+
+    #[inline]
+    fn record_opp_initial_seen(&mut self, pb_id: i32, def_id: u32) {
+        if pb_id != 0 && def_id != 0 && !self.is_non_initial_origin(pb_id) {
+            self.opp_seen_initial_by_pb_id
+                .entry(pb_id)
+                .or_insert(def_id);
+        }
+    }
+
+    #[inline]
+    fn record_opp_hidden_removed(&mut self, pb_id: i32, prev_origin: CardOrigin) {
+        let non_initial = matches!(
+            prev_origin,
+            CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+        );
+        if !non_initial && (pb_id == 0 || !self.opp_seen_initial_by_pb_id.contains_key(&pb_id)) {
+            self.opp_hidden_initial_removed = self.opp_hidden_initial_removed.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    fn take_pending_own_play_target(&mut self, card_id: i32) -> Option<u8> {
+        let pos = self
+            .pending_own_play_target
+            .iter()
+            .position(|&(cid, _)| cid == card_id)?;
+        let (_, slot) = self.pending_own_play_target.remove(pos)?;
+        Some(slot)
     }
 
     #[inline]
@@ -356,7 +425,12 @@ impl ShadowSession {
         }
         let is_non_initial = if w == (self.my_who & 1) && self.own_deck.is_configured() {
             !self.own_deck.initial_deck.contains(&def_id)
-        } else if w != (self.my_who & 1) && self.opp_seen_initial_defs.contains(&def_id) {
+        } else if w != (self.my_who & 1)
+            && self
+                .opp_seen_initial_by_pb_id
+                .values()
+                .any(|&d| d == def_id)
+        {
             false
         } else {
             self.entities
@@ -458,6 +532,7 @@ impl ShadowSession {
 
     fn index_visible_state(&mut self, st: &pb::State) {
         let me = self.my_who & 1;
+        let reg = &REGISTRY_V2;
         for (pi, p) in st.player.iter().take(2).enumerate() {
             for ch in &p.character {
                 if ch.id != 0 {
@@ -468,36 +543,50 @@ impl ShadowSession {
                 }
                 for ent in &ch.entity {
                     if ent.id != 0 && ent.definition_id != 0 {
+                        let did = ent.definition_id as u32;
                         let rec = self.entities.entry(ent.id).or_default();
-                        rec.def_id = ent.definition_id as u32;
+                        rec.def_id = did;
+                        let origin = rec.origin;
                         if pi == me {
-                            let origin = rec.origin;
-                            self.own_deck.record_initial_seen(
-                                ent.id,
-                                ent.definition_id as u32,
-                                origin,
-                            );
+                            self.own_deck.record_initial_seen(ent.id, did, origin);
+                        } else if reg
+                            .find_entity(did)
+                            .is_some_and(|di| is_obtainable_action_card(&reg.entities[di as usize]))
+                        {
+                            self.record_opp_initial_seen(ent.id, did);
                         }
                     }
                 }
             }
             for hc in &p.hand_card {
-                if hc.id != 0 && hc.definition_id != 0 && pi == me {
+                if hc.id != 0 && hc.definition_id != 0 {
+                    let did = hc.definition_id as u32;
                     let rec = self.entities.entry(hc.id).or_default();
-                    rec.def_id = hc.definition_id as u32;
+                    rec.def_id = did;
                     let origin = rec.origin;
-                    self.own_deck
-                        .record_initial_seen(hc.id, hc.definition_id as u32, origin);
+                    if pi == me {
+                        self.own_deck.record_initial_seen(hc.id, did, origin);
+                    } else if reg
+                        .find_entity(did)
+                        .is_some_and(|di| is_obtainable_action_card(&reg.entities[di as usize]))
+                    {
+                        self.record_opp_initial_seen(hc.id, did);
+                    }
                 }
             }
             for sp in &p.support {
                 if sp.id != 0 && sp.definition_id != 0 {
+                    let did = sp.definition_id as u32;
                     let rec = self.entities.entry(sp.id).or_default();
-                    rec.def_id = sp.definition_id as u32;
+                    rec.def_id = did;
+                    let origin = rec.origin;
                     if pi == me {
-                        let origin = rec.origin;
-                        self.own_deck
-                            .record_initial_seen(sp.id, sp.definition_id as u32, origin);
+                        self.own_deck.record_initial_seen(sp.id, did, origin);
+                    } else if reg
+                        .find_entity(did)
+                        .is_some_and(|di| is_obtainable_action_card(&reg.entities[di as usize]))
+                    {
+                        self.record_opp_initial_seen(sp.id, did);
                     }
                 }
             }
@@ -670,6 +759,7 @@ impl ShadowSession {
                     self.pending_skill_plunging = None;
                     self.pending_on_dispose.clear();
                     self.pending_damage_types.clear();
+                    self.pending_own_play_target.clear();
                     for pl in &mut self.plunging {
                         if *pl == PlungingKind::Consumed {
                             *pl = PlungingKind::None;
@@ -986,11 +1076,17 @@ impl ShadowSession {
                     let w = (rem.who as usize) & 1;
                     let ent_id = rem.entity.as_ref().map_or(0, |e| e.id);
                     let did = rem.entity.as_ref().map_or(0, |e| e.definition_id as u32);
-                    let is_generated = ent_id != 0
-                        && self
-                            .entities
+                    let prev_origin = if ent_id != 0 {
+                        self.entities
                             .get(&ent_id)
-                            .is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
+                            .map_or(CardOrigin::Unknown, |r| r.origin)
+                    } else {
+                        CardOrigin::Unknown
+                    };
+                    let is_non_initial = matches!(
+                        prev_origin,
+                        CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                    );
                     if (rem.r#where == pb::EntityArea::Support as i32
                         || rem.r#where == pb::EntityArea::Summon as i32)
                         && matches!(
@@ -1013,16 +1109,14 @@ impl ShadowSession {
                     }
                     if rem.reason == pb::RemoveEntityReason::ElementalTuning as i32 {
                         let def_idx = if w == me {
-                            if did != 0 && !is_generated {
+                            if did != 0 && !is_non_initial {
                                 self.legacy_my_spent_cards.push(did);
-                                self.own_deck.record_initial_seen(
-                                    ent_id,
-                                    did,
-                                    CardOrigin::InitialDeck,
-                                );
+                                self.own_deck.record_initial_seen(ent_id, did, prev_origin);
                             }
                             reg.find_entity(did).unwrap_or(INVALID_DEF)
                         } else {
+                            // Never leak opponent tuned card IDs into history or seen counts.
+                            self.record_opp_hidden_removed(ent_id, prev_origin);
                             INVALID_DEF
                         };
                         let param = self.last_tuning_target[w];
@@ -1041,29 +1135,37 @@ impl ShadowSession {
                             || x == pb::RemoveEntityReason::EventCardPlayNoEffect as i32
                             || x == pb::RemoveEntityReason::EquipOverridden as i32
                     ) {
-                        if w == me && did != 0 && !is_generated {
+                        if w == me && did != 0 && !is_non_initial {
                             self.legacy_my_spent_cards.push(did);
-                            self.own_deck
-                                .record_initial_seen(ent_id, did, CardOrigin::InitialDeck);
-                        } else if w != me && did != 0 && !is_generated {
-                            self.opp_seen_initial_defs.insert(did);
+                            self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                        } else if w != me && !is_non_initial {
+                            if did != 0 {
+                                self.record_opp_initial_seen(ent_id, did);
+                            } else {
+                                self.record_opp_hidden_removed(ent_id, prev_origin);
+                            }
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         if self.handle_event_depth == 0 {
                             self.pending_play_for_on_play = Some((w, ent_id, did));
                             self.pending_play_for_on_action = Some((w, ent_id, did));
+                            let param = if w == me {
+                                self.take_pending_own_play_target(ent_id).unwrap_or(0)
+                            } else {
+                                0
+                            };
                             self.push_entry(HistoryEntry {
                                 kind: history_kind::PLAY_CARD,
                                 actor: w as u8,
                                 def_idx,
-                                param: 0,
+                                param,
                                 dice_spent: self.pending_dice_spent[w],
                             });
                             self.pending_dice_spent[w] = 0;
                         }
                     } else if w == me
                         && did != 0
-                        && !is_generated
+                        && !is_non_initial
                         && matches!(
                             rem.r#where,
                             x if x == pb::EntityArea::Hand as i32
@@ -1082,8 +1184,36 @@ impl ShadowSession {
                             || rem.reason == pb::RemoveEntityReason::Discarded as i32)
                     {
                         self.legacy_my_spent_cards.push(did);
-                        self.own_deck
-                            .record_initial_seen(ent_id, did, CardOrigin::InitialDeck);
+                        self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                    } else if w != me && !is_non_initial {
+                        if matches!(
+                            rem.r#where,
+                            x if x == pb::EntityArea::Hand as i32
+                                || x == pb::EntityArea::Pile as i32
+                        ) && matches!(
+                            rem.reason,
+                            x if x == pb::RemoveEntityReason::Discarded as i32
+                                || x == pb::RemoveEntityReason::Overflow as i32
+                                || x == pb::RemoveEntityReason::EventCardDrawn as i32
+                                || x == pb::RemoveEntityReason::SelectedCardNotPlayed as i32
+                        ) {
+                            if did != 0 {
+                                self.record_opp_initial_seen(ent_id, did);
+                            } else {
+                                self.record_opp_hidden_removed(ent_id, prev_origin);
+                            }
+                        } else if did != 0
+                            && matches!(
+                                rem.r#where,
+                                x if x == pb::EntityArea::Support as i32
+                                    || x == pb::EntityArea::Character as i32
+                            )
+                            && reg.find_entity(did).is_some_and(|di| {
+                                is_obtainable_action_card(&reg.entities[di as usize])
+                            })
+                        {
+                            self.record_opp_initial_seen(ent_id, did);
+                        }
                     }
                 }
                 pb::exposed_mutation::Mutation::MoveEntity(mv) => {
@@ -1091,25 +1221,97 @@ impl ShadowSession {
                     let to_w = (mv.to_who as usize) & 1;
                     let did = mv.entity.as_ref().map_or(0, |e| e.definition_id as u32);
                     let ent_id = mv.entity.as_ref().map_or(0, |e| e.id);
+                    let prev_origin = if ent_id != 0 {
+                        self.entities
+                            .get(&ent_id)
+                            .map_or(CardOrigin::Unknown, |r| r.origin)
+                    } else {
+                        CardOrigin::Unknown
+                    };
+                    let is_non_initial = matches!(
+                        prev_origin,
+                        CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                    );
                     if ent_id != 0 && did != 0 {
                         let rec = self.entities.entry(ent_id).or_default();
                         rec.def_id = did;
-                        if from_w == me || to_w == me {
-                            let origin = rec.origin;
-                            self.own_deck.record_initial_seen(ent_id, did, origin);
-                        }
                     }
-                    let is_generated = ent_id != 0
-                        && self
-                            .entities
-                            .get(&ent_id)
-                            .is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
-                    if from_w == me
-                        && did != 0
-                        && !is_generated
-                        && mv.reason == pb::MoveEntityReason::Steal as i32
-                    {
-                        self.legacy_my_spent_cards.push(did);
+                    if from_w != to_w {
+                        // Record exit from original owner BEFORE tagging as `StolenFromOther`.
+                        if from_w == me && did != 0 && !is_non_initial {
+                            self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                            if mv.reason == pb::MoveEntityReason::Steal as i32 {
+                                self.legacy_my_spent_cards.push(did);
+                            }
+                        } else if from_w != me && !is_non_initial {
+                            if did != 0 {
+                                self.record_opp_initial_seen(ent_id, did);
+                            } else if matches!(
+                                mv.from_where,
+                                x if x == pb::EntityArea::Hand as i32
+                                    || x == pb::EntityArea::Pile as i32
+                            ) {
+                                self.record_opp_hidden_removed(ent_id, prev_origin);
+                            }
+                        }
+                        if ent_id != 0 {
+                            self.entities.entry(ent_id).or_default().origin =
+                                CardOrigin::StolenFromOther;
+                        }
+                    } else {
+                        if from_w == me && ent_id != 0 && did != 0 {
+                            self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                        } else if from_w != me
+                            && ent_id != 0
+                            && did != 0
+                            && matches!(
+                                mv.to_where,
+                                x if x == pb::EntityArea::Character as i32
+                                    || x == pb::EntityArea::Support as i32
+                            )
+                            && reg.find_entity(did).is_some_and(|di| {
+                                is_obtainable_action_card(&reg.entities[di as usize])
+                            })
+                        {
+                            self.record_opp_initial_seen(ent_id, did);
+                        }
+                        // Match `GameV2::unequip` / `move_entity_to_area(Hands)` (`context.rs:3321,3461`):
+                        // `CharEntityInst` / `SupportInst` carry no `not_initial` flag, so returning
+                        // an entity whose `def_id` is in `own_deck.initial_deck` clears `Generated`
+                        // back to `InitialDeck` while keeping non-deck generated tokens `Generated`.
+                        // Applied AFTER `record_initial_seen` so pile subtraction is not skewed.
+                        if from_w == me
+                            && ent_id != 0
+                            && self.own_deck.is_configured()
+                            && matches!(
+                                mv.reason,
+                                x if x == pb::MoveEntityReason::Unequip as i32
+                                    || x == pb::MoveEntityReason::Unsupport as i32
+                            )
+                            && matches!(
+                                mv.from_where,
+                                x if x == pb::EntityArea::Character as i32
+                                    || x == pb::EntityArea::Support as i32
+                            )
+                            && matches!(
+                                mv.to_where,
+                                x if x == pb::EntityArea::Hand as i32
+                                    || x == pb::EntityArea::Pile as i32
+                            )
+                            && matches!(prev_origin, CardOrigin::Generated { .. })
+                        {
+                            let eff_did = if did != 0 {
+                                did
+                            } else {
+                                self.entities.get(&ent_id).map_or(0, |r| r.def_id)
+                            };
+                            if eff_did != 0
+                                && self.own_deck.initial_deck.contains(&eff_did)
+                                && let Some(rec) = self.entities.get_mut(&ent_id)
+                            {
+                                rec.origin = CardOrigin::InitialDeck;
+                            }
+                        }
                     }
                     if mv.from_where == pb::EntityArea::Hand as i32
                         && matches!(
@@ -1118,16 +1320,23 @@ impl ShadowSession {
                                 || x == pb::MoveEntityReason::CreateSupport as i32
                         )
                     {
-                        if from_w != me && did != 0 && !is_generated {
-                            self.opp_seen_initial_defs.insert(did);
+                        if from_w != me && did != 0 && !is_non_initial {
+                            self.record_opp_initial_seen(ent_id, did);
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         if self.handle_event_depth == 0 {
                             self.pending_play_for_on_play = Some((from_w, ent_id, did));
                             self.pending_play_for_on_action = Some((from_w, ent_id, did));
-                            let param = mv.to_master_character_id.map_or(0, |cid| {
-                                let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
-                                Self::find_char_slot(st_ref, from_w, cid)
+                            let queued = if from_w == me {
+                                self.take_pending_own_play_target(ent_id)
+                            } else {
+                                None
+                            };
+                            let param = queued.unwrap_or_else(|| {
+                                mv.to_master_character_id.map_or(0, |cid| {
+                                    let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
+                                    Self::find_char_slot(st_ref, from_w, cid)
+                                })
                             });
                             self.push_entry(HistoryEntry {
                                 kind: history_kind::PLAY_CARD,
@@ -1228,38 +1437,32 @@ impl ShadowSession {
         }
     }
 
-    /// Record our own outgoing RPC choice so targeted `PLAY_CARD` history entries carry exact `param`.
+    /// Queue our own outgoing `PlayCard` target slot so the subsequent server `PlayCard`
+    /// mutation records the exact `HistoryEntry.param` without prematurely mutating history.
     pub fn observe_own_response(&mut self, state: &pb::State, req: &pb::Request, rl_idx: usize) {
-        if !matches!(req.request.as_ref(), Some(pb::request::Request::Action(_))) {
+        let Some(pb::request::Request::Action(act_req)) = req.request.as_ref() else {
+            return;
+        };
+        if !(IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx) || state.player.len() < 2 {
             return;
         }
-        if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx)
-            && let Some(top) = self.entries.first_mut()
-            && top.actor == self.my_who as u8
-            && top.kind == history_kind::PLAY_CARD
-            && top.param == 0
-        {
-            top.param = ((rl_idx - IDX_PLAY_BASE) % 4) as u8;
-        }
-        if let Some(pb::request::Request::Action(act_req)) = req.request.as_ref()
-            && state.player.len() >= 2
-        {
-            let p_me = &state.player[self.my_who & 1];
-            let p_opp = &state.player[(self.my_who ^ 1) & 1];
-            if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx)
-                && let Some(top) = self.entries.first_mut()
-                && top.actor == self.my_who as u8
-                && top.kind == history_kind::PLAY_CARD
-                && let Some(a) = act_req.action.iter().find(|a| {
-                    a.validity == pb::ActionValidity::Valid as i32
-                        && crate::action_map::pb_action_to_rl_index(p_me, p_opp, a) == Some(rl_idx)
-                })
-                && let Some(pb::action::Action::PlayCard(pc)) = a.action.as_ref()
-                && let Some(&tid) = pc.target_ids.first()
-            {
-                top.param = pb_target_slot(p_me, p_opp, tid) as u8;
-            }
-            let _ = (IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE);
+        let p_me = &state.player[self.my_who & 1];
+        let p_opp = &state.player[(self.my_who ^ 1) & 1];
+        let Some(a) = act_req.action.iter().find(|a| {
+            a.validity == pb::ActionValidity::Valid as i32
+                && crate::action_map::pb_action_to_rl_index(p_me, p_opp, a) == Some(rl_idx)
+        }) else {
+            return;
+        };
+        if let Some(pb::action::Action::PlayCard(pc)) = a.action.as_ref() {
+            // Untargeted cards encode `param = 0`; targeted cards (own or opponent zones)
+            // share the exact `pb_target_slot` bijection with `GameV2::target_uid_to_rl_slot`.
+            let target_slot = pc
+                .target_ids
+                .first()
+                .map_or(0, |&tid| pb_target_slot(p_me, p_opp, tid) as u8);
+            self.pending_own_play_target
+                .push_back((pc.card_id, target_slot));
         }
     }
 
@@ -1565,9 +1768,13 @@ impl ShadowSession {
                     let did = ent.definition_id as u32;
                     if let Some(edef_idx) = reg.find_entity(did) {
                         let rec_opt = self.entities.get(&ent.id);
-                        let is_gen = rec_opt
-                            .is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
-                        if p_idx == me && !is_gen {
+                        let is_non_initial = rec_opt.is_some_and(|r| {
+                            matches!(
+                                r.origin,
+                                CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                            )
+                        });
+                        if p_idx == me && !is_non_initial {
                             seen_own_board_cards.push(did);
                         }
                         let tracked_vars = rec_opt.map_or(&[][..], |r| r.vars.as_slice());
@@ -1635,7 +1842,9 @@ impl ShadowSession {
                     let rec_opt = self.entities.get(&hc.id);
                     let is_gen =
                         rec_opt.is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
-                    if did != 0 && !is_gen {
+                    let is_stolen =
+                        rec_opt.is_some_and(|r| matches!(r.origin, CardOrigin::StolenFromOther));
+                    if did != 0 && !is_gen && !is_stolen {
                         seen_own_board_cards.push(did);
                     }
                     let def_idx = reg.find_entity(did).unwrap_or(fallback_card);
@@ -1723,9 +1932,13 @@ impl ShadowSession {
                 let sid = sp.definition_id as u32;
                 if let Some(sidx) = reg.find_entity(sid) {
                     let rec_opt = self.entities.get(&sp.id);
-                    let is_gen =
-                        rec_opt.is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
-                    if p_idx == me && !is_gen {
+                    let is_non_initial = rec_opt.is_some_and(|r| {
+                        matches!(
+                            r.origin,
+                            CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                        )
+                    });
+                    if p_idx == me && !is_non_initial {
                         seen_own_board_cards.push(sid);
                     }
                     let tracked_vars = rec_opt.map_or(&[][..], |r| r.vars.as_slice());
@@ -1770,6 +1983,11 @@ impl ShadowSession {
                     {
                         let (not_initial, uninit_vars) = match rec.origin {
                             CardOrigin::Generated { uninit_vars } => (true, uninit_vars),
+                            CardOrigin::StolenFromOther => (
+                                !ps.initial_pile_defs.is_empty()
+                                    && !ps.initial_pile_defs.as_slice().contains(&def_idx),
+                                false,
+                            ),
                             _ => {
                                 known_in_pile_ids.insert(pb_c.id);
                                 (false, false)

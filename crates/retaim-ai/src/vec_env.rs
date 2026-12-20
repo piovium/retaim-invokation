@@ -11,7 +11,7 @@
 use rayon::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
-use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck};
+use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
 };
@@ -20,11 +20,34 @@ use retaim_core::search::search_best_action;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::{GameConfigV2, GameStateV2};
 
+/// Convert an IEEE-754 `f32` to `bfloat16` bits using round-to-nearest-even (preserving quiet NaN).
+#[inline]
+pub fn f32_to_bf16_bits(x: f32) -> u16 {
+    let bits = x.to_bits();
+    if x.is_nan() {
+        return ((bits >> 16) as u16) | 0x0040;
+    }
+    let lsb = (bits >> 16) & 1;
+    let round_bias = 0x7FFF_u32 + lsb;
+    (bits.wrapping_add(round_bias) >> 16) as u16
+}
+
+#[inline]
+fn pack_f32_to_bf16_bytes(src: &[f32], dst: &mut [u8]) {
+    debug_assert_eq!(src.len() * 2, dst.len());
+    let (chunks, _) = dst.as_chunks_mut::<2>();
+    for (&v, out) in src.iter().zip(chunks) {
+        *out = f32_to_bf16_bits(v).to_le_bytes();
+    }
+}
+
 pub struct StepBatchOut {
     pub actor_obs: Vec<f32>,
+    pub actor_obs_bf16: Vec<u8>,
     pub token_ids: Vec<i32>,
     pub char_equip_ids: Vec<i32>,
     pub critic_priv: Vec<f32>,
+    pub critic_priv_bf16: Vec<u8>,
     pub action_mask_f32: Vec<f32>,
     pub next_actors: Vec<u8>,
     pub rewards: Vec<f32>,
@@ -36,11 +59,25 @@ pub struct StepBatchOut {
 
 impl StepBatchOut {
     pub fn new(num_envs: usize) -> Self {
+        Self::new_with_bf16(num_envs, false)
+    }
+
+    pub fn new_with_bf16(num_envs: usize, pack_bf16: bool) -> Self {
         Self {
             actor_obs: vec![0.0; num_envs * ACTOR_OBS_DIM],
+            actor_obs_bf16: if pack_bf16 {
+                vec![0u8; num_envs * ACTOR_OBS_DIM * 2]
+            } else {
+                Vec::new()
+            },
             token_ids: vec![0; num_envs * NUM_ENTITY_TOKENS],
             char_equip_ids: vec![0; num_envs * CHAR_EQUIP_SLOTS],
             critic_priv: vec![0.0; num_envs * PRIVILEGED_DIM],
+            critic_priv_bf16: if pack_bf16 {
+                vec![0u8; num_envs * PRIVILEGED_DIM * 2]
+            } else {
+                Vec::new()
+            },
             action_mask_f32: vec![0.0; num_envs * ACTION_SPACE_SIZE],
             next_actors: vec![0; num_envs],
             rewards: vec![0.0; num_envs],
@@ -49,6 +86,30 @@ impl StepBatchOut {
             finished_rounds: vec![0; num_envs],
             finished_focus_seat: vec![255; num_envs],
         }
+    }
+
+    #[inline]
+    pub fn has_bf16(&self) -> bool {
+        !self.actor_obs_bf16.is_empty() && !self.critic_priv_bf16.is_empty()
+    }
+
+    #[inline]
+    fn pack_bf16_if_enabled(&mut self) {
+        if !self.has_bf16() {
+            return;
+        }
+        self.actor_obs
+            .par_chunks_exact(ACTOR_OBS_DIM)
+            .zip(self.actor_obs_bf16.par_chunks_exact_mut(ACTOR_OBS_DIM * 2))
+            .zip(self.critic_priv.par_chunks_exact(PRIVILEGED_DIM))
+            .zip(
+                self.critic_priv_bf16
+                    .par_chunks_exact_mut(PRIVILEGED_DIM * 2),
+            )
+            .for_each(|(((a_src, a_dst), c_src), c_dst)| {
+                pack_f32_to_bf16_bytes(a_src, a_dst);
+                pack_f32_to_bf16_bytes(c_src, c_dst);
+            });
     }
 }
 
@@ -66,11 +127,19 @@ impl EnvSlot {
         matchup_idx: usize,
         pool: &DeckPool,
         mix_random: f32,
+        mutate_ratio: f32,
         focus_pool: Option<&DeckPool>,
         focus_ratio: f32,
     ) -> Self {
-        let (mut game, focus_seat) =
-            spawn_match(seed, matchup_idx, pool, mix_random, focus_pool, focus_ratio);
+        let (mut game, focus_seat) = spawn_match(
+            seed,
+            matchup_idx,
+            pool,
+            mix_random,
+            mutate_ratio,
+            focus_pool,
+            focus_ratio,
+        );
         let legal_bits = advance_forced_states(&mut game);
         Self {
             game,
@@ -85,6 +154,7 @@ impl EnvSlot {
         &mut self,
         pool: &DeckPool,
         mix_random: f32,
+        mutate_ratio: f32,
         focus_pool: Option<&DeckPool>,
         focus_ratio: f32,
     ) {
@@ -95,6 +165,7 @@ impl EnvSlot {
             self.matchup_idx,
             pool,
             mix_random,
+            mutate_ratio,
             focus_pool,
             focus_ratio,
         );
@@ -137,6 +208,7 @@ fn spawn_match(
     matchup_idx: usize,
     pool: &DeckPool,
     mix_random: f32,
+    mutate_ratio: f32,
     focus_pool: Option<&DeckPool>,
     focus_ratio: f32,
 ) -> (GameV2, u8) {
@@ -146,9 +218,19 @@ fn spawn_match(
             .max(1),
     );
     let sample_general = |r: &mut MinStdRng| {
-        if mix_random > 0.0 && (r.next_u32() as f32 / 2_147_483_647.0) < mix_random {
-            let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, r);
-            (d.characters, d.cards)
+        if mix_random > 0.0 || mutate_ratio > 0.0 {
+            let u = r.next_u32() as f32 / 2_147_483_647.0;
+            if u < mix_random {
+                let d = generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, r);
+                (d.characters, d.cards)
+            } else if u < mix_random + mutate_ratio {
+                let base = pool.sample(r);
+                let d = mutate_deck(&REGISTRY_V2, base, r);
+                (d.characters, d.cards)
+            } else {
+                let d = pool.sample(r);
+                (d.characters, d.cards)
+            }
         } else {
             let d = pool.sample(r);
             (d.characters, d.cards)
@@ -205,6 +287,7 @@ pub struct RustBatchEnv {
     gamma: f32,
     deck_pool: DeckPool,
     mix_random: f32,
+    mutate_ratio: f32,
     focus_pool: Option<DeckPool>,
     focus_ratio: f32,
 }
@@ -244,6 +327,7 @@ impl RustBatchEnv {
                     i,
                     &deck_pool,
                     mix,
+                    0.0,
                     focus_pool.as_ref(),
                     f_ratio,
                 )
@@ -255,6 +339,7 @@ impl RustBatchEnv {
             gamma: 0.995,
             deck_pool,
             mix_random: mix,
+            mutate_ratio: 0.0,
             focus_pool,
             focus_ratio: f_ratio,
         }
@@ -281,7 +366,7 @@ impl RustBatchEnv {
                 let pair_id = i / 2;
                 let pair_seed =
                     seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
-                EnvSlot::new(pair_seed, pair_id, &deck_pool, 0.0, None, 0.0)
+                EnvSlot::new(pair_seed, pair_id, &deck_pool, 0.0, 0.0, None, 0.0)
             })
             .collect();
         Self {
@@ -290,6 +375,7 @@ impl RustBatchEnv {
             gamma: 0.995,
             deck_pool,
             mix_random: 0.0,
+            mutate_ratio: 0.0,
             focus_pool: None,
             focus_ratio: 0.0,
         }
@@ -348,6 +434,7 @@ impl RustBatchEnv {
             gamma: 0.995,
             deck_pool: opp_pool.clone(),
             mix_random: 0.0,
+            mutate_ratio: 0.0,
             focus_pool: Some(focus_pool.clone()),
             focus_ratio: 1.0,
         }
@@ -361,6 +448,11 @@ impl RustBatchEnv {
     #[inline]
     pub fn set_gamma(&mut self, gamma: f32) {
         self.gamma = gamma;
+    }
+
+    #[inline]
+    pub fn set_mutate_ratio(&mut self, mutate_ratio: f32) {
+        self.mutate_ratio = mutate_ratio.clamp(0.0, 1.0);
     }
 
     /// Encode current state of all environments in-place without resetting (used after `paired_eval`).
@@ -393,6 +485,7 @@ impl RustBatchEnv {
                     );
                 },
             );
+        out.pack_bf16_if_enabled();
     }
 
     /// Reset a sub-range of environments in-place.
@@ -405,6 +498,7 @@ impl RustBatchEnv {
         out.finished_focus_seat.fill(255);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
+        let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
 
@@ -418,7 +512,7 @@ impl RustBatchEnv {
             .zip(out.next_actors.par_iter_mut())
             .for_each(
                 |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
-                    slot.reset(pool, mix, focus_pool, focus_ratio);
+                    slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     slot.legal_bits = encode_observation_f32_mask(
                         &REGISTRY_V2,
@@ -431,6 +525,7 @@ impl RustBatchEnv {
                     );
                 },
             );
+        out.pack_bf16_if_enabled();
     }
 
     /// Reset all environments in-place into a pre-allocated `StepBatchOut` (zero heap allocation).
@@ -452,6 +547,7 @@ impl RustBatchEnv {
         let gamma = self.gamma;
         let pool = &self.deck_pool;
         let mix = self.mix_random;
+        let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
 
@@ -534,7 +630,7 @@ impl RustBatchEnv {
                         };
                         // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
                         *rew = term_r - phi_t;
-                        slot.reset(pool, mix, focus_pool, focus_ratio);
+                        slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
                     } else {
                         let f_t = if shaping != 0.0 {
                             let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -564,6 +660,7 @@ impl RustBatchEnv {
                     );
                 },
             );
+        out.pack_bf16_if_enabled();
     }
 
     /// Step all environments in parallel in-place into `out` (zero heap allocations per step).

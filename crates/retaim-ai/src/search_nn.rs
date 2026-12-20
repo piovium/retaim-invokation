@@ -1,12 +1,13 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v3.5 Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS:
-// - 1-ply immediate lethal pre-check (<5 us, independent of opponent hidden state)
-// - Shared Single-Observer ISMCTS tree (nodes keyed by action sequence, availability-weighted PUCT)
+// SOTA v4.0 Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS:
+// - Iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, 512 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
+// - Shared Single-Observer ISMCTS tree with zero-alloc `SemanticMoveKey` + inline 4-bucket outcome routing
+// - Duplicate unattached hand-card prior summing + lowest legal `action_idx` stepping per world
 // - Root evaluated ONCE via `forward_search_with_belief` -> `(prior, V_pub, belief[64])`
 // - Zero-covariate-shift leaf evaluation via decoupled `V_pub(ctx)` (`forward_search`) + FNV-1a cache
-// - Belief-sampled opponent dice + top-32 staple threat-weighted determinization (zero hidden-info peeking!)
+// - Rules-legal universal Bayesian determinization from `REGISTRY_V2` (zero hidden-info peeking!)
 // - Zero-virtual-loss root waves via Gumbel Sequential Halving (`g = 0` deterministic test-time ranking)
 // - Hard `Instant` deadline bounding compatible with live `SSERpc.timer`.
 
@@ -15,25 +16,45 @@ use std::time::{Duration, Instant};
 
 use burn::prelude::*;
 use rayon::prelude::*;
-use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+use retaim_core::action::{
+    ACTION_SPACE_SIZE, Action, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
+    IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+};
+use retaim_core::deck_pool::{
+    card_max_copies, card_required_char_tag, card_required_element, is_obtainable_action_card,
+    talent_required_char_id,
+};
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOP_32_STAPLE_IDS,
-    encode_actor_f32_mask, staple_index_for_def,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_actor_f32_mask,
+    staple_index_for_def,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
 use retaim_core::v2::game::GameV2;
-use retaim_core::v2::rl::{reroll_keep_mask_to_pool, reroll_preset_to_keep_mask_v2};
+use retaim_core::v2::generated::registry::REGISTRY_V2;
+use retaim_core::v2::rl::{history_kind, reroll_keep_mask_to_pool, reroll_preset_to_keep_mask_v2};
 use retaim_core::v2::state::{
-    CardInst, DicePoolV2, GameStateV2, MAX_HANDS, MAX_PILE, RngV2, WaitingV2,
+    CardInst, DicePoolV2, GameStateV2, MAX_HANDS, MAX_INITIAL_PILE, MAX_PILE, PlayerStateV2, RngV2,
+    WaitingV2,
 };
-use retaim_core::v2::types::{DefIdx, DiceKind, PhaseKind};
+use retaim_core::v2::types::{DefIdx, DiceKind, INVALID_DEF, PhaseKind, TriggerOn, Uid, tag_bit};
 
 use crate::model::RetaimNet;
 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
 const MAX_WAVE_LEAVES: usize = 64;
+const BELIEF_EPS: f32 = 0.02;
+const LETHAL_DFS_MAX_DEPTH: usize = 6;
+const LETHAL_DFS_MAX_NODES: usize = 512;
+const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
+const OUTCOME_BUCKETS: usize = 4;
+const EMPTY_OUTCOME_KEY: u16 = u16::MAX;
+
+// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx field capacity at compile time.
+const _: () = assert!(REGISTRY_V2.entities.len() < 4096);
+const _: () = assert!(REGISTRY_V2.skills.len() < 4096);
+const _: () = assert!(REGISTRY_V2.characters.len() < 4096);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BeliefSearchConfig {
@@ -47,6 +68,9 @@ pub struct BeliefSearchConfig {
     pub max_considered_actions: usize,
     /// Optional hard wall-clock budget in milliseconds (overridden if explicit `Instant` deadline is passed).
     pub deadline_ms: Option<u64>,
+    /// When `true`, determinization never peeks at the opponent's hidden hand/pile/`initial_pile_defs`
+    /// and instead samples a rules-legal Bayesian deck completion consistent with public evidence.
+    pub blind_opp_deck: bool,
 }
 
 impl Default for BeliefSearchConfig {
@@ -57,20 +81,213 @@ impl Default for BeliefSearchConfig {
             c_puct: 1.5,
             max_considered_actions: DEFAULT_MAX_CONSIDERED_ACTIONS,
             deadline_ms: None,
+            blind_opp_deck: true,
         }
     }
 }
 
+/// Public opponent initial-deck evidence supplied by `ShadowSession::opp_seen_initial_counts`.
+#[derive(Clone, Debug, Default)]
+pub struct OppDeckEvidence {
+    pub seen_initial_counts: Vec<(u32, u8)>,
+    pub hidden_initial_removed: u8,
+}
+
+/// Zero-alloc semantic move identity invariant to shifting hand-card indices:
+/// - bits `0..3`:   kind tag (0=Switch/Choose, 1=Skill, 2=Technique, 3=PlayCard, 4=Tune, 5=DeclareEnd, 6=Mulligan/Reroll, 7=Select)
+/// - bits `3..15`:  12-bit `def_idx` / `skill_idx` / mulligan mask / reroll preset / select choice
+/// - bits `15..18`: 3-bit `target_slot` (or sub-kind discriminator for Mulligan vs Reroll)
+/// - bits `18..32`: 14-bit hand-card attachment signature (`0` when unattached; bit 13 set whenever attached)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SemanticMoveKey(u32);
+
+impl SemanticMoveKey {
+    #[inline]
+    const fn pack(kind: u8, def_idx: u16, target_slot: u8, att_sig: u16) -> Self {
+        let k = (kind as u32) & 0x7;
+        let d = (def_idx as u32) & 0xFFF;
+        let t = (target_slot as u32) & 0x7;
+        let a = (att_sig as u32) & 0x3FFF;
+        Self(k | (d << 3) | (t << 15) | (a << 18))
+    }
+
+    #[inline]
+    fn hand_card_att_sig(p: &PlayerStateV2, card_uid: Uid) -> u16 {
+        let mut has_any = false;
+        let mut acc = 0u64;
+        for att in p.attachments.as_slice() {
+            if att.host_uid == card_uid {
+                has_any = true;
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                h ^= u64::from(att.def_idx);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                h ^= att.layer as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                // Commutative combination so insertion order of identical attachments never splits keys.
+                acc = acc.wrapping_add(h);
+            }
+        }
+        if !has_any {
+            0
+        } else {
+            (((acc ^ (acc >> 13) ^ (acc >> 26)) as u16) & 0x1FFF) | 0x2000
+        }
+    }
+
+    #[inline]
+    fn visible_skill_idx(reg: &RegistryV2, p: &PlayerStateV2, vis_slot: usize) -> u16 {
+        let Some(aslot) = p.active_slot() else {
+            return vis_slot as u16;
+        };
+        let cidx = usize::from(p.characters[aslot].def_idx);
+        let Some(cdef) = reg.characters.get(cidx) else {
+            return vis_slot as u16;
+        };
+        let mut seen = 0usize;
+        for &sidx in cdef.declared_skills {
+            let sdef = &reg.skills[sidx as usize];
+            if sdef.trigger_on == TriggerOn::Initiative
+                && sdef.init_cfg.is_some_and(|ic| !ic.hidden)
+            {
+                if seen == vis_slot {
+                    return sidx;
+                }
+                seen += 1;
+            }
+        }
+        vis_slot as u16
+    }
+
+    #[inline]
+    fn from_state_action(reg: &RegistryV2, state: &GameStateV2, action_idx: usize) -> Self {
+        let actor = state.current_actor().unwrap_or(0) as usize & 1;
+        let p = &state.players[actor];
+        match action_idx {
+            IDX_SWITCH_BASE..IDX_SKILL_BASE => {
+                let slot = action_idx - IDX_SWITCH_BASE;
+                let didx = p.characters.get(slot).map_or(slot as u16, |c| c.def_idx);
+                Self::pack(0, didx, 0, 0)
+            }
+            IDX_SKILL_BASE..IDX_PLAY_BASE => {
+                let slot = action_idx - IDX_SKILL_BASE;
+                let sidx = Self::visible_skill_idx(reg, p, slot);
+                Self::pack(1, sidx, slot as u8, 0)
+            }
+            IDX_TECHNIQUE => Self::pack(2, 0, 0, 0),
+            IDX_PLAY_BASE..IDX_TUNE_BASE => {
+                let rel = action_idx - IDX_PLAY_BASE;
+                let hand_idx = rel / 4;
+                let target_slot = (rel % 4) as u8;
+                if let Some(hc) = p.hands.as_slice().get(hand_idx) {
+                    let att_sig = Self::hand_card_att_sig(p, hc.uid);
+                    Self::pack(3, hc.def_idx, target_slot, att_sig)
+                } else {
+                    Self::pack(3, INVALID_DEF & 0xFFF, target_slot, hand_idx as u16)
+                }
+            }
+            IDX_TUNE_BASE..IDX_DECLARE_END => {
+                let hand_idx = action_idx - IDX_TUNE_BASE;
+                if let Some(hc) = p.hands.as_slice().get(hand_idx) {
+                    let att_sig = Self::hand_card_att_sig(p, hc.uid);
+                    Self::pack(4, hc.def_idx, 0, att_sig)
+                } else {
+                    Self::pack(4, INVALID_DEF & 0xFFF, 0, hand_idx as u16)
+                }
+            }
+            IDX_DECLARE_END => Self::pack(5, 0, 0, 0),
+            IDX_MULLIGAN_BASE..IDX_REROLL_BASE => {
+                Self::pack(6, (action_idx - IDX_MULLIGAN_BASE) as u16, 0, 0)
+            }
+            IDX_REROLL_BASE..IDX_SELECT_BASE => {
+                Self::pack(6, (action_idx - IDX_REROLL_BASE) as u16, 1, 0)
+            }
+            IDX_SELECT_BASE..IDX_TECHNIQUE => {
+                Self::pack(7, (action_idx - IDX_SELECT_BASE) as u16, 0, 0)
+            }
+            _ => Self::pack(7, action_idx as u16, 7, 0),
+        }
+    }
+}
+
+#[inline]
+const fn waiting_kind_tag(w: WaitingV2) -> u8 {
+    match w {
+        WaitingV2::GameOver => 0,
+        WaitingV2::SwitchHands { .. } => 1,
+        WaitingV2::ChooseActive { is_init: false, .. } => 2,
+        WaitingV2::ChooseActive { is_init: true, .. } => 3,
+        WaitingV2::RerollDice { .. } => 4,
+        WaitingV2::Action { .. } => 5,
+        WaitingV2::SelectCard { .. } => 6,
+        WaitingV2::SelectOption { .. } => 7,
+    }
+}
+
+#[inline]
+const fn outcome_bucket_key(state: &GameStateV2) -> u16 {
+    let next_actor = match state.current_actor() {
+        Some(a) => a as u16,
+        None => 255,
+    };
+    (next_actor << 8) | (waiting_kind_tag(state.waiting) as u16)
+}
+
 #[derive(Clone)]
 struct SoEdge {
-    action_idx: u8,
+    key: SemanticMoveKey,
+    action_idx: u8, // Lowest legal representative action index at expansion time
     prior: f32,
     visits: u32,
     in_flight: u16,
     avail_count: u32,
     value_sum: f32,
-    child: i32,     // -1 = uncreated
-    next_edge: i32, // -1 = end of linked edge list for owning SoNode
+    children: [(u16, i32); OUTCOME_BUCKETS], // (outcome_key, child_node_idx); (u16::MAX, -1) = empty
+    next_edge: i32,                          // -1 = end of linked edge list for owning SoNode
+}
+
+impl SoEdge {
+    #[inline]
+    fn get_or_insert_child(
+        &mut self,
+        outcome_key: u16,
+        make_node: impl FnOnce() -> i32,
+    ) -> (usize, bool) {
+        for slot in &mut self.children {
+            if slot.0 == outcome_key {
+                return (slot.1 as usize, false);
+            }
+            if slot.0 == EMPTY_OUTCOME_KEY {
+                let idx = make_node();
+                *slot = (outcome_key, idx);
+                return (idx as usize, true);
+            }
+        }
+        // All 4 inline buckets occupied: route overflow into bucket 3 without overwriting node ID.
+        (self.children[OUTCOME_BUCKETS - 1].1 as usize, false)
+    }
+
+    #[inline]
+    fn best_child_for_pv(&self, nodes: &[SoNode], edges: &[SoEdge]) -> i32 {
+        let mut best_child = -1i32;
+        let mut best_visits = 0u32;
+        for &(_, c) in &self.children {
+            if c < 0 {
+                continue;
+            }
+            let mut sum_v = 0u32;
+            let mut ei = nodes[c as usize].first_edge;
+            while ei >= 0 {
+                let e = &edges[ei as usize];
+                sum_v = sum_v.saturating_add(e.visits);
+                ei = e.next_edge;
+            }
+            if best_child < 0 || sum_v > best_visits {
+                best_child = c;
+                best_visits = sum_v;
+            }
+        }
+        best_child
+    }
 }
 
 #[derive(Clone)]
@@ -79,7 +296,6 @@ struct SoNode {
     expanded: bool,
     eval_value: f32,
     first_edge: i32,
-    seen_bits: u128,
 }
 
 impl SoNode {
@@ -89,7 +305,6 @@ impl SoNode {
             expanded: false,
             eval_value: 0.0,
             first_edge: -1,
-            seen_bits: 0,
         }
     }
 }
@@ -97,6 +312,84 @@ impl SoNode {
 struct SoTree {
     nodes: Vec<SoNode>,
     edges: Vec<SoEdge>,
+}
+
+/// Group all legal bits in `bits` by `SemanticMoveKey`, keeping the lowest legal `action_idx`
+/// per group and summing softmax probabilities across duplicate unattached cards.
+#[inline]
+fn build_semantic_groups(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    bits: u128,
+    log_probs_row: &[f32],
+    out: &mut [(SemanticMoveKey, u8, f32); ACTION_SPACE_SIZE],
+) -> usize {
+    let mut max_lp = f32::NEG_INFINITY;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        let lp = log_probs_row[a];
+        if lp.is_finite() && lp > max_lp {
+            max_lp = lp;
+        }
+    }
+    let mut sum = 0.0f32;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        let lp = log_probs_row[a];
+        if lp.is_finite() && max_lp.is_finite() {
+            sum += (lp - max_lp).exp();
+        }
+    }
+    let total_bits = bits.count_ones() as usize;
+    let mut n_groups = 0usize;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        let key = SemanticMoveKey::from_state_action(reg, state, a);
+        let lp = log_probs_row[a];
+        let p = if sum.is_finite() && sum > 0.0 && lp.is_finite() && max_lp.is_finite() {
+            (lp - max_lp).exp() / sum
+        } else if total_bits > 0 {
+            1.0 / (total_bits as f32)
+        } else {
+            0.0
+        };
+        if let Some(existing) = out[..n_groups].iter_mut().find(|g| g.0 == key) {
+            // `scan` walks ascending bits, so `existing.1` is guaranteed to be the lowest legal `action_idx`.
+            existing.2 += p;
+        } else if n_groups < ACTION_SPACE_SIZE {
+            out[n_groups] = (key, a as u8, p);
+            n_groups += 1;
+        }
+    }
+    n_groups
+}
+
+/// Zero-alloc lookup table mapping each legal `SemanticMoveKey` in `state` to its lowest legal `action_idx`.
+#[inline]
+fn build_legal_semantic_reps(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    bits: u128,
+    out: &mut [(SemanticMoveKey, u8); ACTION_SPACE_SIZE],
+) -> usize {
+    let mut n = 0usize;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        let key = SemanticMoveKey::from_state_action(reg, state, a);
+        if !out[..n].iter().any(|&(k, _)| k == key) && n < ACTION_SPACE_SIZE {
+            out[n] = (key, a as u8);
+            n += 1;
+        }
+    }
+    n
 }
 
 impl SoTree {
@@ -109,10 +402,25 @@ impl SoTree {
         }
     }
 
+    fn has_edge_key(&self, node_idx: usize, key: SemanticMoveKey) -> bool {
+        let mut cur = self.nodes[node_idx].first_edge;
+        while cur >= 0 {
+            let e = &self.edges[cur as usize];
+            if e.key == key {
+                return true;
+            }
+            cur = e.next_edge;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn expand_node(
         &mut self,
         node_idx: usize,
         actor: u8,
+        reg: &RegistryV2,
+        state: &GameStateV2,
         log_probs_row: &[f32],
         bits: u128,
         eval_value: f32,
@@ -121,72 +429,46 @@ impl SoTree {
         if was_expanded && self.nodes[node_idx].actor != actor {
             return;
         }
-        let missing = bits & !self.nodes[node_idx].seen_bits;
-        if was_expanded && missing == 0 {
-            return;
-        }
-        let mut max_lp = f32::NEG_INFINITY;
-        let mut scan = bits;
-        while scan != 0 {
-            let a = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            let lp = log_probs_row[a];
-            if lp.is_finite() && lp > max_lp {
-                max_lp = lp;
-            }
-        }
-        let mut sum = 0.0f32;
-        let mut scan = bits;
-        while scan != 0 {
-            let a = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            let lp = log_probs_row[a];
-            if lp.is_finite() && max_lp.is_finite() {
-                sum += (lp - max_lp).exp();
-            }
-        }
-        let total_bits = bits.count_ones() as usize;
+        let mut groups = [(SemanticMoveKey(0), 0u8, 0.0f32); ACTION_SPACE_SIZE];
+        let n_groups = build_semantic_groups(reg, state, bits, log_probs_row, &mut groups);
         let mut head = self.nodes[node_idx].first_edge;
-        let mut scan = missing;
-        while scan != 0 {
-            let a = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            let lp = log_probs_row[a];
-            let p = if sum.is_finite() && sum > 0.0 && lp.is_finite() && max_lp.is_finite() {
-                (lp - max_lp).exp() / sum
-            } else if total_bits > 0 {
-                1.0 / (total_bits as f32)
-            } else {
-                0.0
-            };
+        let mut added = false;
+        for &(key, rep_a, prior_sum) in &groups[..n_groups] {
+            if was_expanded && self.has_edge_key(node_idx, key) {
+                continue;
+            }
             let ei = self.edges.len() as i32;
             self.edges.push(SoEdge {
-                action_idx: a as u8,
-                prior: p,
+                key,
+                action_idx: rep_a,
+                prior: prior_sum,
                 visits: 0,
                 in_flight: 0,
                 avail_count: 0,
                 value_sum: 0.0,
-                child: -1,
+                children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
                 next_edge: head,
             });
             head = ei;
+            added = true;
         }
-        let node = &mut self.nodes[node_idx];
-        node.first_edge = head;
-        node.seen_bits |= missing;
-        if !was_expanded {
-            node.actor = actor;
-            node.eval_value = if eval_value.is_finite() {
-                eval_value.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            node.expanded = true;
+        if added || !was_expanded {
+            let node = &mut self.nodes[node_idx];
+            node.first_edge = head;
+            if !was_expanded {
+                node.actor = actor;
+                node.eval_value = if eval_value.is_finite() {
+                    eval_value.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                node.expanded = true;
+            }
         }
     }
 
-    /// Find root edge index for `action_idx`.
+    /// Find root edge index for representative `action_idx`.
+    #[cfg(test)]
     fn find_root_edge(&self, action_idx: usize) -> Option<usize> {
         let mut cur = self.nodes[0].first_edge;
         while cur >= 0 {
@@ -200,7 +482,7 @@ impl SoTree {
     }
 
     /// Step a determinized world from a chosen root edge down through the shared SO-ISMCTS tree
-    /// until reaching an unexpanded node or terminal state.
+    /// using `SemanticMoveKey` matching and inline 4-bucket outcome routing.
     /// Returns `(expand_target_opt, leaf_state, leaf_actor, terminal_val_opt)`.
     fn descend_from_root_edge(
         &mut self,
@@ -228,17 +510,18 @@ impl SoTree {
             return (None, det_game, root_actor, Some(tv));
         }
 
-        let mut cur = if self.edges[root_edge_idx].child >= 0 {
-            self.edges[root_edge_idx].child as usize
-        } else {
-            let new_idx = self.nodes.len();
-            let next_actor = det_game.state.current_actor().unwrap_or(0);
+        let okey = outcome_bucket_key(&det_game.state);
+        let next_actor = det_game.state.current_actor().unwrap_or(0);
+        let new_node_id = self.nodes.len() as i32;
+        let (mut cur, created) =
+            self.edges[root_edge_idx].get_or_insert_child(okey, || new_node_id);
+        if created {
             self.nodes.push(SoNode::new(next_actor));
-            self.edges[root_edge_idx].child = new_idx as i32;
-            return (Some(new_idx), det_game, next_actor, None);
-        };
+            return (Some(cur), det_game, next_actor, None);
+        }
 
-        // Depth >= 1: SO-ISMCTS availability-weighted PUCT over edges legal in THIS determinization
+        let mut legal_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
+        // Depth >= 1: SO-ISMCTS availability-weighted PUCT over semantic edges legal in THIS world
         for _ in 0..48 {
             let cur_actor = det_game.state.current_actor().unwrap_or(0);
             let n_expanded = self.nodes[cur].expanded;
@@ -259,19 +542,22 @@ impl SoTree {
             if cur_bits == 0 {
                 return (None, det_game, cur_actor, Some(0.0));
             }
-            if (cur_bits & !self.nodes[cur].seen_bits) != 0 {
-                return (Some(cur), det_game, cur_actor, None);
+            let n_reps = build_legal_semantic_reps(reg, &det_game.state, cur_bits, &mut legal_reps);
+            for &(key, _) in &legal_reps[..n_reps] {
+                if !self.has_edge_key(cur, key) {
+                    return (Some(cur), det_game, cur_actor, None);
+                }
             }
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
 
-            let mut best_edge: Option<usize> = None;
+            let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, lowest_legal_action_idx)
             let mut best_score = f32::NEG_INFINITY;
             let mut legal_avail_total = 0u32;
             let mut e_cursor = first_edge;
             while e_cursor >= 0 {
                 let ei = e_cursor as usize;
                 let edge = &mut self.edges[ei];
-                if ((cur_bits >> edge.action_idx) & 1) != 0 {
+                if legal_reps[..n_reps].iter().any(|&(k, _)| k == edge.key) {
                     edge.avail_count += 1;
                     legal_avail_total += edge.visits + u32::from(edge.in_flight);
                 }
@@ -284,9 +570,11 @@ impl SoTree {
                 let ei = e_cursor as usize;
                 let edge = &self.edges[ei];
                 e_cursor = edge.next_edge;
-                if ((cur_bits >> edge.action_idx) & 1) == 0 {
+                let Some(&(_, rep_act)) =
+                    legal_reps[..n_reps].iter().find(|&&(k, _)| k == edge.key)
+                else {
                     continue;
-                }
+                };
                 let eff_visits = edge.visits + u32::from(edge.in_flight);
                 let q = if eff_visits > 0 {
                     (edge.value_sum - f32::from(edge.in_flight)) / (eff_visits as f32)
@@ -298,16 +586,15 @@ impl SoTree {
                 let score = q + u;
                 if score > best_score {
                     best_score = score;
-                    best_edge = Some(ei);
+                    best_edge = Some((ei, rep_act as usize));
                 }
             }
 
-            let Some(chosen_edge) = best_edge else {
+            let Some((chosen_edge, act_idx)) = best_edge else {
                 return (None, det_game, cur_actor, None);
             };
 
             path.push((cur, chosen_edge));
-            let act_idx = self.edges[chosen_edge].action_idx as usize;
             if let Some(act) =
                 Action::from_index(act_idx, det_game.state.waiting.is_choose_active())
             {
@@ -320,16 +607,16 @@ impl SoTree {
                 return (None, det_game, cur_actor, Some(tv));
             }
 
-            let child_id = self.edges[chosen_edge].child;
-            if child_id >= 0 {
-                cur = child_id as usize;
-            } else {
-                let new_idx = self.nodes.len();
-                let next_actor = det_game.state.current_actor().unwrap_or(0);
+            let okey = outcome_bucket_key(&det_game.state);
+            let next_actor = det_game.state.current_actor().unwrap_or(0);
+            let new_node_id = self.nodes.len() as i32;
+            let (child_idx, created) =
+                self.edges[chosen_edge].get_or_insert_child(okey, || new_node_id);
+            if created {
                 self.nodes.push(SoNode::new(next_actor));
-                self.edges[chosen_edge].child = new_idx as i32;
-                return (Some(new_idx), det_game, next_actor, None);
+                return (Some(child_idx), det_game, next_actor, None);
             }
+            cur = child_idx;
         }
 
         let actor = det_game.state.current_actor().unwrap_or(0);
@@ -432,12 +719,229 @@ fn hash_public_obs(
     h
 }
 
-/// Belief-sampled opponent dice + top-32 staple threat-weighted determinization (zero hidden-info peeking!).
+struct OppCandidate {
+    def_idx: DefIdx,
+    is_legend: bool,
+    staple_idx: Option<u8>,
+    base_prior: f32,
+}
+
+/// Rules-legal universal Bayesian opponent deck completion pool built strictly from public info.
+/// Zero peeking at opponent's hidden `hands`, `pile`, or `initial_pile_defs`.
+struct OppLegalCardPool {
+    /// One entry per remaining legal copy slot (up to `card_max_copies(ed) - seen_count`).
+    candidates: Vec<OppCandidate>,
+    seen_defs: Vec<(DefIdx, u8)>,
+    unseen_budget: usize,
+    legend_already_seen: bool,
+}
+
+impl OppLegalCardPool {
+    fn build(
+        reg: &RegistryV2,
+        game: &GameV2,
+        observer: u8,
+        evidence: Option<&OppDeckEvidence>,
+    ) -> Self {
+        let opp = ((observer & 1) ^ 1) as usize;
+        let p_opp = &game.state.players[opp];
+
+        let mut team_char_ids = [0u32; 3];
+        let mut elem_counts = [0u8; 8];
+        let mut weapon_mask = 0u64;
+        let mut team_tags = [0u64; 3];
+        for (i, ch) in p_opp.characters.iter().enumerate() {
+            if let Some(cdef) = reg.characters.get(usize::from(ch.def_idx)) {
+                team_char_ids[i] = cdef.official_id;
+                team_tags[i] = cdef.tags;
+                let elem = tag_bit::element_from_tags(cdef.tags) as usize;
+                if (1..=7).contains(&elem) {
+                    elem_counts[elem] = elem_counts[elem].saturating_add(1);
+                }
+                weapon_mask |= cdef.tags & tag_bit::WEAPON_MASK;
+            }
+        }
+
+        let mut seen_counts: HashMap<u32, u8> = HashMap::new();
+        let hidden_removed: usize;
+        if let Some(ev) = evidence {
+            for &(oid, cnt) in &ev.seen_initial_counts {
+                if oid != 0 && cnt > 0 {
+                    let e = seen_counts.entry(oid).or_insert(0);
+                    *e = e.saturating_add(cnt);
+                }
+            }
+            hidden_removed = ev.hidden_initial_removed as usize;
+        } else {
+            // Strictly public zones only (never touch `hands`, `pile`, or `initial_pile_defs`).
+            let mut board_counts: HashMap<u32, u8> = HashMap::new();
+            for ch in &p_opp.characters {
+                for ent in ch.entities.as_slice() {
+                    if let Some(ed) = reg.entities.get(usize::from(ent.def_idx))
+                        && is_obtainable_action_card(ed)
+                    {
+                        let e = board_counts.entry(ed.official_id).or_insert(0);
+                        *e = e.saturating_add(1);
+                    }
+                }
+            }
+            for sp in p_opp.supports.as_slice() {
+                if let Some(ed) = reg.entities.get(usize::from(sp.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    let e = board_counts.entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1);
+                }
+            }
+            for rem in p_opp.removed_entities.as_slice() {
+                if !rem.not_initial
+                    && let Some(ed) = reg.entities.get(usize::from(rem.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    let e = board_counts.entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1);
+                }
+            }
+            let mut tuned_hidden = 0usize;
+            for h in game.history.as_slice() {
+                if h.actor as usize != opp {
+                    continue;
+                }
+                if h.kind == history_kind::ELEMENTAL_TUNING {
+                    tuned_hidden += 1;
+                } else if h.kind == history_kind::PLAY_CARD
+                    && h.def_idx != INVALID_DEF
+                    && let Some(ed) = reg.entities.get(usize::from(h.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    // Avoid double-counting a card already visible on board or replayed via Lyresong.
+                    board_counts.entry(ed.official_id).or_insert(1);
+                }
+            }
+            seen_counts = board_counts;
+            hidden_removed = tuned_hidden;
+        }
+
+        let mut seen_defs: Vec<(DefIdx, u8)> = Vec::with_capacity(seen_counts.len());
+        let mut total_seen_initial = 0usize;
+        let mut legend_already_seen = p_opp.legend_used;
+        for (&oid, cnt) in &mut seen_counts {
+            if let Some(di) = reg.find_entity(oid) {
+                let ed = &reg.entities[usize::from(di)];
+                let max_c = card_max_copies(ed) as u8;
+                let clamped = (*cnt).min(max_c);
+                *cnt = clamped;
+                if (ed.tags & tag_bit::LEGEND) != 0 && clamped > 0 {
+                    legend_already_seen = true;
+                }
+                seen_defs.push((di, clamped));
+                total_seen_initial += usize::from(clamped);
+            }
+        }
+        let unseen_budget =
+            MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
+
+        let mut candidates = Vec::with_capacity(512);
+        for (di, ed) in reg.entities.iter().enumerate() {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            let is_talent = talent_required_char_id(ed);
+            if let Some(req_char) = is_talent
+                && !team_char_ids.contains(&req_char)
+            {
+                continue;
+            }
+            let req_elem = card_required_element(ed.official_id);
+            if let Some(re) = req_elem {
+                let ei = re as usize;
+                if !(1..=7).contains(&ei) || elem_counts[ei] < 2 {
+                    continue;
+                }
+            }
+            let req_tag = card_required_char_tag(ed.official_id);
+            if let Some((rt, _)) = req_tag {
+                let match_cnt = team_tags.iter().filter(|&&t| (t & rt) != 0).count();
+                if match_cnt < 2 {
+                    continue;
+                }
+            }
+            if (ed.tags & tag_bit::WEAPON) != 0
+                && (ed.tags & tag_bit::WEAPON_MASK & weapon_mask) == 0
+            {
+                continue;
+            }
+            let is_legend = (ed.tags & tag_bit::LEGEND) != 0;
+            if is_legend && legend_already_seen {
+                continue;
+            }
+            let max_c = card_max_copies(ed) as u8;
+            let seen_c = seen_counts.get(&ed.official_id).copied().unwrap_or(0);
+            let rem_c = max_c.saturating_sub(seen_c);
+            if rem_c == 0 {
+                continue;
+            }
+            let staple_idx = staple_index_for_def(reg, di as u16).map(|s| s as u8);
+            let base_prior = if staple_idx.is_some() {
+                BELIEF_EPS
+            } else if req_elem.is_some() {
+                0.45
+            } else if is_talent.is_some() {
+                0.35
+            } else if req_tag.is_some() {
+                0.30
+            } else if is_legend {
+                0.25
+            } else {
+                BELIEF_EPS
+            };
+            for _ in 0..rem_c {
+                candidates.push(OppCandidate {
+                    def_idx: di as DefIdx,
+                    is_legend,
+                    staple_idx,
+                    base_prior,
+                });
+            }
+        }
+
+        Self {
+            candidates,
+            seen_defs,
+            unseen_budget,
+            legend_already_seen,
+        }
+    }
+}
+
+/// Belief-sampled opponent dice + rules-legal universal Bayesian determinization (zero hidden-info peeking when `blind_opp_deck`).
+#[cfg(test)]
 fn sample_belief_determinization(
     reg: &RegistryV2,
     game: &GameV2,
     observer: u8,
     root_belief: &[f32; PRIVILEGED_DIM],
+    rng: &mut MinStdRng,
+) -> GameV2 {
+    let pool = OppLegalCardPool::build(reg, game, observer, None);
+    sample_belief_determinization_with_pool(
+        reg,
+        game,
+        observer,
+        root_belief,
+        Some(&pool),
+        true,
+        rng,
+    )
+}
+
+fn sample_belief_determinization_with_pool(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    pool_opt: Option<&OppLegalCardPool>,
+    blind_opp_deck: bool,
     rng: &mut MinStdRng,
 ) -> GameV2 {
     let mut det = *game;
@@ -484,90 +988,127 @@ fn sample_belief_determinization(
         det.state.players[opp].dice = new_dice;
     }
 
-    // 2. Threat-weighted opponent hand draw from `opp.hands ∪ opp.pile` using `sigmoid(belief[32..64])`
+    // 2. Opponent hand/pile determinization.
     let hand_len = det.state.players[opp].hands.len();
     let pile_len = det.state.players[opp].pile.len();
     let total = hand_len + pile_len;
     let fallback_card = reg.find_entity(332004).unwrap_or(0);
-    let mut unattached_count = 0usize;
-    let mut all_unattached_placeholder = true;
-    {
-        let p_opp = &det.state.players[opp];
-        for c in p_opp.hands.as_slice().iter().chain(p_opp.pile.as_slice()) {
-            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == c.uid);
+
+    if blind_opp_deck && let Some(pool) = pool_opt {
+        // NEVER read `c.def_idx` of unattached hidden cards or secret `initial_pile_defs`.
+        let p_opp = &mut det.state.players[opp];
+        let mut hand_attached = [false; MAX_HANDS];
+        let mut pile_attached = [false; MAX_PILE];
+        let mut unattached_slots = 0usize;
+        for (i, hc) in p_opp.hands.as_slice().iter().enumerate() {
+            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
+            hand_attached[i] = has_att;
             if !has_att {
-                unattached_count += 1;
-                if c.def_idx != fallback_card {
-                    all_unattached_placeholder = false;
+                unattached_slots += 1;
+            }
+        }
+        for (i, pc) in p_opp.pile.as_slice().iter().enumerate() {
+            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == pc.uid);
+            pile_attached[i] = has_att;
+            if !has_att {
+                unattached_slots += 1;
+            }
+        }
+
+        // Precompute staple weights once per world.
+        let mut staple_w = [BELIEF_EPS; 32];
+        for (si, dst) in staple_w.iter_mut().enumerate() {
+            let raw = root_belief[32 + si];
+            let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
+            *dst = BELIEF_EPS + 3.0 * sig;
+        }
+
+        let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unattached_slots);
+        if unattached_slots > 0 && !pool.candidates.is_empty() {
+            let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
+            for (ci, cand) in pool.candidates.iter().enumerate() {
+                let w = cand
+                    .staple_idx
+                    .map_or(cand.base_prior, |si| staple_w[usize::from(si)])
+                    .max(1e-4);
+                let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
+                keyed.push((-u.ln() / w, ci));
+            }
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut legend_picked = pool.legend_already_seen;
+            for &(_, ci) in &keyed {
+                if sampled.len() >= unattached_slots || sampled.len() >= pool.unseen_budget {
                     break;
                 }
-            }
-        }
-    }
-    let all_placeholder = (total >= 3
-        || (total >= 1 && det.state.players[opp].initial_pile_defs.is_empty()))
-        && unattached_count > 0
-        && all_unattached_placeholder;
-    if all_placeholder {
-        let mut cands = [(0.0f32, 0 as DefIdx); 70];
-        let mut n_cands = 0usize;
-        for (si, &sid) in TOP_32_STAPLE_IDS.iter().enumerate() {
-            if let Some(def_idx) = reg.find_entity(sid) {
-                let w = 0.25 + 3.0 * sigmoid(root_belief[32 + si]);
-                for _ in 0..2 {
-                    if n_cands < cands.len() {
-                        let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
-                        cands[n_cands] = (-u.ln() / w, def_idx);
-                        n_cands += 1;
+                let cand = &pool.candidates[ci];
+                if cand.is_legend {
+                    if legend_picked {
+                        continue;
                     }
+                    legend_picked = true;
                 }
+                sampled.push((cand.def_idx, false));
             }
-        }
-        for ch in &det.state.players[opp].characters {
-            let cidx = usize::from(ch.def_idx);
-            if cidx < reg.characters.len() {
-                let talent_oid = 200_000 + reg.characters[cidx].official_id * 10 + 1;
-                if let Some(def_idx) = reg.find_entity(talent_oid) {
-                    let w = 1.5f32;
-                    for _ in 0..2 {
-                        if n_cands < cands.len() {
-                            let u =
-                                ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
-                            cands[n_cands] = (-u.ln() / w, def_idx);
-                            n_cands += 1;
-                        }
+            // If opponent holds extra generated cards beyond remaining initial-deck budget,
+            // fill remaining slots with non-legend legal cards without violating legend <= 1.
+            if sampled.len() < unattached_slots {
+                for &(_, ci) in &keyed {
+                    if sampled.len() >= unattached_slots {
+                        break;
                     }
+                    let cand = &pool.candidates[ci];
+                    if cand.is_legend {
+                        continue;
+                    }
+                    sampled.push((cand.def_idx, true));
                 }
             }
         }
-        if n_cands > 0 {
-            cands[..n_cands].sort_by(|a, b| a.0.total_cmp(&b.0));
-            let p_opp = &mut det.state.players[opp];
-            let mut hand_attached = [false; MAX_HANDS];
-            let mut pile_attached = [false; MAX_PILE];
-            for (i, hc) in p_opp.hands.as_slice().iter().enumerate() {
-                hand_attached[i] = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
-            }
-            for (i, pc) in p_opp.pile.as_slice().iter().enumerate() {
-                pile_attached[i] = p_opp.attachments.iter().any(|a| a.host_uid == pc.uid);
-            }
-            let mut k = 0usize;
-            for (i, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
-                if !hand_attached[i] && k < n_cands {
-                    hc.def_idx = cands[k].1;
-                    k += 1;
-                }
-            }
-            for (i, pc) in p_opp.pile.as_mut_slice().iter_mut().enumerate() {
-                if !pile_attached[i] && k < n_cands {
-                    pc.def_idx = cands[k].1;
-                    k += 1;
-                }
-            }
-            p_opp.listen_dirty = true;
+        while sampled.len() < unattached_slots {
+            sampled.push((fallback_card, true));
         }
+
+        // Overwrite unattached slots only; attached cards remain pinned with original UID & def_idx.
+        let mut k = 0usize;
+        for (i, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
+            if !hand_attached[i] {
+                let (didx, is_extra) = sampled[k];
+                hc.def_idx = didx;
+                if is_extra {
+                    hc.not_initial = true;
+                }
+                k += 1;
+            }
+        }
+        for (i, pc) in p_opp.pile.as_mut_slice().iter_mut().enumerate() {
+            if !pile_attached[i] {
+                let (didx, is_extra) = sampled[k];
+                pc.def_idx = didx;
+                if is_extra {
+                    pc.not_initial = true;
+                }
+                k += 1;
+            }
+        }
+
+        // Replace opponent `initial_pile_defs` strictly with seen + sampled initial cards (zero leak!).
+        p_opp.initial_pile_defs.clear();
+        for &(didx, cnt) in &pool.seen_defs {
+            for _ in 0..cnt {
+                if p_opp.initial_pile_defs.len() >= MAX_INITIAL_PILE {
+                    break;
+                }
+                p_opp.initial_pile_defs.push(didx);
+            }
+        }
+        for &(didx, is_extra) in &sampled {
+            if !is_extra && p_opp.initial_pile_defs.len() < MAX_INITIAL_PILE {
+                p_opp.initial_pile_defs.push(didx);
+            }
+        }
+        p_opp.listen_dirty = true;
     } else if hand_len > 0 && pile_len > 0 && total <= MAX_HANDS + MAX_PILE {
-        // Preserve cards hosting attachments in their current zone so attached UIDs never teleport.
+        // Non-blind oracle/ablation shuffle mode: preserve attached cards in their zone.
         let p_opp = &mut det.state.players[opp];
         let mut hand_attached = [false; MAX_HANDS];
         let mut pile_attached = [false; MAX_PILE];
@@ -754,127 +1295,381 @@ fn lethal_dfs_priority(action_idx: usize) -> u8 {
         7..=46 => 1,
         47..=56 => 2,
         0..=2 => 3,
-        _ => 4,
+        IDX_DECLARE_END => 4,
+        _ => 5,
     }
 }
 
-/// Deterministic bounded DFS over zero-RNG, zero-draw, observer-only fast actions
-/// ending in a guaranteed combat kill. Never peeks opponent hidden state or RNG draws.
-fn fast_action_lethal_dfs(
-    reg: &RegistryV2,
-    game: &GameV2,
+/// FNV-1a hash of the observer-visible deterministic combat state (zero hidden-info peeking).
+fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, state.phase as u64);
+    mix(&mut h, u64::from(state.round));
+    mix(&mut h, u64::from(state.current_turn));
+    mix(&mut h, u64::from(state.first_end_player));
+    mix(&mut h, outcome_bucket_key(state) as u64);
+    for (pi, p) in state.players.iter().enumerate() {
+        let active_slot = p.active_slot().unwrap_or(255) as u64;
+        mix(&mut h, active_slot);
+        mix(&mut h, u64::from(p.dice.total()));
+        for lane in 0..8 {
+            mix(&mut h, u64::from(p.dice.count_lane(lane)));
+        }
+        mix(
+            &mut h,
+            u64::from(p.declared_end)
+                | (u64::from(p.legend_used) << 1)
+                | (u64::from(p.can_charged) << 2)
+                | (u64::from(p.has_defeated) << 3)
+                | (u64::from(p.skip_next_turn) << 4)
+                | ((p.plunging as u64) << 5),
+        );
+        for ch in &p.characters {
+            mix(&mut h, u64::from(ch.def_idx));
+            mix(&mut h, (ch.hp as u64) ^ ((ch.max_hp as u64) << 16));
+            mix(
+                &mut h,
+                (ch.energy as u64)
+                    ^ ((ch.max_energy as u64) << 8)
+                    ^ (u64::from(ch.alive) << 16)
+                    ^ ((ch.aura as u64) << 24),
+            );
+            for &v in &ch.extra_vars {
+                mix(&mut h, v as u64);
+            }
+            mix(&mut h, ch.entities.len() as u64);
+            for ent in ch.entities.as_slice() {
+                mix(&mut h, u64::from(ent.def_idx));
+                for &v in &ent.vars {
+                    mix(&mut h, v as u64);
+                }
+            }
+        }
+        mix(&mut h, p.combat_statuses.len() as u64);
+        for cs in p.combat_statuses.as_slice() {
+            mix(&mut h, u64::from(cs.def_idx));
+            for &v in &cs.vars {
+                mix(&mut h, v as u64);
+            }
+        }
+        mix(&mut h, p.summons.len() as u64);
+        for sm in p.summons.as_slice() {
+            mix(&mut h, u64::from(sm.def_idx));
+            for &v in &sm.vars {
+                mix(&mut h, v as u64);
+            }
+        }
+        mix(&mut h, p.supports.len() as u64);
+        for sp in p.supports.as_slice() {
+            mix(&mut h, u64::from(sp.def_idx));
+            for &v in &sp.vars {
+                mix(&mut h, v as u64);
+            }
+        }
+        mix(&mut h, p.hands.len() as u64);
+        mix(&mut h, p.pile.len() as u64);
+        if pi == (observer & 1) as usize {
+            for hc in p.hands.as_slice() {
+                mix(&mut h, u64::from(hc.def_idx));
+                mix(&mut h, SemanticMoveKey::hand_card_att_sig(p, hc.uid) as u64);
+                mix(&mut h, u64::from(hc.not_initial));
+                for &v in &hc.vars {
+                    mix(&mut h, v as u64);
+                }
+            }
+        }
+    }
+    h
+}
+
+struct LethalSolverCtx<'a> {
+    reg: &'a RegistryV2,
+    root_game: &'a GameV2,
     observer: u8,
-    max_depth: usize,
-    max_nodes: usize,
+    root_bits: u128,
+    nodes_left: usize,
     time_cap: Instant,
-) -> Option<usize> {
-    if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
-        return None;
+    aborted: bool,
+    failed_depth: HashMap<u64, u8>,
+    scratch: Vec<GameV2>,
+}
+
+impl<'a> LethalSolverCtx<'a> {
+    #[inline]
+    fn get_game(&self, sp: Option<usize>) -> &GameV2 {
+        match sp {
+            None => self.root_game,
+            Some(i) => &self.scratch[i],
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn dfs(
-        reg: &RegistryV2,
-        cur: &GameV2,
-        observer: u8,
-        depth: usize,
-        max_depth: usize,
-        nodes_left: &mut usize,
-        time_cap: Instant,
+    #[inline]
+    fn clone_into_next(&mut self, src_sp: Option<usize>) -> usize {
+        let dst_sp = src_sp.map_or(0, |i| i + 1);
+        if dst_sp >= self.scratch.len() {
+            self.scratch.push(*self.root_game);
+        }
+        let (src_ref, dst_ref) = match src_sp {
+            None => (self.root_game, &mut self.scratch[dst_sp]),
+            Some(i) => {
+                let (left, right) = self.scratch.split_at_mut(dst_sp);
+                (&left[i], &mut right[0])
+            }
+        };
+        src_ref.clone_into(dst_ref);
+        dst_sp
+    }
+
+    /// Resolve a `WaitingV2::ChooseActive` continuation:
+    /// - opponent choice: forced lethal iff ALL legal standbys lead to lethal (`∀`)
+    /// - observer choice: forced lethal iff ANY legal standby leads to lethal (`∃`)
+    fn solve_choose_active(
+        &mut self,
+        cur_sp: Option<usize>,
+        chooser: u8,
+        rem_depth: usize,
+        p0_pile: usize,
+        p1_pile: usize,
+        rng_before: RngV2,
+    ) -> bool {
+        if self.nodes_left == 0 || Instant::now() >= self.time_cap {
+            self.aborted = true;
+            return false;
+        }
+        let cb = self.get_game(cur_sp).legal_action_bits(self.reg);
+        if cb == 0 {
+            return false;
+        }
+        let is_opp = chooser != self.observer;
+        let mut scan = cb;
+        while scan != 0 {
+            let c_idx = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            if self.nodes_left == 0 || Instant::now() >= self.time_cap {
+                self.aborted = true;
+                return false;
+            }
+            let Some(ca) = Action::from_index(c_idx, true) else {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            };
+            self.nodes_left -= 1;
+            let next_sp = self.clone_into_next(cur_sp);
+            self.scratch[next_sp].step_rl(self.reg, ca);
+            let (np0, np1, nrng, is_term, winner, waiting) = {
+                let b = &self.scratch[next_sp];
+                (
+                    b.state.players[0].pile.len(),
+                    b.state.players[1].pile.len(),
+                    b.state.rng,
+                    b.state.is_terminal(),
+                    b.state.winner,
+                    b.state.waiting,
+                )
+            };
+            if np0 != p0_pile || np1 != p1_pile || nrng != rng_before {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            }
+            let wins = if is_term {
+                winner == self.observer
+            } else if let WaitingV2::ChooseActive { who, .. } = waiting {
+                self.solve_choose_active(
+                    Some(next_sp),
+                    who,
+                    rem_depth,
+                    p0_pile,
+                    p1_pile,
+                    rng_before,
+                )
+            } else if matches!(waiting, WaitingV2::Action { who } if who == self.observer) {
+                rem_depth > 0 && self.solve_action(Some(next_sp), rem_depth, false).is_some()
+            } else {
+                false
+            };
+            if is_opp && !wins {
+                return false;
+            }
+            if !is_opp && wins {
+                return true;
+            }
+        }
+        is_opp
+    }
+
+    fn solve_action(
+        &mut self,
+        cur_sp: Option<usize>,
+        rem_depth: usize,
+        is_root: bool,
     ) -> Option<usize> {
-        if *nodes_left == 0 || depth >= max_depth || Instant::now() >= time_cap {
+        if rem_depth == 0 || self.nodes_left == 0 || Instant::now() >= self.time_cap {
+            if rem_depth > 0 {
+                self.aborted = true;
+            }
             return None;
         }
-        let bits = cur.legal_action_bits(reg);
-        let mut acts = Vec::with_capacity(bits.count_ones() as usize);
+        let state_hash = if !is_root {
+            let h = hash_lethal_state(&self.get_game(cur_sp).state, self.observer);
+            if let Some(&failed_d) = self.failed_depth.get(&h)
+                && (rem_depth as u8) <= failed_d
+            {
+                return None;
+            }
+            h
+        } else {
+            0
+        };
+
+        let opp = ((self.observer & 1) ^ 1) as usize;
+        let (opp_declared_end, bits, p0_pile, p1_pile, rng_before, is_choose) = {
+            let cur = self.get_game(cur_sp);
+            (
+                cur.state.players[opp].declared_end,
+                if is_root {
+                    self.root_bits
+                } else {
+                    cur.legal_action_bits(self.reg)
+                },
+                cur.state.players[0].pile.len(),
+                cur.state.players[1].pile.len(),
+                cur.state.rng,
+                cur.state.waiting.is_choose_active(),
+            )
+        };
+        let mut acts = [0usize; ACTION_SPACE_SIZE];
+        let mut n_acts = 0usize;
         let mut scan = bits;
         while scan != 0 {
             let idx = scan.trailing_zeros() as usize;
             scan &= scan - 1;
-            if idx == 57 {
-                continue; // skip DeclareEnd
+            // Only consider DeclareEnd when opponent already declared end (deterministic end-phase summon kills).
+            if idx == IDX_DECLARE_END && !opp_declared_end {
+                continue;
             }
-            acts.push(idx);
+            acts[n_acts] = idx;
+            n_acts += 1;
         }
-        acts.sort_by_key(|&a| lethal_dfs_priority(a));
+        acts[..n_acts].sort_unstable_by_key(|&a| lethal_dfs_priority(a));
 
-        let p0_pile = cur.state.players[0].pile.len();
-        let p1_pile = cur.state.players[1].pile.len();
-        let rng_before = cur.state.rng;
-        let mut next = *cur;
+        let aborted_before = self.aborted;
+        self.aborted = false;
 
-        for idx in acts {
-            if *nodes_left == 0 || Instant::now() >= time_cap {
+        for &idx in &acts[..n_acts] {
+            if self.nodes_left == 0 || Instant::now() >= self.time_cap {
+                self.aborted = true;
                 return None;
             }
-            let Some(act) = Action::from_index(idx, cur.state.waiting.is_choose_active()) else {
+            let Some(act) = Action::from_index(idx, is_choose) else {
                 continue;
             };
-            *nodes_left -= 1;
-            cur.clone_into(&mut next);
-            let _ = next.step_rl(reg, act);
-            if next.state.players[0].pile.len() != p0_pile
-                || next.state.players[1].pile.len() != p1_pile
-                || next.state.rng != rng_before
-            {
+            self.nodes_left -= 1;
+            let next_sp = self.clone_into_next(cur_sp);
+            let _ = self.scratch[next_sp].step_rl(self.reg, act);
+            let (np0, np1, nrng, is_term, winner, waiting) = {
+                let n = &self.scratch[next_sp];
+                (
+                    n.state.players[0].pile.len(),
+                    n.state.players[1].pile.len(),
+                    n.state.rng,
+                    n.state.is_terminal(),
+                    n.state.winner,
+                    n.state.waiting,
+                )
+            };
+            if np0 != p0_pile || np1 != p1_pile || nrng != rng_before {
                 continue;
             }
-            let mut valid = true;
-            for _ in 0..4 {
-                if next.state.is_terminal() {
-                    break;
-                }
-                if !matches!(next.state.waiting, WaitingV2::ChooseActive { .. }) {
-                    break;
-                }
-                let cb = next.legal_action_bits(reg);
-                if cb.count_ones() != 1 {
-                    break;
-                }
-                let only = cb.trailing_zeros() as usize;
-                let Some(ca) = Action::from_index(only, true) else {
-                    valid = false;
-                    break;
-                };
-                next.step_rl(reg, ca);
-                if next.state.players[0].pile.len() != p0_pile
-                    || next.state.players[1].pile.len() != p1_pile
-                    || next.state.rng != rng_before
-                {
-                    valid = false;
-                    break;
-                }
-            }
-            if !valid {
-                continue;
-            }
-            if next.state.is_terminal() {
-                if next.state.winner == observer {
+            if is_term {
+                if winner == self.observer {
+                    self.aborted = aborted_before;
                     return Some(idx);
                 }
                 continue;
             }
-            if depth + 1 < max_depth
-                && matches!(next.state.waiting, WaitingV2::Action { who } if who == observer)
-                && dfs(
-                    reg,
-                    &next,
-                    observer,
-                    depth + 1,
-                    max_depth,
-                    nodes_left,
-                    time_cap,
-                )
-                .is_some()
-            {
+            let wins = match waiting {
+                WaitingV2::ChooseActive { who, .. } => self.solve_choose_active(
+                    Some(next_sp),
+                    who,
+                    rem_depth - 1,
+                    p0_pile,
+                    p1_pile,
+                    rng_before,
+                ),
+                WaitingV2::Action { who } if who == self.observer && rem_depth > 1 => self
+                    .solve_action(Some(next_sp), rem_depth - 1, false)
+                    .is_some(),
+                _ => false,
+            };
+            if wins {
+                self.aborted = aborted_before;
                 return Some(idx);
             }
         }
+
+        let sub_aborted = self.aborted;
+        self.aborted = aborted_before || sub_aborted;
+        if !is_root && !sub_aborted {
+            let entry = self.failed_depth.entry(state_hash).or_insert(0);
+            *entry = (*entry).max(rem_depth as u8);
+        }
         None
     }
+}
 
-    let mut nodes_left = max_nodes;
-    dfs(reg, game, observer, 0, max_depth, &mut nodes_left, time_cap)
+/// Bounded iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, max 512 nodes, hard 10 ms cap).
+/// Supports `ElementalTuning`/`Switch` reachability, `DeclareEnd` end-phase summon kills when
+/// `opp.declared_end == true`, and universal quantification (`∀` alive opponent standbys) on
+/// `WaitingV2::ChooseActive`. Zero RNG/draw/hidden-info peeking.
+fn iterative_deepening_lethal_dfs(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_bits: u128,
+    deadline: Option<Instant>,
+) -> Option<usize> {
+    if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
+        return None;
+    }
+    let mut time_cap = Instant::now() + Duration::from_millis(LETHAL_DFS_TIME_CAP_MS);
+    if let Some(d) = deadline
+        && d < time_cap
+    {
+        time_cap = d;
+    }
+    if Instant::now() >= time_cap {
+        return None;
+    }
+
+    let mut ctx = LethalSolverCtx {
+        reg,
+        root_game: game,
+        observer,
+        root_bits,
+        nodes_left: LETHAL_DFS_MAX_NODES,
+        time_cap,
+        aborted: false,
+        failed_depth: HashMap::with_capacity(256),
+        scratch: Vec::with_capacity(14),
+    };
+    for depth in 1..=LETHAL_DFS_MAX_DEPTH {
+        ctx.aborted = false;
+        if let Some(action_idx) = ctx.solve_action(None, depth, true) {
+            return Some(action_idx);
+        }
+        if ctx.aborted || ctx.nodes_left == 0 || Instant::now() >= ctx.time_cap {
+            break;
+        }
+    }
+    None
 }
 
 /// Maximum number of root search candidates reported in `SearchDecision`.
@@ -899,7 +1694,7 @@ fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MA
     let mut actors = [0u8; MAX_PV_LEN];
     let mut actions = [0u8; MAX_PV_LEN];
     let mut len = 0usize;
-    let mut node_i = tree.edges[root_edge_idx].child;
+    let mut node_i = tree.edges[root_edge_idx].best_child_for_pv(&tree.nodes, &tree.edges);
     while len < MAX_PV_LEN && node_i >= 0 {
         let node = &tree.nodes[node_i as usize];
         if !node.expanded {
@@ -932,7 +1727,7 @@ fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MA
         actors[len] = node.actor;
         actions[len] = be.action_idx;
         len += 1;
-        node_i = be.child;
+        node_i = be.best_child_for_pv(&tree.nodes, &tree.edges);
     }
     (actors, actions, len as u8)
 }
@@ -1008,6 +1803,33 @@ pub fn belief_puct_search_detailed_masked(
     deadline: Option<Instant>,
     root_mask_bits: Option<u128>,
 ) -> SearchDecision {
+    belief_puct_search_detailed_masked_with_evidence(
+        reg,
+        game,
+        net,
+        device,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        None,
+    )
+}
+
+/// Deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search accepting both
+/// authoritative `root_mask_bits` and public `OppDeckEvidence` from `ShadowSession::opp_seen_initial_counts`.
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_detailed_masked_with_evidence(
+    reg: &RegistryV2,
+    game: &GameV2,
+    net: &RetaimNet,
+    device: &Device,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+) -> SearchDecision {
     let mut root_bits = game.legal_action_bits(reg);
     if let Some(mb) = root_mask_bits {
         let inter = root_bits & mb;
@@ -1051,99 +1873,11 @@ pub fn belief_puct_search_detailed_masked(
     }
 
     let observer = game.state.current_actor().unwrap_or(0);
-    let is_choose = game.state.waiting.is_choose_active();
-    // 1. 2-pass 1-ply immediate lethal pre-check:
-    //    Pass 1 checks direct kills across ALL legal actions; Pass 2 checks forced 1-action follow-ups
-    //    ONLY while `observer` is acting or choosing active (never peeking/stepping opponent Action).
-    let mut scan = root_bits;
-    let mut probe = *game;
-    while scan != 0 {
-        let idx = scan.trailing_zeros() as usize;
-        scan &= scan - 1;
-        if let Some(act) = Action::from_index(idx, is_choose) {
-            game.clone_into(&mut probe);
-            let out = probe.step_rl(reg, act);
-            if out.terminal && out.winner == observer {
-                let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
-                top_candidates[0] = SearchCandidate {
-                    action_idx: idx,
-                    visits: 0,
-                    q: 1.0,
-                    prior: 1.0,
-                    ..SearchCandidate::default()
-                };
-                return SearchDecision {
-                    action_idx: idx,
-                    root_v_pub: 1.0,
-                    best_q: 1.0,
-                    sims_used: 0,
-                    unique_evals: 0,
-                    used_lethal: true,
-                    top_candidates,
-                    top_len: 1,
-                };
-            }
-        }
-    }
-    let mut scan = root_bits;
-    while scan != 0 {
-        let idx = scan.trailing_zeros() as usize;
-        scan &= scan - 1;
-        if let Some(act) = Action::from_index(idx, is_choose) {
-            game.clone_into(&mut probe);
-            let _ = probe.step_rl(reg, act);
-            for _ in 0..8 {
-                if probe.state.is_terminal() {
-                    break;
-                }
-                let can_step = probe.state.current_actor() == Some(observer)
-                    || matches!(probe.state.waiting, WaitingV2::ChooseActive { .. });
-                if !can_step {
-                    break;
-                }
-                let bits = probe.legal_action_bits(reg);
-                if bits.count_ones() != 1 {
-                    break;
-                }
-                let only = bits.trailing_zeros() as usize;
-                if let Some(a) = Action::from_index(only, probe.state.waiting.is_choose_active()) {
-                    probe.step_rl(reg, a);
-                } else {
-                    break;
-                }
-            }
-            if probe.state.is_terminal() && probe.state.winner == observer {
-                let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
-                top_candidates[0] = SearchCandidate {
-                    action_idx: idx,
-                    visits: 0,
-                    q: 1.0,
-                    prior: 1.0,
-                    ..SearchCandidate::default()
-                };
-                return SearchDecision {
-                    action_idx: idx,
-                    root_v_pub: 1.0,
-                    best_q: 1.0,
-                    sims_used: 0,
-                    unique_evals: 0,
-                    used_lethal: true,
-                    top_candidates,
-                    top_len: 1,
-                };
-            }
-        }
-    }
-
-    // Pass 3: deterministic multi-ply fast-action lethal DFS (zero-RNG, zero-draw, observer-only).
-    if let Some(lethal_idx) = fast_action_lethal_dfs(
-        reg,
-        game,
-        observer,
-        4,
-        128,
-        Instant::now() + Duration::from_millis(4),
-    ) {
+    // 1. Bounded iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, max 512 nodes, hard 10 ms cap)
+    //    covering Tune/Switch reachability, DeclareEnd summon kills (when opp declared end), and ∀ ChooseActive.
+    if let Some(lethal_idx) =
+        iterative_deepening_lethal_dfs(reg, game, observer, root_bits, deadline)
+    {
         let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
         top_candidates[0] = SearchCandidate {
             action_idx: lethal_idx,
@@ -1163,6 +1897,11 @@ pub fn belief_puct_search_detailed_masked(
             top_len: 1,
         };
     }
+
+    // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
+    let opp_pool = cfg
+        .blind_opp_deck
+        .then(|| OppLegalCardPool::build(reg, game, observer, evidence));
 
     let total_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
     let mut rng = MinStdRng::new(seed.max(1));
@@ -1210,18 +1949,52 @@ pub fn belief_puct_search_detailed_masked(
         eval_cache.insert(r_hash, (root_lp, root_v_pub));
     }
 
-    // Initialize shared SO-ISMCTS tree & expand root
+    // Initialize shared SO-ISMCTS tree & expand root semantically (summing duplicate unattached cards).
     let mut tree = SoTree::new(observer, total_budget + 8);
-    tree.expand_node(0, observer, &root_lp, root_bits, root_v_pub);
+    tree.expand_node(
+        0,
+        observer,
+        reg,
+        &game.state,
+        &root_lp,
+        root_bits,
+        root_v_pub,
+    );
+    // Keep `root_lp` aligned with aggregated log-probs across duplicate semantic groups for halving/sorting.
+    {
+        let mut ei = tree.nodes[0].first_edge;
+        let mut scan_lps = [0.0f32; ACTION_SPACE_SIZE];
+        while ei >= 0 {
+            let e = &tree.edges[ei as usize];
+            let mut n_lp = 0usize;
+            let mut scan = root_bits;
+            while scan != 0 {
+                let a = scan.trailing_zeros() as usize;
+                scan &= scan - 1;
+                if SemanticMoveKey::from_state_action(reg, &game.state, a) == e.key {
+                    scan_lps[n_lp] = if root_lp[a].is_finite() {
+                        root_lp[a]
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    n_lp += 1;
+                }
+            }
+            if n_lp > 1 {
+                root_lp[e.action_idx as usize] = log_sum_exp(&scan_lps[..n_lp]);
+            }
+            ei = e.next_edge;
+        }
+    }
 
-    // 3. Gumbel Sequential Halving (`g = 0` at test time -> top-m legal actions by prior logit)
-    let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(legal_count); // (action_idx, root_edge_idx)
-    let mut scan = root_bits;
-    while scan != 0 {
-        let a = scan.trailing_zeros() as usize;
-        scan &= scan - 1;
-        if let Some(ei) = tree.find_root_edge(a) {
-            candidates.push((a, ei));
+    // 3. Gumbel Sequential Halving (`g = 0` at test time -> top-m semantic edges by prior logit)
+    let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(legal_count); // (rep_action_idx, root_edge_idx)
+    {
+        let mut ei = tree.nodes[0].first_edge;
+        while ei >= 0 {
+            let e = &tree.edges[ei as usize];
+            candidates.push((e.action_idx as usize, ei as usize));
+            ei = e.next_edge;
         }
     }
     if matches!(game.state.waiting, WaitingV2::RerollDice { .. }) {
@@ -1299,6 +2072,7 @@ pub fn belief_puct_search_detailed_masked(
 
     struct PendingLeaf {
         leaf_node: Option<usize>,
+        leaf_state: GameStateV2,
         leaf_actor: u8,
         path: Vec<(usize, usize)>,
         bits: u128,
@@ -1365,11 +2139,13 @@ pub fn belief_puct_search_detailed_masked(
                     .par_iter()
                     .map(|&(root_ei, task_seed)| {
                         let mut local_rng = MinStdRng::new(task_seed);
-                        let det = sample_belief_determinization(
+                        let det = sample_belief_determinization_with_pool(
                             reg,
                             game,
                             observer,
                             &root_belief,
+                            opp_pool.as_ref(),
+                            cfg.blind_opp_deck,
                             &mut local_rng,
                         );
                         (root_ei, det)
@@ -1380,11 +2156,13 @@ pub fn belief_puct_search_detailed_masked(
                     .iter()
                     .map(|&(root_ei, task_seed)| {
                         let mut local_rng = MinStdRng::new(task_seed);
-                        let det = sample_belief_determinization(
+                        let det = sample_belief_determinization_with_pool(
                             reg,
                             game,
                             observer,
                             &root_belief,
+                            opp_pool.as_ref(),
+                            cfg.blind_opp_deck,
                             &mut local_rng,
                         );
                         (root_ei, det)
@@ -1458,7 +2236,15 @@ pub fn belief_puct_search_detailed_masked(
             for (item, enc) in to_encode.drain(..).zip(encoded) {
                 if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
                     if let Some(ln) = item.leaf_node {
-                        tree.expand_node(ln, item.leaf_actor, cached_lp, enc.bits, *cached_val);
+                        tree.expand_node(
+                            ln,
+                            item.leaf_actor,
+                            reg,
+                            &item.leaf_state.state,
+                            cached_lp,
+                            enc.bits,
+                            *cached_val,
+                        );
                     }
                     tree.revert_virtual_loss(&item.path);
                     tree.backup(&item.path, item.leaf_actor, *cached_val);
@@ -1478,6 +2264,7 @@ pub fn belief_puct_search_detailed_masked(
                     };
                 pending.push(PendingLeaf {
                     leaf_node: item.leaf_node,
+                    leaf_state: item.leaf_state.state,
                     leaf_actor: item.leaf_actor,
                     path: item.path,
                     bits: enc.bits,
@@ -1556,7 +2343,7 @@ pub fn belief_puct_search_detailed_masked(
                     0.0
                 };
                 if let Some(ln) = p.leaf_node {
-                    tree.expand_node(ln, p.leaf_actor, lrow, p.bits, val);
+                    tree.expand_node(ln, p.leaf_actor, reg, &p.leaf_state, lrow, p.bits, val);
                 }
                 tree.revert_virtual_loss(&p.path);
                 tree.backup(&p.path, p.leaf_actor, val);
@@ -1789,9 +2576,21 @@ mod tests {
 
     #[test]
     fn virtual_loss_apply_and_revert_balance_to_zero() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
         let mut tree = SoTree::new(0, 4);
         let lp = [0.0f32; ACTION_SPACE_SIZE];
-        tree.expand_node(0, 0, &lp, 0b111, 0.0);
+        tree.expand_node(0, 0, reg, &game.state, &lp, 0b111, 0.0);
         let path = [(0usize, 0usize), (0usize, 1usize)];
         tree.apply_virtual_loss(&path);
         assert_eq!(tree.edges[0].in_flight, 1);
@@ -1820,10 +2619,10 @@ mod tests {
 
         let mut tree = SoTree::new(root_actor, 4);
         let lp = [0.0f32; ACTION_SPACE_SIZE];
-        tree.expand_node(0, root_actor, &lp, root_bits, 0.0);
+        tree.expand_node(0, root_actor, reg, &game.state, &lp, root_bits, 0.0);
         let root_ei = tree.find_root_edge(first_act).expect("root edge exists");
 
-        // Advance one step to find the actual next actor, then poison child node with opposite actor.
+        // Advance one step to find the actual next actor, then poison child bucket with opposite actor.
         let mut probe = game;
         if let Some(a) = Action::from_index(first_act, probe.state.waiting.is_choose_active()) {
             probe.step_rl(reg, a);
@@ -1832,7 +2631,7 @@ mod tests {
         let expected_next_actor = probe.state.current_actor().unwrap_or(0);
         let wrong_actor = expected_next_actor ^ 1;
         tree.nodes.push(SoNode::new(wrong_actor));
-        tree.edges[root_ei].child = 1;
+        tree.edges[root_ei].children[0] = (outcome_bucket_key(&probe.state), 1);
 
         let mut path = Vec::new();
         let (expand_target, _det, leaf_actor, term) =
@@ -1889,21 +2688,33 @@ mod tests {
 
     #[test]
     fn so_tree_dynamically_adds_newly_legal_edges_preserving_visits() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
         let mut tree = SoTree::new(0, 4);
         let lp = [0.0f32; ACTION_SPACE_SIZE];
-        tree.expand_node(0, 0, &lp, 0b0011, 0.2);
+        tree.expand_node(0, 0, reg, &game.state, &lp, 0b0011, 0.2);
         let e0 = tree.find_root_edge(0).expect("edge 0 exists");
         tree.edges[e0].visits = 7;
         tree.edges[e0].value_sum = 3.5;
 
         // Expand with newly legal action bit 2
-        tree.expand_node(0, 0, &lp, 0b0111, 0.2);
+        tree.expand_node(0, 0, reg, &game.state, &lp, 0b0111, 0.2);
         let e0_after = tree.find_root_edge(0).expect("edge 0 still exists");
         let e2 = tree.find_root_edge(2).expect("edge 2 dynamically added");
         assert_eq!(e0_after, e0);
         assert_eq!(tree.edges[e0_after].visits, 7);
         assert_eq!(tree.edges[e2].visits, 0);
-        assert_eq!(tree.nodes[0].seen_bits, 0b0111);
+        assert!(tree.has_edge_key(0, SemanticMoveKey::from_state_action(reg, &game.state, 2)));
     }
 
     #[test]
@@ -2096,7 +2907,7 @@ mod tests {
         bits |= (1u128 << 90) | (1u128 << 91) | (1u128 << 92);
 
         let mut tree = SoTree::new(0, 4);
-        tree.expand_node(0, 0, &root_lp, bits, 0.0);
+        tree.expand_node(0, 0, reg, &game.state, &root_lp, bits, 0.0);
         let p_before: f32 = (90..=92)
             .map(|a| tree.edges[tree.find_root_edge(a).unwrap()].prior)
             .sum();
@@ -2174,6 +2985,430 @@ mod tests {
             (47..57).contains(&dec.action_idx),
             "expected tuning action (47..57), got {}",
             dec.action_idx
+        );
+    }
+
+    #[test]
+    fn semantic_move_key_invariant_to_hand_shift_and_sums_duplicate_priors() {
+        use retaim_core::v2::state::AttachmentInst;
+
+        let reg = &REGISTRY_V2;
+        let strategize = reg.find_entity(332004).expect("332004 exists");
+        let paimon = reg.find_entity(322001).expect("322001 exists");
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].hands.clear();
+        game.state.players[0].attachments.clear();
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(10),
+            def_idx: strategize,
+            ..CardInst::default()
+        });
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(11),
+            def_idx: paimon,
+            ..CardInst::default()
+        });
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(12),
+            def_idx: strategize,
+            ..CardInst::default()
+        });
+
+        let k0 = SemanticMoveKey::from_state_action(reg, &game.state, IDX_PLAY_BASE);
+        let k2 = SemanticMoveKey::from_state_action(reg, &game.state, IDX_PLAY_BASE + 8);
+        assert_eq!(
+            k0, k2,
+            "identical unattached hand cards must share SemanticMoveKey"
+        );
+
+        let mut lp = [-10.0f32; ACTION_SPACE_SIZE];
+        lp[IDX_PLAY_BASE] = -1.0;
+        lp[IDX_PLAY_BASE + 4] = -2.0;
+        lp[IDX_PLAY_BASE + 8] = -1.0;
+        let bits = (1u128 << IDX_PLAY_BASE)
+            | (1u128 << (IDX_PLAY_BASE + 4))
+            | (1u128 << (IDX_PLAY_BASE + 8));
+        let mut tree = SoTree::new(0, 4);
+        tree.expand_node(0, 0, reg, &game.state, &lp, bits, 0.0);
+
+        let e_strat = tree
+            .find_root_edge(IDX_PLAY_BASE)
+            .expect("collapsed edge keeps lowest legal action_idx");
+        assert!(
+            tree.find_root_edge(IDX_PLAY_BASE + 8).is_none(),
+            "duplicate unattached copy must merge into one semantic edge"
+        );
+        let e_paimon = tree
+            .find_root_edge(IDX_PLAY_BASE + 4)
+            .expect("distinct card keeps its own edge");
+        assert!(
+            (tree.edges[e_strat].prior + tree.edges[e_paimon].prior - 1.0).abs() < 1e-5,
+            "priors must sum to 1.0"
+        );
+        assert!(
+            tree.edges[e_strat].prior > 0.80,
+            "duplicate unattached priors must sum together, got {}",
+            tree.edges[e_strat].prior
+        );
+
+        // Shifting `Strategize` to hand slot 1 yields the exact same SemanticMoveKey.
+        let mut shifted = game;
+        shifted.state.players[0].hands.clear();
+        shifted.state.players[0].hands.push(CardInst {
+            uid: Uid(11),
+            def_idx: paimon,
+            ..CardInst::default()
+        });
+        shifted.state.players[0].hands.push(CardInst {
+            uid: Uid(12),
+            def_idx: strategize,
+            ..CardInst::default()
+        });
+        let k_shifted = SemanticMoveKey::from_state_action(reg, &shifted.state, IDX_PLAY_BASE + 4);
+        assert_eq!(k_shifted, k0);
+
+        // Attaching CostReduction to slot 0 copy separates its SemanticMoveKey from unattached slot 2.
+        game.state.players[0].attachments.push(AttachmentInst {
+            uid: Uid(99),
+            host_uid: Uid(10),
+            def_idx: reg.common_defs.cost_reduction,
+            layer: 1,
+            ..AttachmentInst::default()
+        });
+        let k0_att = SemanticMoveKey::from_state_action(reg, &game.state, IDX_PLAY_BASE);
+        assert_ne!(k0_att, k2);
+    }
+
+    #[test]
+    fn blind_det_zero_leak_legend_cap_and_deck_legality() {
+        let reg = &REGISTRY_V2;
+        let liben = reg.find_entity(322008).expect("322008 exists");
+        let secret_cards = [322008u32; 30];
+        let own_cards = [332004u32; 30];
+        // Opponent: Ganyu (Cryo Bow), Kaeya (Cryo Sword), Sucrose (Anemo Catalyst)
+        let mut game = GameV2::new_game(
+            reg,
+            [1301, 1202, 1303],
+            &own_cards,
+            [1101, 1103, 1501],
+            &secret_cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        let opp = 1usize;
+        game.state.players[opp].hands.clear();
+        for i in 0..5 {
+            game.state.players[opp].hands.push(CardInst {
+                uid: Uid(500 + i),
+                def_idx: liben,
+                ..CardInst::default()
+            });
+        }
+        game.state.players[opp].pile.clear();
+        for i in 0..10 {
+            game.state.players[opp].pile.push(CardInst {
+                uid: Uid(600 + i),
+                def_idx: liben,
+                ..CardInst::default()
+            });
+        }
+
+        // Case 1: no Legend seen -> <= 1 Legend total, strict Resonance/Weapon/Talent legality, zero leak.
+        let pool_open = OppLegalCardPool::build(reg, &game, 0, None);
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(2026);
+        let mut saw_non_liben = false;
+        for _ in 0..16 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_open),
+                true,
+                &mut rng,
+            );
+            let mut counts: HashMap<DefIdx, u8> = HashMap::new();
+            let mut legend_cnt = 0usize;
+            for c in det.state.players[opp]
+                .hands
+                .as_slice()
+                .iter()
+                .chain(det.state.players[opp].pile.as_slice())
+            {
+                if c.def_idx != liben {
+                    saw_non_liben = true;
+                }
+                let ed = &reg.entities[usize::from(c.def_idx)];
+                assert!(is_obtainable_action_card(ed));
+                if let Some(req_char) = talent_required_char_id(ed) {
+                    assert!(
+                        [1101, 1103, 1501].contains(&req_char),
+                        "illegal talent {} leaked",
+                        ed.official_id
+                    );
+                }
+                if let Some(re) = card_required_element(ed.official_id) {
+                    assert_eq!(
+                        re,
+                        retaim_core::types::DiceType::Cryo,
+                        "illegal elemental resonance {} leaked",
+                        ed.official_id
+                    );
+                }
+                if let Some((rt, _)) = card_required_char_tag(ed.official_id) {
+                    assert_eq!(
+                        rt,
+                        tag_bit::MONDSTADT,
+                        "illegal faction resonance {}",
+                        ed.official_id
+                    );
+                }
+                if (ed.tags & tag_bit::WEAPON) != 0 {
+                    assert_eq!(
+                        ed.tags & (tag_bit::CLAYMORE | tag_bit::POLE),
+                        0,
+                        "unusable weapon {} sampled",
+                        ed.official_id
+                    );
+                }
+                if (ed.tags & tag_bit::LEGEND) != 0 {
+                    legend_cnt += 1;
+                }
+                let cnt = counts.entry(c.def_idx).or_insert(0);
+                *cnt += 1;
+                assert!(
+                    usize::from(*cnt) <= card_max_copies(ed),
+                    "card {} exceeded copy limit",
+                    ed.official_id
+                );
+            }
+            assert!(
+                legend_cnt <= 1,
+                "expected <= 1 Arcane Legend, got {legend_cnt}"
+            );
+            assert!(
+                !det.state.players[opp]
+                    .initial_pile_defs
+                    .as_slice()
+                    .iter()
+                    .all(|&d| d == liben),
+                "opponent secret initial_pile_defs must be overwritten under blind_opp_deck"
+            );
+        }
+        assert!(
+            saw_non_liben,
+            "blind determinization must NOT peek at secret all-Liben hand/pile"
+        );
+
+        // Case 2: Arcane Legend already seen in evidence + budget cap -> 0 Legends sampled, extra slots flagged not_initial.
+        let ev = OppDeckEvidence {
+            seen_initial_counts: vec![(330001, 1), (332004, 2)],
+            hidden_initial_removed: 25, // unseen_budget = 30 - 28 = 2
+        };
+        let pool_ev = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
+        assert_eq!(pool_ev.unseen_budget, 2);
+        assert!(pool_ev.legend_already_seen);
+        let det_ev = sample_belief_determinization_with_pool(
+            reg,
+            &game,
+            0,
+            &belief,
+            Some(&pool_ev),
+            true,
+            &mut rng,
+        );
+        let mut initial_slots = 0usize;
+        let mut legend_cnt = 0usize;
+        for c in det_ev.state.players[opp]
+            .hands
+            .as_slice()
+            .iter()
+            .chain(det_ev.state.players[opp].pile.as_slice())
+        {
+            if !c.not_initial {
+                initial_slots += 1;
+            }
+            let ed = &reg.entities[usize::from(c.def_idx)];
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                legend_cnt += 1;
+            }
+        }
+        assert_eq!(legend_cnt, 0, "0 Legends may be sampled once one is seen");
+        assert_eq!(
+            initial_slots, 2,
+            "unseen_budget must cap initial slots to 2"
+        );
+    }
+
+    #[test]
+    fn lethal_dfs_handles_switch_skill_declare_end_and_choose_active_forall() {
+        use retaim_core::v2::state::SummonInst;
+        use retaim_core::v2::types::EntryStatusKind;
+
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+
+        // A. Switch -> Skill lethal (active char Ganyu has 0 Pyro/Cryo? Give Ganyu dead? No:
+        //    put Barbara (1201, 1 dmg normal) active with 0 Energy, Diluc (1301, 3 Pyro dmg skill)
+        //    standby, 4 Pyro dice, opp 1 alive char at 3 HP -> Switch to Diluc -> Elemental Skill!)
+        let mut g_switch = GameV2::new_game(
+            reg,
+            [1201, 1301, 1101],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        g_switch.state.phase = PhaseKind::Action;
+        g_switch.state.waiting = WaitingV2::Action { who: 0 };
+        g_switch.state.players[0].active_char_uid = g_switch.state.players[0].characters[0].uid;
+        g_switch.state.players[0].hands.clear();
+        g_switch.state.players[0].dice = DicePoolV2::EMPTY;
+        g_switch.state.players[0].dice.add(DiceKind::Pyro, 4);
+        g_switch.state.players[1].declared_end = true;
+        g_switch.state.players[1].active_char_uid = g_switch.state.players[1].characters[0].uid;
+        g_switch.state.players[1].characters[0].hp = 3;
+        g_switch.state.players[1].characters[1].hp = 0;
+        g_switch.state.players[1].characters[1].alive = false;
+        g_switch.state.players[1].characters[2].hp = 0;
+        g_switch.state.players[1].characters[2].alive = false;
+        let bits_sw = g_switch.legal_action_bits(reg);
+        let sw_kill = iterative_deepening_lethal_dfs(reg, &g_switch, 0, bits_sw, None);
+        assert_eq!(
+            sw_kill,
+            Some(IDX_SWITCH_BASE + 1),
+            "expected DFS to find Switch to Diluc (slot 1) -> Elemental Skill lethal"
+        );
+
+        // B. DeclareEnd end-phase summon kill when opp.declared_end == true (Oz 114011 deals 1 Electro dmg).
+        let oz_def = reg.find_entity(114011).expect("Oz 114011 exists");
+        let mut g_end = GameV2::new_game(
+            reg,
+            [1401, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        g_end.state.phase = PhaseKind::Action;
+        g_end.state.waiting = WaitingV2::Action { who: 0 };
+        g_end.state.players[0].active_char_uid = g_end.state.players[0].characters[0].uid;
+        g_end.state.players[0].hands.clear();
+        g_end.state.players[0].dice = DicePoolV2::EMPTY;
+        g_end.state.players[0].summons.push(SummonInst {
+            uid: Uid(800),
+            def_idx: oz_def,
+            entry_status: EntryStatusKind::Settled,
+            // var_configs for Oz (114011): vars[0] = element (4 = Electro), vars[1] = usage (1)
+            vars: [4, 1, 0, 0],
+        });
+        g_end.state.players[1].active_char_uid = g_end.state.players[1].characters[0].uid;
+        g_end.state.players[1].characters[0].hp = 1;
+        g_end.state.players[1].characters[1].hp = 0;
+        g_end.state.players[1].characters[1].alive = false;
+        g_end.state.players[1].characters[2].hp = 0;
+        g_end.state.players[1].characters[2].alive = false;
+        g_end.state.players[1].declared_end = false;
+        g_end.state.players[0].listen_dirty = true;
+        retaim_core::v2::primitives::ensure_listen_masks(reg, &mut g_end.state);
+        assert_eq!(
+            iterative_deepening_lethal_dfs(reg, &g_end, 0, g_end.legal_action_bits(reg), None),
+            None,
+            "must NOT return DeclareEnd lethal while opp.declared_end == false"
+        );
+        g_end.state.players[1].declared_end = true;
+        g_end.state.first_end_player = 1;
+        assert_eq!(
+            iterative_deepening_lethal_dfs(reg, &g_end, 0, g_end.legal_action_bits(reg), None),
+            Some(IDX_DECLARE_END),
+            "expected DFS to find DeclareEnd end-phase Oz summon kill when opp.declared_end == true"
+        );
+
+        // C. 2-char & 3-char ChooseActive universal quantification (∀):
+        //    Diluc (1301, strictly single-target with 0 energy) active; opp declared_end = true.
+        let mut g_forall = GameV2::new_game(
+            reg,
+            [1301, 1201, 1101],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        g_forall.state.phase = PhaseKind::Action;
+        g_forall.state.waiting = WaitingV2::Action { who: 0 };
+        g_forall.state.players[0].active_char_uid = g_forall.state.players[0].characters[0].uid;
+        g_forall.state.players[0].characters[0].energy = 0;
+        g_forall.state.players[0].hands.clear();
+        g_forall.state.players[0].dice = DicePoolV2::EMPTY;
+        g_forall.state.players[0].dice.add(DiceKind::Pyro, 6);
+        g_forall.state.players[1].declared_end = true;
+        g_forall.state.players[1].active_char_uid = g_forall.state.players[1].characters[0].uid;
+        g_forall.state.players[1].characters[0].hp = 1;
+        g_forall.state.players[1].characters[1].hp = 1;
+        g_forall.state.players[1].characters[2].hp = 1;
+        // With 3 alive single-target 1-HP chars and only 6 Pyro dice (2 actions), NOT forced lethal:
+        assert_eq!(
+            iterative_deepening_lethal_dfs(
+                reg,
+                &g_forall,
+                0,
+                g_forall.legal_action_bits(reg),
+                None
+            ),
+            None,
+            "3 alive 1-HP chars with only 2 single-target actions must NOT prove forced lethal"
+        );
+        // With 2 alive chars (active 1 HP, standby 10 HP), NOT forced lethal:
+        g_forall.state.players[1].characters[2].hp = 0;
+        g_forall.state.players[1].characters[2].alive = false;
+        g_forall.state.players[1].characters[1].hp = 10;
+        assert_eq!(
+            iterative_deepening_lethal_dfs(
+                reg,
+                &g_forall,
+                0,
+                g_forall.legal_action_bits(reg),
+                None
+            ),
+            None,
+            "surviving 10-HP standby must defeat ∀ ChooseActive lethal proof"
+        );
+        // With 9 Pyro dice and 3 alive 1-HP chars: ∀ opponent standby choices, Diluc wipes all 3!
+        g_forall.state.players[0].dice = DicePoolV2::EMPTY;
+        g_forall.state.players[0].dice.add(DiceKind::Pyro, 9);
+        g_forall.state.players[1].characters[1].hp = 1;
+        g_forall.state.players[1].characters[2].hp = 1;
+        g_forall.state.players[1].characters[2].alive = true;
+        let forall_kill = iterative_deepening_lethal_dfs(
+            reg,
+            &g_forall,
+            0,
+            g_forall.legal_action_bits(reg),
+            None,
+        );
+        assert!(
+            forall_kill.is_some_and(|a| (3..=6).contains(&a)),
+            "expected ∀ ChooseActive forced lethal skill across 3 1-HP chars, got {forall_kill:?}"
         );
     }
 }

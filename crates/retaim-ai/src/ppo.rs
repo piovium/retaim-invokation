@@ -27,7 +27,7 @@ use std::time::Instant;
 use burn::module::{Module, ModuleVisitor, Param};
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
-use burn::tensor::{DType, Distribution, FloatDType};
+use burn::tensor::{DType, Distribution, FloatDType, TensorData};
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::deck_pool::{
@@ -39,12 +39,18 @@ use retaim_core::encoder::{
 use retaim_core::rng::MinStdRng;
 
 const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
-const PPO_TARGET_KL: f32 = 0.03;
+const PPO_TARGET_KL: f32 = 0.025;
 const GLOBAL_GRAD_CLIP_NORM: f32 = 0.5;
-const MAX_ACTIVE_PFSP_OPPS: usize = 4;
+const MAX_ACTIVE_PFSP_OPPS: usize = 1;
 const PFSP_ANCHOR_SLOTS: usize = 4;
 const PFSP_RESERVOIR_SLOTS: usize = 12;
 const PFSP_RECENT_SLOTS: usize = 4;
+const PFSP_ANCHOR_MILESTONES: [usize; 4] = [100_000_000, 300_000_000, 700_000_000, 1_500_000_000];
+const HP_SHAPING_DECAY_STEPS: usize = 25_000_000;
+const EMA_ADV_DECAY: f32 = 0.95;
+const ADV_SCALE_MIN: f32 = 0.10;
+const ADV_SCALE_MAX: f32 = 1.0;
+const Z_LOSS_COEF: f32 = 1e-4;
 
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::vec_env::{RustBatchEnv, StepBatchOut};
@@ -87,6 +93,8 @@ pub struct PpoConfig {
     pub focus_ratio: f32,
     /// Fraction `[0.0, 1.0]` of training episodes using Synergy-Aware General Decks from all 149 verified characters.
     pub mix_random: f32,
+    /// Fraction `[0.0, 1.0]` of general/opponent deck samples legally mutated (4-8 card swaps) via `mutate_deck`.
+    pub mutate_ratio: f32,
     /// Rollout & frozen R-NaD inference precision (`BF16` / `F16` / `F32`; optimizer weights remain FP32).
     pub infer_dtype: FloatDType,
     pub seed: u32,
@@ -119,14 +127,14 @@ impl Default for PpoConfig {
             minibatch_size: 512,
             ppo_epochs: 2,
             lr: 3e-4,
-            gamma: 0.995,
+            gamma: 0.999,
             gae_lambda: 0.95,
             clip_coef: 0.2,
             ent_coef: 0.015,
             vf_coef: 0.5,
             belief_coef: 0.25,
             rnad_eta: 0.02,
-            rnad_sync_every: 25,
+            rnad_sync_every: 50,
             hp_shaping: 0.015,
             d_model: 128,
             n_heads: 4,
@@ -142,6 +150,7 @@ impl Default for PpoConfig {
             focus_decks_path: None,
             focus_ratio: 0.85,
             mix_random: 0.30,
+            mutate_ratio: 0.0,
             infer_dtype: default_infer_dtype(),
             seed: 42,
         }
@@ -187,16 +196,18 @@ impl PpoConfig {
                 ..Self::default()
             },
             "l4" => Self {
-                num_envs: 1024,
+                num_envs: 2048,
                 rollout_steps: 128,
                 total_updates: 2500,
-                minibatch_size: 4096,
+                minibatch_size: 8192,
                 ppo_epochs: 2,
+                gamma: 0.999,
                 d_model: 256,
                 n_heads: 8,
                 n_layers: 5,
                 rnad_eta: 0.02,
                 rnad_sync_every: 50,
+                mutate_ratio: 0.15,
                 log_every: 5,
                 eval_every: 100,
                 save_every: 100,
@@ -228,25 +239,76 @@ impl PpoConfig {
 // ============================================================================
 
 struct PfspEntry {
+    id: u64,
+    global_steps: usize,
     net: RetaimNet,
-    self_wins: f32,
+    ema_wr: f32,
+    ema_focus_wr: f32,
+    ema_general_wr: f32,
     games: f32,
+    focus_games: f32,
 }
 
 impl PfspEntry {
-    fn new(net: RetaimNet) -> Self {
+    fn new(id: u64, global_steps: usize, net: RetaimNet) -> Self {
         Self {
+            id,
+            global_steps,
             net,
-            self_wins: 1.0,
-            games: 2.0,
+            ema_wr: 0.5,
+            ema_focus_wr: 0.5,
+            ema_general_wr: 0.5,
+            games: 0.0,
+            focus_games: 0.0,
+        }
+    }
+
+    #[inline]
+    fn record_batch(
+        &mut self,
+        wins: f32,
+        games: f32,
+        focus_wins: f32,
+        focus_games: f32,
+        gen_wins: f32,
+        gen_games: f32,
+    ) {
+        if games > 0.0 {
+            let wr = (wins / games).clamp(0.0, 1.0);
+            let w = 1.0 - 0.95f32.powf(games.min(40.0));
+            self.ema_wr = (1.0 - w) * self.ema_wr + w * wr;
+            self.games += games;
+        }
+        if focus_games > 0.0 {
+            let wr = (focus_wins / focus_games).clamp(0.0, 1.0);
+            let w = 1.0 - 0.95f32.powf(focus_games.min(40.0));
+            self.ema_focus_wr = (1.0 - w) * self.ema_focus_wr + w * wr;
+            self.focus_games += focus_games;
+        }
+        if gen_games > 0.0 {
+            let wr = (gen_wins / gen_games).clamp(0.0, 1.0);
+            let w = 1.0 - 0.95f32.powf(gen_games.min(40.0));
+            self.ema_general_wr = (1.0 - w) * self.ema_general_wr + w * wr;
         }
     }
 
     #[inline]
     fn priority(&self) -> f32 {
-        let wr = (self.self_wins / self.games.max(1.0)).clamp(0.0, 1.0);
-        let diff = 1.0 - wr;
+        let diff = 1.0 - self.ema_wr.clamp(0.0, 1.0);
         diff * diff + 0.05
+    }
+
+    fn to_meta_json(&self, tier: &str) -> serde_json::Value {
+        serde_json::json!({
+            "tier": tier,
+            "id": self.id,
+            "global_steps": self.global_steps,
+            "ema_wr": self.ema_wr,
+            "ema_focus_wr": self.ema_focus_wr,
+            "ema_general_wr": self.ema_general_wr,
+            "games": self.games,
+            "focus_games": self.focus_games,
+        })
     }
 }
 
@@ -264,6 +326,8 @@ struct StratifiedPfspPool {
     reservoir: Vec<PfspEntry>,
     recent: VecDeque<PfspEntry>,
     total_seen: usize,
+    next_id: u64,
+    next_anchor_milestone: usize,
 }
 
 impl StratifiedPfspPool {
@@ -274,6 +338,8 @@ impl StratifiedPfspPool {
             reservoir: Vec::with_capacity(PFSP_RESERVOIR_SLOTS),
             recent: VecDeque::with_capacity(PFSP_RECENT_SLOTS),
             total_seen: 0,
+            next_id: 1,
+            next_anchor_milestone: 0,
         }
     }
 
@@ -296,13 +362,15 @@ impl StratifiedPfspPool {
 
     fn tier_win_rates(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
         fn agg<'a>(it: impl Iterator<Item = &'a PfspEntry>) -> Option<f32> {
-            let mut wins = 0.0f32;
-            let mut games = 0.0f32;
+            let mut wr_sum = 0.0f32;
+            let mut count = 0usize;
             for e in it {
-                wins += e.self_wins;
-                games += e.games;
+                if e.games > 0.0 {
+                    wr_sum += e.ema_wr;
+                    count += 1;
+                }
             }
-            (games > 0.0).then_some(wins / games)
+            (count > 0).then_some(wr_sum / (count as f32))
         }
         (
             agg(self.anchors.iter()),
@@ -335,11 +403,19 @@ impl StratifiedPfspPool {
         &mut self.recent[flat_idx - a - r]
     }
 
-    fn push_snapshot(&mut self, net: RetaimNet, rng: &mut MinStdRng) {
+    fn push_snapshot(
+        &mut self,
+        net: RetaimNet,
+        global_steps: usize,
+        total_target_steps: usize,
+        rng: &mut MinStdRng,
+    ) {
         if self.max_total == 0 {
             return;
         }
         self.total_seen += 1;
+        let id = self.next_id;
+        self.next_id += 1;
         let anchor_cap = PFSP_ANCHOR_SLOTS.min(self.max_total);
         let recent_cap = PFSP_RECENT_SLOTS.min(self.max_total.saturating_sub(anchor_cap).max(1));
         let reservoir_cap = self
@@ -348,15 +424,25 @@ impl StratifiedPfspPool {
             .saturating_sub(recent_cap)
             .min(PFSP_RESERVOIR_SLOTS);
 
-        // Save permanent anchor milestones at logarithmically spaced intervals
-        let is_anchor_milestone = self.anchors.len() < anchor_cap
+        // Permanent anchor milestones at absolute step counts (`100M, 300M, 700M, 1.5B`),
+        // with a smoke-run fallback so short runs still exercise the anchor tier.
+        let hit_milestone = self.next_anchor_milestone < PFSP_ANCHOR_MILESTONES.len()
+            && global_steps >= PFSP_ANCHOR_MILESTONES[self.next_anchor_milestone];
+        let smoke_fallback = self.anchors.is_empty()
+            && self.total_seen == 1
+            && total_target_steps < PFSP_ANCHOR_MILESTONES[0];
+        if self.anchors.len() < anchor_cap
             && self.len() < self.max_total
-            && (self.total_seen == 1
-                || self.total_seen == 4
-                || self.total_seen == 12
-                || self.total_seen == 30);
-        if is_anchor_milestone {
-            self.anchors.push(PfspEntry::new(net));
+            && (hit_milestone || smoke_fallback)
+        {
+            if hit_milestone {
+                while self.next_anchor_milestone < PFSP_ANCHOR_MILESTONES.len()
+                    && global_steps >= PFSP_ANCHOR_MILESTONES[self.next_anchor_milestone]
+                {
+                    self.next_anchor_milestone += 1;
+                }
+            }
+            self.anchors.push(PfspEntry::new(id, global_steps, net));
             return;
         }
 
@@ -375,8 +461,128 @@ impl StratifiedPfspPool {
             }
         }
         if self.len() < self.max_total || !self.recent.is_empty() {
-            self.recent.push_back(PfspEntry::new(net));
+            self.recent.push_back(PfspEntry::new(id, global_steps, net));
         }
+    }
+
+    fn save_to_dir(&self, stem: &str) -> serde_json::Value {
+        let dir = Path::new(&format!("{stem}.pfsp")).to_path_buf();
+        if self.is_empty() && !dir.exists() {
+            return serde_json::json!({
+                "total_seen": self.total_seen,
+                "next_id": self.next_id,
+                "next_anchor_milestone": self.next_anchor_milestone,
+                "entries": [],
+            });
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("[warn] failed to create PFSP dir {}: {e}", dir.display());
+        }
+        let mut keep_files = std::collections::HashSet::new();
+        let mut entries_json = Vec::with_capacity(self.len());
+        let mut save_entry = |tier: &str, e: &PfspEntry| {
+            let fname = format!("{}.bpk", e.id);
+            let fpath = dir.join(&fname);
+            keep_files.insert(fname);
+            if !fpath.exists()
+                && let Some(pstr) = fpath.to_str()
+            {
+                save_checkpoint(&e.net, pstr);
+            }
+            entries_json.push(e.to_meta_json(tier));
+        };
+        for e in &self.anchors {
+            save_entry("anchor", e);
+        }
+        for e in &self.reservoir {
+            save_entry("reservoir", e);
+        }
+        for e in &self.recent {
+            save_entry("recent", e);
+        }
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                if let Some(name) = ent.file_name().to_str()
+                    && name.ends_with(".bpk")
+                    && !keep_files.contains(name)
+                {
+                    let _ = std::fs::remove_file(ent.path());
+                }
+            }
+        }
+        serde_json::json!({
+            "total_seen": self.total_seen,
+            "next_id": self.next_id,
+            "next_anchor_milestone": self.next_anchor_milestone,
+            "entries": entries_json,
+        })
+    }
+
+    fn load_from_state(
+        &mut self,
+        stem: &str,
+        pfsp_state: &serde_json::Value,
+        net_cfg: &RetaimNetConfig,
+        infer_device: &Device,
+        infer_dtype: FloatDType,
+    ) -> usize {
+        if self.max_total == 0 {
+            return 0;
+        }
+        let dir = Path::new(&format!("{stem}.pfsp")).to_path_buf();
+        if let Some(ts) = pfsp_state["total_seen"].as_u64() {
+            self.total_seen = ts as usize;
+        }
+        if let Some(nid) = pfsp_state["next_id"].as_u64() {
+            self.next_id = nid.max(1);
+        }
+        if let Some(nam) = pfsp_state["next_anchor_milestone"].as_u64() {
+            self.next_anchor_milestone = nam as usize;
+        }
+        let Some(entries) = pfsp_state["entries"].as_array() else {
+            return 0;
+        };
+        let mut loaded = 0usize;
+        let mut max_id = 0u64;
+        for item in entries {
+            let Some(id) = item["id"].as_u64() else {
+                continue;
+            };
+            max_id = max_id.max(id);
+            let fpath = dir.join(format!("{id}.bpk"));
+            if !fpath.exists() {
+                continue;
+            }
+            let Some(pstr) = fpath.to_str() else {
+                continue;
+            };
+            let raw_net = load_checkpoint(net_cfg, pstr, infer_device);
+            let net = if infer_dtype != FloatDType::F32 {
+                raw_net.cast_float_dtype(infer_dtype)
+            } else {
+                raw_net
+            };
+            let entry = PfspEntry {
+                id,
+                global_steps: item["global_steps"].as_u64().unwrap_or(0) as usize,
+                net,
+                ema_wr: item["ema_wr"].as_f64().unwrap_or(0.5) as f32,
+                ema_focus_wr: item["ema_focus_wr"].as_f64().unwrap_or(0.5) as f32,
+                ema_general_wr: item["ema_general_wr"].as_f64().unwrap_or(0.5) as f32,
+                games: item["games"].as_f64().unwrap_or(0.0) as f32,
+                focus_games: item["focus_games"].as_f64().unwrap_or(0.0) as f32,
+            };
+            match item["tier"].as_str().unwrap_or("recent") {
+                "anchor" => self.anchors.push(entry),
+                "reservoir" => self.reservoir.push(entry),
+                _ => self.recent.push_back(entry),
+            }
+            loaded += 1;
+        }
+        if self.next_id <= max_id {
+            self.next_id = max_id + 1;
+        }
+        loaded
     }
 
     /// Sample up to `max_k` distinct opponent flat indices weighted by PFSP priority `(1 - wr)^2 + 0.05`.
@@ -953,12 +1159,14 @@ fn save_full_training_checkpoint(
     optim: &burn::optim::ModuleOptimizer,
     cfg: &PpoConfig,
     pool: &DeckPool,
-    pfsp_meta: &PfspPoolMeta,
+    pfsp_pool: &StratifiedPfspPool,
     updates_done: usize,
     global_steps: usize,
+    ema_adv_std: f32,
 ) {
     save_checkpoint(model_infer, &cfg.save_path);
     let stem = ckpt_stem(&cfg.save_path);
+    let pfsp_meta = pfsp_pool.meta();
 
     // Save AdamW optimizer moments atomically (`<stem>.optim.mpk`)
     let optim_tmp = format!("{stem}.optim.tmp.mpk");
@@ -973,17 +1181,22 @@ fn save_full_training_checkpoint(
     let rnad_path = format!("{stem}.rnad.mpk");
     save_checkpoint(reg_net_infer, &rnad_path);
 
+    // Save PFSP league snapshots (`<stem>.pfsp/<id>.bpk`)
+    let pfsp_state = pfsp_pool.save_to_dir(stem);
+
     // Save full resume state (`<stem>.state.json`)
     let state_json = serde_json::json!({
         "arch": "v4.0-perceiverio-unified-entities",
         "update": updates_done,
         "global_steps": global_steps,
+        "ema_adv_std": ema_adv_std,
         "pfsp_meta": {
             "total_seen": pfsp_meta.total_seen,
             "num_anchors": pfsp_meta.num_anchors,
             "num_reservoir": pfsp_meta.num_reservoir,
             "num_recent": pfsp_meta.num_recent,
         },
+        "pfsp_pool": pfsp_state,
         "arch_cfg": {
             "vocab_size": VOCAB_SIZE,
             "d_model": cfg.d_model,
@@ -1008,6 +1221,7 @@ fn save_full_training_checkpoint(
         "focus_decks": cfg.focus_decks_path,
         "focus_ratio": if cfg.focus_decks_path.is_some() { cfg.focus_ratio } else { 0.0 },
         "mix_random": cfg.mix_random,
+        "mutate_ratio": cfg.mutate_ratio,
         "updates": updates_done,
         "global_steps": global_steps,
         "d_model": cfg.d_model,
@@ -1090,22 +1304,48 @@ fn infer_rollout_chunk(
     keep_old_lp: bool,
     scratch: &mut RolloutScratch,
 ) -> ChunkInferResult {
-    let mut obs_t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
-        .reshape([chunk_n, ACTOR_OBS_DIM]);
+    let obs_t = if infer_dtype == FloatDType::BF16 && step_out.has_bf16() {
+        Tensor::<2>::from_data(
+            TensorData::from_bytes_vec(
+                step_out.actor_obs_bf16.clone(),
+                [chunk_n, ACTOR_OBS_DIM],
+                DType::BF16,
+            ),
+            (infer_device, DType::BF16),
+        )
+    } else {
+        let t = Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+            .reshape([chunk_n, ACTOR_OBS_DIM]);
+        if infer_dtype != FloatDType::F32 {
+            t.cast(infer_dtype)
+        } else {
+            t
+        }
+    };
     let tok_t = Tensor::<1, Int>::from_data(step_out.token_ids.as_slice(), infer_device)
         .reshape([chunk_n, NUM_ENTITY_TOKENS]);
     let eq_t = Tensor::<1, Int>::from_data(step_out.char_equip_ids.as_slice(), infer_device)
         .reshape([chunk_n, CHAR_EQUIP_SLOTS]);
-    let mut priv_t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
-        .reshape([chunk_n, PRIVILEGED_DIM]);
+    let priv_t = if infer_dtype == FloatDType::BF16 && step_out.has_bf16() {
+        Tensor::<2>::from_data(
+            TensorData::from_bytes_vec(
+                step_out.critic_priv_bf16.clone(),
+                [chunk_n, PRIVILEGED_DIM],
+                DType::BF16,
+            ),
+            (infer_device, DType::BF16),
+        )
+    } else {
+        let t = Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+            .reshape([chunk_n, PRIVILEGED_DIM]);
+        if infer_dtype != FloatDType::F32 {
+            t.cast(infer_dtype)
+        } else {
+            t
+        }
+    };
     let msk_t = Tensor::<1>::from_data(step_out.action_mask_f32.as_slice(), infer_device)
         .reshape([chunk_n, ACTION_SPACE_SIZE]);
-
-    // Store rollout observations in `infer_dtype` to halve GPU VRAM on CUDA/Metal!
-    if infer_dtype != FloatDType::F32 {
-        obs_t = obs_t.cast(infer_dtype);
-        priv_t = priv_t.cast(infer_dtype);
-    }
 
     let (lp_t, val_t) = infer_net.forward_rollout(
         obs_t.clone(),
@@ -1115,11 +1355,12 @@ fn infer_rollout_chunk(
         msk_t.clone(),
     );
     let old_lp_t = keep_old_lp.then(|| {
+        let illegal_b = msk_t.clone().lower_elem(0.5);
+        let masked = lp_t.clone().mask_fill(illegal_b, 0.0f32);
         if infer_dtype != FloatDType::F32 {
-            let illegal_b = msk_t.clone().lower_elem(0.5);
-            lp_t.clone().mask_fill(illegal_b, 0.0f32).cast(infer_dtype)
+            masked.cast(infer_dtype)
         } else {
-            lp_t.clone()
+            masked
         }
     });
     let (mut act_f_t, mut chosen_lp_t) = sample_gumbel_on_device(lp_t, msk_t.clone(), infer_device);
@@ -1252,7 +1493,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
     let mut start_update = 0usize;
     let mut global_steps = 0usize;
+    let mut ema_adv_std = 0.5f32;
     let mut resumed_rnad_path: Option<String> = None;
+    let mut resumed_pfsp_state: Option<(String, serde_json::Value)> = None;
 
     let mut model = match cfg.resume_path.as_deref() {
         Some(path) => {
@@ -1285,8 +1528,17 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 }
                 start_update = st["update"].as_u64().unwrap_or(0) as usize;
                 global_steps = st["global_steps"].as_u64().unwrap_or(0) as usize;
+                if let Some(eas) = st["ema_adv_std"].as_f64()
+                    && eas.is_finite()
+                    && eas > 0.0
+                {
+                    ema_adv_std = eas as f32;
+                }
+                if st.get("pfsp_pool").is_some() {
+                    resumed_pfsp_state = Some((stem.to_string(), st["pfsp_pool"].clone()));
+                }
                 println!(
-                    "  -> Restored state.json (update={start_update}, global_steps={global_steps})"
+                    "  -> Restored state.json (update={start_update}, global_steps={global_steps}, ema_adv_std={ema_adv_std:.3})"
                 );
             }
             let optim_path = format!("{stem}.optim.mpk");
@@ -1339,6 +1591,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         cfg.focus_ratio,
     );
     env.set_gamma(cfg.gamma);
+    env.set_mutate_ratio(cfg.mutate_ratio);
 
     let use_ping_pong = match std::env::var("RETAIM_PINGPONG").as_deref() {
         Ok("0") | Ok("false") => false,
@@ -1347,10 +1600,13 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     };
     let profile = std::env::var_os("RETAIM_PROFILE").is_some();
     let half = n / 2;
+    let pack_bf16 = cfg.infer_dtype == FloatDType::BF16;
 
-    let mut step_out = StepBatchOut::new(n);
-    let mut step_out_a = StepBatchOut::new(if use_ping_pong { half } else { 1 });
-    let mut step_out_b = StepBatchOut::new(if use_ping_pong { half } else { 1 });
+    let mut step_out = StepBatchOut::new_with_bf16(n, pack_bf16);
+    let mut step_out_a =
+        StepBatchOut::new_with_bf16(if use_ping_pong { half } else { 1 }, pack_bf16);
+    let mut step_out_b =
+        StepBatchOut::new_with_bf16(if use_ping_pong { half } else { 1 }, pack_bf16);
     if use_ping_pong {
         env.reset_range_into(0..half, &mut step_out_a);
         env.reset_range_into(half..n, &mut step_out_b);
@@ -1362,10 +1618,34 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut rng = MinStdRng::new(cfg.seed.wrapping_mul(997) + 17);
 
     let mut pool = StratifiedPfspPool::new(cfg.pfsp_pool_size);
+    if let Some((ref rstem, ref pfsp_val)) = resumed_pfsp_state {
+        let restored =
+            pool.load_from_state(rstem, pfsp_val, &net_cfg, infer_device, cfg.infer_dtype);
+        if restored > 0 {
+            let pm = pool.meta();
+            println!(
+                "  -> Restored PFSP league pool ({restored} snapshots: a{} r{} n{})",
+                pm.num_anchors, pm.num_reservoir, pm.num_recent
+            );
+        }
+    }
     let pfsp_envs = n / 4;
 
     let t_steps = cfg.rollout_steps.max(1);
     let batch_total = n * t_steps;
+    let total_target_steps = global_steps + cfg.total_updates * batch_total;
+    let belief_col_w_data: [f32; 32] = {
+        let mut w = [0.0f32; 32];
+        for slot in &mut w[0..8] {
+            *slot = 1.0 / 8.0;
+        }
+        for slot in &mut w[8..32] {
+            *slot = 1.0 / 24.0;
+        }
+        w
+    };
+    let belief_col_w =
+        Tensor::<1>::from_data(belief_col_w_data.as_slice(), &train_device).reshape([1, 32]);
     let use_rnad = cfg.rnad_eta > 0.0;
     let use_amp = cfg.infer_dtype != FloatDType::F32
         && ((cfg!(feature = "metal") && cfg.infer_dtype == FloatDType::F16)
@@ -1519,10 +1799,20 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         let progress = ((update - 1) as f64) / (total_target_updates.max(1) as f64);
         let cosine = 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
-        let cur_lr = cfg.lr * (0.1 + 0.9 * cosine);
+        let cur_lr = if start_update == 0 && cfg.total_updates >= 50 && update <= 25 {
+            cfg.lr * (update as f64 / 25.0)
+        } else {
+            cfg.lr * (0.1 + 0.9 * cosine)
+        };
+        let cur_ent_coef = cfg.ent_coef * (0.15 + 0.85 * cosine as f32);
 
-        // Linearly anneal potential-based `hp_shaping` -> 0.0 over first 30% of updates
-        let shape_scale = (1.0 - (progress as f32) / 0.30).clamp(0.0, 1.0);
+        // Linearly anneal potential-based `hp_shaping` -> 0.0 over first 25M absolute steps
+        // (and disable immediately on `--resume`).
+        let shape_scale = if cfg.resume_path.is_some() || global_steps >= HP_SHAPING_DECAY_STEPS {
+            0.0
+        } else {
+            (1.0 - (global_steps as f32) / (HP_SHAPING_DECAY_STEPS as f32)).clamp(0.0, 1.0)
+        };
         env.set_hp_shaping(cfg.hp_shaping * shape_scale);
 
         if use_rnad
@@ -1535,7 +1825,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         }
 
         let infer_net = make_infer_net(&model);
-        let max_active_opps = if n >= 512 { MAX_ACTIVE_PFSP_OPPS } else { 1 };
+        let max_active_opps = MAX_ACTIVE_PFSP_OPPS;
         let active_opps = if pfsp_envs > 0 && !pool.is_empty() {
             pool.sample_active_opponents(max_active_opps, &mut rng)
         } else {
@@ -1544,6 +1834,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let has_pfsp = !active_opps.is_empty();
         let mut pfsp_opp_wins = vec![0.0f32; active_opps.len()];
         let mut pfsp_opp_games = vec![0.0f32; active_opps.len()];
+        let mut pfsp_opp_focus_wins = vec![0.0f32; active_opps.len()];
+        let mut pfsp_opp_focus_games = vec![0.0f32; active_opps.len()];
+        let mut pfsp_opp_gen_wins = vec![0.0f32; active_opps.len()];
+        let mut pfsp_opp_gen_games = vec![0.0f32; active_opps.len()];
 
         // ---- 1. GPU-Resident Rollout (Gated Double-Buffered Ping-Pong on CUDA >= 512 envs) ----
         let roll_t0 = Instant::now();
@@ -1594,9 +1888,15 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         let i = env_off + local_i;
                         if has_pfsp && i < pfsp_envs {
                             let slot = i % active_opps.len();
+                            let won = if winner == (i % 2) as u8 { 1.0 } else { 0.0 };
                             pfsp_opp_games[slot] += 1.0;
-                            if winner == (i % 2) as u8 {
-                                pfsp_opp_wins[slot] += 1.0;
+                            pfsp_opp_wins[slot] += won;
+                            if fin_focus != 255 {
+                                pfsp_opp_focus_games[slot] += 1.0;
+                                pfsp_opp_focus_wins[slot] += won;
+                            } else {
+                                pfsp_opp_gen_games[slot] += 1.0;
+                                pfsp_opp_gen_wins[slot] += won;
                             }
                         }
                     }
@@ -1799,9 +2099,15 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         }
                         if has_pfsp && i < pfsp_envs {
                             let slot = i % active_opps.len();
+                            let won = if winner == (i % 2) as u8 { 1.0 } else { 0.0 };
                             pfsp_opp_games[slot] += 1.0;
-                            if winner == (i % 2) as u8 {
-                                pfsp_opp_wins[slot] += 1.0;
+                            pfsp_opp_wins[slot] += won;
+                            if fin_focus != 255 {
+                                pfsp_opp_focus_games[slot] += 1.0;
+                                pfsp_opp_focus_wins[slot] += won;
+                            } else {
+                                pfsp_opp_gen_games[slot] += 1.0;
+                                pfsp_opp_gen_wins[slot] += won;
                             }
                         }
                     }
@@ -1809,12 +2115,18 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             }
         }
 
-        // Update win-rate stats for every active stratified PFSP opponent
+        // Update EMA win-rate stats for every active stratified PFSP opponent
         for (slot, &pool_idx) in active_opps.iter().enumerate() {
             if pfsp_opp_games[slot] > 0.0 {
                 let entry = pool.get_mut(pool_idx);
-                entry.self_wins += pfsp_opp_wins[slot];
-                entry.games += pfsp_opp_games[slot];
+                entry.record_batch(
+                    pfsp_opp_wins[slot],
+                    pfsp_opp_games[slot],
+                    pfsp_opp_focus_wins[slot],
+                    pfsp_opp_focus_games[slot],
+                    pfsp_opp_gen_wins[slot],
+                    pfsp_opp_gen_games[slot],
+                );
             }
         }
         global_steps += batch_total;
@@ -1978,41 +2290,84 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         // Bootstrap final oracle values (single batched forward)
         let t_boot0 = Instant::now();
-        let (boot_obs_slice, boot_tok_slice, boot_eq_slice, boot_priv_slice, boot_actors) =
-            if use_ping_pong {
+        let (boot_obs, boot_priv, boot_tok_slice, boot_eq_slice, boot_actors) = if use_ping_pong {
+            let bo = if pack_bf16 && step_out_a.has_bf16() && step_out_b.has_bf16() {
+                let mut b = Vec::with_capacity(n * ACTOR_OBS_DIM * 2);
+                b.extend_from_slice(&step_out_a.actor_obs_bf16);
+                b.extend_from_slice(&step_out_b.actor_obs_bf16);
+                Tensor::<2>::from_data(
+                    TensorData::from_bytes_vec(b, [n, ACTOR_OBS_DIM], DType::BF16),
+                    (infer_device, DType::BF16),
+                )
+            } else {
                 let mut o = Vec::with_capacity(n * ACTOR_OBS_DIM);
                 o.extend_from_slice(&step_out_a.actor_obs);
                 o.extend_from_slice(&step_out_b.actor_obs);
-                let mut tk = Vec::with_capacity(n * NUM_ENTITY_TOKENS);
-                tk.extend_from_slice(&step_out_a.token_ids);
-                tk.extend_from_slice(&step_out_b.token_ids);
-                let mut eq = Vec::with_capacity(n * CHAR_EQUIP_SLOTS);
-                eq.extend_from_slice(&step_out_a.char_equip_ids);
-                eq.extend_from_slice(&step_out_b.char_equip_ids);
+                Tensor::<1>::from_data(o.as_slice(), infer_device).reshape([n, ACTOR_OBS_DIM])
+            };
+            let bp = if pack_bf16 && step_out_a.has_bf16() && step_out_b.has_bf16() {
+                let mut b = Vec::with_capacity(n * PRIVILEGED_DIM * 2);
+                b.extend_from_slice(&step_out_a.critic_priv_bf16);
+                b.extend_from_slice(&step_out_b.critic_priv_bf16);
+                Tensor::<2>::from_data(
+                    TensorData::from_bytes_vec(b, [n, PRIVILEGED_DIM], DType::BF16),
+                    (infer_device, DType::BF16),
+                )
+            } else {
                 let mut pr = Vec::with_capacity(n * PRIVILEGED_DIM);
                 pr.extend_from_slice(&step_out_a.critic_priv);
                 pr.extend_from_slice(&step_out_b.critic_priv);
-                let mut ac = Vec::with_capacity(n);
-                ac.extend_from_slice(&step_out_a.next_actors);
-                ac.extend_from_slice(&step_out_b.next_actors);
-                (o, tk, eq, pr, ac)
-            } else {
-                (
-                    step_out.actor_obs.clone(),
-                    step_out.token_ids.clone(),
-                    step_out.char_equip_ids.clone(),
-                    step_out.critic_priv.clone(),
-                    step_out.next_actors.clone(),
-                )
+                Tensor::<1>::from_data(pr.as_slice(), infer_device).reshape([n, PRIVILEGED_DIM])
             };
-        let boot_obs = Tensor::<1>::from_data(boot_obs_slice.as_slice(), infer_device)
-            .reshape([n, ACTOR_OBS_DIM]);
+            let mut tk = Vec::with_capacity(n * NUM_ENTITY_TOKENS);
+            tk.extend_from_slice(&step_out_a.token_ids);
+            tk.extend_from_slice(&step_out_b.token_ids);
+            let mut eq = Vec::with_capacity(n * CHAR_EQUIP_SLOTS);
+            eq.extend_from_slice(&step_out_a.char_equip_ids);
+            eq.extend_from_slice(&step_out_b.char_equip_ids);
+            let mut ac = Vec::with_capacity(n);
+            ac.extend_from_slice(&step_out_a.next_actors);
+            ac.extend_from_slice(&step_out_b.next_actors);
+            (bo, bp, tk, eq, ac)
+        } else {
+            let bo = if pack_bf16 && step_out.has_bf16() {
+                Tensor::<2>::from_data(
+                    TensorData::from_bytes_vec(
+                        step_out.actor_obs_bf16.clone(),
+                        [n, ACTOR_OBS_DIM],
+                        DType::BF16,
+                    ),
+                    (infer_device, DType::BF16),
+                )
+            } else {
+                Tensor::<1>::from_data(step_out.actor_obs.as_slice(), infer_device)
+                    .reshape([n, ACTOR_OBS_DIM])
+            };
+            let bp = if pack_bf16 && step_out.has_bf16() {
+                Tensor::<2>::from_data(
+                    TensorData::from_bytes_vec(
+                        step_out.critic_priv_bf16.clone(),
+                        [n, PRIVILEGED_DIM],
+                        DType::BF16,
+                    ),
+                    (infer_device, DType::BF16),
+                )
+            } else {
+                Tensor::<1>::from_data(step_out.critic_priv.as_slice(), infer_device)
+                    .reshape([n, PRIVILEGED_DIM])
+            };
+            (
+                bo,
+                bp,
+                step_out.token_ids.clone(),
+                step_out.char_equip_ids.clone(),
+                step_out.next_actors.clone(),
+            )
+        };
         let boot_tok = Tensor::<1, Int>::from_data(boot_tok_slice.as_slice(), infer_device)
             .reshape([n, NUM_ENTITY_TOKENS]);
         let boot_eq = Tensor::<1, Int>::from_data(boot_eq_slice.as_slice(), infer_device)
             .reshape([n, CHAR_EQUIP_SLOTS]);
-        let boot_priv = Tensor::<1>::from_data(boot_priv_slice.as_slice(), infer_device)
-            .reshape([n, PRIVILEGED_DIM]);
         let next_vals: Vec<f32> = infer_net
             .forward_value(boot_obs, boot_tok, boot_eq, boot_priv)
             .into_data()
@@ -2058,10 +2413,15 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             adv_var_sum += d * d * lm;
         }
         let adv_std = (adv_var_sum / lm_denom + 1e-8).sqrt();
+        if adv_std.is_finite() && adv_std > 1e-6 {
+            ema_adv_std = EMA_ADV_DECAY * ema_adv_std + (1.0 - EMA_ADV_DECAY) * adv_std;
+        }
+        let adv_scale = ema_adv_std.clamp(ADV_SCALE_MIN, ADV_SCALE_MAX);
+        let lambda_kl = cfg.rnad_eta / adv_scale;
         for i in 0..batch_total {
             let lm = learner_mask_buf[i];
             let norm_adv = if lm > 0.5 {
-                (advantages[i] - adv_mean) / adv_std
+                (advantages[i] - adv_mean) / adv_scale
             } else {
                 0.0
             };
@@ -2202,37 +2562,53 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 .sum()
                 .div(lm_denom.clone());
 
-                // 3. Permutation-Invariant Belief Head loss:
-                //    [0..8] dice Huber + [8..32] opp hand/pile bag Huber + [32..64] top-32 multi-label BCE
+                // 3. Permutation-Invariant Belief Head loss (zero-slice, strictly `lm_t`-masked):
+                //    [0..8] dice Huber (w=1/8) + [8..32] opp hand/pile bag Huber (w=1/24) + [32..64] top-32 BCE
                 let h_32 = huber_elementwise(
                     belief_pred.clone().slice([0..cur_mb, 0..32])
                         - priv_t.clone().slice([0..cur_mb, 0..32]),
                     1.0,
                 );
-                let dice_loss = h_32.clone().slice([0..cur_mb, 0..8]).mean();
-                let bag_loss = h_32.slice([0..cur_mb, 8..32]).mean();
+                let dice_bag_row = (h_32 * belief_col_w.clone()).sum_dim(1).squeeze_dim::<1>(1);
 
                 let b_staples = belief_pred.slice([0..cur_mb, 32..PRIVILEGED_DIM]);
                 let p_staples = priv_t.slice([0..cur_mb, 32..PRIVILEGED_DIM]);
-                let staple_bce = bce_with_logits_elementwise(b_staples, p_staples).mean();
+                let staple_row = bce_with_logits_elementwise(b_staples, p_staples)
+                    .mean_dim(1)
+                    .squeeze_dim::<1>(1);
 
-                let belief_loss = dice_loss + bag_loss + staple_bce;
+                let belief_loss = ((dice_bag_row + staple_row) * lm_t.clone())
+                    .sum()
+                    .div(lm_denom.clone());
 
-                // 4. Entropy bonus
+                // 4. Entropy bonus + FP32 shift-invariant legal-logit variance z-loss
                 let illegal_bool = msk_t.clone().lower_elem(0.5);
                 let safe_lp = log_probs.mask_fill(illegal_bool, 0.0f32);
-                let probs = safe_lp.clone().exp() * msk_t;
+                let probs = safe_lp.clone().exp() * msk_t.clone();
                 let ent_per_state = -(probs.clone() * safe_lp.clone())
                     .sum_dim(1)
                     .squeeze_dim::<1>(1);
                 let entropy = (ent_per_state * lm_t.clone()).sum().div(lm_denom.clone());
 
+                let n_legal = msk_t.clone().sum_dim(1).clamp_min(1.0);
+                let mean_legal_lp = safe_lp.clone().sum_dim(1).div(n_legal.clone());
+                let centered_lp = (safe_lp.clone() - mean_legal_lp) * msk_t;
+                let z_loss_per_state = (centered_lp.clone() * centered_lp)
+                    .sum_dim(1)
+                    .div(n_legal)
+                    .squeeze_dim::<1>(1);
+                let z_loss = (z_loss_per_state * lm_t.clone())
+                    .sum()
+                    .div(lm_denom.clone());
+
                 let mut loss = pg_loss.clone()
                     + (v_oracle_loss.clone() + v_pub_loss.clone()).mul_scalar(cfg.vf_coef)
                     + belief_loss.clone().mul_scalar(cfg.belief_coef)
-                    - entropy.clone().mul_scalar(cfg.ent_coef);
+                    - entropy.clone().mul_scalar(cur_ent_coef)
+                    + z_loss.mul_scalar(Z_LOSS_COEF);
 
-                // 5. Exact Single-Counted R-NaD step-t KL penalty (self-play only: masked by `sp_t`; `reg_inf` is pre-masked)
+                // 5. Exact Single-Counted R-NaD step-t KL penalty (self-play only: masked by `sp_t`;
+                //    divided by `lm_denom` and scaled by `eta / adv_scale` to match `pg_loss` scale!)
                 let mut rnad_kl_det: Option<Tensor<1>> = None;
                 if let Some(ref reg_lp_ep) = ep_reg_lp {
                     let mut reg_lp_t = reg_lp_ep.clone().slice([start..end, 0..ACTION_SPACE_SIZE]);
@@ -2242,12 +2618,11 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     let kl_per_state = (probs * (safe_lp - reg_lp_t))
                         .sum_dim(1)
                         .squeeze_dim::<1>(1);
-                    let sp_denom = sp_t.clone().sum().clamp_min(1.0);
-                    let kl_loss = (kl_per_state * sp_t).sum().div(sp_denom);
+                    let kl_loss = (kl_per_state * sp_t).sum().div(lm_denom.clone());
                     if should_log {
                         rnad_kl_det = Some(kl_loss.clone().detach());
                     }
-                    loss = loss + kl_loss.mul_scalar(cfg.rnad_eta);
+                    loss = loss + kl_loss.mul_scalar(lambda_kl);
                 }
 
                 // Track approx_kl on GPU for epoch early-stopping (no mid-epoch sync)
@@ -2394,7 +2769,12 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
             && cfg.pfsp_snapshot_every > 0
             && update.is_multiple_of(cfg.pfsp_snapshot_every)
         {
-            pool.push_snapshot(make_infer_net(&model), &mut rng);
+            pool.push_snapshot(
+                make_infer_net(&model),
+                global_steps,
+                total_target_steps,
+                &mut rng,
+            );
         }
 
         if should_log {
@@ -2589,9 +2969,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 &optim,
                 cfg,
                 &deck_pool,
-                &pool.meta(),
+                &pool,
                 update,
                 global_steps,
+                ema_adv_std,
             );
         }
 
@@ -2609,9 +2990,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         &optim,
         cfg,
         &deck_pool,
-        &pool.meta(),
+        &pool,
         last_update,
         global_steps,
+        ema_adv_std,
     );
     println!(
         "[Retaim SOTA-v4.0 Burn-RL] Saved final checkpoint to {} (+ .optim.mpk, .rnad.mpk, .state.json, .meta.json, .metrics.jsonl)",
@@ -2648,6 +3030,150 @@ mod tests {
         assert!(rnad_path.exists());
         assert!(!dir.join("model.rnad.tmp.mpk").exists());
         let _reloaded_rnad = load_checkpoint(&net_cfg, rnad_str, &device);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f32_to_bf16_bits_rne_edge_cases() {
+        use crate::vec_env::f32_to_bf16_bits;
+
+        assert_eq!(f32_to_bf16_bits(0.0), 0x0000);
+        assert_eq!(f32_to_bf16_bits(-0.0), 0x8000);
+        assert_eq!(f32_to_bf16_bits(1.0), 0x3F80);
+        assert_eq!(f32_to_bf16_bits(-2.0), 0xC000);
+        // Tie-to-even: LSB=0 stays 0x3F80; LSB=1 rounds up to 0x3F82
+        assert_eq!(f32_to_bf16_bits(f32::from_bits(0x3F80_8000)), 0x3F80);
+        assert_eq!(f32_to_bf16_bits(f32::from_bits(0x3F81_8000)), 0x3F82);
+        // Above midpoint rounds up regardless of LSB
+        assert_eq!(f32_to_bf16_bits(f32::from_bits(0x3F80_8001)), 0x3F81);
+        // Infinities and overflow to infinity
+        assert_eq!(f32_to_bf16_bits(f32::INFINITY), 0x7F80);
+        assert_eq!(f32_to_bf16_bits(f32::NEG_INFINITY), 0xFF80);
+        assert_eq!(f32_to_bf16_bits(f32::MAX), 0x7F80);
+        // NaN preserves NaN exponent and sets quiet bit
+        let qnan = f32_to_bf16_bits(f32::from_bits(0x7F80_0001));
+        assert_eq!(qnan & 0x7F80, 0x7F80);
+        assert_ne!(qnan & 0x007F, 0);
+    }
+
+    #[test]
+    fn pfsp_pool_ema_update_and_disk_persistence_roundtrip() {
+        let device = Device::default();
+        let net_cfg = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1);
+        let net = net_cfg.init(&device);
+        let mut rng = MinStdRng::new(42);
+        let dir = std::env::temp_dir().join(format!("retaim_pfsp_persist_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = dir.join("ckpt");
+        let stem_str = stem.to_str().unwrap();
+
+        let mut pool = StratifiedPfspPool::new(8);
+        // Smoke fallback puts first snapshot in anchor tier
+        pool.push_snapshot(net.clone(), 1024, 10_000, &mut rng);
+        // Second snapshot goes into recent tier
+        pool.push_snapshot(net.clone(), 2048, 10_000, &mut rng);
+        assert_eq!(pool.anchors.len(), 1);
+        assert_eq!(pool.recent.len(), 1);
+
+        // Record focus & general wins and verify EMA moves smoothly from 0.5
+        pool.get_mut(0).record_batch(10.0, 10.0, 8.0, 8.0, 2.0, 2.0);
+        assert!(pool.get(0).ema_wr > 0.5 && pool.get(0).ema_wr < 1.0);
+        assert!(pool.get(0).ema_focus_wr > 0.5);
+        assert!(pool.get(0).ema_general_wr > 0.5);
+        let saved_wr = pool.get(0).ema_wr;
+        let saved_games = pool.get(0).games;
+
+        // Place a stale file in `.pfsp/` and verify save prunes it
+        let pfsp_dir = Path::new(&format!("{stem_str}.pfsp")).to_path_buf();
+        std::fs::create_dir_all(&pfsp_dir).unwrap();
+        let stale = pfsp_dir.join("999.bpk");
+        std::fs::write(&stale, b"stale").unwrap();
+
+        let json_state = pool.save_to_dir(stem_str);
+        assert!(!stale.exists(), "evicted/stale .bpk must be pruned");
+        assert!(pfsp_dir.join("1.bpk").exists());
+        assert!(pfsp_dir.join("2.bpk").exists());
+
+        let mut reloaded = StratifiedPfspPool::new(8);
+        let count =
+            reloaded.load_from_state(stem_str, &json_state, &net_cfg, &device, FloatDType::F32);
+        assert_eq!(count, 2);
+        assert_eq!(reloaded.anchors.len(), 1);
+        assert_eq!(reloaded.recent.len(), 1);
+        assert!((reloaded.get(0).ema_wr - saved_wr).abs() < 1e-6);
+        assert!((reloaded.get(0).games - saved_games).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bf16_step_batch_packing_and_rnad_adv_scale_resume_smoke() {
+        let mut env = RustBatchEnv::new(4, 99, 0.01);
+        env.set_mutate_ratio(0.5);
+        let mut out = StepBatchOut::new_with_bf16(4, true);
+        env.reset_all_into(&mut out);
+        assert!(out.has_bf16());
+        assert_eq!(out.actor_obs_bf16.len(), 4 * ACTOR_OBS_DIM * 2);
+        assert_eq!(out.critic_priv_bf16.len(), 4 * PRIVILEGED_DIM * 2);
+
+        // Verify BF16 roundtrip matches original f32 within BF16 mantissa precision
+        for (i, &orig) in out.actor_obs.iter().take(64).enumerate() {
+            let bits =
+                u16::from_le_bytes([out.actor_obs_bf16[i * 2], out.actor_obs_bf16[i * 2 + 1]]);
+            let decoded = f32::from_bits((bits as u32) << 16);
+            assert!(
+                (decoded - orig).abs() <= orig.abs() * 0.01 + 1e-6,
+                "bf16 pack mismatch at {i}: {orig} vs {decoded}"
+            );
+        }
+
+        // Verify training + resume persists ema_adv_std and PFSP snapshots
+        let device = Device::default();
+        let dir = std::env::temp_dir().join(format!("retaim_wave1_resume_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = dir.join("run");
+        let stem_str = stem.to_str().unwrap();
+
+        let cfg = PpoConfig {
+            num_envs: 4,
+            rollout_steps: 4,
+            total_updates: 2,
+            minibatch_size: 8,
+            ppo_epochs: 1,
+            d_model: 32,
+            n_heads: 2,
+            n_layers: 1,
+            pfsp_pool_size: 4,
+            pfsp_snapshot_every: 1,
+            mutate_ratio: 0.25,
+            log_every: 1,
+            eval_every: 0,
+            save_every: 0,
+            save_path: stem_str.to_string(),
+            ..PpoConfig::default()
+        };
+        run_ppo_training(&cfg, &device);
+        let state_raw = std::fs::read_to_string(format!("{stem_str}.state.json")).unwrap();
+        let state_val: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        assert!(
+            state_val["ema_adv_std"]
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && v > 0.0)
+        );
+        assert!(Path::new(&format!("{stem_str}.pfsp")).is_dir());
+
+        let resume_cfg = PpoConfig {
+            resume_path: Some(format!("{stem_str}.bpk")),
+            total_updates: 1,
+            ..cfg
+        };
+        run_ppo_training(&resume_cfg, &device);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

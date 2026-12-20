@@ -44,7 +44,8 @@ use crate::ppo::{
     load_checkpoint_for_inference, parse_precision_dtype, resolve_deck_pool, run_ppo_training,
 };
 use crate::search_nn::{
-    BeliefSearchConfig, belief_puct_search, belief_puct_search_detailed_masked,
+    BeliefSearchConfig, OppDeckEvidence, belief_puct_search,
+    belief_puct_search_detailed_masked_with_evidence,
 };
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
@@ -736,7 +737,13 @@ fn run_neural_server_bot(
                                     scfg.deadline_ms
                                         .map(|ms| Instant::now() + Duration::from_millis(ms))
                                 });
-                            let dec = belief_puct_search_detailed_masked(
+                            let (seen_initial_counts, hidden_initial_removed) =
+                                session.borrow().opp_seen_initial_counts();
+                            let opp_evidence = OppDeckEvidence {
+                                seen_initial_counts,
+                                hidden_initial_removed,
+                            };
+                            let dec = belief_puct_search_detailed_masked_with_evidence(
                                 &REGISTRY_V2,
                                 shadow,
                                 net,
@@ -745,6 +752,7 @@ fn run_neural_server_bot(
                                 (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
                                 deadline,
                                 Some(view.mask_bits),
+                                Some(&opp_evidence),
                             );
                             if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
                                 search_dec = Some(dec);
@@ -1226,6 +1234,9 @@ fn main() {
             if let Some(v) = arg_val(&args, "--mix-random").and_then(|s| s.parse().ok()) {
                 cfg.mix_random = v;
             }
+            if let Some(v) = arg_val(&args, "--mutate-ratio").and_then(|s| s.parse().ok()) {
+                cfg.mutate_ratio = v;
+            }
             if let Some(v) = arg_val(&args, "--precision") {
                 cfg.infer_dtype = parse_precision_dtype(&v);
             }
@@ -1701,6 +1712,7 @@ mod tests {
             c_puct: 1.5,
             max_considered_actions: 4,
             deadline_ms: None,
+            ..BeliefSearchConfig::default()
         };
         let non_lethal_choice = belief_puct_search_with_deadline(
             &REGISTRY_V2,
@@ -1814,6 +1826,7 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
     }
 
     #[test]
@@ -1922,6 +1935,7 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
     }
 
     #[test]
@@ -1935,7 +1949,7 @@ mod tests {
         for (name, exp_envs, exp_d) in [
             ("m4", 128, 128),
             ("m4-pro", 256, 192),
-            ("l4", 1024, 256),
+            ("l4", 2048, 256),
             ("cpu", 32, 64),
         ] {
             let c = PpoConfig::from_preset(name);
@@ -2088,6 +2102,7 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
 
         let mut env = RustBatchEnv::new(1, 11, 0.0);
         let mut out = StepBatchOut::new(1);

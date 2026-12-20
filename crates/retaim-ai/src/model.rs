@@ -125,12 +125,13 @@ fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usi
                 return 1;
             }
             // If RETAIM_CUDA_TARGET_M > 0, allow larger g on large-S layers (token_fc/cross_kv)
-            // capped so intermediate dW `[g, d_in, d_out]` stays <= 256 MiB (BF16/F16 = 2 bytes).
+            // capped so intermediate dW `[g, d_in, d_out]` stays <= 64 MiB (BF16/F16 = 2 bytes,
+            // fits inside Blackwell's 128 MiB L2 cache).
             let target_m = cuda_target_m();
             if target_m > 0 {
                 let elem_bytes = 2usize;
                 let max_vram_g =
-                    (256 * 1024 * 1024) / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
+                    (64 * 1024 * 1024) / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
                 let vram_pow2 = if max_vram_g >= 1 {
                     1usize << max_vram_g.ilog2()
                 } else {
@@ -211,15 +212,69 @@ fn cuda_fused_infer() -> bool {
 }
 
 #[inline]
+fn pick_split_k_2stage(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> (usize, usize) {
+    let g = pick_split_k(rows, mode, d_in, d_out);
+    if mode != SplitKMode::Train || g < 16 || d_in * d_out < 1024 {
+        return (1, g);
+    }
+    let elem_bytes = 2usize;
+    let w_bytes = (d_in * d_out * elem_bytes).max(1);
+    let max_outer_by_g = g / 4; // keep g_inner >= 4
+    let max_outer_by_l2 = (4 * 1024 * 1024) / w_bytes;
+    let max_outer = max_outer_by_g.min(max_outer_by_l2);
+    if max_outer < 2 {
+        return (1, g);
+    }
+    let mut g_outer = 1usize;
+    while g_outer * 2 <= max_outer && (g_outer * d_in * d_out) / (8 * 256) < 192 {
+        g_outer *= 2;
+    }
+    (g_outer, g / g_outer)
+}
+
+#[inline]
+fn tensor_float_dtype<const D: usize>(t: &Tensor<D>) -> FloatDType {
+    match t.dtype() {
+        DType::F16 => FloatDType::F16,
+        DType::BF16 => FloatDType::BF16,
+        _ => FloatDType::F32,
+    }
+}
+
+#[inline]
+fn split_k_matmul(
+    x: Tensor<2>,
+    w: Tensor<2>,
+    g_outer: usize,
+    g_inner: usize,
+    d_in: usize,
+    d_out: usize,
+) -> Tensor<3> {
+    let g = g_outer * g_inner;
+    let rows = x.dims()[0];
+    let m = rows / g;
+    if g_outer > 1 {
+        let w_dtype = tensor_float_dtype(&x);
+        let ones = Tensor::<2>::ones([g_outer, 1], &x.device()).cast(w_dtype);
+        let w4 = ones
+            .matmul(w.reshape([1, d_in * d_out]))
+            .reshape([g_outer, 1, d_in, d_out]);
+        let x4 = x.reshape([g_outer, g_inner, m, d_in]);
+        x4.matmul(w4).reshape([g, m, d_out])
+    } else {
+        x.reshape([g, m, d_in]).matmul(w.unsqueeze_dim::<3>(0))
+    }
+}
+
+#[inline]
 fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
     if mode != SplitKMode::Off {
         let [b, d_in] = x.dims();
         let d_out = lin.weight.dims()[1];
-        let g = pick_split_k(b, mode, d_in, d_out);
+        let (g_outer, g_inner) = pick_split_k_2stage(b, mode, d_in, d_out);
+        let g = g_outer * g_inner;
         if g > 1 {
-            let x3 = x.reshape([g, b / g, d_in]);
-            let w3 = lin.weight.val().unsqueeze_dim::<3>(0);
-            let mut out = x3.matmul(w3);
+            let mut out = split_k_matmul(x, lin.weight.val(), g_outer, g_inner, d_in, d_out);
             if let Some(bias) = &lin.bias {
                 out = add_bias_split_k(out, bias, g, d_out, mode);
             }
@@ -235,11 +290,17 @@ fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
     let n = b * s;
     let d_out = lin.weight.dims()[1];
     if mode != SplitKMode::Off {
-        let g = pick_split_k(n, mode, d_in, d_out);
+        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_out);
+        let g = g_outer * g_inner;
         if g > 1 {
-            let x3 = x.reshape([g, n / g, d_in]);
-            let w3 = lin.weight.val().unsqueeze_dim::<3>(0);
-            let mut out = x3.matmul(w3);
+            let mut out = split_k_matmul(
+                x.reshape([n, d_in]),
+                lin.weight.val(),
+                g_outer,
+                g_inner,
+                d_in,
+                d_out,
+            );
             if let Some(bias) = &lin.bias {
                 out = add_bias_split_k(out, bias, g, d_out, mode);
             }
@@ -257,19 +318,20 @@ fn linear_3d_split2(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> (Tensor<3>,
     let d_half = d_tot / 2;
     let n = b * s;
     let w = lin.weight.val();
+    let x2 = x.reshape([n, d_in]);
     if mode != SplitKMode::Off {
-        let g = pick_split_k(n, mode, d_in, d_half);
+        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_half);
+        let g = g_outer * g_inner;
         if g > 1 {
-            let x3 = x.reshape([g, n / g, d_in]);
-            let w0 = w.clone().slice([0..d_in, 0..d_half]).unsqueeze_dim::<3>(0);
-            let w1 = w.slice([0..d_in, d_half..d_tot]).unsqueeze_dim::<3>(0);
+            let w0 = w.clone().slice([0..d_in, 0..d_half]);
+            let w1 = w.slice([0..d_in, d_half..d_tot]);
             return (
-                x3.clone().matmul(w0).reshape([b, s, d_half]),
-                x3.matmul(w1).reshape([b, s, d_half]),
+                split_k_matmul(x2.clone(), w0, g_outer, g_inner, d_in, d_half)
+                    .reshape([b, s, d_half]),
+                split_k_matmul(x2, w1, g_outer, g_inner, d_in, d_half).reshape([b, s, d_half]),
             );
         }
     }
-    let x2 = x.reshape([n, d_in]);
     let w0 = w.clone().slice([0..d_in, 0..d_half]);
     let w1 = w.slice([0..d_in, d_half..d_tot]);
     (
@@ -290,26 +352,23 @@ fn linear_3d_split3(
     let d_third = d_tot / 3;
     let n = b * s;
     let w = lin.weight.val();
+    let x2 = x.reshape([n, d_in]);
     if mode != SplitKMode::Off {
-        let g = pick_split_k(n, mode, d_in, d_third);
+        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_third);
+        let g = g_outer * g_inner;
         if g > 1 {
-            let x3 = x.reshape([g, n / g, d_in]);
-            let w0 = w.clone().slice([0..d_in, 0..d_third]).unsqueeze_dim::<3>(0);
-            let w1 = w
-                .clone()
-                .slice([0..d_in, d_third..(d_third * 2)])
-                .unsqueeze_dim::<3>(0);
-            let w2 = w
-                .slice([0..d_in, (d_third * 2)..d_tot])
-                .unsqueeze_dim::<3>(0);
+            let w0 = w.clone().slice([0..d_in, 0..d_third]);
+            let w1 = w.clone().slice([0..d_in, d_third..(d_third * 2)]);
+            let w2 = w.slice([0..d_in, (d_third * 2)..d_tot]);
             return (
-                x3.clone().matmul(w0).reshape([b, s, d_third]),
-                x3.clone().matmul(w1).reshape([b, s, d_third]),
-                x3.matmul(w2).reshape([b, s, d_third]),
+                split_k_matmul(x2.clone(), w0, g_outer, g_inner, d_in, d_third)
+                    .reshape([b, s, d_third]),
+                split_k_matmul(x2.clone(), w1, g_outer, g_inner, d_in, d_third)
+                    .reshape([b, s, d_third]),
+                split_k_matmul(x2, w2, g_outer, g_inner, d_in, d_third).reshape([b, s, d_third]),
             );
         }
     }
-    let x2 = x.reshape([n, d_in]);
     let w0 = w.clone().slice([0..d_in, 0..d_third]);
     let w1 = w.clone().slice([0..d_in, d_third..(d_third * 2)]);
     let w2 = w.slice([0..d_in, (d_third * 2)..d_tot]);
@@ -321,10 +380,9 @@ fn linear_3d_split3(
 }
 
 #[inline]
-fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
-    let dtype = x.dtype();
-    if dtype == DType::F16 {
-        let inv_rms = if pure_f16_infer {
+fn fast_rms_inv<const D: usize>(x: &Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
+    if x.dtype() == DType::F16 {
+        if pure_f16_infer {
             // Pure-F16 inference (no backward): scale by 0.25 to avoid F16 square overflow up to
             // |x| = 1023 while CubeCL `mean_dim` accumulates in F32.
             let mean_sq_scaled = x.clone().mul_scalar(0.25f32).square().mean_dim(D - 1);
@@ -337,13 +395,26 @@ fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D
             // F16 before multiplying by `2 * x / D`.
             let mean_sq = x.clone().cast(FloatDType::F32).square().mean_dim(D - 1);
             (mean_sq + 1e-5f32).sqrt().recip().cast(FloatDType::F16)
-        };
-        x * inv_rms
+        }
     } else {
         let mean_sq = x.clone().square().mean_dim(D - 1);
-        let inv_rms = (mean_sq + 1e-5f32).sqrt().recip();
-        x * inv_rms
+        (mean_sq + 1e-5f32).sqrt().recip()
     }
+}
+
+#[inline]
+fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
+    let inv_rms = fast_rms_inv(&x, pure_f16_infer);
+    x * inv_rms
+}
+
+/// Compute RMS inv-scale on contiguous `[B, S, H, Dh]` (keeps `line_size=8` `mean_dim(3)`),
+/// then apply the multiply after `.swap_dims(1, 2)` so CubeCL fusion emits a contiguous
+/// `[B, H, S, Dh]` tensor directly with zero extra copy kernel.
+#[inline]
+fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
+    let inv_rms = fast_rms_inv(&x, pure_f16_infer);
+    x.swap_dims(1, 2) * inv_rms.swap_dims(1, 2)
 }
 
 #[inline]
@@ -418,17 +489,15 @@ impl LatentBlock {
         let v = v_raw
             .reshape([bsz, seq, self.n_heads, self.head_dim])
             .swap_dims(1, 2);
-        // Apply QK-Norm BEFORE `.swap_dims(1, 2)` on contiguous `[B, S, H, Dh]` for CubeCL line_size=4 fusion
-        let k = fast_rms_norm(
+        // Pre-swap contiguous QK-Norm (line_size=8 mean_dim(3), fused swap_dims output)
+        let k = fast_rms_norm_swap12(
             k_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
             pure_f16_infer,
-        )
-        .swap_dims(1, 2);
-        let q = fast_rms_norm(
+        );
+        let q = fast_rms_norm_swap12(
             q_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
             pure_f16_infer,
-        )
-        .swap_dims(1, 2);
+        );
 
         let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
         let attn = safe_attn_softmax(scores, w_dtype);
@@ -630,20 +699,32 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn embed_ids(&self, ids: Tensor<2, Int>, out_dtype: FloatDType) -> Tensor<3> {
+    fn embed_ids(
+        &self,
+        ids: Tensor<2, Int>,
+        out_dtype: FloatDType,
+        pure_lowp_infer: bool,
+    ) -> Tensor<3> {
         let emb = {
             #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
             {
-                // Use `gather` on GPU backends so backward uses parallel atomic `scatter_add`
-                // instead of Burn's 32-thread serial `select_assign` embedding backward kernel.
-                let [bsz, seq] = ids.dims();
-                let w = self.id_emb.weight.val();
-                let d_emb = w.dims()[1];
-                let idx_2d = ids.reshape([bsz * seq, 1]).repeat_dim(1, d_emb);
-                w.gather(0, idx_2d).reshape([bsz, seq, d_emb])
+                if pure_lowp_infer {
+                    // Pure inference (no backward): fast vectorized `float_select` without
+                    // expanding a 32x index buffer for `gather`.
+                    self.id_emb.forward(ids)
+                } else {
+                    // Training backward: `gather` triggers parallel atomic `scatter_add`
+                    // instead of Burn's 32-thread serial `select_assign` embedding backward kernel.
+                    let [bsz, seq] = ids.dims();
+                    let w = self.id_emb.weight.val();
+                    let d_emb = w.dims()[1];
+                    let idx_2d = ids.reshape([bsz * seq, 1]).repeat_dim(1, d_emb);
+                    w.gather(0, idx_2d).reshape([bsz, seq, d_emb])
+                }
             }
             #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
             {
+                let _ = pure_lowp_infer;
                 self.id_emb.forward(ids)
             }
         };
@@ -721,10 +802,12 @@ impl RetaimNet {
             let tok_6_20 = tok_clamped.clone().slice([0..bsz, 6..ACTION_DECODE_TOKENS]);
             let tok_20_64 = tok_clamped.slice([0..bsz, ACTION_DECODE_TOKENS..NUM_ENTITY_TOKENS]);
 
-            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype);
-            let emb_6_20 = self.embed_ids(tok_6_20, w_dtype);
-            let emb_20_64 = self.embed_ids(tok_20_64, w_dtype);
-            let eq_vec = self.embed_ids(eq_clamped, w_dtype).reshape([bsz, 6, 4, 32]);
+            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype, pure_lowp_infer);
+            let emb_6_20 = self.embed_ids(tok_6_20, w_dtype, pure_lowp_infer);
+            let emb_20_64 = self.embed_ids(tok_20_64, w_dtype, pure_lowp_infer);
+            let eq_vec = self
+                .embed_ids(eq_clamped, w_dtype, pure_lowp_infer)
+                .reshape([bsz, 6, 4, 32]);
 
             let t_0_6 = t_feat.clone().slice([0..bsz, 0..6, 0..TOKEN_FEAT_DIM]);
             let t_6_20 = t_feat
@@ -772,7 +855,7 @@ impl RetaimNet {
             (e_tok, Some(act_tok))
         } else {
             let ids_all = Tensor::cat(vec![token_ids, char_equip_ids], 1).clamp(0, max_tok_id);
-            let emb_all = self.embed_ids(ids_all, w_dtype); // [B, 88, 32]
+            let emb_all = self.embed_ids(ids_all, w_dtype, pure_lowp_infer); // [B, 88, 32]
             let id_vec = emb_all.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..32]); // [B, 64, 32]
             let t_in = Tensor::cat(vec![t_feat, id_vec], 2); // [B, 64, 48]
             let e_tok_raw = silu(fast_rms_norm(
@@ -836,7 +919,7 @@ impl RetaimNet {
             base_q + g_ctx.clone().unsqueeze_dim::<3>(1) // [B, M, D]
         };
 
-        let q_enc = fast_rms_norm(
+        let q_enc = fast_rms_norm_swap12(
             linear_3d(
                 &self.cross_q,
                 fast_rms_norm(lat0.clone(), pure_f16_infer),
@@ -844,8 +927,7 @@ impl RetaimNet {
             )
             .reshape([bsz, self.num_latents, self.n_heads, self.head_dim]),
             pure_f16_infer,
-        )
-        .swap_dims(1, 2); // [B, H, M, Dh]
+        ); // [B, H, M, Dh]
         let enc_in = fast_rms_norm(e_tok.clone(), pure_f16_infer);
         let (k_enc_raw, v_enc_raw) = if use_fused_infer {
             let mut kv_enc = linear_3d(&self.cross_kv, enc_in, split_k).chunk(2, 2);
@@ -858,11 +940,10 @@ impl RetaimNet {
         let v_enc = v_enc_raw
             .reshape([bsz, NUM_ENTITY_TOKENS, self.n_heads, self.head_dim])
             .swap_dims(1, 2);
-        let k_enc = fast_rms_norm(
+        let k_enc = fast_rms_norm_swap12(
             k_enc_raw.reshape([bsz, NUM_ENTITY_TOKENS, self.n_heads, self.head_dim]),
             pure_f16_infer,
-        )
-        .swap_dims(1, 2);
+        );
 
         let mask_val = if w_dtype == FloatDType::F16 {
             -1e4f32
@@ -889,7 +970,7 @@ impl RetaimNet {
         let dec_tok = decode_actions.then(|| {
             let act_tok =
                 pre_act_tok.unwrap_or_else(|| e_tok.slice([0..bsz, 0..ACTION_DECODE_TOKENS, 0..d])); // [B, 20, D]
-            let q_dec = fast_rms_norm(
+            let q_dec = fast_rms_norm_swap12(
                 linear_3d(
                     &self.dec_q,
                     fast_rms_norm(act_tok.clone(), pure_f16_infer),
@@ -897,8 +978,7 @@ impl RetaimNet {
                 )
                 .reshape([bsz, ACTION_DECODE_TOKENS, self.n_heads, self.head_dim]),
                 pure_f16_infer,
-            )
-            .swap_dims(1, 2); // [B, H, 20, Dh]
+            ); // [B, H, 20, Dh]
             let dec_in = fast_rms_norm(lat.clone(), pure_f16_infer);
             let (k_dec_raw, v_dec_raw) = if use_fused_infer {
                 let mut kv_dec = linear_3d(&self.dec_kv, dec_in, split_k).chunk(2, 2);
@@ -911,11 +991,10 @@ impl RetaimNet {
             let v_dec = v_dec_raw
                 .reshape([bsz, self.num_latents, self.n_heads, self.head_dim])
                 .swap_dims(1, 2);
-            let k_dec = fast_rms_norm(
+            let k_dec = fast_rms_norm_swap12(
                 k_dec_raw.reshape([bsz, self.num_latents, self.n_heads, self.head_dim]),
                 pure_f16_infer,
-            )
-            .swap_dims(1, 2);
+            );
 
             let dec_scores = q_dec
                 .matmul(k_dec.swap_dims(2, 3))
@@ -1182,5 +1261,102 @@ impl RetaimNet {
         let v_pub = self.public_value_from_ctx(ctx.clone());
         let belief = self.belief_from_ctx(ctx);
         (log_probs, v_oracle, v_pub, belief)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_k_matmul_1stage_and_2stage_match_standard_fwd_and_bwd() {
+        let infer_device = Device::default();
+        let train_device = Device::autodiff(infer_device);
+        let (rows, d_in, d_out) = (64usize, 16usize, 12usize);
+
+        let x_data: Vec<f32> = (0..(rows * d_in))
+            .map(|i| ((i as f32 * 0.173).sin()) * 0.5)
+            .collect();
+        let w_data: Vec<f32> = (0..(d_in * d_out))
+            .map(|i| ((i as f32 * 0.291).cos()) * 0.4)
+            .collect();
+        let dy_data: Vec<f32> = (0..(rows * d_out))
+            .map(|i| ((i as f32 * 0.117).sin()) * 0.3)
+            .collect();
+
+        let dy = Tensor::<1>::from_data(dy_data.as_slice(), &train_device).reshape([rows, d_out]);
+
+        // Reference standard matmul
+        let x_ref = Tensor::<1>::from_data(x_data.as_slice(), &train_device)
+            .reshape([rows, d_in])
+            .require_grad();
+        let w_ref = Tensor::<1>::from_data(w_data.as_slice(), &train_device)
+            .reshape([d_in, d_out])
+            .require_grad();
+        let y_ref = x_ref.clone().matmul(w_ref.clone());
+        let y_ref_vec: Vec<f32> = y_ref.clone().into_data().try_to_vec().unwrap();
+        let g_ref = (y_ref * dy.clone()).sum().backward();
+        let dx_ref: Vec<f32> = x_ref
+            .grad(&g_ref)
+            .unwrap()
+            .into_data()
+            .try_to_vec()
+            .unwrap();
+        let dw_ref: Vec<f32> = w_ref
+            .grad(&g_ref)
+            .unwrap()
+            .into_data()
+            .try_to_vec()
+            .unwrap();
+
+        for (g_outer, g_inner, label) in [(1, 8, "1-stage"), (2, 4, "2-stage")] {
+            let x = Tensor::<1>::from_data(x_data.as_slice(), &train_device)
+                .reshape([rows, d_in])
+                .require_grad();
+            let w = Tensor::<1>::from_data(w_data.as_slice(), &train_device)
+                .reshape([d_in, d_out])
+                .require_grad();
+            let y = split_k_matmul(x.clone(), w.clone(), g_outer, g_inner, d_in, d_out)
+                .reshape([rows, d_out]);
+            let y_vec: Vec<f32> = y.clone().into_data().try_to_vec().unwrap();
+            let g = (y * dy.clone()).sum().backward();
+            let dx: Vec<f32> = x.grad(&g).unwrap().into_data().try_to_vec().unwrap();
+            let dw: Vec<f32> = w.grad(&g).unwrap().into_data().try_to_vec().unwrap();
+
+            for (a, b) in y_vec.iter().zip(y_ref_vec.iter()) {
+                assert!((a - b).abs() < 1e-4, "{label} fwd mismatch: {a} vs {b}");
+            }
+            for (a, b) in dx.iter().zip(dx_ref.iter()) {
+                assert!((a - b).abs() < 1e-4, "{label} dX mismatch: {a} vs {b}");
+            }
+            for (a, b) in dw.iter().zip(dw_ref.iter()) {
+                assert!((a - b).abs() < 1e-4, "{label} dW mismatch: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_rms_norm_swap12_matches_rmsnorm_then_swap() {
+        let device = Device::default();
+        let data: Vec<f32> = (0..(2 * 4 * 3 * 8))
+            .map(|i| ((i as f32 * 0.23).sin()) * 1.5)
+            .collect();
+        let x = Tensor::<1>::from_data(data.as_slice(), &device).reshape([2, 4, 3, 8]);
+        let a: Vec<f32> = fast_rms_norm_swap12(x.clone(), false)
+            .into_data()
+            .try_to_vec()
+            .unwrap();
+        let b: Vec<f32> = fast_rms_norm(x, false)
+            .swap_dims(1, 2)
+            .into_data()
+            .try_to_vec()
+            .unwrap();
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!(
+                (x - y).abs() < 1e-5,
+                "fast_rms_norm_swap12 mismatch: {x} vs {y}"
+            );
+        }
     }
 }

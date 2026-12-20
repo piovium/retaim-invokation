@@ -4,7 +4,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 - **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
 - **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for the complete operational handbook covering CLI flags, backends, `xtask` sync/verify workflows, and invariants.
-- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living v1 roadmap synthesized from our 4-specialist cross-challenge audit (`v4.1` → `v6.0`).
+- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.0** roadmap grounded in Blackwell `sm_120` profiling, 3 red-team audits, and Burn 0.22.1 research (`v4.1` → `v6.0`).
 
 ---
 
@@ -41,7 +41,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
 | `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 4 verified TOML deck pools (`decks/{meta,classic,community,focus_linnea}.toml`, 339 decks total) + Synergy-Aware General Deck Generator, L1d-resident 80-token unified chronological entity encoder (`ACTOR_OBS_DIM = 1328`, `MAX_ENCODED_CHAR_ENTITIES_PER_SIDE = 13`, `CHAR_EQUIP_SLOTS = 24`, `VOCAB_SIZE = 5400`, dedicated Technique slot `109`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v4.0 `RetaimNet`** (PerceiverIO 80→M Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Bilinear Card × Target Entity Pointer + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), **GPU-Resident R-NaD + PPO + Stratified PFSP** (static-shape single-opponent Metal fast path on `n < 512`, `anchors` + `recent` + Algorithm-R `reservoir`), asymmetric **1vN focus-deck training** (`--focus-decks` / `--focus-ratio`), granular `.metrics.jsonl` (pre-clip `grad_norm`, `v_pub_ev`/`v_oracle_ev`, focus first/second WR, PFSP tier WRs, per-archetype 1vN eval), **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl` with 5-ply PV, full board state snapshot, and `match_end` summary) |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v4.1 `RetaimNet`** (PerceiverIO 80→M Cross-Encode/Decode + pre-swap QK-Norm + SwiGLU + Dual-Bank Bilinear Card × Target Entity Pointer + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head + 2-stage CUDA Split-K `64 MiB` L2 cap + CPU BF16 RNE H2D packing), **GPU-Resident exact R-NaD (`ema_adv_std` scaling + `lm_denom` KL) + PPO + unified single-opponent EMA Stratified PFSP** (`MAX_ACTIVE_PFSP_OPPS = 1`, `anchors` + `recent` + Algorithm-R `reservoir`, `.pfsp/` `--resume` persistence), asymmetric **1vN focus-deck training** (`--focus-decks` / `--focus-ratio`) + `mutate_deck` curriculum (`--mutate-ratio`), granular `.metrics.jsonl` (pre-clip `grad_norm`, `v_pub_ev`/`v_oracle_ev`, focus first/second WR, PFSP tier WRs, per-archetype 1vN eval), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + universal blind Bayesian determinization (`OppDeckEvidence`) + 6-ply iterative-deepening lethal DFS (`∀` `ChooseActive`)**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl` with 5-ply PV, full board state snapshot, and `match_end` summary) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
 | `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 189 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
@@ -55,7 +55,7 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec
 
 1. **Layer 1 — Pure-Rust Workspace & Invariant Suite (`cargo xtask verify`)**:
    - `cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings)
-   - **65/65 workspace tests** across all 6 crates (`retaim-core`, `retaim-proto`, `retaim-ai`, `retaim-bench`, `retaim-diff`, `xtask`), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 110-action bijection, unified chronological entity ordering, dual-bank opponent-target pointer routing, 4-skill + Technique separation (Ganyu), 1vN focus-deck metrics, PV extraction, and train-serve feature parity
+   - **81/81 workspace tests** across all 6 crates (`retaim-core`, `retaim-proto`, `retaim-ai`, `retaim-bench`, `retaim-diff`, `xtask`), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 110-action bijection, unified chronological entity ordering, dual-bank opponent-target pointer routing, 4-skill + Technique separation (Ganyu), 2-stage Split-K fwd/bwd parity, IEEE RNE BF16 packing, PFSP EMA + `.pfsp/` `--resume` persistence, `ShadowSession` stolen/Lyresong/hidden-removal/queued-target parity, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS (`∀` `ChooseActive`), 1vN focus-deck metrics, and train-serve feature parity
    - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (**339/339** TOML decks verified across `meta.toml` (20), `classic.toml` (8), `community.toml` (310), and `focus_linnea.toml` (1))
 2. **Layer 2 — Official Upstream Vitest Trace Parity (`v2-upstream --fail-on-diff`)**:
    - **`189/189 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
@@ -74,6 +74,8 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec
   - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
   - Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
   - Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
+- **v4.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, CUDA + BF16, `d=256 h=8 L=5`, commit `57365c6`, `4096×64, mb=16384, lto="fat"`)**:
+  - Peak measured throughput: **`30,236 steps/s`** (**`6.72×`** Spot L4 baseline `4,497 steps/s`; `roll=1,477 ms + opt=7,193 ms`)
 - **v4.0 End-to-End RL Training (Apple M4 10-core GPU, Metal + FP16 AMP, `d=128 h=4 L=3`, 80-token unified encoder, `128 envs × 64`, `mb=1024`)**:
   - Steady-state throughput (with 20-slot Stratified PFSP active): **~3,640–4,170 steps/s** (`cpu_env ≈ 16–22 ms`, `opt ≈ 1,395 ms`)
   - L1d encoder LUTs: compile-time guarded **≤ 28 KiB** (`TOTAL_LUT_BYTES`)
@@ -87,7 +89,7 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec
   - `flex` *(default)* — Pure-Rust SIMD CPU
   - `metal` — Apple Silicon (M1–M4 Mac) Metal GPU + CubeCL Fusion + persistent autotune disk cache (default FP16 rollout/R-NaD)
   - `amx` — Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/apple-amx`) for ultra-low-latency `bot` & small-batch SO-ISMCTS
-  - `cuda` — NVIDIA GPU (GCP L4 / A100 / H100) CUDA + CubeCL Fusion + persistent autotune disk cache
+  - `cuda` — NVIDIA GPU (GCP RTX PRO 6000 Blackwell / L4 / A100 / H100) CUDA + CubeCL Fusion + 2-stage Split-K + persistent autotune disk cache
   - `wgpu` — Cross-platform WebGPU / Vulkan + CubeCL Fusion + persistent autotune disk cache
 
 ---
@@ -130,7 +132,7 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --search-worlds 64 --search-sims 256 --search-max-actions 20
 ```
 
-### 3. GCP Spot L4 (`g2-standard-8` / `g2-standard-16` — CUDA + CubeCL Fusion)
+### 3. GCP Spot Blackwell / L4 / A100 (`g4-standard-48` / `g2-standard-16` — CUDA + CubeCL Fusion)
 ```bash
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features cuda -- train --preset l4
@@ -157,7 +159,7 @@ Pre-built release binaries for 6 targets (`macos-arm64-{amx,metal}`, `linux-x86_
 git clone --recursive https://github.com/piovium/retaim-invokation.git
 mise install
 
-# Run all pure-Rust checks (fmt, clippy -D warnings, 65 tests, UPSTREAM.toml & 339 decks)
+# Run all pure-Rust checks (fmt, clippy -D warnings, 81 tests, UPSTREAM.toml & 339 decks)
 mise run verify   # or: cargo xtask verify
 
 # Typecheck TypeScript compiler/oracle/E2E harness

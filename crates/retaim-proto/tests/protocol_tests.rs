@@ -2647,3 +2647,549 @@ fn shadow_roll_phase_populates_hidden_opponent_eight_dice() {
         assert_eq!(act_view.actor_obs[16], 0.0);
     }
 }
+
+#[test]
+fn shadow_stolen_origin_double_play_hidden_removal_and_unequip_parity() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    // Configure own deck: 28x Strategize (332004) + 2x Wolf's Gravestone (311303)
+    let mut cards = vec![332004u32; 28];
+    cards.push(311303);
+    cards.push(311303);
+    let deck = DeckPayload {
+        characters: vec![1301, 1202, 1303],
+        cards,
+    };
+    let mut session = ShadowSession::new(0, Some(deck));
+    st.player[0].hand_card.clear();
+    st.player[0].pile_card = (0..10)
+        .map(|i| pb::EntityState {
+            id: 9000 + i,
+            ..Default::default()
+        })
+        .collect();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // 1. Opponent steals our card (pb_id = 500, def_id = 311303) -> marked StolenFromOther,
+    //    counted as leaving our initial deck, then played by opponent -> NOT counted in opp seen!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 0,
+                            from_where: pb::EntityArea::Pile as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Steal as i32,
+                            entity: Some(pb::EntityState {
+                                id: 500,
+                                definition_id: 311303,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Character as i32,
+                            reason: pb::MoveEntityReason::Equip as i32,
+                            entity: Some(pb::EntityState {
+                                id: 500,
+                                definition_id: 311303,
+                                ..Default::default()
+                            }),
+                            to_master_character_id: Some(301),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.opp_seen_initial_counts(), (vec![], 0));
+
+    // We steal opponent's initial card (pb_id = 601, def_id = 322001) into our hand,
+    // then play it via EventCardPlayed/CreateSupport:
+    // - opp counts (322001, 1) once (from leaving opp's deck revealed)
+    // - our pile subtraction does NOT count 322001 as our initial deck card
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Steal as i32,
+                            entity: Some(pb::EntityState {
+                                id: 601,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 601,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.opp_seen_initial_counts(), (vec![(322001, 1)], 0));
+
+    // 2. Lyresong / double-play same pb_id = 700 (332024) must NOT double-count;
+    //    distinct pb_id = 701 (332024) DOES count as 2.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 700,
+                                definition_id: 332024,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 700,
+                                definition_id: 332024,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 701,
+                                definition_id: 332024,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.opp_seen_initial_counts(),
+        (vec![(322001, 1), (332024, 2)], 0)
+    );
+
+    // 3. Hidden removals:
+    //    - opp ElementalTuning (pb_id = 801) MUST increment hidden_removed and mask history def_idx
+    //    - opp hidden Discard (pb_id = 802, def_id = 0) increments hidden_removed
+    //    - opp tuning an ALREADY seen pb_id = 700 MUST NOT increment hidden_removed
+    //    - opp discarding a Generated card (pb_id = 803) MUST NOT increment hidden_removed
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                            entity: Some(pb::EntityState {
+                                id: 801,
+                                definition_id: 332001, // even if nonzero, never leak
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Pile as i32,
+                            reason: pb::RemoveEntityReason::Discarded as i32,
+                            entity: Some(pb::EntityState {
+                                id: 802,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                            entity: Some(pb::EntityState {
+                                id: 700,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 803,
+                                definition_id: 332004,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::Discarded as i32,
+                            entity: Some(pb::EntityState {
+                                id: 803,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.opp_seen_initial_counts(),
+        (vec![(322001, 1), (332024, 2)], 2)
+    );
+    assert!(session.newest_first().iter().any(|h| {
+        h.kind == history_kind::ELEMENTAL_TUNING
+            && h.actor == 1
+            && h.def_idx == retaim_core::v2::types::INVALID_DEF
+    }));
+
+    // 4. Unequip clears CardOrigin::Generated back to InitialDeck iff def_id is in own_deck.initial_deck.
+    st.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 901,
+            definition_id: 311303, // in own_deck
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 902,
+            definition_id: 311101, // NOT in own_deck
+            ..Default::default()
+        },
+    ];
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Character as i32,
+                            entity: Some(pb::EntityState {
+                                id: 901,
+                                definition_id: 311303,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 0,
+                            from_where: pb::EntityArea::Character as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Unequip as i32,
+                            entity: Some(pb::EntityState {
+                                id: 901,
+                                definition_id: 311303,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Character as i32,
+                            entity: Some(pb::EntityState {
+                                id: 902,
+                                definition_id: 311101,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 0,
+                            from_where: pb::EntityArea::Character as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Unequip as i32,
+                            entity: Some(pb::EntityState {
+                                id: 902,
+                                definition_id: 311101,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let shadow = session
+        .build_shadow_game(&st, 0, None, None, true)
+        .expect("shadow game");
+    let hands = shadow.state.players[0].hands.as_slice();
+    assert_eq!(hands[0].def_idx, REGISTRY_V2.find_entity(311303).unwrap());
+    assert!(
+        !hands[0].not_initial,
+        "unequipped initial-deck card must clear Generated -> InitialDeck"
+    );
+    assert_eq!(hands[1].def_idx, REGISTRY_V2.find_entity(311101).unwrap());
+    assert!(
+        hands[1].not_initial,
+        "unequipped non-deck generated card must remain Generated"
+    );
+}
+
+#[test]
+fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
+    use retaim_core::action::IDX_PLAY_BASE;
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    // Put an opponent summon in slot 1 so we can also test opponent-targeted EventCard (Send Off 332013).
+    st.player[1].summon = vec![
+        pb::EntityState {
+            id: 401,
+            definition_id: 114011,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 402,
+            definition_id: 114011,
+            ..Default::default()
+        },
+    ];
+    st.player[0].hand_card.push(pb::EntityState {
+        id: 206,
+        definition_id: 332013, // Send Off
+        ..Default::default()
+    });
+
+    let mut session = ShadowSession::new(0, None);
+    // Seed a prior own PLAY_CARD with param == 0 (e.g. Strategize 201).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 201,
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.newest_first()[0].kind, history_kind::PLAY_CARD);
+    assert_eq!(session.newest_first()[0].param, 0);
+
+    // Outgoing targeted Lotus Flower Crisp (hand idx 1 = id 202, target char 102 = slot 2 -> rl_idx 7+4+2 = 13).
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                pb::Action {
+                    action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                        card_id: 202,
+                        target_ids: vec![102],
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::Valid as i32,
+                    ..Default::default()
+                },
+                pb::Action {
+                    action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                        card_id: 206,
+                        target_ids: vec![402], // opp summon slot 1 -> rl target_slot 2
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::Valid as i32,
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE + 4 + 2);
+    // MUST NOT prematurely mutate the prior PLAY_CARD entry!
+    assert_eq!(session.newest_first().len(), 1);
+    assert_eq!(
+        session.newest_first()[0].param,
+        0,
+        "observe_own_response must NOT mutate prior history entry"
+    );
+
+    // Now server confirms Lotus play (id 202).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 202,
+                            definition_id: 333003,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.newest_first().len(), 2);
+    assert_eq!(session.newest_first()[0].param, 2);
+    assert_eq!(session.newest_first()[1].param, 0);
+
+    // Also verify opponent-targeted EventCard (Send Off id 206 targeting opp summon 402 -> slot 2)
+    // and untargeted EventCard (Strategize id 201 with empty target_ids -> param 0).
+    let mut act_req_with_untargeted = act_req.clone();
+    if let Some(pb::request::Request::Action(ref mut inner)) = act_req_with_untargeted.request {
+        inner.action.push(pb::Action {
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 201,
+                target_ids: vec![],
+                ..Default::default()
+            })),
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        });
+    }
+    session.observe_own_response(&st, &act_req_with_untargeted, IDX_PLAY_BASE + 5 * 4 + 2);
+    assert_eq!(session.newest_first()[0].param, 2);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 206,
+                            definition_id: 332013,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.newest_first().len(), 3);
+    assert_eq!(session.newest_first()[0].param, 2);
+
+    session.observe_own_response(&st, &act_req_with_untargeted, IDX_PLAY_BASE);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 201,
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.newest_first().len(), 4);
+    assert_eq!(session.newest_first()[0].param, 0);
+}
