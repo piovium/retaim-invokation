@@ -950,6 +950,9 @@ fn run_neural_server_bot(
 
                 if log_dir.is_some() {
                     let mut lg = logger.borrow_mut();
+                    let is_forced_single =
+                        search_dec.is_some_and(|d| d.sims_used == 0 && !d.used_lethal)
+                            && view.mask_bits.count_ones() == 1;
                     lg.record_rpc_stats(
                         rpc_count,
                         state.round_number,
@@ -957,8 +960,12 @@ fn run_neural_server_bot(
                         mask_drift,
                         state,
                         my_who,
-                        search_dec.map(|d| d.root_v_pub),
-                        search_dec.map(|d| d.best_q),
+                        (!is_forced_single)
+                            .then(|| search_dec.map(|d| d.root_v_pub))
+                            .flatten(),
+                        (!is_forced_single)
+                            .then(|| search_dec.map(|d| d.best_q))
+                            .flatten(),
                     );
                     let timer_json = timer.map(|t| {
                         json!({

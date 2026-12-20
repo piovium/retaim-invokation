@@ -2627,6 +2627,37 @@ fn shadow_roll_phase_populates_hidden_opponent_eight_dice() {
             view.actor_obs[16]
         );
 
+        // Stale leftover opponent dice from previous round (1 or 9) during Roll+RerollDice MUST normalize to 8!
+        for stale_len in [1usize, 9usize] {
+            st.phase = pb::PhaseType::Roll as i32;
+            st.player[opp].dice = vec![0; stale_len];
+            let stale_view = session.prepare_decision(&st, &req);
+            let stale_shadow = stale_view.shadow_game.expect("Roll stale shadow game");
+            assert_eq!(
+                stale_shadow.state.players[opp].dice.total(),
+                8,
+                "Roll+RerollDice must replace stale opp_dice len={stale_len} with 8 (me={me})"
+            );
+            assert!(
+                (stale_view.actor_obs[16] - 0.5).abs() < 1e-6,
+                "actor_obs[16] must reflect 8 dice even with stale len={stale_len}"
+            );
+        }
+
+        // Action-phase RerollDice (e.g. Toss-Up) MUST preserve exact opponent dice count!
+        st.phase = pb::PhaseType::Action as i32;
+        st.player[opp].dice = vec![3, 3, 4];
+        let act_reroll_view = session.prepare_decision(&st, &req);
+        let act_reroll_shadow = act_reroll_view
+            .shadow_game
+            .expect("Action reroll shadow game");
+        assert_eq!(
+            act_reroll_shadow.state.players[opp].dice.total(),
+            3,
+            "Action+RerollDice must preserve exact opponent dice count (me={me})"
+        );
+        st.player[opp].dice = vec![];
+
         // Action phase with 0 opponent dice means the opponent actually spent all dice — keep 0!
         st.phase = pb::PhaseType::Action as i32;
         let act_req = pb::Request {
@@ -2645,6 +2676,66 @@ fn shadow_roll_phase_populates_hidden_opponent_eight_dice() {
             "Action phase must NOT fabricate opponent dice when truly empty (me={me})"
         );
         assert_eq!(act_view.actor_obs[16], 0.0);
+    }
+}
+
+#[test]
+fn shadow_fast_action_choose_active_preserves_opponent_turn() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::Action;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0; // opponent's turn
+    // Mark seat 1 active character defeated so server asks seat 1 for ChooseActive
+    st.player[1].character[0].defeated = true;
+    st.player[1].character[0].health = 0;
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![st.player[1].character[1].id, st.player[1].character[2].id],
+            },
+        )),
+    };
+
+    for (card_id, expected_turn, label) in [
+        (116146u32, 0u8, "fast-action FriendlyCompanion (116146)"),
+        (
+            332041u32,
+            1u8,
+            "combat-action UltimateSurfingBuddy (332041)",
+        ),
+    ] {
+        let mut session = ShadowSession::new(1, None);
+        let notif = pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        entity: Some(pb::EntityState {
+                            id: 999,
+                            definition_id: card_id as i32,
+                            ..Default::default()
+                        }),
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                    },
+                )),
+            }],
+        };
+        session.observe_notification(&notif, 1);
+
+        let view = session.prepare_decision(&st, &req);
+        let mut shadow = view.shadow_game.expect("ChooseActive shadow game");
+        let _ = shadow.step_rl(&REGISTRY_V2, Action::SwitchActive(1));
+        assert_eq!(
+            shadow.state.current_turn, expected_turn,
+            "after {label} defeat, ChooseActive expected turn {expected_turn}, got {}",
+            shadow.state.current_turn
+        );
     }
 }
 

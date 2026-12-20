@@ -525,7 +525,6 @@ impl SoTree {
         for _ in 0..48 {
             let cur_actor = det_game.state.current_actor().unwrap_or(0);
             let n_expanded = self.nodes[cur].expanded;
-            let first_edge = self.nodes[cur].first_edge;
             if !n_expanded {
                 let expand_target = if self.nodes[cur].actor == cur_actor {
                     Some(cur)
@@ -534,7 +533,7 @@ impl SoTree {
                 };
                 return (expand_target, det_game, cur_actor, None);
             }
-            if first_edge < 0 || self.nodes[cur].actor != cur_actor {
+            if self.nodes[cur].actor != cur_actor {
                 return (None, det_game, cur_actor, None);
             }
 
@@ -543,16 +542,38 @@ impl SoTree {
                 return (None, det_game, cur_actor, Some(0.0));
             }
             let n_reps = build_legal_semantic_reps(reg, &det_game.state, cur_bits, &mut legal_reps);
-            for &(key, _) in &legal_reps[..n_reps] {
+            // Lazily append any unseen semantic move keys (e.g. newly sampled hidden opponent cards)
+            // instead of aborting descent at depth 1 and backing up raw `-V_pub`.
+            let mut head = self.nodes[cur].first_edge;
+            let mut appended = false;
+            for &(key, rep_a) in &legal_reps[..n_reps] {
                 if !self.has_edge_key(cur, key) {
-                    return (Some(cur), det_game, cur_actor, None);
+                    let ei = self.edges.len() as i32;
+                    self.edges.push(SoEdge {
+                        key,
+                        action_idx: rep_a,
+                        prior: 0.01,
+                        visits: 0,
+                        in_flight: 0,
+                        avail_count: 0,
+                        value_sum: 0.0,
+                        children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
+                        next_edge: head,
+                    });
+                    head = ei;
+                    appended = true;
                 }
             }
+            if appended {
+                self.nodes[cur].first_edge = head;
+            }
+            let first_edge = head;
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
 
             let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, lowest_legal_action_idx)
             let mut best_score = f32::NEG_INFINITY;
             let mut legal_avail_total = 0u32;
+            let mut legal_prior_sum = 0.0f32;
             let mut e_cursor = first_edge;
             while e_cursor >= 0 {
                 let ei = e_cursor as usize;
@@ -560,6 +581,9 @@ impl SoTree {
                 if legal_reps[..n_reps].iter().any(|&(k, _)| k == edge.key) {
                     edge.avail_count += 1;
                     legal_avail_total += edge.visits + u32::from(edge.in_flight);
+                    if edge.prior.is_finite() && edge.prior > 0.0 {
+                        legal_prior_sum += edge.prior;
+                    }
                 }
                 e_cursor = edge.next_edge;
             }
@@ -581,8 +605,13 @@ impl SoTree {
                 } else {
                     fpu
                 };
+                let norm_prior = if legal_prior_sum > 0.0 {
+                    edge.prior.max(0.0) / legal_prior_sum
+                } else {
+                    1.0 / (n_reps.max(1) as f32)
+                };
                 let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
-                let u = c_puct * edge.prior * avail_scale / (1.0 + eff_visits as f32);
+                let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
                 let score = q + u;
                 if score > best_score {
                     best_score = score;
@@ -952,7 +981,9 @@ fn sample_belief_determinization_with_pool(
 
     // 1. Sample opponent dice from Belief Head `[0..8]` (trained against `count * 0.25`) while conserving total dice count
     let mut total_dice = det.state.players[opp].dice.total();
-    if total_dice == 0 && det.state.phase == PhaseKind::Roll {
+    if det.state.phase == PhaseKind::Roll
+        && matches!(det.state.waiting, WaitingV2::RerollDice { .. })
+    {
         total_dice = 8;
     }
     if total_dice > 0 {
@@ -1178,10 +1209,12 @@ fn sample_belief_determinization_with_pool(
     det
 }
 
-/// Bounded-prior Sequential Halving ranking score with phase-aware prior floor.
+/// Bounded-prior Sequential Halving ranking score with phase-aware prior floor and extreme-OOD tail.
 /// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
 /// so collapsed Action priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
-/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.015` prior floor
+/// Beyond `rel_lp < -18` on Action roots (e.g. `prior ≈ 6e-22` 6-dice `DeclareEnd`), applies a mild
+/// linear tail penalty (`-0.005 * (rel_lp + 18)`, clamped to `[-0.20, 0]`) to deter OOD value-hacking.
+/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.022` prior floor
 /// so tiny-prior actions cannot win on MC sampling noise alone.
 #[inline]
 fn halving_score_with_phase(
@@ -1192,17 +1225,22 @@ fn halving_score_with_phase(
     stochastic_root: bool,
 ) -> f32 {
     let bounded_lp = rel_lp.clamp(-4.0, 0.0);
+    let ood_tail = if !stochastic_root && rel_lp < -18.0 {
+        ((rel_lp + 18.0) * 0.005).clamp(-0.20, 0.0)
+    } else {
+        0.0
+    };
     if visits == 0 {
-        return q + 0.1 * bounded_lp;
+        return q + 0.1 * bounded_lp + ood_tail;
     }
     let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
     let prior_w = if stochastic_root {
-        base_prior_w.max(0.015)
+        base_prior_w.max(0.022)
     } else {
         base_prior_w
     };
     let lcb = 0.12 / (visits as f32).sqrt();
-    q - lcb + prior_w * bounded_lp
+    q - lcb + prior_w * bounded_lp + ood_tail
 }
 
 #[cfg(test)]
@@ -1297,6 +1335,12 @@ fn dedup_reroll_candidates(
                 best_lp = lp;
                 best_a = a;
                 best_ei = ei;
+            }
+        }
+        for &(a, ei) in &group {
+            if a != best_a {
+                root_lp[a] = f32::NEG_INFINITY;
+                tree.edges[ei].prior = 0.0;
             }
         }
         root_lp[best_a] = log_sum_exp(&lps);
@@ -2074,7 +2118,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
             .map(|&(a, _)| (root_lp[a] - max_lp).exp())
             .sum();
-        let min_prob = if is_mulligan { 0.02 } else { 0.01 };
+        let min_prob = if is_mulligan { 0.02 } else { 0.025 };
         let max_m =
             (if is_mulligan { 4usize } else { 6usize }).min(cfg.max_considered_actions.max(2));
         let mut filtered: Vec<(usize, usize)> = Vec::with_capacity(max_m);
@@ -2490,62 +2534,47 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         }
     }
 
-    // Final selection: among well-visited finalists (`visits >= 64 && visits >= max_visits / 2`),
-    // pick strictly by empirical `Q + 1e-4 * clamp(rel_lp, -4, 0)` so priors never override Q.
+    // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
+    // on deadline-truncated runs), keeping an LCB tiebreak, stochastic prior floor, and OOD tail.
     let (action_idx, best_q) = {
-        let mut root_max_v = 0u32;
-        let mut root_max_lp = f32::NEG_INFINITY;
-        let mut ei = tree.nodes[0].first_edge;
-        while ei >= 0 {
-            let e = &tree.edges[ei as usize];
-            if e.visits > root_max_v {
-                root_max_v = e.visits;
-            }
-            let a = e.action_idx as usize;
-            if root_lp[a].is_finite() && root_lp[a] > root_max_lp {
-                root_max_lp = root_lp[a];
-            }
-            ei = e.next_edge;
-        }
-        let min_finalist_visits = (root_max_v / 2).max(64);
+        let surv_max_lp = candidates
+            .iter()
+            .map(|&(a, _)| root_lp[a])
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let final_prior_w = if is_stochastic_root { 0.022 } else { 1e-4 };
         let mut best_finalist: Option<(usize, f32, f32)> = None;
-        if root_max_v >= 64 {
-            let mut ei = tree.nodes[0].first_edge;
-            while ei >= 0 {
-                let e = &tree.edges[ei as usize];
-                if e.visits >= min_finalist_visits {
-                    let a = e.action_idx as usize;
-                    let q = (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0);
-                    let rel = if root_lp[a].is_finite() && root_max_lp.is_finite() {
-                        (root_lp[a] - root_max_lp).clamp(-4.0, 0.0)
-                    } else {
-                        -4.0
-                    };
-                    let final_prior_w = if is_stochastic_root { 0.015 } else { 1e-4 };
-                    let score = q + final_prior_w * rel;
-                    if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
-                        best_finalist = Some((a, q, score));
-                    }
-                }
-                ei = e.next_edge;
+        for &(a, ei) in &candidates {
+            let e = &tree.edges[ei];
+            let q = if e.visits > 0 {
+                (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
+            } else {
+                root_v_pub
+            };
+            let rel_raw = if root_lp[a].is_finite() && surv_max_lp.is_finite() {
+                root_lp[a] - surv_max_lp
+            } else {
+                -4.0
+            };
+            let bounded_rel = rel_raw.clamp(-4.0, 0.0);
+            let ood_tail = if !is_stochastic_root && rel_raw < -18.0 {
+                ((rel_raw + 18.0) * 0.005).clamp(-0.20, 0.0)
+            } else {
+                0.0
+            };
+            let lcb_tiebreak = if e.visits > 0 {
+                0.06 / (e.visits as f32).sqrt()
+            } else {
+                0.5
+            };
+            let score = q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail;
+            if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
+                best_finalist = Some((a, q, score));
             }
         }
-        if let Some((a, q, _)) = best_finalist {
-            (a, q)
-        } else {
-            candidates
-                .first()
-                .map(|&(a, ei)| {
-                    let e = &tree.edges[ei];
-                    let q = if e.visits > 0 {
-                        (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
-                    } else {
-                        root_v_pub
-                    };
-                    (a, q)
-                })
-                .unwrap_or((first_legal, root_v_pub))
-        }
+        best_finalist
+            .map(|(a, q, _)| (a, q))
+            .unwrap_or((first_legal, root_v_pub))
     };
     let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(legal_count);
     let mut ei = tree.nodes[0].first_edge;
@@ -2861,11 +2890,22 @@ mod tests {
         let mut rng = MinStdRng::new(54321);
 
         game.state.phase = PhaseKind::Roll;
+        game.state.waiting = WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1,
+        };
         game.state.players[1].dice = DicePoolV2::EMPTY;
         let det_roll = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
         assert_eq!(det_roll.state.players[1].dice.total(), 8);
 
+        // Stale leftover opponent die (1) during Roll+RerollDice must still sample 8 dice.
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::Pyro, 1);
+        let det_stale = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
+        assert_eq!(det_stale.state.players[1].dice.total(), 8);
+
         game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
         game.state.players[1].dice = DicePoolV2::EMPTY;
         let det_action = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
         assert_eq!(det_action.state.players[1].dice.total(), 0);
@@ -2907,6 +2947,75 @@ mod tests {
             strong_alt > weaker_top,
             "expected genuine +0.08 Q edge to beat mildly lower prior: {strong_alt} <= {weaker_top}"
         );
+
+        // room5242 rpc 8: extreme-OOD 6-dice DeclareEnd (rel_lp=-48.8, prior=6.26e-22) must be
+        // penalized enough not to beat a reasonable alternative at Q=-0.071 with rel_lp=-18.
+        let ood_end = halving_score_with_phase(-48.8, 0.048, 3949, 3949, false);
+        let normal_alt = halving_score_with_phase(-18.0, -0.071, 3949, 3949, false);
+        assert!(
+            normal_alt > ood_end,
+            "extreme OOD tail regression: normal_alt={normal_alt} <= ood_end={ood_end}"
+        );
+    }
+
+    #[test]
+    fn descend_lazily_appends_unseen_edges_instead_of_aborting_depth1() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            7,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+
+        let root_bits = game.legal_action_bits(reg);
+        let first_act = root_bits.trailing_zeros() as usize;
+        let mut probe = game;
+        if let Some(a) = Action::from_index(first_act, false) {
+            probe.step_rl(reg, a);
+        }
+        advance_forced_1_action(reg, &mut probe);
+        let child_actor = probe.state.current_actor().unwrap_or(0);
+
+        let mut tree = SoTree::new(0, 8);
+        let lp = [0.0f32; ACTION_SPACE_SIZE];
+        tree.expand_node(0, 0, reg, &game.state, &lp, root_bits, 0.0);
+        let root_ei = tree.find_root_edge(first_act).expect("root edge exists");
+
+        // Pre-expand child node 1 with an EMPTY edge list so every legal action at child 1 is "unseen".
+        let okey = outcome_bucket_key(&probe.state);
+        tree.nodes.push(SoNode {
+            actor: child_actor,
+            expanded: true,
+            eval_value: 0.0,
+            first_edge: -1,
+        });
+        tree.edges[root_ei].get_or_insert_child(okey, || 1);
+
+        let mut path = Vec::new();
+        let (expand_target, _det, _leaf_actor, _term) =
+            tree.descend_from_root_edge(reg, game, root_ei, 1.5, &mut path);
+        assert!(
+            tree.nodes[1].first_edge >= 0,
+            "expected unseen legal edges to be lazily appended on child node 1"
+        );
+        assert!(
+            path.len() >= 2,
+            "expected descent to step through child node 1 instead of aborting at depth 1 (got path len {})",
+            path.len()
+        );
+        assert_ne!(expand_target, Some(1));
     }
 
     #[test]
@@ -3025,6 +3134,11 @@ mod tests {
         assert_eq!(kept_a, 90);
         assert!((tree.edges[kept_ei].prior - p_before).abs() < 1e-5);
         assert!(root_lp[kept_a] > -1.0);
+        for dropped_a in [91usize, 92usize] {
+            let dropped_ei = tree.find_root_edge(dropped_a).unwrap();
+            assert_eq!(tree.edges[dropped_ei].prior, 0.0);
+            assert!(root_lp[dropped_a].is_infinite() && root_lp[dropped_a].is_sign_negative());
+        }
     }
 
     #[test]

@@ -204,6 +204,7 @@ pub struct ShadowSession {
     pending_play_for_on_play: Option<(usize, i32, u32)>,
     pending_play_for_on_action: Option<(usize, i32, u32)>,
     pending_skill_plunging: Option<usize>,
+    pending_action_is_fast: bool,
     pending_on_dispose: VecDeque<Option<(usize, i32)>>,
     pending_damage_types: Vec<Option<(usize, u8)>>,
     pending_own_play_target: VecDeque<(i32, u8)>,
@@ -253,6 +254,7 @@ impl ShadowSession {
             pending_play_for_on_play: None,
             pending_play_for_on_action: None,
             pending_skill_plunging: None,
+            pending_action_is_fast: false,
             pending_on_dispose: VecDeque::new(),
             pending_damage_types: Vec::new(),
             pending_own_play_target: VecDeque::new(),
@@ -686,9 +688,14 @@ impl ShadowSession {
                             }
                         } else if he.event_name == "onRoundEnd" {
                             self.plunging = [PlungingKind::None; 2];
+                        } else if he.event_name == "onAction" {
+                            self.pending_action_is_fast = false;
                         }
                     } else {
                         match he.event_name.as_str() {
+                            "onActionPhase" | "onBeforeAction" => {
+                                self.pending_action_is_fast = true;
+                            }
                             "onUseSkill" => {
                                 if let Some(pw) = self.pending_skill_plunging.take() {
                                     self.plunging[pw] =
@@ -757,6 +764,7 @@ impl ShadowSession {
                     self.pending_play_for_on_play = None;
                     self.pending_play_for_on_action = None;
                     self.pending_skill_plunging = None;
+                    self.pending_action_is_fast = false;
                     self.pending_on_dispose.clear();
                     self.pending_damage_types.clear();
                     self.pending_own_play_target.clear();
@@ -772,6 +780,7 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::SwitchTurn(_) => {
                     self.handle_event_depth = 0;
+                    self.pending_action_is_fast = false;
                     if let Some(pw) = self.pending_skill_plunging.take() {
                         self.plunging[pw] = PlungingKind::None;
                     }
@@ -783,6 +792,7 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::StepRound(_) => {
                     self.pending_dice_spent = [0; 2];
+                    self.pending_action_is_fast = false;
                     self.clear_phase_logs();
                     self.skip_next_turn = [false, false];
                     if self.last_round >= 1 {
@@ -979,6 +989,11 @@ impl ShadowSession {
                         let sidx_opt = reg.find_skill(sid, 0);
                         let def_idx = sidx_opt.unwrap_or(INVALID_DEF);
                         let is_tech = sk.skill_type == pb::SkillType::Technique as i32;
+                        if self.handle_event_depth == 0 {
+                            self.pending_action_is_fast = sidx_opt
+                                .and_then(|si| reg.skills[si as usize].init_cfg)
+                                .is_some_and(|ic| ic.should_fast);
+                        }
                         if !is_tech {
                             // Upstream `skill_resolver.ts:115-124` updates `plungingStatus` AFTER
                             // committing the skill's own mutations (so a `SwitchActiveEM` inside the
@@ -1043,6 +1058,10 @@ impl ShadowSession {
                     let w = (sw.who as usize) & 1;
                     self.plunging[w] = PlungingKind::Eligible;
                     if sw.from_action != pb::SwitchActiveFromAction::None as i32 {
+                        if self.handle_event_depth == 0 {
+                            self.pending_action_is_fast =
+                                sw.from_action == pb::SwitchActiveFromAction::Fast as i32;
+                        }
                         let def_idx = reg
                             .find_char(sw.character_definition_id as u32)
                             .unwrap_or(INVALID_DEF);
@@ -1147,6 +1166,12 @@ impl ShadowSession {
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         if self.handle_event_depth == 0 {
+                            self.pending_action_is_fast = reg
+                                .find_entity(did)
+                                .map(|di| reg.entities[di as usize].play_skill)
+                                .filter(|&si| si != INVALID_SKILL)
+                                .and_then(|si| reg.skills[si as usize].init_cfg)
+                                .is_some_and(|ic| ic.should_fast);
                             self.pending_play_for_on_play = Some((w, ent_id, did));
                             self.pending_play_for_on_action = Some((w, ent_id, did));
                             let param = if w == me {
@@ -1325,6 +1350,12 @@ impl ShadowSession {
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         if self.handle_event_depth == 0 {
+                            self.pending_action_is_fast = reg
+                                .find_entity(did)
+                                .map(|di| reg.entities[di as usize].play_skill)
+                                .filter(|&si| si != INVALID_SKILL)
+                                .and_then(|si| reg.skills[si as usize].init_cfg)
+                                .is_some_and(|ic| ic.should_fast);
                             self.pending_play_for_on_play = Some((from_w, ent_id, did));
                             self.pending_play_for_on_action = Some((from_w, ent_id, did));
                             let queued = if from_w == me {
@@ -1806,11 +1837,14 @@ impl ShadowSession {
             if hidden_dice > 0 {
                 pool.add(DiceKind::OmniOrAligned, hidden_dice);
             }
-            if p_idx != me && pool.total() == 0 && phase == PhaseKind::Roll {
-                // Live server sends an empty dice list for the opponent during Phase::Roll until
-                // both players finish rerolling, whereas Core (`enter_roll_phase`) always rolls 8
-                // dice for both players before either rerolls. Populate 8 placeholder dice for
-                // bit-exact train-serve `actor_obs[16]` parity and SO-ISMCTS belief determinization.
+            if p_idx != me
+                && phase == PhaseKind::Roll
+                && matches!(waiting, WaitingV2::RerollDice { .. })
+            {
+                // Live server leaves opponent's stale previous-round dice (`0..=16`) in `pb::PlayerState`
+                // when seat 0 rerolls before seat 1's `resetDice(1, 8)`. Core always rolls 8 dice for both
+                // players before rerolls, and extra-dice cards (Vanarana/Paimon/Liben) only fire in Action.
+                pool = DicePoolV2::EMPTY;
                 pool.add(DiceKind::OmniOrAligned, 8);
             }
             ps.dice = pool;
@@ -2176,7 +2210,8 @@ impl ShadowSession {
         };
         ensure_listen_masks(reg, &mut gs);
 
-        let mut game = GameV2::from_shadow_state(reg, gs, waiting);
+        let mut game =
+            GameV2::from_shadow_state_with_fast(reg, gs, waiting, self.pending_action_is_fast);
         for entry in self.newest_first().iter().rev() {
             game.history.push_front(*entry);
         }

@@ -237,7 +237,7 @@ fn compare_observable_canonical(
                 let s_dlen = sp.get("dice").and_then(Value::as_array).map_or(0, Vec::len);
                 let t_dlen = tp.get("dice").and_then(Value::as_array).map_or(0, Vec::len);
                 let is_roll_phase = truth.get("phase").and_then(Value::as_str) == Some("roll");
-                if s_dlen != t_dlen && !(is_roll_phase && s_dlen == 8 && t_dlen == 0) {
+                if s_dlen != t_dlen && !(is_roll_phase && s_dlen == 8) {
                     errs.push(format!("{tag}.dice.len: shadow={s_dlen} truth={t_dlen}"));
                 }
                 let s_hlen = sp
