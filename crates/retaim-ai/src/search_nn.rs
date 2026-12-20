@@ -1209,13 +1209,43 @@ fn sample_belief_determinization_with_pool(
     det
 }
 
-/// Bounded-prior Sequential Halving ranking score with phase-aware prior floor and extreme-OOD tail.
+/// Mild linear tail penalty beyond `root_rel_lp < -18` on non-stochastic roots (e.g. `prior ≈ 6e-22`
+/// 6-dice `DeclareEnd`), always measured against the pre-halving `root_max_lp` so eliminating the
+/// top-prior move never weakens the penalty on extreme-OOD survivors.
+#[inline]
+fn ood_tail_penalty(root_rel_lp: f32, apply_ood_tail: bool) -> f32 {
+    if apply_ood_tail && root_rel_lp < -18.0 {
+        ((root_rel_lp + 18.0) * 0.005).clamp(-0.20, 0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Bounded-prior Sequential Halving ranking score with configurable prior floor and extreme-OOD tail.
 /// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
 /// so collapsed Action priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
-/// Beyond `rel_lp < -18` on Action roots (e.g. `prior ≈ 6e-22` 6-dice `DeclareEnd`), applies a mild
-/// linear tail penalty (`-0.005 * (rel_lp + 18)`, clamped to `[-0.20, 0]`) to deter OOD value-hacking.
-/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.022` prior floor
-/// so tiny-prior actions cannot win on MC sampling noise alone.
+/// Beyond `rel_lp < -18` on non-stochastic roots, applies [`ood_tail_penalty`] (`0.005`/nat, cap `-0.20`).
+#[inline]
+fn halving_score_with_floor(
+    rel_lp: f32,
+    q: f32,
+    visits: u32,
+    max_visits: u32,
+    prior_floor: f32,
+    apply_ood_tail: bool,
+) -> f32 {
+    let bounded_lp = rel_lp.clamp(-4.0, 0.0);
+    let ood_tail = ood_tail_penalty(rel_lp, apply_ood_tail);
+    if visits == 0 {
+        return q + 0.1 * bounded_lp + ood_tail;
+    }
+    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
+    let prior_w = base_prior_w.max(prior_floor);
+    let lcb = 0.12 / (visits as f32).sqrt();
+    q - lcb + prior_w * bounded_lp + ood_tail
+}
+
+#[cfg(test)]
 #[inline]
 fn halving_score_with_phase(
     rel_lp: f32,
@@ -1224,23 +1254,14 @@ fn halving_score_with_phase(
     max_visits: u32,
     stochastic_root: bool,
 ) -> f32 {
-    let bounded_lp = rel_lp.clamp(-4.0, 0.0);
-    let ood_tail = if !stochastic_root && rel_lp < -18.0 {
-        ((rel_lp + 18.0) * 0.005).clamp(-0.20, 0.0)
-    } else {
-        0.0
-    };
-    if visits == 0 {
-        return q + 0.1 * bounded_lp + ood_tail;
-    }
-    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
-    let prior_w = if stochastic_root {
-        base_prior_w.max(0.022)
-    } else {
-        base_prior_w
-    };
-    let lcb = 0.12 / (visits as f32).sqrt();
-    q - lcb + prior_w * bounded_lp + ood_tail
+    halving_score_with_floor(
+        rel_lp,
+        q,
+        visits,
+        max_visits,
+        if stochastic_root { 0.022 } else { 0.0 },
+        !stochastic_root,
+    )
 }
 
 #[cfg(test)]
@@ -2106,6 +2127,10 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     });
     let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
     let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
+    let is_init_active = matches!(
+        game.state.waiting,
+        WaitingV2::ChooseActive { is_init: true, .. }
+    );
     let is_stochastic_root = is_mulligan || is_reroll;
     if is_stochastic_root {
         let max_lp = candidates
@@ -2170,8 +2195,10 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         candidates.truncate(m_init);
     }
 
-    // Compute root top-1 softmax probability across candidate actions for live early stopping.
-    let (top_prior_action, p_max) = {
+    // Compute root top-1 softmax probability and pre-halving `root_max_lp` across candidate actions.
+    // Anchoring `rel_lp` to `root_max_lp` prevents eliminating the top-prior action from silently
+    // zeroing out `ood_tail_penalty` on extreme-OOD survivors.
+    let (top_prior_action, p_max, root_max_lp) = {
         let mut max_lp = f32::NEG_INFINITY;
         let mut best_a = candidates.first().map_or(first_legal, |&(a, _)| a);
         for &(a, _) in &candidates {
@@ -2190,8 +2217,23 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         } else {
             0.0
         };
-        (best_a, pm)
+        (best_a, pm, max_lp)
     };
+    let halving_prior_floor = if is_stochastic_root {
+        0.022
+    } else if is_init_active {
+        0.010
+    } else {
+        0.0
+    };
+    let final_prior_w = if is_stochastic_root {
+        0.022
+    } else if is_init_active {
+        0.010
+    } else {
+        1e-4
+    };
+    let apply_ood_tail = !is_stochastic_root;
 
     let num_phases = (candidates.len() as f32).log2().ceil().max(1.0) as usize;
     let sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
@@ -2476,17 +2518,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             }
         }
 
-        // Halve surviving root candidates with bounded-prior score (prevents collapsed-prior veto).
+        // Halve surviving root candidates with bounded-prior score anchored to pre-halving `root_max_lp`.
         let max_visits = candidates
             .iter()
             .map(|&(_, ei)| tree.edges[ei].visits)
             .max()
             .unwrap_or(0);
-        let max_cand_lp = candidates
-            .iter()
-            .map(|&(a, _)| root_lp[a])
-            .filter(|v| v.is_finite())
-            .fold(f32::NEG_INFINITY, f32::max);
         candidates.sort_by(|&(a1, ei1), &(a2, ei2)| {
             let e1 = &tree.edges[ei1];
             let e2 = &tree.edges[ei2];
@@ -2500,18 +2537,32 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 root_v_pub
             };
-            let rel1 = if root_lp[a1].is_finite() && max_cand_lp.is_finite() {
-                root_lp[a1] - max_cand_lp
+            let rel1 = if root_lp[a1].is_finite() && root_max_lp.is_finite() {
+                root_lp[a1] - root_max_lp
             } else {
                 -4.0
             };
-            let rel2 = if root_lp[a2].is_finite() && max_cand_lp.is_finite() {
-                root_lp[a2] - max_cand_lp
+            let rel2 = if root_lp[a2].is_finite() && root_max_lp.is_finite() {
+                root_lp[a2] - root_max_lp
             } else {
                 -4.0
             };
-            let s1 = halving_score_with_phase(rel1, q1, e1.visits, max_visits, is_stochastic_root);
-            let s2 = halving_score_with_phase(rel2, q2, e2.visits, max_visits, is_stochastic_root);
+            let s1 = halving_score_with_floor(
+                rel1,
+                q1,
+                e1.visits,
+                max_visits,
+                halving_prior_floor,
+                apply_ood_tail,
+            );
+            let s2 = halving_score_with_floor(
+                rel2,
+                q2,
+                e2.visits,
+                max_visits,
+                halving_prior_floor,
+                apply_ood_tail,
+            );
             s2.total_cmp(&s1)
         });
         let keep = m_cur.div_ceil(2).max(1);
@@ -2535,14 +2586,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     }
 
     // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
-    // on deadline-truncated runs), keeping an LCB tiebreak, stochastic prior floor, and OOD tail.
+    // on deadline-truncated runs), anchored to pre-halving `root_max_lp`.
     let (action_idx, best_q) = {
-        let surv_max_lp = candidates
-            .iter()
-            .map(|&(a, _)| root_lp[a])
-            .filter(|v| v.is_finite())
-            .fold(f32::NEG_INFINITY, f32::max);
-        let final_prior_w = if is_stochastic_root { 0.022 } else { 1e-4 };
         let mut best_finalist: Option<(usize, f32, f32)> = None;
         for &(a, ei) in &candidates {
             let e = &tree.edges[ei];
@@ -2551,17 +2596,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 root_v_pub
             };
-            let rel_raw = if root_lp[a].is_finite() && surv_max_lp.is_finite() {
-                root_lp[a] - surv_max_lp
+            let rel_raw = if root_lp[a].is_finite() && root_max_lp.is_finite() {
+                root_lp[a] - root_max_lp
             } else {
                 -4.0
             };
             let bounded_rel = rel_raw.clamp(-4.0, 0.0);
-            let ood_tail = if !is_stochastic_root && rel_raw < -18.0 {
-                ((rel_raw + 18.0) * 0.005).clamp(-0.20, 0.0)
-            } else {
-                0.0
-            };
+            let ood_tail = ood_tail_penalty(rel_raw, apply_ood_tail);
             let lcb_tiebreak = if e.visits > 0 {
                 0.06 / (e.visits as f32).sqrt()
             } else {
@@ -2955,6 +2996,64 @@ mod tests {
         assert!(
             normal_alt > ood_end,
             "extreme OOD tail regression: normal_alt={normal_alt} <= ood_end={ood_end}"
+        );
+    }
+
+    #[test]
+    fn ood_tail_anchored_to_root_max_lp_blocks_room9590_declare_end() {
+        // room9590 rpc 6: even after top-prior SwitchActive(1) (p=0.993) is eliminated,
+        // anchoring rel_lp to pre-halving root_max_lp keeps DeclareEnd at -21.05 (ood_tail=-0.01525)
+        // so UseSkill(1) (rel_root=-6.66, Q=+0.0682) beats DeclareEnd (Q=+0.0723).
+        let declare_end_halving = halving_score_with_floor(-21.05, 0.0723, 4436, 4436, 0.0, true);
+        let skill_halving = halving_score_with_floor(-6.66, 0.0682, 4436, 4436, 0.0, true);
+        assert!(
+            skill_halving > declare_end_halving,
+            "room9590 rpc 6 halving regression: skill={skill_halving} <= declare_end={declare_end_halving}"
+        );
+
+        let lcb = 0.06 / (4436.0f32).sqrt();
+        let declare_end_final =
+            0.0723 - lcb + 1e-4 * (-21.05f32).clamp(-4.0, 0.0) + ood_tail_penalty(-21.05, true);
+        let skill_final =
+            0.0682 - lcb + 1e-4 * (-6.66f32).clamp(-4.0, 0.0) + ood_tail_penalty(-6.66, true);
+        assert!(
+            skill_final > declare_end_final,
+            "room9590 rpc 6 final regression: skill={skill_final} <= declare_end={declare_end_final}"
+        );
+
+        // room4256 rpc 34: legitimate draw-4 play (Countdown: 3, rel_root=-24.5, dQ=+0.0411)
+        // must still survive under the 0.005 ood_tail slope (ood_tail=-0.0325).
+        let draw4 = halving_score_with_floor(-24.5, -0.8482, 4436, 4436, 0.0, true);
+        let tune_alt = halving_score_with_floor(0.0, -0.8893, 4436, 4436, 0.0, true);
+        assert!(
+            draw4 > tune_alt,
+            "room4256 rpc 34 regression: draw4={draw4} <= tune_alt={tune_alt}"
+        );
+    }
+
+    #[test]
+    fn init_active_floor_blocks_r0_dice_noise_but_allows_matchup_override() {
+        // room8190 rpc 2: R0 noise pick (rel=-13.0, dQ=+0.0296) must NOT beat top-prior starter.
+        let top_8190 = halving_score_with_floor(0.0, 0.10, 6826, 6826, 0.010, true);
+        let noise_8190 = halving_score_with_floor(-13.0, 0.1296, 6826, 6826, 0.010, true);
+        assert!(
+            top_8190 > noise_8190,
+            "room8190 rpc 2 regression: top={top_8190} <= noise={noise_8190}"
+        );
+
+        // room4256 rpc 2: R0 noise pick (rel=-13.1, dQ=+0.0069) must NOT beat top-prior starter.
+        let top_4256 = halving_score_with_floor(0.0, 0.6569, 6826, 6826, 0.010, true);
+        let noise_4256 = halving_score_with_floor(-13.1, 0.6638, 6826, 6826, 0.010, true);
+        assert!(
+            top_4256 > noise_4256,
+            "room4256 rpc 2 regression: top={top_4256} <= noise={noise_4256}"
+        );
+
+        // A genuine +0.055 matchup counter-start CAN still override the policy starter.
+        let counter_start = halving_score_with_floor(-13.0, 0.155, 6826, 6826, 0.010, true);
+        assert!(
+            counter_start > top_8190,
+            "expected +0.055 matchup counter-start to override: counter={counter_start} <= top={top_8190}"
         );
     }
 
