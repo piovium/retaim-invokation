@@ -3730,3 +3730,167 @@ fn five_bank_target_slot_4_reroll_presets_14_15_and_all_122_indices_legal() {
         }
     }
 }
+
+#[test]
+fn untimed_timer_tuning_param_switching_skill_and_bounced_generated_equip() {
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::ShadowSession;
+    use retaim_proto::client::{DeckPayload, RpcTimer};
+    use std::time::Duration;
+
+    // 1. Untimed room timer must NOT clamp safe_budget to 1.0s
+    let untimed = RpcTimer {
+        current: f64::INFINITY,
+        total: f64::INFINITY,
+    };
+    assert_eq!(untimed.safe_budget(2.5), Duration::MAX);
+
+    // 2. RemoveEntity(ElementalTuning) BEFORE ResetDice(hint) patches param in place
+    let st = sample_pb_state();
+    let mut session = ShadowSession::new(0, None);
+    let tune_notif = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 1,
+                        entity: Some(pb::EntityState {
+                            id: 5001,
+                            definition_id: 0,
+                            ..Default::default()
+                        }),
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                    who: 1,
+                    dice: vec![pb::DiceType::Pyro as i32; 8],
+                    reason: pb::ResetDiceReason::ElementalTuning as i32,
+                    conversion_target_hint: Some(pb::DiceType::Pyro as i32),
+                })),
+            },
+        ],
+    };
+    session.observe_notification(&tune_notif, 0);
+    let top = session.newest_first()[0];
+    assert_eq!(top.kind, history_kind::ELEMENTAL_TUNING);
+    assert_eq!(top.actor, 1);
+    assert_eq!(top.param, pb::DiceType::Pyro as u8);
+
+    // 3. USE_SKILL on a skill where post-mutation active char switched MUST use caller_definition_id (log_cidx)
+    let mut sw_st = st.clone();
+    sw_st.player[0].active_character_id = Some(sw_st.player[0].character[1].id);
+    // Kazuha (1505) Elemental Skill (15052) switches active character; param must be 1 (not 0).
+    let skill_notif = pb::Notification {
+        state: Some(sw_st),
+        mutation: vec![pb::ExposedMutation {
+            mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                who: 0,
+                caller_id: st.player[0].character[0].id,
+                caller_definition_id: 1505,
+                skill_definition_id: 15052,
+                skill_type: pb::SkillType::Elemental as i32,
+                triggered_on: Some("initiative".to_string()),
+            })),
+        }],
+    };
+    session.observe_notification(&skill_notif, 0);
+    let sk_top = session.newest_first()[0];
+    assert_eq!(sk_top.kind, history_kind::USE_SKILL);
+    assert_eq!(
+        sk_top.param, 1,
+        "switching skill must resolve param via caller_definition_id (log_cidx), got {}",
+        sk_top.param
+    );
+
+    // 4. Bounced generated equipment matching a card in own initial_deck must NOT subtract pile count
+    let mut cards = vec![332004u32; 28];
+    cards.push(311303); // Wolf's Gravestone x2
+    cards.push(311303);
+    let own_deck = DeckPayload {
+        characters: vec![1101, 1201, 1301],
+        cards,
+    };
+    let mut s_own = ShadowSession::new(0, Some(own_deck));
+    let mut b_st = st;
+    b_st.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 1999,
+            definition_id: 332004,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 7777,
+            definition_id: 311303,
+            ..Default::default()
+        },
+    ];
+    b_st.player[0].pile_card = (0..29)
+        .map(|i| pb::EntityState {
+            id: 2000 + i,
+            ..Default::default()
+        })
+        .collect();
+    let bounce_notif = pb::Notification {
+        state: Some(b_st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                    pb::CreateEntityEm {
+                        who: 0,
+                        entity: Some(pb::EntityState {
+                            id: 7777,
+                            definition_id: 311303,
+                            ..Default::default()
+                        }),
+                        r#where: pb::EntityArea::Character as i32,
+                        master_character_id: Some(b_st.player[0].character[0].id),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        from_who: 0,
+                        to_who: 0,
+                        entity: Some(pb::EntityState {
+                            id: 7777,
+                            definition_id: 311303,
+                            ..Default::default()
+                        }),
+                        from_where: pb::EntityArea::Character as i32,
+                        to_where: pb::EntityArea::Hand as i32,
+                        reason: pb::MoveEntityReason::Unequip as i32,
+                        ..Default::default()
+                    },
+                )),
+            },
+        ],
+    };
+    s_own.observe_notification(&bounce_notif, 0);
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+    let view = s_own.prepare_decision(&b_st, &req);
+    let shadow = view.shadow_game.expect("shadow game");
+    let wg_def = retaim_core::REGISTRY_V2.find_entity(311303).unwrap();
+    let wg_in_pile = shadow.state.players[0]
+        .pile
+        .as_slice()
+        .iter()
+        .filter(|c| c.def_idx == wg_def)
+        .count();
+    assert_eq!(
+        wg_in_pile, 2,
+        "bounced generated Wolf's Gravestone must NOT subtract initial deck copies from own pile"
+    );
+}

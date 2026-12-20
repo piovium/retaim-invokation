@@ -131,7 +131,9 @@ def _run_eval_env(
             if dones[i] and not finished[i]:
                 finished[i] = True
                 if winners[i] == (i % 2):
-                    wins += 1
+                    wins += 1.0
+                elif winners[i] > 1:
+                    wins += 0.5
 
     return wins / float(num_games)
 

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::deck_pool::{DeckPool, verify_deck};
+use retaim_core::deck_pool::{DeckPool, verify_deck, verify_deck_parts};
 use retaim_core::share_code::{contains_block_word, decode_share_code, encode_share_code};
 
 fn workspace_root() -> PathBuf {
@@ -31,7 +31,8 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/{{meta,classic,community,focus_linnea}}.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal}}.toml via verify_deck\n  \
+           import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
            verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-upstream, check-decks\n  \
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
     let root = workspace_root();
     let res = match cmd {
         "check-decks" => check_decks(&root),
+        "import-manifest" => import_manifest(&root, &args[1..]),
         "check-upstream" => check_upstream(&root),
         "regen-share-ids" => regen_share_ids(&root),
         "verify" => run_verify(&root),
@@ -82,8 +84,12 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/classic.toml",
         "decks/community.toml",
         "decks/focus_linnea.toml",
+        "decks/universal.toml",
     ] {
         let path = root.join(rel);
+        if rel == "decks/universal.toml" && !path.exists() {
+            continue;
+        }
         let pool = DeckPool::from_file(&REGISTRY_V2, &path)?;
         for deck in &pool.decks {
             verify_deck(&REGISTRY_V2, deck)
@@ -110,6 +116,287 @@ fn check_decks(root: &Path) -> Result<(), String> {
     }
 
     println!("[check-decks] OK total {total_checked} TOML decks verified against REGISTRY_V2");
+    Ok(())
+}
+
+/// Merge `decks/{meta,classic,community,focus_linnea}.toml` with a `sampling-manifest-curated.json`
+/// snapshot into a single deduplicated, verified, anonymized, tier-weighted TOML deck pool.
+fn import_manifest(root: &Path, args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        return Err(
+            "usage: cargo xtask import-manifest <curated_json_path> <out_toml_path>".into(),
+        );
+    }
+    let in_path = PathBuf::from(&args[0]);
+    let out_path = PathBuf::from(&args[1]);
+    let raw_json = fs::read_to_string(&in_path)
+        .map_err(|e| format!("failed to read {}: {e}", in_path.display()))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw_json).map_err(|e| format!("invalid JSON: {e}"))?;
+
+    #[derive(Clone)]
+    struct DeckRec {
+        priority: u8, // higher wins on dedup: 4=v7.3 top, 3=S, 2=A, 1=comm/classic, 0=D
+        tier_key: &'static str,
+        name: String,
+        share_code: String,
+        raw_weight: f64,
+        tags: Vec<String>,
+        chars: [u32; 3],
+        cards: [u32; 30],
+    }
+
+    let canon_key = |chars: &[u32; 3], cards: &[u32; 30]| -> ([u32; 3], [u32; 30]) {
+        let mut sc = *chars;
+        sc.sort_unstable();
+        let mut sk = *cards;
+        sk.sort_unstable();
+        (sc, sk)
+    };
+
+    let mut by_key: BTreeMap<([u32; 3], [u32; 30]), DeckRec> = BTreeMap::new();
+    let mut insert_rec = |rec: DeckRec| {
+        let key = canon_key(&rec.chars, &rec.cards);
+        match by_key.get_mut(&key) {
+            Some(existing) if existing.priority >= rec.priority => {
+                for t in rec.tags {
+                    if !existing.tags.contains(&t) {
+                        existing.tags.push(t);
+                    }
+                }
+            }
+            _ => {
+                by_key.insert(key, rec);
+            }
+        }
+    };
+
+    // 1. Load existing v7.3 curated TOML pools
+    for rel in [
+        "decks/meta.toml",
+        "decks/community.toml",
+        "decks/focus_linnea.toml",
+        "decks/classic.toml",
+    ] {
+        let p = root.join(rel);
+        let pool = DeckPool::from_file(&REGISTRY_V2, &p)?;
+        for d in pool.decks {
+            let code = encode_share_code(&d.characters, &d.cards)
+                .map_err(|e| format!("{rel}: share encode failed for `{}`: {e}", d.name))?;
+            if contains_block_word(&code) {
+                continue;
+            }
+            let is_top = rel == "decks/meta.toml"
+                || rel == "decks/focus_linnea.toml"
+                || d.tags.iter().any(|t| t == "yankui");
+            let (priority, tier_key) = if is_top {
+                (4, "v73_top")
+            } else {
+                (1, "v73_other")
+            };
+            insert_rec(DeckRec {
+                priority,
+                tier_key,
+                name: d.name.replace('"', "'"),
+                share_code: code,
+                raw_weight: f64::from(d.weight.max(0.1)),
+                tags: d.tags,
+                chars: d.characters,
+                cards: d.cards,
+            });
+        }
+    }
+
+    // 2. Load curated JSON combinations
+    let combs = val
+        .get("combinations")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("curated JSON missing `combinations` array")?;
+    let mut skipped_verify = 0usize;
+    let mut skipped_block = 0usize;
+    let mut accepted_json = 0usize;
+
+    for comb in combs {
+        let comb_id = comb
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unk");
+        let tier = comb
+            .get("tier")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("D");
+        let sw = comb
+            .get("sampling_weight")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let (priority, tier_key) = match tier {
+            "S" => (3, "S"),
+            "A" => (2, "A"),
+            _ => (0, "D"),
+        };
+        let Some(decks) = comb.get("decks").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut valid_in_comb = Vec::new();
+        for d in decks {
+            let Some(cs) = d.get("characters").and_then(serde_json::Value::as_array) else {
+                skipped_verify += 1;
+                continue;
+            };
+            let Some(ks) = d.get("cards").and_then(serde_json::Value::as_array) else {
+                skipped_verify += 1;
+                continue;
+            };
+            if cs.len() != 3 {
+                skipped_verify += 1;
+                continue;
+            }
+            let chars = [
+                cs[0].as_u64().unwrap_or(0) as u32,
+                cs[1].as_u64().unwrap_or(0) as u32,
+                cs[2].as_u64().unwrap_or(0) as u32,
+            ];
+            let cards_vec: Vec<u32> = ks
+                .iter()
+                .filter_map(|x| x.as_u64().map(|v| v as u32))
+                .collect();
+            let Ok(cards): Result<[u32; 30], _> = cards_vec.try_into() else {
+                skipped_verify += 1;
+                continue;
+            };
+            if verify_deck_parts(&REGISTRY_V2, &chars, &cards).is_err() {
+                skipped_verify += 1;
+                continue;
+            }
+            let Ok(code) = encode_share_code(&chars, &cards) else {
+                skipped_verify += 1;
+                continue;
+            };
+            if contains_block_word(&code) {
+                skipped_block += 1;
+                continue;
+            }
+            valid_in_comb.push((chars, cards, code));
+        }
+        if valid_in_comb.is_empty() {
+            continue;
+        }
+        let per_deck_w = (sw / (valid_in_comb.len() as f64)).max(1e-9);
+        for (idx, (chars, cards, code)) in valid_in_comb.into_iter().enumerate() {
+            accepted_json += 1;
+            insert_rec(DeckRec {
+                priority,
+                tier_key,
+                name: format!("{tier}:{comb_id}#{}", idx + 1),
+                share_code: code,
+                raw_weight: per_deck_w,
+                tags: vec!["universal".to_string(), format!("tier-{tier}")],
+                chars,
+                cards,
+            });
+        }
+    }
+
+    // 3. Normalize tier probability mass (sums to ~10000.0, every deck >= 0.05)
+    let tier_targets = [
+        ("v73_top", 2500.0f64),
+        ("S", 2500.0f64),
+        ("A", 2500.0f64),
+        ("v73_other", 1000.0f64),
+        ("D", 1500.0f64),
+    ];
+    let mut tier_sums: BTreeMap<&'static str, f64> = BTreeMap::new();
+    let mut tier_cnts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for rec in by_key.values() {
+        *tier_sums.entry(rec.tier_key).or_insert(0.0) += rec.raw_weight;
+        *tier_cnts.entry(rec.tier_key).or_insert(0) += 1;
+    }
+
+    let mut out_recs: Vec<(DeckRec, f64)> = Vec::with_capacity(by_key.len());
+    for rec in by_key.into_values() {
+        let target = tier_targets
+            .iter()
+            .find(|(k, _)| *k == rec.tier_key)
+            .map_or(1000.0, |(_, t)| *t);
+        let denom = tier_sums
+            .get(rec.tier_key)
+            .copied()
+            .unwrap_or(1.0)
+            .max(1e-12);
+        let w = (rec.raw_weight / denom * target).max(0.05);
+        out_recs.push((rec, w));
+    }
+    out_recs.sort_by(|a, b| {
+        b.0.priority
+            .cmp(&a.0.priority)
+            .then_with(|| b.1.total_cmp(&a.1))
+    });
+
+    // 4. Coverage report + check any missing playable character
+    let obtainable_chars: BTreeSet<u32> = REGISTRY_V2
+        .characters
+        .iter()
+        .filter(|c| c.obtainable)
+        .map(|c| c.official_id)
+        .collect();
+    let mut seen_chars = BTreeSet::new();
+    let mut seen_cards = BTreeSet::new();
+    for (rec, _) in &out_recs {
+        for &c in &rec.chars {
+            seen_chars.insert(c);
+        }
+        for &k in &rec.cards {
+            seen_cards.insert(k);
+        }
+    }
+    let missing_chars: Vec<u32> = obtainable_chars.difference(&seen_chars).copied().collect();
+
+    let mut out = String::with_capacity(out_recs.len() * 180);
+    out.push_str(
+        "# Unified Universal Generalist Deck Pool (v7.3 Meta + Community + Curated Tiers S/A/D)\n",
+    );
+    out.push_str(
+        "# Anonymized share codes verified against REGISTRY_V2; no player IDs or raw logs.\n",
+    );
+    out.push_str("# Mass split: v7.3 top 25% | S 25% | A 25% | v7.3 other 10% | D 15%.\n\n");
+    for (rec, w) in &out_recs {
+        let tags_toml: Vec<String> = rec
+            .tags
+            .iter()
+            .map(|t| format!("\"{}\"", t.replace('"', "")))
+            .collect();
+        out.push_str(&format!(
+            "[[deck]]\nname = \"{}\"\nshare_code = \"{}\"\nweight = {:.4}\ntags = [{}]\n\n",
+            rec.name,
+            rec.share_code,
+            w,
+            tags_toml.join(", ")
+        ));
+    }
+    fs::write(&out_path, out)
+        .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+
+    println!(
+        "[import-manifest] wrote {} unique verified decks -> {}",
+        out_recs.len(),
+        out_path.display()
+    );
+    println!(
+        "  json accepted={accepted_json} skipped_verify={skipped_verify} skipped_block={skipped_block}"
+    );
+    for (tk, _) in tier_targets {
+        println!(
+            "  tier {tk:9}: {} decks",
+            tier_cnts.get(tk).copied().unwrap_or(0)
+        );
+    }
+    println!(
+        "  coverage: {}/{} obtainable chars (missing: {:?}), {} unique action cards",
+        seen_chars.intersection(&obtainable_chars).count(),
+        obtainable_chars.len(),
+        missing_chars,
+        seen_cards.len()
+    );
     Ok(())
 }
 

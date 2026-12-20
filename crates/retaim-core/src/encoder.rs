@@ -413,7 +413,7 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
     let mut vi = 0;
     while vi < ed.var_configs.len() {
         let vc = ed.var_configs[vi];
-        if vc.var_id == ed.visible_var && vis_slot == 255 {
+        if vc.var_id == ed.visible_var && ed.visible_var != u8::MAX && vis_slot == 255 {
             vis_slot = vi as u8;
             let v = if vc.initial < 0 {
                 0
@@ -426,31 +426,9 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
         }
         if vc.var_id == VAR_USAGE || vc.var_id == VAR_SHIELD {
             lf |= LF_HAS_USAGE;
-            if vis_slot == 255 {
-                vis_slot = vi as u8;
-                let v = if vc.initial < 0 {
-                    0
-                } else if vc.initial > 255 {
-                    255
-                } else {
-                    vc.initial
-                };
-                init_val = v as u8;
-            }
         }
         if vc.var_id == VAR_DURATION {
             lf |= LF_HAS_DURATION;
-            if vis_slot == 255 {
-                vis_slot = vi as u8;
-                let v = if vc.initial < 0 {
-                    0
-                } else if vc.initial > 255 {
-                    255
-                } else {
-                    vc.initial
-                };
-                init_val = v as u8;
-            }
         }
         if vc.var_id == VAR_NIGHTSOUL {
             flags |= EF_NIGHTSOUL;
@@ -801,7 +779,7 @@ fn read_visible_var(vars: &[i32], vis_slot: u8) -> i32 {
     if vis_slot != 255 {
         vars.get(vis_slot as usize).copied().unwrap_or(0)
     } else {
-        vars.first().copied().unwrap_or(0)
+        0
     }
 }
 
@@ -1064,6 +1042,11 @@ pub fn encode_actor_features(
         let any_play_legal = ((legal_bits >> play_shift) & 0x1F) != 0;
         let tune_legal = ((legal_bits >> (IDX_TUNE_BASE + h)) & 1) != 0;
 
+        let is_non_initial = if !p_me.initial_pile_defs.is_empty() {
+            !p_me.initial_pile_defs.as_slice().contains(&hc.def_idx)
+        } else {
+            hc.not_initial
+        };
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             pk[0] as f32 * INV_5,
@@ -1077,7 +1060,7 @@ pub fn encode_actor_features(
             (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
             bit_f32(flags, EF_LEGEND),
             bit_f32(flags, EF_COST_MOD),
-            f32::from(u8::from(hc.not_initial)),
+            f32::from(u8::from(is_non_initial)),
             conductive as f32 * 0.25,
             f32::from(u8::from(bank == target_bank::MY_CHARS)),
             f32::from(u8::from(bank == target_bank::OPP_CHARS)),
@@ -1584,6 +1567,20 @@ fn write_skill_token(
     let energy_cost = ((pk >> 3) & 0x7) as u8;
     let skind = ((pk >> 6) & 0x7) as u8;
     let flags = ((pk >> 9) & 0x3F) as u8;
+    let (elem_cost, void_cost, aligned_cost) =
+        reg.skills[sidx as usize]
+            .init_cfg
+            .map_or((0u8, 0u8, 0u8), |ic| {
+                let c = &ic.required_cost.counts;
+                let elem = c[1]
+                    .saturating_add(c[2])
+                    .saturating_add(c[3])
+                    .saturating_add(c[4])
+                    .saturating_add(c[5])
+                    .saturating_add(c[6])
+                    .saturating_add(c[7]);
+                (elem, c[0], c[8])
+            });
     let row: [f32; TOKEN_FEAT_DIM] = [
         1.0,
         if is_me { 1.0 } else { -1.0 },
@@ -1602,9 +1599,9 @@ fn write_skill_token(
         bit_f32(flags, SKF_ALWAYS_PLUNGING),
         (slot_idx as f32) * 0.25,
         f32::from(u8::from(is_alive)),
-        0.0,
-        0.0,
-        0.0,
+        elem_cost as f32 * INV_3,
+        void_cost as f32 * INV_3,
+        aligned_cost as f32 * INV_3,
         0.0,
         0.0,
         0.0,
@@ -2111,10 +2108,41 @@ fn encode_deck_summary(
         } else {
             0.0
         };
+        // Explicit wire-exact dice-team alignment features in [14..19] (own deck token only):
+        // [active_match, char0_match, char1_match, char2_match, off_team_non_omni] * 0.125.
+        let omni = p.dice.count_lane(0);
+        let mut char_match = [0u8; 3];
+        let mut team_elem_mask = 0u8;
+        for (slot, ch) in p.characters.iter().enumerate() {
+            if !ch.alive || usize::from(ch.def_idx) >= reg.characters.len() {
+                continue;
+            }
+            let elem = if is_v2_reg {
+                CHAR_ELEM_LUT[ch.def_idx as usize] & EF2_ELEM_MASK
+            } else {
+                tag_bit::element_from_tags(reg.characters[ch.def_idx as usize].tags) as u8
+            };
+            if (1..=7).contains(&elem) {
+                char_match[slot] = omni.saturating_add(p.dice.count_lane(elem as usize));
+                team_elem_mask |= 1u8 << elem;
+            }
+        }
+        let active_slot = p.active_slot().unwrap_or(0).min(2);
+        let mut off_team = 0u8;
+        for lane in 1..=7usize {
+            if (team_elem_mask & (1u8 << lane)) == 0 {
+                off_team = off_team.saturating_add(p.dice.count_lane(lane));
+            }
+        }
+        row[14] = char_match[active_slot] as f32 * 0.125;
+        row[15] = char_match[0] as f32 * 0.125;
+        row[16] = char_match[1] as f32 * 0.125;
+        row[17] = char_match[2] as f32 * 0.125;
+        row[18] = off_team as f32 * 0.125;
     }
 
-    // Note: row[14..20] remain 0.0 — `p.removed_entities` is never populated by live
-    // `ShadowSession` and holds real `def_idx` for hidden tuned/discarded cards.
+    // Note: row[19..24] remain 0.0 (and row[14..24] = 0.0 for opp) — `p.removed_entities`
+    // is never populated by live `ShadowSession` and holds real `def_idx` for hidden discards.
     actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
 }
 
@@ -2133,7 +2161,13 @@ fn encode_history(
         let is_me = usize::from(h.actor == me);
         let k = usize::from(h.kind.min(5));
         let mut row = HISTORY_ROW_LUT[is_me][k];
-        row[3] = (h.param as f32) * 0.25;
+        row[3] = if h.kind == crate::v2::rl::history_kind::PLAY_CARD {
+            // Live `RemoveEntityEm` carries no `target_ids` for EventCards/EquipOverridden,
+            // so zero `param` for PLAY_CARD to preserve 0.0 ULP train-serve parity.
+            0.0
+        } else {
+            (h.param as f32) * 0.25
+        };
         row[4] = (h.dice_spent as f32) * INV_5;
         row[5] = (i as f32) * 0.125;
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
@@ -2812,6 +2846,55 @@ mod tests {
             (ar[16] - 3.0 * 0.0625).abs() < 1e-6,
             "Action+RerollDice must expose exact opp dice total (got {})",
             ar[16]
+        );
+
+        // 13. Non-wire usagePerRound count (Dawn Winery 321004) & duration (Citlali Nightsoul 111141)
+        //     must be invariant while Citlali's real visible_var (vars[1] = nightsoul) IS encoded.
+        use crate::v2::state::CharEntityInst;
+        let dawn_winery = reg.find_entity(321004).expect("321004 exists");
+        let citlali_ns = reg.find_entity(111141).expect("111141 exists");
+        let mut vis0 = base.state;
+        vis0.players[1].supports.push(SupportInst {
+            uid: Uid(810),
+            def_idx: dawn_winery,
+            entry_status: EntryStatusKind::Settled,
+            vars: [2, 0, 0, 0],
+        });
+        vis0.players[1].characters[0].entities.push(CharEntityInst {
+            uid: Uid(811),
+            def_idx: citlali_ns,
+            entry_status: EntryStatusKind::Settled,
+            vars: [2, 1, 0],
+        });
+        let mut vis1 = vis0;
+        vis1.players[1]
+            .supports
+            .as_mut_slice()
+            .last_mut()
+            .unwrap()
+            .vars[0] = 1;
+        vis1.players[1].characters[0]
+            .entities
+            .as_mut_slice()
+            .last_mut()
+            .unwrap()
+            .vars[0] = 1;
+        assert_eq!(
+            encode(&vis0, &[]),
+            encode(&vis1, &[]),
+            "non-wire usagePerRound/duration count must not change actor_obs"
+        );
+        let mut vis_ns = vis0;
+        vis_ns.players[1].characters[0]
+            .entities
+            .as_mut_slice()
+            .last_mut()
+            .unwrap()
+            .vars[1] = 4;
+        assert_ne!(
+            encode(&vis0, &[]).0,
+            encode(&vis_ns, &[]).0,
+            "Citlali Nightsoul visible_var (vars[1]) must be encoded"
         );
     }
 }

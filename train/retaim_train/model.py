@@ -544,8 +544,8 @@ class RetaimNet(nn.Module):
         critic_priv: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, _, _, _ = self.encode_backbone(actor_obs, token_ids, char_equip_ids, False)
-        v_logits = self._oracle_hl_only(ctx, critic_priv)
-        return self._hl_expected_scalar(v_logits), torch.sigmoid(self._pwin_logit(ctx))
+        v_logits, ow_logit = self._oracle_heads(ctx, critic_priv)
+        return self._hl_expected_scalar(v_logits), torch.sigmoid(ow_logit)
 
     def forward_rollout(
         self,

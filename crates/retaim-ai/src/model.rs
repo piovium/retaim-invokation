@@ -1071,23 +1071,26 @@ impl RetaimNet {
         let hdr = read_safetensors_header(p)?;
         let meta = safetensors_metadata(&hdr);
         let expected_hash = format!("{VOCAB_HASH:#018x}");
-        if let Some(arch) = meta.get("arch")
-            && arch != ARCH_NAME
-        {
+        let arch = meta
+            .get("arch")
+            .ok_or_else(|| format!("safetensors missing required `arch` metadata in {path}"))?;
+        if arch != ARCH_NAME {
             return Err(format!(
                 "safetensors arch mismatch in {path}: saved=`{arch}` expected=`{ARCH_NAME}`"
             ));
         }
-        if let Some(sh) = meta.get("vocab_hash")
-            && sh != &expected_hash
-        {
+        let sh = meta.get("vocab_hash").ok_or_else(|| {
+            format!("safetensors missing required `vocab_hash` metadata in {path}")
+        })?;
+        if sh != &expected_hash {
             return Err(format!(
                 "safetensors vocab_hash mismatch in {path}: saved=`{sh}` expected=`{expected_hash}`"
             ));
         }
-        if let Some(dims) = meta.get("dims")
-            && dims != SAFETENSORS_DIMS_STR
-        {
+        let dims = meta
+            .get("dims")
+            .ok_or_else(|| format!("safetensors missing required `dims` metadata in {path}"))?;
+        if dims != SAFETENSORS_DIMS_STR {
             return Err(format!(
                 "safetensors dims mismatch in {path}: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
             ));

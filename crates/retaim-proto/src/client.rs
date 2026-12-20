@@ -104,12 +104,11 @@ impl RpcTimer {
     #[inline]
     pub fn safe_budget(&self, reserve_secs: f64) -> Duration {
         let avail = self.current.min(self.total);
-        let budget = if avail.is_finite() {
-            (avail - reserve_secs).max(0.05)
+        if avail.is_finite() {
+            Duration::from_secs_f64((avail - reserve_secs).max(0.05))
         } else {
-            1.0
-        };
-        Duration::from_secs_f64(budget)
+            Duration::MAX
+        }
     }
 }
 

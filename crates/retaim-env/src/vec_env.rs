@@ -813,6 +813,10 @@ impl RustBatchEnv {
                 if slot.game.state.is_terminal() {
                     outcome.terminal = true;
                     outcome.winner = slot.game.state.winner;
+                } else if slot.game.state.step_count >= 512 {
+                    // Defensive cap against exotic infinite-cost-reduction loops in mutated decks.
+                    outcome.terminal = true;
+                    outcome.winner = 255;
                 }
             }
 

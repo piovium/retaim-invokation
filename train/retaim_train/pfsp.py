@@ -19,8 +19,8 @@ from .model import RetaimNet, RetaimNetConfig, export_safetensors
 
 MAX_ACTIVE_PFSP_OPPS = 1
 PFSP_ANCHOR_SLOTS = 4
-PFSP_RESERVOIR_SLOTS = 12
-PFSP_RECENT_SLOTS = 4
+PFSP_RESERVOIR_SLOTS = 14
+PFSP_RECENT_SLOTS = 6
 PFSP_ANCHOR_MILESTONES = (100_000_000, 300_000_000, 700_000_000, 1_500_000_000)
 
 
@@ -37,9 +37,10 @@ class PfspEntry:
 
     def priority(self) -> float:
         x = max(0.0, min(1.0, 1.0 - self.ema_wr))
-        return x * x + 0.05
+        return x * x + 0.015
 
     def record_outcome(self, learner_score: float, is_focus: bool) -> None:
+        g_games = max(0.0, self.games - self.focus_games)
         alpha = 0.05 if self.games >= 20.0 else (1.0 / (self.games + 1.0))
         self.ema_wr = (1.0 - alpha) * self.ema_wr + alpha * learner_score
         self.games += 1.0
@@ -48,9 +49,38 @@ class PfspEntry:
             self.ema_focus_wr = (1.0 - f_alpha) * self.ema_focus_wr + f_alpha * learner_score
             self.focus_games += 1.0
         else:
-            g_games = max(0.0, self.games - self.focus_games)
             g_alpha = 0.05 if g_games >= 20.0 else (1.0 / (g_games + 1.0))
             self.ema_general_wr = (1.0 - g_alpha) * self.ema_general_wr + g_alpha * learner_score
+
+    def record_batch(
+        self, n_games: int, score_sum: float, n_focus: int = 0, focus_score_sum: float = 0.0
+    ) -> None:
+        """Update PFSP EMAs over a full update batch (matching `crates/retaim-ai/src/ppo.rs`)."""
+        if n_games > 0:
+            batch_wr = score_sum / float(n_games)
+            if self.games < 20.0:
+                w = float(n_games) / (self.games + float(n_games))
+            else:
+                w = 1.0 - (0.95 ** min(n_games, 40))
+            self.ema_wr = (1.0 - w) * self.ema_wr + w * batch_wr
+            self.games += float(n_games)
+        if n_focus > 0:
+            f_wr = focus_score_sum / float(n_focus)
+            if self.focus_games < 20.0:
+                fw = float(n_focus) / (self.focus_games + float(n_focus))
+            else:
+                fw = 1.0 - (0.95 ** min(n_focus, 40))
+            self.ema_focus_wr = (1.0 - fw) * self.ema_focus_wr + fw * f_wr
+            self.focus_games += float(n_focus)
+        n_gen = max(0, n_games - n_focus)
+        if n_gen > 0:
+            gen_games = max(0.0, self.games - self.focus_games - float(n_gen))
+            g_wr = (score_sum - focus_score_sum) / float(n_gen)
+            if gen_games < 20.0:
+                gw = float(n_gen) / (gen_games + float(n_gen))
+            else:
+                gw = 1.0 - (0.95 ** min(n_gen, 40))
+            self.ema_general_wr = (1.0 - gw) * self.ema_general_wr + gw * g_wr
 
     def to_meta_json(self, tier: str) -> dict[str, Any]:
         return {
@@ -81,7 +111,7 @@ def copy_state_into_net_(target: RetaimNet, cpu_state: dict[str, torch.Tensor]) 
 
 
 class StratifiedPfspPool:
-    def __init__(self, max_total: int = 20, snap_dtype: torch.dtype = torch.bfloat16) -> None:
+    def __init__(self, max_total: int = 24, snap_dtype: torch.dtype = torch.bfloat16) -> None:
         self.max_total = max_total
         self.snap_dtype = snap_dtype
         self.anchors: list[PfspEntry] = []

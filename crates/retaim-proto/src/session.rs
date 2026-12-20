@@ -46,6 +46,9 @@ pub enum CardOrigin {
     Generated {
         uninit_vars: bool,
     },
+    /// Generated card returned to hand/pile whose `def_id` belongs to `own_deck.initial_deck`:
+    /// displays as `not_initial = false`, but excluded from `OwnDeckTracker` pile subtraction.
+    ReturnedGeneratedToInitial,
     /// Moved across players (e.g. `332024` / `332030` / `332049` steal effects).
     /// Excluded from both `OwnDeckTracker` and opponent initial-deck evidence.
     StolenFromOther,
@@ -125,10 +128,7 @@ impl OwnDeckTracker {
     fn record_initial_seen(&mut self, pb_id: i32, def_id: u32, origin: CardOrigin) {
         if pb_id != 0
             && def_id != 0
-            && !matches!(
-                origin,
-                CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
-            )
+            && matches!(origin, CardOrigin::Unknown | CardOrigin::InitialDeck)
         {
             self.initial_seen_by_pb_id.entry(pb_id).or_insert(def_id);
         }
@@ -199,7 +199,6 @@ pub struct ShadowSession {
     handle_event_depth: usize,
     pending_dice_spent: [u8; 2],
     tracked_dice_len: [usize; 2],
-    last_tuning_target: [u8; 2],
     last_skill_caller_def: [u32; 2],
     pending_play_for_on_play: Option<(usize, i32, u32)>,
     pending_play_for_on_action: Option<(usize, i32, u32)>,
@@ -249,7 +248,6 @@ impl ShadowSession {
             handle_event_depth: 0,
             pending_dice_spent: [0; 2],
             tracked_dice_len: [0; 2],
-            last_tuning_target: [0; 2],
             last_skill_caller_def: [0; 2],
             pending_play_for_on_play: None,
             pending_play_for_on_action: None,
@@ -343,7 +341,13 @@ impl ShadowSession {
 
     #[inline]
     fn record_opp_initial_seen(&mut self, pb_id: i32, def_id: u32) {
-        if pb_id != 0 && def_id != 0 && !self.is_non_initial_origin(pb_id) {
+        if pb_id != 0
+            && def_id != 0
+            && !self.is_non_initial_origin(pb_id)
+            && REGISTRY_V2
+                .find_entity(def_id)
+                .is_some_and(|di| is_obtainable_action_card(&REGISTRY_V2.entities[di as usize]))
+        {
             self.opp_seen_initial_by_pb_id
                 .entry(pb_id)
                 .or_insert(def_id);
@@ -825,8 +829,13 @@ impl ShadowSession {
                             prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
                     } else if rd.reason == pb::ResetDiceReason::ElementalTuning as i32
                         && let Some(hint) = rd.conversion_target_hint
+                        && let Some(top) = self.entries.first_mut()
+                        && top.kind == history_kind::ELEMENTAL_TUNING
+                        && top.actor == w as u8
                     {
-                        self.last_tuning_target[w] = hint.clamp(0, 8) as u8;
+                        // Upstream emits `RemoveEntity(ElementalTuning)` BEFORE `ResetDice(hint)`,
+                        // so patch the just-pushed `ELEMENTAL_TUNING` entry directly in place.
+                        top.param = hint.clamp(0, 8) as u8;
                     }
                     self.tracked_dice_len[w] = rd.dice.len();
                     self.prev_dice[w].clone_from(&rd.dice);
@@ -1028,7 +1037,7 @@ impl ShadowSession {
                             let param = if is_tech {
                                 4u8
                             } else {
-                                active_cidx
+                                log_cidx
                                     .and_then(|cidx| {
                                         let mut vs = 0u8;
                                         for &sidx in reg.characters[cidx as usize].declared_skills {
@@ -1076,7 +1085,12 @@ impl ShadowSession {
                             .and_then(|p| {
                                 p.character
                                     .iter()
-                                    .position(|c| c.definition_id == sw.character_definition_id)
+                                    .position(|c| sw.character_id != 0 && c.id == sw.character_id)
+                                    .or_else(|| {
+                                        p.character.iter().position(|c| {
+                                            c.definition_id == sw.character_definition_id
+                                        })
+                                    })
                             })
                             .unwrap_or(0) as u8;
                         self.push_entry(HistoryEntry {
@@ -1144,13 +1158,11 @@ impl ShadowSession {
                             self.record_opp_hidden_removed(ent_id, prev_origin);
                             INVALID_DEF
                         };
-                        let param = self.last_tuning_target[w];
-                        self.last_tuning_target[w] = 0;
                         self.push_entry(HistoryEntry {
                             kind: history_kind::ELEMENTAL_TUNING,
                             actor: w as u8,
                             def_idx,
-                            param,
+                            param: 0,
                             dice_spent: 1,
                         });
                         self.pending_dice_spent[w] = 0;
@@ -1340,7 +1352,7 @@ impl ShadowSession {
                                 && self.own_deck.initial_deck.contains(&eff_did)
                                 && let Some(rec) = self.entities.get_mut(&ent_id)
                             {
-                                rec.origin = CardOrigin::InitialDeck;
+                                rec.origin = CardOrigin::ReturnedGeneratedToInitial;
                             }
                         }
                     }
@@ -1885,7 +1897,10 @@ impl ShadowSession {
                         rec_opt.is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }));
                     let is_stolen =
                         rec_opt.is_some_and(|r| matches!(r.origin, CardOrigin::StolenFromOther));
-                    if did != 0 && !is_gen && !is_stolen {
+                    let is_returned_gen = rec_opt.is_some_and(|r| {
+                        matches!(r.origin, CardOrigin::ReturnedGeneratedToInitial)
+                    });
+                    if did != 0 && !is_gen && !is_stolen && !is_returned_gen {
                         seen_own_board_cards.push(did);
                     }
                     let def_idx = reg.find_entity(did).unwrap_or(fallback_card);

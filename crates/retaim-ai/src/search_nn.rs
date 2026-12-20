@@ -38,7 +38,9 @@ use retaim_core::v2::state::{
     CardInst, DicePoolV2, GameStateV2, MAX_HANDS, MAX_INITIAL_PILE, MAX_PILE, PlayerStateV2, RngV2,
     WaitingV2,
 };
-use retaim_core::v2::types::{DefIdx, DiceKind, INVALID_DEF, PhaseKind, TriggerOn, Uid, tag_bit};
+use retaim_core::v2::types::{
+    DefIdx, DiceKind, INVALID_DEF, INVALID_SKILL, PhaseKind, TriggerOn, Uid, tag_bit,
+};
 
 use crate::model::RetaimNet;
 
@@ -176,7 +178,21 @@ impl SemanticMoveKey {
                 let sidx = Self::visible_skill_idx(reg, p, slot);
                 Self::pack(1, sidx, slot as u8, 0)
             }
-            IDX_TECHNIQUE => Self::pack(2, 0, 0, 0),
+            IDX_TECHNIQUE => {
+                let mut tech_sidx = INVALID_SKILL;
+                if let Some(act_slot) = p.active_slot()
+                    && let Some(ch) = p.characters.get(act_slot)
+                {
+                    for ce in ch.entities.as_slice() {
+                        let ts = reg.entities[ce.def_idx as usize].technique_skill;
+                        if ts != INVALID_SKILL {
+                            tech_sidx = ts;
+                            break;
+                        }
+                    }
+                }
+                Self::pack(2, tech_sidx, 0, 0)
+            }
             IDX_PLAY_BASE..IDX_TUNE_BASE => {
                 let rel = action_idx - IDX_PLAY_BASE;
                 let hand_idx = rel / PLAY_TARGETS_PER_CARD;
@@ -205,7 +221,14 @@ impl SemanticMoveKey {
                 Self::pack(6, (action_idx - IDX_REROLL_BASE) as u16, 1, 0)
             }
             IDX_SELECT_BASE..IDX_TECHNIQUE => {
-                Self::pack(7, (action_idx - IDX_SELECT_BASE) as u16, 0, 0)
+                let choice_idx = action_idx - IDX_SELECT_BASE;
+                match state.waiting {
+                    WaitingV2::SelectCard { candidates, .. } => {
+                        let didx = candidates.get(choice_idx).copied().unwrap_or(INVALID_DEF);
+                        Self::pack(7, didx, 0, 0)
+                    }
+                    _ => Self::pack(7, choice_idx as u16, 1, 0),
+                }
             }
             _ => Self::pack(7, action_idx as u16, 7, 0),
         }
@@ -1026,25 +1049,11 @@ fn sample_belief_determinization_with_pool(
     let fallback_card = reg.find_entity(332004).unwrap_or(0);
 
     if blind_opp_deck && let Some(pool) = pool_opt {
-        // NEVER read `c.def_idx` of unattached hidden cards or secret `initial_pile_defs`.
+        // NEVER read `c.def_idx` of hidden opponent cards or secret `initial_pile_defs`.
+        // Overwrite ALL opponent hand + pile slots in-place while preserving `uid` so any
+        // `AttachmentInst.host_uid` stays valid without pinning `fallback_card` or leaking IDs.
         let p_opp = &mut det.state.players[opp];
-        let mut hand_attached = [false; MAX_HANDS];
-        let mut pile_attached = [false; MAX_PILE];
-        let mut unattached_slots = 0usize;
-        for (i, hc) in p_opp.hands.as_slice().iter().enumerate() {
-            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
-            hand_attached[i] = has_att;
-            if !has_att {
-                unattached_slots += 1;
-            }
-        }
-        for (i, pc) in p_opp.pile.as_slice().iter().enumerate() {
-            let has_att = p_opp.attachments.iter().any(|a| a.host_uid == pc.uid);
-            pile_attached[i] = has_att;
-            if !has_att {
-                unattached_slots += 1;
-            }
-        }
+        let total_slots = hand_len + pile_len;
 
         // Precompute universal functional threat-bucket weights once per world.
         let mut bucket_w = [BELIEF_EPS; NUM_THREAT_BUCKETS];
@@ -1054,8 +1063,8 @@ fn sample_belief_determinization_with_pool(
             *dst = BELIEF_EPS + 3.0 * sig;
         }
 
-        let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unattached_slots);
-        if unattached_slots > 0 && !pool.candidates.is_empty() {
+        let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(total_slots);
+        if total_slots > 0 && !pool.candidates.is_empty() {
             let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
             for (ci, cand) in pool.candidates.iter().enumerate() {
                 let base_w = cand
@@ -1068,7 +1077,7 @@ fn sample_belief_determinization_with_pool(
             keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut legend_picked = pool.legend_already_seen;
             for &(_, ci) in &keyed {
-                if sampled.len() >= unattached_slots || sampled.len() >= pool.unseen_budget {
+                if sampled.len() >= total_slots || sampled.len() >= pool.unseen_budget {
                     break;
                 }
                 let cand = &pool.candidates[ci];
@@ -1082,9 +1091,9 @@ fn sample_belief_determinization_with_pool(
             }
             // If opponent holds extra generated cards beyond remaining initial-deck budget,
             // fill remaining slots with non-legend legal cards without violating legend <= 1.
-            if sampled.len() < unattached_slots {
+            if sampled.len() < total_slots {
                 for &(_, ci) in &keyed {
-                    if sampled.len() >= unattached_slots {
+                    if sampled.len() >= total_slots {
                         break;
                     }
                     let cand = &pool.candidates[ci];
@@ -1095,31 +1104,36 @@ fn sample_belief_determinization_with_pool(
                 }
             }
         }
-        while sampled.len() < unattached_slots {
+        while sampled.len() < total_slots {
             sampled.push((fallback_card, true));
         }
 
-        // Overwrite unattached slots only; attached cards remain pinned with original UID & def_idx.
         let mut k = 0usize;
-        for (i, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
-            if !hand_attached[i] {
-                let (didx, is_extra) = sampled[k];
-                hc.def_idx = didx;
-                if is_extra {
-                    hc.not_initial = true;
-                }
-                k += 1;
-            }
+        for hc in p_opp.hands.as_mut_slice().iter_mut() {
+            let (didx, is_extra) = sampled[k];
+            hc.def_idx = didx;
+            hc.not_initial = is_extra;
+            hc.uninit_vars = false;
+            hc.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                reg.entities[usize::from(didx)].var_configs,
+                None,
+                &[],
+                false,
+            );
+            k += 1;
         }
-        for (i, pc) in p_opp.pile.as_mut_slice().iter_mut().enumerate() {
-            if !pile_attached[i] {
-                let (didx, is_extra) = sampled[k];
-                pc.def_idx = didx;
-                if is_extra {
-                    pc.not_initial = true;
-                }
-                k += 1;
-            }
+        for pc in p_opp.pile.as_mut_slice().iter_mut() {
+            let (didx, is_extra) = sampled[k];
+            pc.def_idx = didx;
+            pc.not_initial = is_extra;
+            pc.uninit_vars = false;
+            pc.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                reg.entities[usize::from(didx)].var_configs,
+                None,
+                &[],
+                false,
+            );
+            k += 1;
         }
 
         // Replace opponent `initial_pile_defs` strictly with seen + sampled initial cards (zero leak!).
@@ -1388,7 +1402,48 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
     mix(&mut h, u64::from(state.current_turn));
     mix(&mut h, u64::from(state.first_end_player));
     mix(&mut h, outcome_bucket_key(state) as u64);
+    let ext = &state.extensions;
+    for pi in 0..2usize {
+        mix(
+            &mut h,
+            u64::from(ext.lyresong_is_first[pi])
+                | (u64::from(ext.frostflake_used[pi]) << 1)
+                | (u64::from(ext.lunar_reaction_count[pi]) << 2)
+                | (u64::from(ext.rite_of_resurrection_count[pi]) << 18),
+        );
+        mix(
+            &mut h,
+            u64::from(ext.radiance_in_flux_count[pi])
+                | (u64::from(ext.techniques_played_count[pi]) << 16)
+                | (u64::from(ext.disposed_support_count[pi]) << 32),
+        );
+        let dss = ext.disposed_support_and_summons[pi];
+        mix(&mut h, u64::from(dss.0) | (u64::from(dss.1) << 16));
+        mix(&mut h, ext.absorbed[pi].len() as u64);
+        for &el in ext.absorbed[pi].as_slice() {
+            mix(&mut h, u64::from(el));
+        }
+        mix(&mut h, ext.damage_types[pi].len() as u64);
+        for &dt in ext.damage_types[pi].as_slice() {
+            mix(&mut h, u64::from(dt));
+        }
+        mix(&mut h, ext.non_initial_played[pi].len() as u64);
+        for &d in ext.non_initial_played[pi].as_slice() {
+            mix(&mut h, u64::from(d));
+        }
+        mix(&mut h, ext.card_played[pi].len() as u64);
+        for &d in ext.card_played[pi].as_slice() {
+            mix(&mut h, u64::from(d));
+        }
+    }
     for (pi, p) in state.players.iter().enumerate() {
+        mix(&mut h, p.round_skill_log.len() as u64);
+        for rs in p.round_skill_log.as_slice() {
+            mix(
+                &mut h,
+                u64::from(rs.char_def_idx) | (u64::from(rs.skill_idx) << 16),
+            );
+        }
         let active_slot = p.active_slot().unwrap_or(255) as u64;
         mix(&mut h, active_slot);
         mix(&mut h, u64::from(p.dice.total()));
@@ -1909,9 +1964,19 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     let mut root_bits = game.legal_action_bits(reg);
     if let Some(mb) = root_mask_bits {
         let inter = root_bits & mb;
-        if inter != 0 {
-            root_bits = inter;
+        if inter == 0 {
+            return SearchDecision {
+                action_idx: IDX_DECLARE_END,
+                root_v_pub: 0.0,
+                best_q: 0.0,
+                sims_used: 0,
+                unique_evals: 0,
+                used_lethal: false,
+                top_candidates: [SearchCandidate::default(); MAX_REPORTED_CANDIDATES],
+                top_len: 0,
+            };
         }
+        root_bits = inter;
     }
     let legal_count = root_bits.count_ones() as usize;
     if legal_count == 0 {
@@ -2253,7 +2318,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     let mut sims_used = 0usize;
 
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
-    for _phase in 0..num_phases {
+    'phase_loop: for _phase in 0..num_phases {
         if candidates.len() <= 1 || sims_used >= total_budget {
             break;
         }
@@ -2452,6 +2517,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 }
             }
 
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                for p in &pending {
+                    tree.revert_virtual_loss(&p.path);
+                }
+                break 'phase_loop;
+            }
             let obs_t = Tensor::<1>::from_data(batch_obs.as_slice(), device)
                 .reshape([padded_bsz, ACTOR_OBS_DIM]);
             let tok_t = Tensor::<1, Int>::from_data(batch_tok.as_slice(), device)
@@ -3164,22 +3235,38 @@ mod tests {
         let mut rng = MinStdRng::new(777);
         let det = sample_belief_determinization(reg, &game, 0, &belief, &mut rng);
 
-        // Attached card 500 must stay pinned in place with its original def_idx.
+        // Attached card UID 500 must stay pinned in slot 0 with attachment intact, while its
+        // def_idx is synthesized across determinizations instead of frozen to `fallback` (332004).
         assert_eq!(det.state.players[opp].hands.as_slice()[0].uid, Uid(500));
-        assert_eq!(det.state.players[opp].hands.as_slice()[0].def_idx, fallback);
-        // Unattached placeholders must be synthesized into diverse cards.
-        let unattached_defs: HashSet<DefIdx> = det.state.players[opp]
+        assert_eq!(det.state.players[opp].attachments.len(), 1);
+        assert_eq!(
+            det.state.players[opp].attachments.as_slice()[0].host_uid,
+            Uid(500)
+        );
+        let mut slot0_defs: HashSet<DefIdx> = HashSet::new();
+        for s in 1..12u32 {
+            let mut r2 = MinStdRng::new(777 + s * 31);
+            let d2 = sample_belief_determinization(reg, &game, 0, &belief, &mut r2);
+            assert_eq!(d2.state.players[opp].hands.as_slice()[0].uid, Uid(500));
+            slot0_defs.insert(d2.state.players[opp].hands.as_slice()[0].def_idx);
+        }
+        assert!(
+            slot0_defs.len() > 1,
+            "expected attached placeholder slot 0 to be synthesized (not pinned to 332004), got {:?}",
+            slot0_defs
+        );
+        // All opponent hand+pile slots must be synthesized into diverse cards.
+        let all_defs: HashSet<DefIdx> = det.state.players[opp]
             .hands
             .as_slice()
             .iter()
-            .skip(1)
             .chain(det.state.players[opp].pile.as_slice().iter())
             .map(|c| c.def_idx)
             .collect();
         assert!(
-            unattached_defs.len() > 1,
-            "expected unattached placeholders to be synthesized even when one card has attachment, got {:?}",
-            unattached_defs
+            all_defs.len() > 1,
+            "expected opponent placeholders to be synthesized even when one card has attachment, got {:?}",
+            all_defs
         );
     }
 

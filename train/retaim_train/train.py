@@ -93,14 +93,18 @@ class TrainConfig:
     optimizer: str = "adamw"  # "adamw" | "muon"
     muon_momentum: float = 0.95
     weight_decay: float = 1e-4
+    warmup_updates: int = 25
+    muon_include_qkv: bool = False
     simba_proj: bool = False
     fp8: bool = False
     ema_decay: float = 0.995
     exploiter_ratio: float = 0.20
-    pfsp_pool_size: int = 20
-    pfsp_snapshot_every: int = 15
+    pfsp_pool_size: int = 24
+    pfsp_snapshot_every: int = 35
+    pfsp_switch_every: int = 4
     log_every: int = 5
     eval_every: int = 20
+    eval_games: int = 32
     save_every: int = 20
     save_path: str = "checkpoints/pt_latest"
     resume_path: str | None = None
@@ -163,6 +167,32 @@ def preset_config(preset: str) -> TrainConfig:
             n_heads=6,
             n_layers=4,
             save_path="checkpoints/pt_bw_d384_v50",
+        )
+    if preset == "blackwell-384-l6":
+        return TrainConfig(
+            preset="blackwell-384-l6",
+            num_envs=4096,
+            rollout_steps=64,
+            total_updates=5725,
+            minibatch_size=16384,
+            lr=2.5e-4,
+            weight_decay=1e-3,
+            warmup_updates=50,
+            rnad_eta=0.025,
+            rnad_sync_every=50,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_univ",
         )
     if preset == "blackwell-512":
         return TrainConfig(
@@ -242,18 +272,19 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
     return buf, ptrs
 
 
-def is_trunk_2d_param(name: str, p: torch.Tensor) -> bool:
+def is_trunk_2d_param(name: str, p: torch.Tensor, include_qkv: bool = False) -> bool:
+    """Select clean hidden 2D weight matrices suitable for Muon orthogonalization.
+
+    Excludes heterogeneous input projections (`token_fc`, `global_fc`, `char_equip_fc`)
+    and (unless `include_qkv=True`) fused `qkv` / `cross_kv` matrices to avoid Q/K/V coupling.
+    """
     if p.ndim != 2:
+        return False
+    if not include_qkv and (name.endswith(".qkv.weight") or name.endswith("cross_kv.weight")):
         return False
     if name.startswith("blocks.") and name.endswith(".weight"):
         return True
-    return name in (
-        "cross_kv.weight",
-        "token_fc.weight",
-        "ctx_fc.weight",
-        "global_fc.weight",
-        "char_equip_fc.weight",
-    )
+    return name in ("cross_kv.weight", "ctx_fc.weight")
 
 
 def build_optimizers(
@@ -261,14 +292,17 @@ def build_optimizers(
 ) -> tuple[list[torch.optim.Optimizer], list[torch.Tensor]]:
     fused = device.type == "cuda"
     trunk_2d: list[torch.Tensor] = []
-    other: list[torch.Tensor] = []
+    adam_decay: list[torch.Tensor] = []
+    adam_nodecay: list[torch.Tensor] = []
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        if is_trunk_2d_param(name, p):
+        if is_trunk_2d_param(name, p, include_qkv=cfg.muon_include_qkv):
             trunk_2d.append(p)
+        elif p.ndim >= 2 and "emb" not in name:
+            adam_decay.append(p)
         else:
-            other.append(p)
+            adam_nodecay.append(p)
 
     if cfg.optimizer == "muon":
         if not hasattr(torch.optim, "Muon"):
@@ -284,18 +318,26 @@ def build_optimizers(
             ns_steps=5,
             adjust_lr_fn="match_rms_adamw",
         )
+        adam_groups = []
+        if adam_decay:
+            adam_groups.append({"params": adam_decay, "weight_decay": cfg.weight_decay})
+        if adam_nodecay:
+            adam_groups.append({"params": adam_nodecay, "weight_decay": 0.0})
         opt_adam = torch.optim.AdamW(
-            other,
+            adam_groups,
             lr=cfg.lr,
-            weight_decay=cfg.weight_decay,
             fused=fused,
         )
         return [opt_muon, opt_adam], trunk_2d
     if cfg.optimizer == "adamw":
+        adam_groups = [
+            {"params": trunk_2d + adam_decay, "weight_decay": cfg.weight_decay},
+        ]
+        if adam_nodecay:
+            adam_groups.append({"params": adam_nodecay, "weight_decay": 0.0})
         opt = torch.optim.AdamW(
-            trunk_2d + other,
+            adam_groups,
             lr=cfg.lr,
-            weight_decay=cfg.weight_decay,
             fused=fused,
         )
         return [opt], trunk_2d
@@ -620,6 +662,10 @@ def run_training(cfg: TrainConfig) -> None:
         infer_net.to(dtype=amp_dtype)
         reg_net.to(dtype=amp_dtype)
         opp_net.to(dtype=amp_dtype)
+        # Keep HL-Gauss bin centers in exact FP32 to avoid BF16 quantization drift on bootstrap.
+        infer_net.hl_bin_centers = infer_net.hl_bin_centers.float()
+        reg_net.hl_bin_centers = reg_net.hl_bin_centers.float()
+        opp_net.hl_bin_centers = opp_net.hl_bin_centers.float()
 
     maybe_enable_fp8_(model, cfg, device)
     optimizers, trunk_2d = build_optimizers(model, cfg, device)
@@ -682,7 +728,7 @@ def run_training(cfg: TrainConfig) -> None:
         f"batch_total ({batch_total}) must be divisible by minibatch_size ({cfg.minibatch_size}) for static CUDA Graphs"
     )
     obs_gpu_dtype = torch.bfloat16 if is_bf16_buf else torch.float32
-    reg_gpu_dtype = amp_dtype if amp_dtype is not None else torch.float32
+    reg_gpu_dtype = torch.float32
 
     env = native.PyBatchEnv(
         n,
@@ -724,7 +770,6 @@ def run_training(cfg: TrainConfig) -> None:
 
     # Static pinned CPU buffers for Rust GAE/EOR/HL-Gauss
     pin_kw = {"pin_memory": use_cuda}
-    h_act = torch.empty((t_steps, n), dtype=torch.int32, **pin_kw)
     h_logp = torch.empty((t_steps, n), dtype=torch.float32, **pin_kw)
     h_val = torch.empty((t_steps, n), dtype=torch.float32, **pin_kw)
     h_pwin = torch.empty((t_steps, n), dtype=torch.float32, **pin_kw)
@@ -918,12 +963,16 @@ def run_training(cfg: TrainConfig) -> None:
         h_fin_alive[t, sl].copy_(buf["fin_alive"])
         dones = buf["dones"]
         if not dones.any():
-            return 0, 0, 0.0, 0, 0.0
+            return 0, 0, 0.0, 0, 0, 0.0, 0, 0.0
         nz = dones.nonzero(as_tuple=False).squeeze(-1).tolist()
         rounds_sum = 0
         done_cnt = len(nz)
         focus_cnt = 0
         focus_wins = 0.0
+        pfsp_cnt = 0
+        pfsp_wins = 0.0
+        pfsp_f_cnt = 0
+        pfsp_f_wins = 0.0
         start_i = sl.start or 0
         winners = buf["winners"]
         f_rounds = buf["fin_rounds"]
@@ -940,9 +989,15 @@ def run_training(cfg: TrainConfig) -> None:
             if opp_idx is not None and gi < pfsp_envs_total:
                 os_seat = env_opp_seat[gi]
                 l_score = 0.5 if w > 1 else (1.0 if w != os_seat else 0.0)
-                pfsp_pool.get(opp_idx).record_outcome(l_score, is_focus)
-        return done_cnt, rounds_sum, focus_wins, focus_cnt, 0.0
+                pfsp_cnt += 1
+                pfsp_wins += l_score
+                if is_focus:
+                    pfsp_f_cnt += 1
+                    pfsp_f_wins += l_score
+        return done_cnt, rounds_sum, focus_wins, focus_cnt, pfsp_cnt, pfsp_wins, pfsp_f_cnt, pfsp_f_wins
 
+    last_done_upd = start_update
+    active_opp_idx: int | None = None
     try:
         for upd in range(start_update, total_target_updates):
             if stop_requested:
@@ -952,8 +1007,12 @@ def run_training(cfg: TrainConfig) -> None:
             update = upd + 1
             progress = upd / max(1, total_target_updates)
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
-            if start_update == 0 and cfg.total_updates >= 50 and update <= 25:
-                cur_lr = cfg.lr * (update / 25.0)
+            if (
+                start_update == 0
+                and cfg.total_updates >= max(50, cfg.warmup_updates * 2)
+                and update <= cfg.warmup_updates
+            ):
+                cur_lr = cfg.lr * (update / max(1, cfg.warmup_updates))
             else:
                 cur_lr = cfg.lr * (0.1 + 0.9 * cosine)
             for opt in optimizers:
@@ -981,15 +1040,27 @@ def run_training(cfg: TrainConfig) -> None:
                 copy_state_into_net_(reg_net, {k: v.detach() for k, v in raw_model.named_parameters()})
                 reg_matches_infer = True
 
-            # Pick single active PFSP opponent for static-shape CUDA Graph rollout
-            opp_idx = pfsp_pool.sample_opponent(py_rng, cfg.exploiter_ratio, use_focus)
-            if opp_idx is not None:
-                copy_state_into_net_(opp_net, pfsp_pool.get(opp_idx).cpu_state)
+            # Keep active PFSP opponent sticky for `pfsp_switch_every` updates so >85% of games
+            # finish against the same opponent without mid-game hot-swap contamination.
+            switch_due = (
+                active_opp_idx is None
+                or active_opp_idx >= len(pfsp_pool)
+                or (upd - start_update) % max(1, cfg.pfsp_switch_every) == 0
+            )
+            if not pfsp_pool.is_empty() and switch_due:
+                active_opp_idx = pfsp_pool.sample_opponent(py_rng, cfg.exploiter_ratio, use_focus)
+                if active_opp_idx is not None:
+                    copy_state_into_net_(opp_net, pfsp_pool.get(active_opp_idx).cpu_state)
+            opp_idx = active_opp_idx
 
             ep_done_cnt = 0
             ep_rounds_sum = 0
             ep_focus_cnt = 0
             ep_focus_wins = 0.0
+            ep_pfsp_cnt = 0
+            ep_pfsp_wins = 0.0
+            ep_pfsp_f_cnt = 0
+            ep_pfsp_f_wins = 0.0
 
             # ---- 1. Rollout (true 2-half double-buffered pinned CPU<->GPU ping-pong) ----
             t_roll0 = time.perf_counter()
@@ -1044,11 +1115,15 @@ def run_training(cfg: TrainConfig) -> None:
                     )
                     if fut_b is not None:
                         fut_b.result()
-                        dc, rs, fw, fc, _ = _record_done_meta(t - 1, sl_b, buf_b, opp_idx)
+                        dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t - 1, sl_b, buf_b, opp_idx)
                         ep_done_cnt += dc
                         ep_rounds_sum += rs
                         ep_focus_wins += fw
                         ep_focus_cnt += fc
+                        ep_pfsp_cnt += pc
+                        ep_pfsp_wins += pw
+                        ep_pfsp_f_cnt += pfc
+                        ep_pfsp_f_wins += pfw
                     _copy_obs_to_gpu(t, sl_b, buf_b)
                     _store_step_meta(t, sl_b, buf_b, opp_idx)
                     mark_step()
@@ -1064,21 +1139,29 @@ def run_training(cfg: TrainConfig) -> None:
                         env.step_range_into_ptrs, half, n, buf_b["actions_in"].data_ptr(), False, ptrs_b
                     )
                     fut_a.result()
-                    dc, rs, fw, fc, _ = _record_done_meta(t, sl_a, buf_a, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
                     ep_focus_cnt += fc
+                    ep_pfsp_cnt += pc
+                    ep_pfsp_wins += pw
+                    ep_pfsp_f_cnt += pfc
+                    ep_pfsp_f_wins += pfw
                     if t + 1 < t_steps:
                         _copy_obs_to_gpu(t + 1, sl_a, buf_a)
                         _store_step_meta(t + 1, sl_a, buf_a, opp_idx)
                 if fut_b is not None:
                     fut_b.result()
-                    dc, rs, fw, fc, _ = _record_done_meta(t_steps - 1, sl_b, buf_b, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t_steps - 1, sl_b, buf_b, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
                     ep_focus_cnt += fc
+                    ep_pfsp_cnt += pc
+                    ep_pfsp_wins += pw
+                    ep_pfsp_f_cnt += pfc
+                    ep_pfsp_f_wins += pfw
             else:
                 for t in range(t_steps):
                     _copy_obs_to_gpu(t, sl_a, buf_a)
@@ -1091,14 +1174,22 @@ def run_training(cfg: TrainConfig) -> None:
                     gpu_pwin[t, sl_a].copy_(pw_a)
                     buf_a["actions_in"].copy_(act_a)
                     env.step_range_into_ptrs(0, n, buf_a["actions_in"].data_ptr(), False, ptrs_a)
-                    dc, rs, fw, fc, _ = _record_done_meta(t, sl_a, buf_a, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
                     ep_focus_cnt += fc
+                    ep_pfsp_cnt += pc
+                    ep_pfsp_wins += pw
+                    ep_pfsp_f_cnt += pfc
+                    ep_pfsp_f_wins += pfw
+
+            if opp_idx is not None and ep_pfsp_cnt > 0:
+                pfsp_pool.get(opp_idx).record_batch(
+                    ep_pfsp_cnt, ep_pfsp_wins, ep_pfsp_f_cnt, ep_pfsp_f_wins
+                )
 
             # Copy scalar rollout stats to CPU once (single async sync per update!)
-            h_act.copy_(gpu_act, non_blocking=use_cuda)
             h_logp.copy_(gpu_logp, non_blocking=use_cuda)
             h_val.copy_(gpu_val, non_blocking=use_cuda)
             h_pwin.copy_(gpu_pwin, non_blocking=use_cuda)
@@ -1295,6 +1386,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             global_steps += batch_total
             done_upd = upd + 1
+            last_done_upd = done_upd
             if cfg.pfsp_pool_size > 0 and cfg.pfsp_snapshot_every > 0 and (done_upd % cfg.pfsp_snapshot_every == 0):
                 pfsp_pool.push_snapshot(infer_net, global_steps, total_target_steps, py_rng)
 
@@ -1361,17 +1453,25 @@ def run_training(cfg: TrainConfig) -> None:
                     sd_eval = {name: p.detach() for name, p in raw_model.named_parameters()}
                 eval_net.load_state_dict(sd_eval, strict=False)
                 rep = evaluate_generalization_suite(eval_net, device, cfg.decks_path, 16, amp_dtype)
-                wr_d2 = evaluate_pool(eval_net, device, cfg.decks_path, "meta", 16, True, 2, amp_dtype)
+                meta_eval_path = "decks/meta.toml" if Path("decks/meta.toml").exists() else cfg.decks_path
+                wr_d2 = evaluate_pool(eval_net, device, meta_eval_path, "meta", cfg.eval_games, True, 2, amp_dtype)
+                unseen_d2 = evaluate_pool(eval_net, device, cfg.decks_path, "unseen", cfg.eval_games, True, 2, amp_dtype)
+                pool_d2 = (
+                    evaluate_pool(eval_net, device, cfg.decks_path, "meta", cfg.eval_games, True, 2, amp_dtype)
+                    if (cfg.decks_path is not None and cfg.decks_path != meta_eval_path)
+                    else wr_d2
+                )
                 extra = ""
                 f_wr_d2 = None
                 if cfg.focus_decks_path is not None:
                     f_wr_d2 = evaluate_focus_vs_pool(
-                        eval_net, device, cfg.focus_decks_path, cfg.decks_path, 16, True, 2, amp_dtype
+                        eval_net, device, cfg.focus_decks_path, meta_eval_path, cfg.eval_games, True, 2, amp_dtype
                     )
                     extra = f" | focus_vs_d2={f_wr_d2 * 100:.1f}%"
                 print(
-                    f"  [EVAL upd={done_upd}] meta={rep.meta_wr * 100:.1f}% mut={rep.mutated_meta_wr * 100:.1f}% "
-                    f"unseen={rep.unseen_synergy_wr * 100:.1f}% | vsSearch(d=2)={wr_d2 * 100:.1f}%{extra}"
+                    f"  [EVAL upd={done_upd}] rnd(meta={rep.meta_wr * 100:.1f}% mut={rep.mutated_meta_wr * 100:.1f}% "
+                    f"unseen={rep.unseen_synergy_wr * 100:.1f}%) | vsSearch(d=2, n={cfg.eval_games}): "
+                    f"meta={wr_d2 * 100:.1f}% pool={pool_d2 * 100:.1f}% unseen={unseen_d2 * 100:.1f}%{extra}"
                 )
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(
@@ -1384,6 +1484,8 @@ def run_training(cfg: TrainConfig) -> None:
                                 "mutated_meta_wr": rep.mutated_meta_wr,
                                 "unseen_synergy_wr": rep.unseen_synergy_wr,
                                 "vs_search_d2_wr": wr_d2,
+                                "pool_vs_search_d2_wr": pool_d2,
+                                "unseen_vs_search_d2_wr": unseen_d2,
                                 "focus_vs_search_d2_wr": f_wr_d2,
                             }
                         )
@@ -1403,19 +1505,28 @@ def run_training(cfg: TrainConfig) -> None:
         if stop_requested and cfg.save_every > 0:
             _save_full_checkpoint(
                 model, ema_params, reg_net, optimizers, pfsp_pool, cfg, net_cfg,
-                global_steps // batch_total, global_steps, ema_adv_std,
+                last_done_upd, global_steps, ema_adv_std,
             )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Retaim Invokation SOTA Blackwell PyTorch RL Trainer")
-    parser.add_argument("--preset", default="blackwell", choices=["cpu", "l4", "blackwell", "blackwell-384", "blackwell-512"])
+    parser.add_argument(
+        "--preset",
+        default="blackwell",
+        choices=["cpu", "l4", "blackwell", "blackwell-384", "blackwell-384-l6", "blackwell-512"],
+    )
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--rollout-steps", type=int)
     parser.add_argument("--updates", type=int)
     parser.add_argument("--minibatch", type=int)
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--lr", type=float)
+    parser.add_argument("--weight-decay", type=float)
+    parser.add_argument("--warmup-updates", type=int)
+    parser.add_argument("--ent-coef", type=float)
+    parser.add_argument("--hp-shaping", type=float)
+    parser.add_argument("--gamma", type=float)
     parser.add_argument("--d-model", type=int)
     parser.add_argument("--heads", type=int)
     parser.add_argument("--layers", type=int)
@@ -1426,10 +1537,14 @@ def main() -> None:
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
     parser.add_argument("--optimizer", choices=["adamw", "muon"])
     parser.add_argument("--muon-momentum", type=float)
+    parser.add_argument("--muon-include-qkv", action="store_true")
     parser.add_argument("--simba-proj", action="store_true")
     parser.add_argument("--fp8", action="store_true")
     parser.add_argument("--ema-decay", type=float)
     parser.add_argument("--exploiter-ratio", type=float)
+    parser.add_argument("--pfsp-pool-size", type=int)
+    parser.add_argument("--pfsp-snapshot-every", type=int)
+    parser.add_argument("--pfsp-switch-every", type=int)
     parser.add_argument("--rnad-eta", type=float)
     parser.add_argument("--rnad-sync", type=int)
     parser.add_argument("--decks", type=str)
@@ -1439,6 +1554,7 @@ def main() -> None:
     parser.add_argument("--mutate-ratio", type=float)
     parser.add_argument("--log-every", type=int)
     parser.add_argument("--eval-every", type=int)
+    parser.add_argument("--eval-games", type=int)
     parser.add_argument("--save-every", type=int)
     parser.add_argument("--save", type=str)
     parser.add_argument("--resume", type=str)
@@ -1454,6 +1570,11 @@ def main() -> None:
         ("minibatch_size", "minibatch"),
         ("ppo_epochs", "epochs"),
         ("lr", "lr"),
+        ("weight_decay", "weight_decay"),
+        ("warmup_updates", "warmup_updates"),
+        ("ent_coef", "ent_coef"),
+        ("hp_shaping", "hp_shaping"),
+        ("gamma", "gamma"),
         ("d_model", "d_model"),
         ("n_heads", "heads"),
         ("n_layers", "layers"),
@@ -1464,6 +1585,9 @@ def main() -> None:
         ("muon_momentum", "muon_momentum"),
         ("ema_decay", "ema_decay"),
         ("exploiter_ratio", "exploiter_ratio"),
+        ("pfsp_pool_size", "pfsp_pool_size"),
+        ("pfsp_snapshot_every", "pfsp_snapshot_every"),
+        ("pfsp_switch_every", "pfsp_switch_every"),
         ("rnad_eta", "rnad_eta"),
         ("rnad_sync_every", "rnad_sync"),
         ("decks_path", "decks"),
@@ -1473,6 +1597,7 @@ def main() -> None:
         ("mutate_ratio", "mutate_ratio"),
         ("log_every", "log_every"),
         ("eval_every", "eval_every"),
+        ("eval_games", "eval_games"),
         ("save_every", "save_every"),
         ("save_path", "save"),
         ("resume_path", "resume"),
@@ -1481,6 +1606,8 @@ def main() -> None:
         val = getattr(args, cli)
         if val is not None:
             setattr(cfg, attr, val)
+    if args.muon_include_qkv:
+        cfg.muon_include_qkv = True
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:
