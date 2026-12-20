@@ -88,7 +88,7 @@ class RetaimNetConfig:
     n_heads: int = 8
     n_layers: int = 4
     use_relu_sq: bool = True
-    attn_backend: str = "sdpa"  # "sdpa" | "flex" | "math"
+    attn_backend: str = "efficient"  # "efficient" | "sdpa" | "flex" | "math"
 
     def metadata_dict(self) -> dict[str, str]:
         return {
@@ -156,6 +156,8 @@ def _cross_attention(
 
         with sdpa_kernel(SDPBackend.MATH):
             return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
+    if backend == "efficient" and q.is_cuda:
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
     return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
 
 
@@ -165,6 +167,8 @@ def _self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, backend: 
 
         with sdpa_kernel(SDPBackend.MATH):
             return F.scaled_dot_product_attention(q, k, v)
+    if backend == "efficient" and q.is_cuda:
+        return F.scaled_dot_product_attention(q, k, v)
     return F.scaled_dot_product_attention(q, k, v)
 
 

@@ -87,7 +87,7 @@ class TrainConfig:
     n_heads: int = 8
     n_layers: int = 4
     use_relu_sq: bool = True
-    attn_backend: str = "sdpa"
+    attn_backend: str = "efficient"
     compile_mode: str = "default"  # "none" | "default" | "reduce-overhead" | "max-autotune-no-cudagraphs"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
     optimizer: str = "adamw"  # "adamw" | "muon"
@@ -599,6 +599,10 @@ def run_training(cfg: TrainConfig) -> None:
         attn_backend=cfg.attn_backend,
     )
     if use_cuda:
+        if cfg.attn_backend == "efficient":
+            torch.backends.cuda.enable_flash_sdp(False)
+            torch.backends.cuda.enable_cudnn_sdp(False)
+            torch.backends.cuda.enable_mem_efficient_sdp(True)
         verify_attention_backward(net_cfg, device, amp_dtype)
 
     model = RetaimNet(net_cfg).to(device)
@@ -1415,7 +1419,7 @@ def main() -> None:
     parser.add_argument("--layers", type=int)
     parser.add_argument("--swiglu", action="store_true")
     parser.add_argument("--relu-sq", action="store_true")
-    parser.add_argument("--attn", choices=["sdpa", "flex", "math"])
+    parser.add_argument("--attn", choices=["efficient", "sdpa", "flex", "math"])
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
     parser.add_argument("--optimizer", choices=["adamw", "muon"])
