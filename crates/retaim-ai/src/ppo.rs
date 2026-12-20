@@ -32,18 +32,21 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use burn::tensor::activation::{log_softmax, sigmoid, softmax};
 use burn::tensor::{DType, Distribution, FloatDType, TensorData};
-use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, IDX_DECLARE_END};
-use retaim_core::deck_pool::{
-    DeckPool, OwnedDeckSpec, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck,
-};
+use retaim_core::deck_pool::{DeckPool, OwnedDeckSpec};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, VOCAB_SIZE,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_env::ARCH_NAME;
+pub use retaim_env::decks::{
+    build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
+};
+use retaim_env::parse_upstream_field;
+use retaim_env::rl_targets::{GaeTargetsInput, GaeTargetsOutput, compute_gae_eor_hl_targets};
+use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
 
-const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
 const PPO_TARGET_KL: f32 = 0.025;
 const GLOBAL_GRAD_CLIP_NORM: f32 = 0.5;
 const MAX_ACTIVE_PFSP_OPPS: usize = 1;
@@ -52,19 +55,15 @@ const PFSP_RESERVOIR_SLOTS: usize = 12;
 const PFSP_RECENT_SLOTS: usize = 4;
 const PFSP_ANCHOR_MILESTONES: [usize; 4] = [100_000_000, 300_000_000, 700_000_000, 1_500_000_000];
 const HP_SHAPING_DECAY_STEPS: usize = 25_000_000;
-const EMA_ADV_DECAY: f32 = 0.95;
-const ADV_SCALE_MIN: f32 = 0.10;
-const ADV_SCALE_MAX: f32 = 1.0;
 const Z_LOSS_COEF: f32 = 1e-4;
 const AUX_EOR_HP_COEF: f32 = 0.10;
 const AUX_EOR_SURV_COEF: f32 = 0.05;
 const AUX_EOR_KO_COEF: f32 = 0.05;
-const ARCH_NAME: &str = "v5.0-compact-core32-ctx64";
 
 use crate::model::{
-    HL_NUM_BINS, HL_VMAX, HL_VMIN, RetaimNet, RetaimNetConfig, hl_gauss_targets_f32,
+    HL_NUM_BINS, HL_VMAX, HL_VMIN, RetaimNet, RetaimNetConfig, read_safetensors_header,
+    safetensors_metadata,
 };
-use crate::vec_env::{RustBatchEnv, StepBatchOut};
 
 #[derive(Clone, Debug)]
 pub struct PpoConfig {
@@ -838,48 +837,6 @@ pub fn argmax_masked(log_probs_row: &[f32], mask_row: &[f32]) -> usize {
     best_i.or(first_legal).unwrap_or(IDX_DECLARE_END)
 }
 
-pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
-    match spec {
-        None | Some("v7.3") | Some("latest") => DeckPool::builtin_v73(),
-        Some("classic") => DeckPool::classic_meta(),
-        Some(path) => DeckPool::from_file(&REGISTRY_V2, Path::new(path))
-            .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
-    }
-}
-
-/// Resolve an asymmetric focus-deck pool from `"v7.3"` / `"meta"` / `"classic"`, a TOML path,
-/// or comma-separated 68-char GI TCG share code(s).
-pub fn resolve_focus_deck_pool(spec: &str) -> DeckPool {
-    let trimmed = spec.trim();
-    if matches!(trimmed, "v7.3" | "latest" | "meta" | "classic")
-        || trimmed.ends_with(".toml")
-        || Path::new(trimmed).exists()
-    {
-        return resolve_deck_pool(Some(if trimmed == "meta" { "v7.3" } else { trimmed }));
-    }
-    let mut decks = Vec::new();
-    for (idx, raw_code) in trimmed.split(',').enumerate() {
-        let code = raw_code.trim();
-        if code.is_empty() {
-            continue;
-        }
-        let (chars, cards) = retaim_core::share_code::decode_share_code(&REGISTRY_V2, code)
-            .unwrap_or_else(|e| panic!("invalid --focus-decks share code #{idx}: {e}"));
-        let spec = OwnedDeckSpec {
-            name: format!("focus_{idx}"),
-            characters: chars,
-            cards,
-            weight: 1.0,
-            tags: vec!["focus".to_string()],
-        };
-        retaim_core::deck_pool::verify_deck(&REGISTRY_V2, &spec)
-            .unwrap_or_else(|e| panic!("illegal --focus-decks share code #{idx}: {e}"));
-        decks.push(spec);
-    }
-    DeckPool::from_owned("cli:focus_codes", decks)
-        .unwrap_or_else(|e| panic!("failed to build --focus-decks pool: {e}"))
-}
-
 // ============================================================================
 // Paired-Seat Evaluation & Held-Out Generalization Suite
 // ============================================================================
@@ -889,28 +846,6 @@ pub struct GeneralizationReport {
     pub meta_wr: f32,
     pub mutated_meta_wr: f32,
     pub unseen_synergy_wr: f32,
-}
-
-/// Build a deterministic mutated-meta deck pool (swapping 4-8 cards legally per deck).
-pub fn build_mutated_meta_pool(base_pool: &DeckPool, seed: u32) -> DeckPool {
-    let mut rng = MinStdRng::new(seed.max(1));
-    let decks: Vec<OwnedDeckSpec> = base_pool
-        .decks
-        .iter()
-        .map(|d| mutate_deck(&REGISTRY_V2, d, &mut rng))
-        .collect();
-    DeckPool::from_owned(format!("{}-mutated", base_pool.source), decks)
-        .expect("mutated meta decks must form a valid pool")
-}
-
-/// Build a deterministic held-out unseen-synergy deck pool from all 149 verified characters.
-pub fn build_unseen_synergy_pool(count: usize, seed: u32) -> DeckPool {
-    let mut rng = MinStdRng::new(seed.max(1));
-    let decks: Vec<OwnedDeckSpec> = (0..count.max(2))
-        .map(|_| generate_synergy_deck(&REGISTRY_V2, VERIFIED_CHAR_IDS, &mut rng))
-        .collect();
-    DeckPool::from_owned("unseen-synergy".to_string(), decks)
-        .expect("generated synergy decks must form a valid pool")
 }
 
 /// Evaluate an inference `RetaimNet` on a specific `DeckPool` using paired-seat duplicate matches
@@ -1141,7 +1076,8 @@ pub fn evaluate_generalization_suite(
 // ============================================================================
 
 fn ckpt_stem(path: &str) -> &str {
-    path.strip_suffix(".bpk")
+    path.strip_suffix(".safetensors")
+        .or_else(|| path.strip_suffix(".bpk"))
         .or_else(|| path.strip_suffix(".mpk"))
         .unwrap_or(path)
 }
@@ -1175,17 +1111,6 @@ pub fn save_checkpoint(net: &RetaimNet, path: &str) {
     std::fs::rename(&tmp_file, &final_file).unwrap_or_else(|e| {
         panic!("failed to atomically rename checkpoint {tmp_file} -> {final_file}: {e}")
     });
-}
-
-fn parse_upstream_field(key: &str) -> String {
-    UPSTREAM_TOML
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == key)
-        .map(|(_, v)| v.trim().trim_matches('"').to_string())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1288,12 +1213,43 @@ fn save_full_training_checkpoint(
 }
 
 /// Load saved architecture hyperparameters `(d_model, n_heads, n_layers, use_relu_sq)` from
-/// `<stem>.state.json` or `<stem>.meta.json` (also stripping a trailing `.ema` stem if given).
-/// Logs a warning if the saved `vocab_hash` differs from the compiled `VOCAB_HASH`.
+/// `.safetensors` `__metadata__`, `<stem>.state.json`, or `<stem>.meta.json` (also stripping a
+/// trailing `.ema` stem if given). Hard-panics if a `.safetensors` `vocab_hash` differs from the
+/// compiled `VOCAB_HASH`.
 pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)> {
+    let expected_hash = format!("{VOCAB_HASH:#018x}");
     let raw_stem = ckpt_stem(ckpt_path);
     let stem = raw_stem.strip_suffix(".ema").unwrap_or(raw_stem);
-    let expected_hash = format!("{VOCAB_HASH:#018x}");
+
+    let st_candidate = if ckpt_path.ends_with(".safetensors") {
+        Some(std::path::PathBuf::from(ckpt_path))
+    } else {
+        let p = std::path::PathBuf::from(format!("{raw_stem}.safetensors"));
+        p.exists().then_some(p)
+    };
+    if let Some(st_path) = st_candidate
+        && let Ok(hdr) = read_safetensors_header(&st_path)
+    {
+        let meta = safetensors_metadata(&hdr);
+        if let Some(sh) = meta.get("vocab_hash") {
+            assert_eq!(
+                sh,
+                &expected_hash,
+                "safetensors {} vocab_hash mismatch (saved={sh} vs current={expected_hash})",
+                st_path.display()
+            );
+        }
+        if let (Some(d), Some(h), Some(l)) = (
+            meta.get("d_model").and_then(|s| s.parse::<usize>().ok()),
+            meta.get("n_heads").and_then(|s| s.parse::<usize>().ok()),
+            meta.get("n_layers").and_then(|s| s.parse::<usize>().ok()),
+        ) {
+            let use_relu_sq = meta
+                .get("use_relu_sq")
+                .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
+            return Some((d, h, l, use_relu_sq));
+        }
+    }
 
     let state_path = format!("{stem}.state.json");
     if let Ok(raw) = std::fs::read_to_string(&state_path)
@@ -1343,6 +1299,18 @@ pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)
 }
 
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
+    let st_path = if path.ends_with(".safetensors") {
+        Some(path.to_string())
+    } else {
+        let candidate = format!("{}.safetensors", ckpt_stem(path));
+        Path::new(&candidate).exists().then_some(candidate)
+    };
+    if let Some(ref sp) = st_path {
+        return cfg
+            .init(device)
+            .load_safetensors(sp, FloatDType::F32)
+            .unwrap_or_else(|e| panic!("failed to load safetensors checkpoint {sp}: {e}"));
+    }
     cfg.init(device).load_file(path)
 }
 
@@ -1354,15 +1322,30 @@ pub fn load_checkpoint_for_inference(
     path: &str,
     device: &Device,
 ) -> RetaimNet {
+    let target_dtype = {
+        #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
+        {
+            FloatDType::F16
+        }
+        #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
+        {
+            FloatDType::F32
+        }
+    };
+    let st_path = if path.ends_with(".safetensors") {
+        Some(path.to_string())
+    } else {
+        let candidate = format!("{}.safetensors", ckpt_stem(path));
+        Path::new(&candidate).exists().then_some(candidate)
+    };
+    if let Some(ref sp) = st_path {
+        return cfg
+            .init(device)
+            .load_safetensors(sp, target_dtype)
+            .unwrap_or_else(|e| panic!("failed to load safetensors checkpoint {sp}: {e}"));
+    }
     let net = load_checkpoint(cfg, path, device);
-    #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
-    {
-        net.cast_float_dtype(FloatDType::F16)
-    }
-    #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
-    {
-        net.cast_float_dtype(FloatDType::F32)
-    }
+    net.cast_float_dtype(target_dtype)
 }
 
 // ============================================================================
@@ -1862,16 +1845,12 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     let mut fin_hp_diff_buf = vec![0i16; batch_total];
     let mut fin_alive_buf = vec![0u8; batch_total];
 
-    let mut advantages = vec![0.0f32; batch_total];
-    let mut returns = vec![0.0f32; batch_total];
-    let mut z_targets = vec![0.5f32; batch_total];
-    let mut aux_valid_buf = vec![0.0f32; batch_total];
-    let mut aux_eor_hp_buf = vec![0.0f32; batch_total];
+    let mut done_u8_buf = vec![0u8; batch_total];
+    let mut hl_targets_host = vec![0.0f32; batch_total * HL_NUM_BINS];
     let mut aux_eor_ko_buf = vec![0.0f32; batch_total * 2];
     let mut aux_char_surv_buf = vec![0.0f32; batch_total * 6];
     // Packed `[B, 9]`: [old_lp, old_val, norm_adv, ret, z_target, learner_mask, sp_mask, aux_valid, aux_eor_hp]
     let mut packed_targets_host = vec![0.0f32; batch_total * 9];
-    let mut last_gae = vec![0.0f32; n];
     let mut perm: Vec<i32> = (0..batch_total as i32).collect();
     let mut rollout_scratch = RolloutScratch::new(n);
 
@@ -2626,180 +2605,48 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         let prof_boot_ms = t_boot0.elapsed().as_secs_f64() * 1000.0;
 
         let t_gae0 = Instant::now();
-        last_gae.fill(0.0);
-        for t in (0..t_steps).rev() {
-            let row = t * n;
-            for (i, gae_slot) in last_gae.iter_mut().enumerate() {
-                let idx = row + i;
-                let non_term = if done_buf[idx] { 0.0 } else { 1.0 };
-                let (nv, na) = if t == t_steps - 1 {
-                    (next_vals[i], boot_actors[i])
-                } else {
-                    (val_buf[(t + 1) * n + i], actor_id_buf[(t + 1) * n + i])
-                };
-                let same_actor = na == actor_id_buf[idx];
-                let sign = if same_actor { 1.0 } else { -1.0 };
-                let delta = rew_buf[idx] + cfg.gamma * non_term * sign * nv - val_buf[idx];
-                *gae_slot = delta + cfg.gamma * cfg.gae_lambda * non_term * sign * (*gae_slot);
-                advantages[idx] = *gae_slot;
-                returns[idx] = *gae_slot + val_buf[idx];
-
-                // Exact γ=1.0 zero-sum win-probability target z_t in [0, 1]
-                z_targets[idx] = if done_buf[idx] {
-                    let w = winner_buf[idx];
-                    if w == actor_id_buf[idx] {
-                        1.0
-                    } else if w == 1 - actor_id_buf[idx] {
-                        0.0
-                    } else {
-                        0.5
-                    }
-                } else {
-                    let z_next = if t == t_steps - 1 {
-                        next_pwins[i].clamp(0.0, 1.0)
-                    } else {
-                        z_targets[(t + 1) * n + i]
-                    };
-                    if same_actor { z_next } else { 1.0 - z_next }
-                };
-            }
+        for (dst, &d) in done_u8_buf.iter_mut().zip(done_buf.iter()) {
+            *dst = u8::from(d);
         }
-
-        // Backward scan KataGo End-of-Round (EOR) auxiliary targets per environment
-        for i in 0..n {
-            let mut eor_valid = false;
-            let mut eor_hp_diff_p0 = 0i16;
-            let mut eor_alive_bits = 0x3Fu8;
-            for t in (0..t_steps).rev() {
-                let idx = t * n + i;
-                if done_buf[idx] {
-                    eor_valid = true;
-                    eor_hp_diff_p0 = fin_hp_diff_buf[idx];
-                    eor_alive_bits = fin_alive_buf[idx];
-                } else {
-                    let next_round = if t == t_steps - 1 {
-                        boot_rounds[i]
-                    } else {
-                        cur_round_buf[(t + 1) * n + i]
-                    };
-                    if next_round > cur_round_buf[idx] {
-                        eor_valid = true;
-                        if t == t_steps - 1 {
-                            eor_hp_diff_p0 = boot_hp_diff[i];
-                            eor_alive_bits = boot_alive[i];
-                        } else {
-                            eor_hp_diff_p0 = cur_hp_diff_buf[(t + 1) * n + i];
-                            eor_alive_bits = cur_alive_buf[(t + 1) * n + i];
-                        }
-                    }
-                }
-                if eor_valid && cur_round_buf[idx] >= 1 {
-                    let actor = actor_id_buf[idx];
-                    let (cur_hp_me, eor_hp_me, cur_my_al, cur_opp_al, eor_my_al, eor_opp_al) =
-                        if actor == 0 {
-                            (
-                                cur_hp_diff_buf[idx],
-                                eor_hp_diff_p0,
-                                cur_alive_buf[idx] & 0x7,
-                                (cur_alive_buf[idx] >> 3) & 0x7,
-                                eor_alive_bits & 0x7,
-                                (eor_alive_bits >> 3) & 0x7,
-                            )
-                        } else {
-                            (
-                                -cur_hp_diff_buf[idx],
-                                -eor_hp_diff_p0,
-                                (cur_alive_buf[idx] >> 3) & 0x7,
-                                cur_alive_buf[idx] & 0x7,
-                                (eor_alive_bits >> 3) & 0x7,
-                                eor_alive_bits & 0x7,
-                            )
-                        };
-                    aux_valid_buf[idx] = 1.0;
-                    aux_eor_hp_buf[idx] = ((eor_hp_me - cur_hp_me) as f32 / 10.0).clamp(-3.0, 3.0);
-                    aux_eor_ko_buf[idx * 2] = if (cur_my_al & !eor_my_al) != 0 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    aux_eor_ko_buf[idx * 2 + 1] = if (cur_opp_al & !eor_opp_al) != 0 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    for ci in 0..3 {
-                        aux_char_surv_buf[idx * 6 + ci] = if (eor_my_al & (1 << ci)) != 0 {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        aux_char_surv_buf[idx * 6 + 3 + ci] = if (eor_opp_al & (1 << ci)) != 0 {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                    }
-                } else {
-                    aux_valid_buf[idx] = 0.0;
-                    aux_eor_hp_buf[idx] = 0.0;
-                    aux_eor_ko_buf[idx * 2] = 0.0;
-                    aux_eor_ko_buf[idx * 2 + 1] = 0.0;
-                    aux_char_surv_buf[idx * 6..idx * 6 + 6].fill(0.0);
-                }
-            }
-        }
-
-        // Track rollout p_win Brier calibration strictly over learner transitions
-        let mut brier_sum = 0.0f32;
-        for i in 0..batch_total {
-            let lm = learner_mask_buf[i];
-            if lm > 0.5 {
-                let d = pwin_buf[i] - z_targets[i];
-                brier_sum += d * d;
-            }
-        }
-
-        // Normalize advantages strictly over on-policy learner transitions
-        let mut lm_sum = 0.0f32;
-        let mut adv_sum = 0.0f32;
-        for (&a, &lm) in advantages.iter().zip(learner_mask_buf.iter()) {
-            adv_sum += a * lm;
-            lm_sum += lm;
-        }
-        let lm_denom = lm_sum.max(1.0);
-        let adv_mean = adv_sum / lm_denom;
-        let mut adv_var_sum = 0.0f32;
-        for (&a, &lm) in advantages.iter().zip(learner_mask_buf.iter()) {
-            let d = a - adv_mean;
-            adv_var_sum += d * d * lm;
-        }
-        let adv_std = (adv_var_sum / lm_denom + 1e-8).sqrt();
-        if adv_std.is_finite() && adv_std > 1e-6 {
-            ema_adv_std = EMA_ADV_DECAY * ema_adv_std + (1.0 - EMA_ADV_DECAY) * adv_std;
-        }
-        let adv_scale = ema_adv_std.clamp(ADV_SCALE_MIN, ADV_SCALE_MAX);
+        let gae_summary = compute_gae_eor_hl_targets(
+            GaeTargetsInput {
+                n,
+                t_steps,
+                gamma: cfg.gamma,
+                gae_lambda: cfg.gae_lambda,
+                ema_adv_std,
+                val_buf: &val_buf,
+                pwin_buf: &pwin_buf,
+                logp_buf: &logp_buf,
+                rew_buf: &rew_buf,
+                done_buf: &done_u8_buf,
+                winner_buf: &winner_buf,
+                actor_id_buf: &actor_id_buf,
+                learner_mask_buf: &learner_mask_buf,
+                sp_mask_buf: &sp_mask_buf,
+                cur_round_buf: &cur_round_buf,
+                cur_hp_diff_buf: &cur_hp_diff_buf,
+                cur_alive_buf: &cur_alive_buf,
+                fin_hp_diff_buf: &fin_hp_diff_buf,
+                fin_alive_buf: &fin_alive_buf,
+                next_vals,
+                next_pwins,
+                boot_actors: &boot_actors,
+                boot_rounds: &boot_rounds,
+                boot_hp_diff: &boot_hp_diff,
+                boot_alive: &boot_alive,
+            },
+            GaeTargetsOutput {
+                packed_targets: &mut packed_targets_host,
+                hl_targets: &mut hl_targets_host,
+                aux_eor_ko: &mut aux_eor_ko_buf,
+                aux_char_surv: &mut aux_char_surv_buf,
+            },
+        );
+        ema_adv_std = gae_summary.ema_adv_std;
+        let adv_scale = gae_summary.adv_scale;
         let lambda_kl = cfg.rnad_eta / adv_scale;
-        let pwin_brier = brier_sum / lm_denom;
-        let hl_targets_host = hl_gauss_targets_f32(&returns);
-        for i in 0..batch_total {
-            let lm = learner_mask_buf[i];
-            let norm_adv = if lm > 0.5 {
-                (advantages[i] - adv_mean) / adv_scale
-            } else {
-                0.0
-            };
-            advantages[i] = norm_adv;
-            let off = i * 9;
-            packed_targets_host[off] = logp_buf[i];
-            packed_targets_host[off + 1] = val_buf[i];
-            packed_targets_host[off + 2] = norm_adv;
-            packed_targets_host[off + 3] = returns[i];
-            packed_targets_host[off + 4] = z_targets[i];
-            packed_targets_host[off + 5] = lm;
-            packed_targets_host[off + 6] = sp_mask_buf[i];
-            packed_targets_host[off + 7] = aux_valid_buf[i];
-            packed_targets_host[off + 8] = aux_eor_hp_buf[i];
-        }
+        let pwin_brier = gae_summary.pwin_brier;
         let prof_gae_ms = t_gae0.elapsed().as_secs_f64() * 1000.0;
 
         // ---- 3. Zero-Host-Copy Device Wrap + Per-Epoch Contiguous Slice Minibatches ----
@@ -3473,7 +3320,7 @@ mod tests {
 
     #[test]
     fn f32_to_bf16_bits_rne_edge_cases() {
-        use crate::vec_env::f32_to_bf16_bits;
+        use retaim_env::vec_env::f32_to_bf16_bits;
 
         assert_eq!(f32_to_bf16_bits(0.0), 0x0000);
         assert_eq!(f32_to_bf16_bits(-0.0), 0x8000);

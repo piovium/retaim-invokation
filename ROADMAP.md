@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.1 (2026-12-20)**
-> Rewritten after: (1) empirical CUDA kernel profiling on GCP Spot **NVIDIA L4 → A100 → RTX PRO 6000 Blackwell** (`4,497 → 30,236 sps`, **`6.72×`** L4 baseline @ `57365c6`), (2) 7 specialist & ruthless red-team audits (architecture/Burn 0.22.1, RL/R-NaD/search, and upstream `0.0 ULP` wire parity against `genius-invokation` `io.ts` & `proto/*.proto`), (3) a Burn 0.22.1 / 2025–2026 literature Moonshot review, and (4) full implementation & local verification of **Wave 2 (`v5.0`)**.
+> **Living Document — v2.2 (2026-12-20)**
+> Updated after: (1) Wave 3A/3B Blackwell `sm_120` `v5.0` profiling & 50-update A/B (`6,015 → 22,620 sps`, `--relu-sq` swept SwiGLU: `87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`, `-4.64 GiB` VRAM), (2) 5-agent 2025–2026 framework/compiler evaluation proving Burn 0.22.1 plateaus at `6.7%` MFU (`33.5 TFLOPS`) due to missing FlashAttn backward, CUDA Graphs, and cuBLASLt epilogue fusion, and (3) landing the **split Blackwell training stack (`crates/retaim-env` + `crates/retaim-py` PyO3 + `train/` PyTorch 2.9+ + pure-Rust `SafetensorsStore` `verify-parity`)**.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -29,7 +29,9 @@
   | L4 Pass 2 (Split-K) | `1024×128, mb=4096` | `6,414 sps` | `1.43×` |
   | A100-40GB tuned | tuned Split-K | `16,441 sps` | `3.66×` |
   | Blackwell `bc80b1f` | `K=512` | `16,893 sps` | `3.76×` |
-  | **Blackwell `57365c6` (`lto="fat"`)** | `4096×64, mb=16384, K=512, INFER_K=2048, TARGET_M=128` | **`30,236 sps`** (`roll=1,477ms + opt=7,193ms`) | **`6.72×`** |
+  | **Blackwell `57365c6` (`lto="fat"`, v4.0)** | `4096×64, mb=16384, K=512, INFER_K=2048, TARGET_M=128` | **`30,236 sps`** (`roll=1,477ms + opt=7,193ms`) | **`6.72×`** |
+  | Blackwell `d2ab75b` (v5.0 raw) | `4096×64, mb=16384, 64 MiB Split-K cap` | `6,015 sps` | `1.34×` |
+  | Blackwell `7a3410a` (v5.0 `--relu-sq`, 2-hop) | `4096×64, mb=16384, 256 MiB Split-K, BF16` | **`22,620 sps`** (`6.7% MFU`, `44.5 GiB`) | **`5.03×`** |
 - **Local Apple Silicon**: M4 Mac (`metal` for local training, `amx` for low-latency bot/search). M4 Mac mini `d=128` 1vN run (`m4_v4_linnea_1vn`) serves as the Phase 1/2 baseline.
 
 ### Verified Strengths
@@ -122,7 +124,7 @@
   3. **32 universal functional threat-bucket belief head** (`threat_bucket_for_def`, replacing removed `TOP_32_STAPLE_IDS`).
 - `[x]` **Moonshot Wave 2 Additions** *(implemented & unit-tested; Blackwell A/B pending in Wave 3)*:
   - **Zero-inference-cost KataGo-style auxiliary heads** (`forward_all` only, `Σw = 0.20`): (a) EOR HP delta Huber (`w=0.10`), (b) 6-char EOR survival/ownership BCE on decoded char tokens (`w=0.05`), (c) 2-bit EOR KO flags BCE (`w=0.05`).
-  - **Ungated `ReLU²` FFN (`d_ff=2d`) toggle (`--relu-sq`)** vs SwiGLU; run 50-update iso-wallclock A/B on Blackwell before committing default.
+  - **Ungated `ReLU²` FFN (`d_ff=2d`) toggle (`--relu-sq`)** vs SwiGLU — **WON Wave 3B 50-update A/B** (`598s` vs `652s`, `-4.64 GiB` VRAM, `meta/mut/unseen | vsSearch d=2`: **`87.5%/93.8%/100.0% | 25.0%`** vs `81.2%/93.8%/68.8% | 6.2%`); now default ON in `train/`.
   - **Burn 0.22.1 `BalancedCheckpointing` toggle (`--grad-checkpoint`)** (`Device::autodiff(...).gradient_checkpointing()`, never recomputes `float_matmul`/`linear`/`embedding`) — OFF by default for `d=256, L=4`.
   - **FP32 EMA / SWA policy weights (`--ema-decay 0.995`)** saved to `<stem>.ema.bpk` and used for periodic eval.
   - **Lightweight 1vN Exploiter slot (`--exploiter-ratio 0.20`)** targeting the lowest `ema_focus_wr` PFSP snapshot in 1vN mode.
@@ -176,3 +178,4 @@
 | v1.4 | 2026-12-20 | Landed Phase 1A search fixes, `SKILL_PACKED_LUT` `u16`, atomic checkpoints, atomic `xtask sync`, `ci.yml` hardening, and `bc80b1f` (`SIGTERM`, `ckpt_stem` `.bpk`, zero-cat Ping-Pong). |
 | v2.0 | 2026-12-20 | Full rewrite grounded in Blackwell `sm_120` empirical profiling (`4,497 → 30,236 sps`, `6.72×`), 3 ruthless red-team audits, and Burn 0.22.1 Moonshot memo: Wave 1 landed, `v5.0` design finalized. |
 | **v2.1** | **2026-12-20** | **Wave 2 (`v5.0`) implemented & verified locally**: `vocab_registry.json` (`8192`, `VOCAB_HASH=0x78f5556c2678aa70`) + GPU-only `STATIC_SEM`, `122`-action 5-bank pointer (`MAX_LEGAL_ACTIONS=80`), `Compact Core 32 + Context 64 (L=4)` (`ACTOR_OBS_DIM=2368`), HL-Gauss 31-bin `V_oracle` + `oracle_win_logit` + `p_win_logit` (`vf_coef=0.18`), 3 KataGo EOR aux heads, `--relu-sq`, `--grad-checkpoint`, FP32 EMA (`.ema.bpk`), 1vN Exploiter slot (`--exploiter-ratio`), and `load_meta_arch_cfg`. Verified: `85/85` tests, `typecheck`, `bridge-parity` `28/28` (`3,614` RPCs, `210,122` notifs, `0` errors). |
+| **v2.2** | **2026-12-20** | **Wave 3A/3B + Split PyTorch Blackwell Stack**: `f715cfc`+`7a3410a` jumped Burn `v5.0` from `6,015 → 22,620 sps`; `--relu-sq` swept SwiGLU in 50-upd A/B. Extracted zero-`burn` `crates/retaim-env`, added excluded `crates/retaim-py` (PyO3 zero-copy pinned buffers + GIL-free Rayon + Rust GAE/EOR/HL-Gauss), built `train/` (PyTorch 2.9+ `cu128`, `torch.compile`, SDPA/`FlexAttention`, native `Muon`, optional `SimBaV2`/`torchao` FP8), and added `burn::store::SafetensorsStore` + fail-closed `vocab_hash` + `verify-parity` in `retaim-ai`. |

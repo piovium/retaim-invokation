@@ -1,0 +1,25 @@
+[package]
+name = "retaim-py"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+
+[lib]
+name = "_retaim_native"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "allow"
+unused_imports = "deny"
+
+[dependencies]
+retaim-core = { path = "../retaim-core" }
+retaim-env = { path = "../retaim-env" }
+rayon = "1.10"
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

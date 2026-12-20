@@ -5463,6 +5463,7 @@ dependencies = [
  "ctrlc",
  "rayon",
  "retaim-core",
+ "retaim-env",
  "retaim-proto",
  "serde_json",
 ]
@@ -5485,6 +5486,14 @@ version = "0.1.0"
 dependencies = [
  "retaim-core",
  "serde_json",
+]
+
+[[package]]
+name = "retaim-env"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "retaim-core",
 ]
 
 [[package]]

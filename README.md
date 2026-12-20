@@ -4,7 +4,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 - **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
 - **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for the complete operational handbook covering CLI flags, backends, `xtask` sync/verify workflows, and invariants.
-- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.0** roadmap grounded in Blackwell `sm_120` profiling, 3 red-team audits, and Burn 0.22.1 research (`v4.1` → `v6.0`).
+- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.2** roadmap grounded in Blackwell `sm_120` profiling, 5-agent 2025–2026 framework evaluation, Wave 3A/3B A/B results, and the split PyTorch Blackwell training stack (`train/` + `crates/retaim-py` + pure-Rust `SafetensorsStore` serving).
 
 ---
 
@@ -41,7 +41,10 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
 | `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 4 verified TOML deck pools (`decks/{meta,classic,community,focus_linnea}.toml`, 339 decks total) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`, dedicated Technique slot `121`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v5.0 `RetaimNet`** (Compact Core 32 + Context 64 Hybrid Transformer + GPU-remapped `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]` + pre-swap QK-Norm + SwiGLU / `--relu-sq` ungated `ReLU²` + 5-bank Bilinear Card × Target Pointer + HL-Gauss 31-bin `V_oracle` + `oracle_win_logit` + `p_win_logit` + 32-bucket Belief Head + 3 KataGo EOR aux heads + 2-stage CUDA Split-K `64 MiB` L2 cap + CPU BF16 RNE H2D packing + `--grad-checkpoint`), **GPU-Resident exact R-NaD (`ema_adv_std` scaling + `lm_denom` KL) + PPO + unified single-opponent EMA Stratified PFSP + 1vN Exploiter (`--exploiter-ratio`) + FP32 EMA (`.ema.bpk`)** (`MAX_ACTIVE_PFSP_OPPS = 1`, `anchors` + `recent` + Algorithm-R `reservoir`, `.pfsp/` `--resume` persistence), asymmetric **1vN focus-deck training** (`--focus-decks` / `--focus-ratio`) + `mutate_deck` curriculum (`--mutate-ratio`), granular `.metrics.jsonl` (pre-clip `grad_norm`, `v_pub_ev`/`v_oracle_ev`, `pwin_brier`, `aux_eor_loss`, focus first/second WR, PFSP tier WRs, per-archetype 1vN eval), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + universal blind Bayesian determinization (`OppDeckEvidence`) + 6-ply iterative-deepening lethal DFS (`∀` `ChooseActive`)**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl` with 5-ply PV, full board state snapshot, and `match_end` summary) |
+| `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
+| `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python) exposing GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, and static LUTs to `train/` |
+| `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, native `torch.optim.Muon`, optional `SimBaV2`/`torchao` FP8), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v5.0 `RetaimNet`** serving/inference (`SafetensorsStore` + `PyTorchToBurnAdapter` auto-transposing PyTorch `.safetensors`, `verify-parity` CLI, legacy Burn trainer), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + universal blind Bayesian determinization (`OppDeckEvidence`) + 6-ply lethal DFS**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
 | `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 189 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
@@ -74,8 +77,9 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec
   - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
   - Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
   - Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
-- **v4.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, CUDA + BF16, `d=256 h=8 L=5`, commit `57365c6`, `4096×64, mb=16384, lto="fat"`)**:
-  - Peak measured throughput: **`30,236 steps/s`** (**`6.72×`** Spot L4 baseline `4,497 steps/s`; `roll=1,477 ms + opt=7,193 ms`)
+- **v4.0 / v5.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, Burn CUDA + BF16, `4096×64, mb=16384`)**:
+  - `v4.0` (`57365c6`, `d=256 h=8 L=5`, `lto="fat"`): **`30,236 steps/s`** (**`6.72×`** Spot L4 baseline `4,497 steps/s`; `roll=1,477 ms + opt=7,193 ms`)
+  - `v5.0` (`7a3410a`, `d=256 h=8 L=4 --relu-sq`, 2-hop cross-attn): **`22,620 steps/s`** steady (`6.7%` MFU, `44.5 GiB` VRAM); won Wave 3B 50-update A/B vs SwiGLU (`87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`). Replaced by the split PyTorch Blackwell trainer (`train/`) to unlock `sm_120` cuBLASLt/SDPA/CUDA Graphs/Muon/FP8.
 - **v4.0 End-to-End RL Training (Apple M4 10-core GPU, Metal + FP16 AMP, `d=128 h=4 L=3`, 80-token unified encoder, `128 envs × 64`, `mb=1024`)**:
   - Steady-state throughput (with 20-slot Stratified PFSP active): **~3,640–4,170 steps/s** (`cpu_env ≈ 16–22 ms`, `opt ≈ 1,395 ms`)
   - L1d encoder LUTs: compile-time guarded **≤ 28 KiB** (`TOTAL_LUT_BYTES`)
@@ -132,11 +136,17 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --search-worlds 64 --search-sims 256 --search-max-actions 20
 ```
 
-### 3. GCP Spot Blackwell / L4 / A100 (`g4-standard-48` / `g2-standard-16` — CUDA + CubeCL Fusion)
+### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)
 ```bash
-RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
-  --no-default-features --features cuda -- train --preset l4
+# Provision isolated Python 3.12 env + compile `crates/retaim-py` + verify <1e-4 parity with Rust
+cd train && RUSTFLAGS="-C target-cpu=native" uv sync
+uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai
+
+# Train with torch.compile + SDPA + native Muon (or --optimizer adamw) and export .safetensors
+uv run python -m retaim_train.train --preset blackwell --decks decks/community.toml \
+  --optimizer muon --updates 2000 --save checkpoints/pt_bw_d256_muon
 ```
+Legacy pure-Rust Burn CUDA training remains available via `cargo run --release -p retaim-ai --no-default-features --features cuda -- train --preset l4`.
 
 ### 4. CPU Smoke Test, Heuristic Server Bot & Pre-Built Releases
 ```bash

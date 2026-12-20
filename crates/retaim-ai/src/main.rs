@@ -12,7 +12,6 @@
 mod model;
 mod ppo;
 mod search_nn;
-mod vec_env;
 
 use std::env;
 use std::fs::{self, File};
@@ -38,7 +37,10 @@ use retaim_proto::client::{
 use retaim_proto::pb;
 use serde_json::json;
 
-use crate::model::{RetaimNet, RetaimNetConfig};
+use crate::model::{
+    RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
+    read_safetensors_tensor_i32, safetensors_metadata,
+};
 use crate::ppo::{
     PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool,
     load_checkpoint_for_inference, load_meta_arch_cfg, parse_precision_dtype, resolve_deck_pool,
@@ -1156,6 +1158,196 @@ fn init_optimal_device() -> Device {
     }
 }
 
+fn check_tensor_close(name: &str, got: &[f32], expected: &[f32], tol: f32) -> f32 {
+    assert_eq!(
+        got.len(),
+        expected.len(),
+        "parity len mismatch for `{name}`: got {} vs expected {}",
+        got.len(),
+        expected.len()
+    );
+    let mut max_diff = 0.0f32;
+    let mut worst_i = 0usize;
+    for (i, (&g, &e)) in got.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            g.is_finite() && e.is_finite(),
+            "non-finite in `{name}[{i}]`: got={g} exp={e}"
+        );
+        let d = (g - e).abs();
+        if d > max_diff {
+            max_diff = d;
+            worst_i = i;
+        }
+    }
+    assert!(
+        max_diff < tol,
+        "parity FAIL on `{name}`: max_abs_diff={max_diff:.3e} >= tol={tol:.3e} at idx={worst_i} (got={} exp={})",
+        got[worst_i],
+        expected[worst_i]
+    );
+    max_diff
+}
+
+fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
+    use burn::tensor::FloatDType;
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+    };
+
+    let cpu_device = Device::flex();
+    let ckpt_p = Path::new(ckpt_path);
+    let golden_p = Path::new(golden_path);
+    let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
+    let meta = safetensors_metadata(&ckpt_hdr);
+    let d_model: usize = meta
+        .get("d_model")
+        .expect("checkpoint metadata missing d_model")
+        .parse()
+        .expect("invalid d_model");
+    let n_heads: usize = meta
+        .get("n_heads")
+        .expect("checkpoint metadata missing n_heads")
+        .parse()
+        .expect("invalid n_heads");
+    let n_layers: usize = meta
+        .get("n_layers")
+        .expect("checkpoint metadata missing n_layers")
+        .parse()
+        .expect("invalid n_layers");
+    let use_relu_sq = meta
+        .get("use_relu_sq")
+        .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
+
+    let net_cfg = RetaimNetConfig::new()
+        .with_d_model(d_model)
+        .with_n_heads(n_heads)
+        .with_n_layers(n_layers)
+        .with_use_relu_sq(use_relu_sq);
+    let net = net_cfg
+        .init(&cpu_device)
+        .load_safetensors(ckpt_path, FloatDType::F32)
+        .unwrap_or_else(|e| panic!("failed to load safetensors {ckpt_path}: {e}"));
+
+    let g_hdr = read_safetensors_header(golden_p).expect("read golden safetensors header");
+    let (obs_shape, obs_v) = read_safetensors_tensor_f32(golden_p, &g_hdr, "actor_obs").unwrap();
+    let bsz = obs_shape[0];
+    assert_eq!(obs_shape, vec![bsz, ACTOR_OBS_DIM]);
+    let (tok_shape, tok_v) = read_safetensors_tensor_i32(golden_p, &g_hdr, "token_ids").unwrap();
+    assert_eq!(tok_shape, vec![bsz, NUM_ENTITY_TOKENS]);
+    let (eq_shape, eq_v) = read_safetensors_tensor_i32(golden_p, &g_hdr, "char_equip_ids").unwrap();
+    assert_eq!(eq_shape, vec![bsz, CHAR_EQUIP_SLOTS]);
+    let (msk_shape, msk_v) = read_safetensors_tensor_f32(golden_p, &g_hdr, "action_mask").unwrap();
+    assert_eq!(msk_shape, vec![bsz, ACTION_SPACE_SIZE]);
+    let (_, ref_lp) = read_safetensors_tensor_f32(golden_p, &g_hdr, "log_probs").unwrap();
+    let (_, ref_val) = read_safetensors_tensor_f32(golden_p, &g_hdr, "value").unwrap();
+    let (_, ref_bel) = read_safetensors_tensor_f32(golden_p, &g_hdr, "belief").unwrap();
+
+    let obs_t = Tensor::<1>::from_data(obs_v.as_slice(), &cpu_device).reshape([bsz, ACTOR_OBS_DIM]);
+    let tok_t = Tensor::<1, Int>::from_data(tok_v.as_slice(), &cpu_device)
+        .reshape([bsz, NUM_ENTITY_TOKENS]);
+    let eq_t =
+        Tensor::<1, Int>::from_data(eq_v.as_slice(), &cpu_device).reshape([bsz, CHAR_EQUIP_SLOTS]);
+    let msk_t =
+        Tensor::<1>::from_data(msk_v.as_slice(), &cpu_device).reshape([bsz, ACTION_SPACE_SIZE]);
+
+    let (lp_t, val_t, bel_t) =
+        net.forward_search_with_belief(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
+    let got_lp: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
+    let got_val: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
+    let got_bel: Vec<f32> = bel_t.into_data().try_to_vec().unwrap();
+
+    let mut max_lp_diff = 0.0f32;
+    let mut worst_lp = (0usize, 0usize);
+    for b in 0..bsz {
+        let mut got_best = (0usize, f32::NEG_INFINITY);
+        let mut ref_best = (0usize, f32::NEG_INFINITY);
+        for a in 0..ACTION_SPACE_SIZE {
+            let idx = b * ACTION_SPACE_SIZE + a;
+            let is_legal = msk_v[idx] > 0.5;
+            if is_legal {
+                let d = (got_lp[idx] - ref_lp[idx]).abs();
+                if d > max_lp_diff {
+                    max_lp_diff = d;
+                    worst_lp = (b, a);
+                }
+                if got_lp[idx] > got_best.1 {
+                    got_best = (a, got_lp[idx]);
+                }
+                if ref_lp[idx] > ref_best.1 {
+                    ref_best = (a, ref_lp[idx]);
+                }
+            } else {
+                assert!(
+                    got_lp[idx] < -1e6,
+                    "illegal action ({b}, {a}) not masked: {}",
+                    got_lp[idx]
+                );
+            }
+        }
+        assert_eq!(
+            got_best.0, ref_best.0,
+            "argmax mismatch on sample {b}: got={} ({}) vs ref={} ({})",
+            got_best.0, got_best.1, ref_best.0, ref_best.1
+        );
+    }
+    assert!(
+        max_lp_diff < tol,
+        "parity FAIL on `log_probs`: max_abs_diff={max_lp_diff:.3e} >= tol={tol:.3e} at {worst_lp:?}"
+    );
+    let max_val_diff = check_tensor_close("value", &got_val, &ref_val, tol);
+    let max_bel_diff = check_tensor_close("belief", &got_bel, &ref_bel, tol);
+
+    let mut extra_msg = String::new();
+    if g_hdr.json.get("critic_priv").is_some() {
+        let (priv_shape, priv_v) =
+            read_safetensors_tensor_f32(golden_p, &g_hdr, "critic_priv").unwrap();
+        assert_eq!(priv_shape, vec![bsz, PRIVILEGED_DIM]);
+        let priv_t =
+            Tensor::<1>::from_data(priv_v.as_slice(), &cpu_device).reshape([bsz, PRIVILEGED_DIM]);
+        let out_all = net.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
+        if g_hdr.json.get("v_oracle_logits").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "v_oracle_logits").unwrap();
+            let g: Vec<f32> = out_all.v_oracle_logits.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("v_oracle_logits", &g, &r, tol);
+            extra_msg.push_str(&format!(" v_oracle={d:.2e}"));
+        }
+        if g_hdr.json.get("oracle_win_logit").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "oracle_win_logit").unwrap();
+            let g: Vec<f32> = out_all.oracle_win_logit.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("oracle_win_logit", &g, &r, tol);
+            extra_msg.push_str(&format!(" owin={d:.2e}"));
+        }
+        if g_hdr.json.get("p_win_logit").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "p_win_logit").unwrap();
+            let g: Vec<f32> = out_all.p_win_logit.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("p_win_logit", &g, &r, tol);
+            extra_msg.push_str(&format!(" pwin={d:.2e}"));
+        }
+        if g_hdr.json.get("aux_eor_hp").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "aux_eor_hp").unwrap();
+            let g: Vec<f32> = out_all.aux_eor_hp.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("aux_eor_hp", &g, &r, tol);
+            extra_msg.push_str(&format!(" eor_hp={d:.2e}"));
+        }
+        if g_hdr.json.get("aux_eor_ko").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "aux_eor_ko").unwrap();
+            let g: Vec<f32> = out_all.aux_eor_ko.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("aux_eor_ko", &g, &r, tol);
+            extra_msg.push_str(&format!(" eor_ko={d:.2e}"));
+        }
+        if g_hdr.json.get("aux_char_surv").is_some() {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "aux_char_surv").unwrap();
+            let g: Vec<f32> = out_all.aux_char_surv.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("aux_char_surv", &g, &r, tol);
+            extra_msg.push_str(&format!(" char_surv={d:.2e}"));
+        }
+    }
+
+    println!(
+        "[verify-parity] PASS ckpt={ckpt_path} d={d_model} h={n_heads} L={n_layers} relu_sq={use_relu_sq} B={bsz} tol={tol:.1e} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax=100%"
+    );
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("train");
@@ -1470,8 +1662,16 @@ fn main() {
                 );
             }
         }
+        "verify-parity" => {
+            let ckpt = arg_val(&args, "--checkpoint")
+                .expect("verify-parity requires --checkpoint <model.safetensors>");
+            let golden = arg_val(&args, "--golden")
+                .expect("verify-parity requires --golden <golden.safetensors>");
+            let tol: f32 = parse_arg(&args, "--tol").unwrap_or(1e-4);
+            run_verify_parity(&ckpt, &golden, tol);
+        }
         _ => {
-            eprintln!("Usage: retaim-ai <train|eval|bot> [options]");
+            eprintln!("Usage: retaim-ai <train|eval|bot|verify-parity> [options]");
             std::process::exit(1);
         }
     }
@@ -1491,7 +1691,7 @@ mod tests {
     use crate::ppo::{
         clip_global_grad_norm, clip_global_grad_norm_unscaled, load_checkpoint, save_checkpoint,
     };
-    use crate::vec_env::{RustBatchEnv, StepBatchOut};
+    use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
 
     #[test]
     fn batch_env_zero_alloc_step_and_auto_reset() {

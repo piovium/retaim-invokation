@@ -1,0 +1,627 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Thin, zero-copy PyO3 bridge exposing `retaim-env` (`RustBatchEnv`, deck pools,
+// alternating-turn GAE/EOR/HL-Gauss target computation, and Alpha-Beta `Search(d=2)`)
+// plus `retaim-core` static LUTs/vocab tables directly to PyTorch.
+// Every Rayon/CPU-heavy entrypoint releases the GIL via `py.detach(...)`.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use retaim_core::action::{ACTION_SPACE_SIZE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD};
+use retaim_core::encoder::{
+    ACTIVE_SKILLS_TOK_START, ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
+    DENSE_VOCAB_SIZE, GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END,
+    HAND_BANK_FEAT_START, MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUMMONS_TOK_START,
+    MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START, OPP_DECK_TOK_IDX,
+    OPP_SUMMONS_TOK_START, PRIVILEGED_DIM, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM,
+    VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
+};
+use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_env::ARCH_NAME;
+use retaim_env::decks::{
+    build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
+};
+use retaim_env::parse_upstream_field;
+use retaim_env::rl_targets::{
+    ADV_SCALE_MAX, ADV_SCALE_MIN, EMA_ADV_DECAY, GaeTargetsInput, GaeTargetsOutput, HL_NUM_BINS,
+    HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets, hl_bin_centers_f32,
+};
+use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
+
+/// Validate a caller-provided raw tensor pointer and construct a mutable slice.
+///
+/// # Safety
+/// The caller must guarantee `ptr` points to a contiguous, writable allocation of at least `len`
+/// elements of type `T` that remains exclusively borrowed for the duration of this call (e.g. a
+/// pinned host PyTorch tensor not concurrently read/written by CUDA DMA).
+unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a mut [T]> {
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    if ptr == 0 {
+        return Err(PyValueError::new_err(format!("null pointer for `{name}`")));
+    }
+    let align = std::mem::align_of::<T>();
+    if !ptr.is_multiple_of(align) {
+        return Err(PyValueError::new_err(format!(
+            "unaligned pointer {ptr:#x} for `{name}` (align={align})"
+        )));
+    }
+    Ok(unsafe { std::slice::from_raw_parts_mut(ptr as *mut T, len) })
+}
+
+/// Validate a caller-provided raw tensor pointer and construct an immutable slice.
+///
+/// # Safety
+/// The caller must guarantee `ptr` points to a contiguous, readable allocation of at least `len`
+/// elements of type `T` that remains valid and unmutated for the duration of this call.
+unsafe fn slice_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a [T]> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr == 0 {
+        return Err(PyValueError::new_err(format!("null pointer for `{name}`")));
+    }
+    let align = std::mem::align_of::<T>();
+    if !ptr.is_multiple_of(align) {
+        return Err(PyValueError::new_err(format!(
+            "unaligned pointer {ptr:#x} for `{name}` (align={align})"
+        )));
+    }
+    Ok(unsafe { std::slice::from_raw_parts(ptr as *const T, len) })
+}
+
+/// Exact `EnvStepSlices` pointer bundle passed from Python for zero-copy pinned buffer writes.
+#[pyclass]
+pub struct StepBufPtrs {
+    #[pyo3(get, set)]
+    pub count: usize,
+    #[pyo3(get, set)]
+    pub is_bf16: bool,
+    #[pyo3(get, set)]
+    pub actor_obs: usize,
+    #[pyo3(get, set)]
+    pub critic_priv: usize,
+    #[pyo3(get, set)]
+    pub token_ids: usize,
+    #[pyo3(get, set)]
+    pub char_equip_ids: usize,
+    #[pyo3(get, set)]
+    pub action_mask_f32: usize,
+    #[pyo3(get, set)]
+    pub next_actors: usize,
+    #[pyo3(get, set)]
+    pub rewards: usize,
+    #[pyo3(get, set)]
+    pub dones: usize,
+    #[pyo3(get, set)]
+    pub winners: usize,
+    #[pyo3(get, set)]
+    pub finished_rounds: usize,
+    #[pyo3(get, set)]
+    pub finished_focus_seat: usize,
+    #[pyo3(get, set)]
+    pub cur_rounds: usize,
+    #[pyo3(get, set)]
+    pub cur_hp_diff_p0: usize,
+    #[pyo3(get, set)]
+    pub cur_char_alive_bits: usize,
+    #[pyo3(get, set)]
+    pub finished_hp_diff_p0: usize,
+    #[pyo3(get, set)]
+    pub finished_char_alive_bits: usize,
+}
+
+#[pymethods]
+impl StepBufPtrs {
+    #[allow(clippy::too_many_arguments)]
+    #[new]
+    fn new(
+        count: usize,
+        is_bf16: bool,
+        actor_obs: usize,
+        critic_priv: usize,
+        token_ids: usize,
+        char_equip_ids: usize,
+        action_mask_f32: usize,
+        next_actors: usize,
+        rewards: usize,
+        dones: usize,
+        winners: usize,
+        finished_rounds: usize,
+        finished_focus_seat: usize,
+        cur_rounds: usize,
+        cur_hp_diff_p0: usize,
+        cur_char_alive_bits: usize,
+        finished_hp_diff_p0: usize,
+        finished_char_alive_bits: usize,
+    ) -> Self {
+        Self {
+            count,
+            is_bf16,
+            actor_obs,
+            critic_priv,
+            token_ids,
+            char_equip_ids,
+            action_mask_f32,
+            next_actors,
+            rewards,
+            dones,
+            winners,
+            finished_rounds,
+            finished_focus_seat,
+            cur_rounds,
+            cur_hp_diff_p0,
+            cur_char_alive_bits,
+            finished_hp_diff_p0,
+            finished_char_alive_bits,
+        }
+    }
+}
+
+struct SendPtrs {
+    count: usize,
+    is_bf16: bool,
+    actor_obs: usize,
+    critic_priv: usize,
+    token_ids: usize,
+    char_equip_ids: usize,
+    action_mask_f32: usize,
+    next_actors: usize,
+    rewards: usize,
+    dones: usize,
+    winners: usize,
+    finished_rounds: usize,
+    finished_focus_seat: usize,
+    cur_rounds: usize,
+    cur_hp_diff_p0: usize,
+    cur_char_alive_bits: usize,
+    finished_hp_diff_p0: usize,
+    finished_char_alive_bits: usize,
+}
+
+impl From<&StepBufPtrs> for SendPtrs {
+    fn from(p: &StepBufPtrs) -> Self {
+        Self {
+            count: p.count,
+            is_bf16: p.is_bf16,
+            actor_obs: p.actor_obs,
+            critic_priv: p.critic_priv,
+            token_ids: p.token_ids,
+            char_equip_ids: p.char_equip_ids,
+            action_mask_f32: p.action_mask_f32,
+            next_actors: p.next_actors,
+            rewards: p.rewards,
+            dones: p.dones,
+            winners: p.winners,
+            finished_rounds: p.finished_rounds,
+            finished_focus_seat: p.finished_focus_seat,
+            cur_rounds: p.cur_rounds,
+            cur_hp_diff_p0: p.cur_hp_diff_p0,
+            cur_char_alive_bits: p.cur_char_alive_bits,
+            finished_hp_diff_p0: p.finished_hp_diff_p0,
+            finished_char_alive_bits: p.finished_char_alive_bits,
+        }
+    }
+}
+
+impl SendPtrs {
+    unsafe fn as_slices<'a>(&self) -> PyResult<EnvStepSlices<'a>> {
+        let n = self.count;
+        let obs = if self.is_bf16 {
+            ObsOutSlices::Bf16 {
+                actor_obs: unsafe {
+                    slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
+                },
+                critic_priv: unsafe {
+                    slice_mut_from_ptr(self.critic_priv, n * PRIVILEGED_DIM, "critic_priv")?
+                },
+            }
+        } else {
+            ObsOutSlices::F32 {
+                actor_obs: unsafe {
+                    slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
+                },
+                critic_priv: unsafe {
+                    slice_mut_from_ptr(self.critic_priv, n * PRIVILEGED_DIM, "critic_priv")?
+                },
+            }
+        };
+        Ok(EnvStepSlices {
+            obs,
+            token_ids: unsafe {
+                slice_mut_from_ptr(self.token_ids, n * NUM_ENTITY_TOKENS, "token_ids")?
+            },
+            char_equip_ids: unsafe {
+                slice_mut_from_ptr(self.char_equip_ids, n * CHAR_EQUIP_SLOTS, "char_equip_ids")?
+            },
+            action_mask_f32: unsafe {
+                slice_mut_from_ptr(
+                    self.action_mask_f32,
+                    n * ACTION_SPACE_SIZE,
+                    "action_mask_f32",
+                )?
+            },
+            next_actors: unsafe { slice_mut_from_ptr(self.next_actors, n, "next_actors")? },
+            rewards: unsafe { slice_mut_from_ptr(self.rewards, n, "rewards")? },
+            dones: unsafe { slice_mut_from_ptr(self.dones, n, "dones")? },
+            winners: unsafe { slice_mut_from_ptr(self.winners, n, "winners")? },
+            finished_rounds: unsafe {
+                slice_mut_from_ptr(self.finished_rounds, n, "finished_rounds")?
+            },
+            finished_focus_seat: unsafe {
+                slice_mut_from_ptr(self.finished_focus_seat, n, "finished_focus_seat")?
+            },
+            cur_rounds: unsafe { slice_mut_from_ptr(self.cur_rounds, n, "cur_rounds")? },
+            cur_hp_diff_p0: unsafe {
+                slice_mut_from_ptr(self.cur_hp_diff_p0, n, "cur_hp_diff_p0")?
+            },
+            cur_char_alive_bits: unsafe {
+                slice_mut_from_ptr(self.cur_char_alive_bits, n, "cur_char_alive_bits")?
+            },
+            finished_hp_diff_p0: unsafe {
+                slice_mut_from_ptr(self.finished_hp_diff_p0, n, "finished_hp_diff_p0")?
+            },
+            finished_char_alive_bits: unsafe {
+                slice_mut_from_ptr(self.finished_char_alive_bits, n, "finished_char_alive_bits")?
+            },
+        })
+    }
+}
+
+#[pyclass]
+pub struct PyBatchEnv {
+    inner: RustBatchEnv,
+}
+
+#[pymethods]
+impl PyBatchEnv {
+    #[allow(clippy::too_many_arguments)]
+    #[new]
+    #[pyo3(signature = (
+        num_envs,
+        seed,
+        hp_shaping = 0.015,
+        decks_path = None,
+        mix_random = 0.30,
+        mutate_ratio = 0.0,
+        focus_decks_path = None,
+        focus_ratio = 0.85,
+        gamma = 0.999
+    ))]
+    fn new(
+        num_envs: usize,
+        seed: u32,
+        hp_shaping: f32,
+        decks_path: Option<String>,
+        mix_random: f32,
+        mutate_ratio: f32,
+        focus_decks_path: Option<String>,
+        focus_ratio: f32,
+        gamma: f32,
+    ) -> Self {
+        let deck_pool = resolve_deck_pool(decks_path.as_deref());
+        let focus_pool = focus_decks_path.as_deref().map(resolve_focus_deck_pool);
+        let mut inner = RustBatchEnv::with_focus_decks(
+            num_envs,
+            seed,
+            hp_shaping,
+            deck_pool,
+            mix_random,
+            focus_pool,
+            focus_ratio,
+        );
+        inner.set_mutate_ratio(mutate_ratio);
+        inner.set_gamma(gamma);
+        Self { inner }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (num_games, seed, decks_path = None, split = "meta"))]
+    fn paired_eval(
+        num_games: usize,
+        seed: u32,
+        decks_path: Option<String>,
+        split: &str,
+    ) -> PyResult<Self> {
+        let base_pool = resolve_deck_pool(decks_path.as_deref());
+        let pool = match split {
+            "meta" => base_pool,
+            "mutated" => build_mutated_meta_pool(&base_pool, 314_159),
+            "unseen" => build_unseen_synergy_pool(16, 271_828),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown eval split `{other}` (expected meta/mutated/unseen)"
+                )));
+            }
+        };
+        Ok(Self {
+            inner: RustBatchEnv::paired_eval(num_games, seed, pool),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (num_games, seed, focus_decks_path, opp_decks_path = None))]
+    fn paired_focus_eval(
+        num_games: usize,
+        seed: u32,
+        focus_decks_path: &str,
+        opp_decks_path: Option<String>,
+    ) -> Self {
+        let focus_pool = resolve_focus_deck_pool(focus_decks_path);
+        let opp_pool = resolve_deck_pool(opp_decks_path.as_deref());
+        Self {
+            inner: RustBatchEnv::paired_focus_eval(num_games, seed, &focus_pool, &opp_pool),
+        }
+    }
+
+    fn set_hp_shaping(&mut self, hp_shaping: f32) {
+        self.inner.set_hp_shaping(hp_shaping);
+    }
+
+    fn set_mutate_ratio(&mut self, mutate_ratio: f32) {
+        self.inner.set_mutate_ratio(mutate_ratio);
+    }
+
+    fn set_gamma(&mut self, gamma: f32) {
+        self.inner.set_gamma(gamma);
+    }
+
+    fn num_envs(&self) -> usize {
+        self.inner.num_envs()
+    }
+
+    fn deck_source(&self) -> String {
+        self.inner.deck_source().to_string()
+    }
+
+    fn num_decks(&self) -> usize {
+        self.inner.num_decks()
+    }
+
+    fn phase_tag(&self, env_idx: usize) -> u8 {
+        self.inner.phase_tag(env_idx)
+    }
+
+    fn encode_all_into_ptrs(&mut self, py: Python<'_>, ptrs: &StepBufPtrs) -> PyResult<()> {
+        let sp = SendPtrs::from(ptrs);
+        if sp.count != self.inner.num_envs() {
+            return Err(PyValueError::new_err(format!(
+                "encode_all count mismatch: buf={} env={}",
+                sp.count,
+                self.inner.num_envs()
+            )));
+        }
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &mut self.inner;
+        py.detach(move || {
+            inner.encode_all_into_slices(&mut slices);
+        });
+        Ok(())
+    }
+
+    fn reset_range_into_ptrs(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+        ptrs: &StepBufPtrs,
+    ) -> PyResult<()> {
+        let sp = SendPtrs::from(ptrs);
+        if end < start || end > self.inner.num_envs() || (end - start) != sp.count {
+            return Err(PyValueError::new_err(format!(
+                "invalid reset_range {start}..{end} for count={} num_envs={}",
+                sp.count,
+                self.inner.num_envs()
+            )));
+        }
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &mut self.inner;
+        py.detach(move || {
+            inner.reset_range_into_slices(start..end, &mut slices);
+        });
+        Ok(())
+    }
+
+    #[pyo3(signature = (start, end, actions_ptr, actions_is_i64, ptrs))]
+    fn step_range_into_ptrs(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+        actions_ptr: usize,
+        actions_is_i64: bool,
+        ptrs: &StepBufPtrs,
+    ) -> PyResult<()> {
+        let sp = SendPtrs::from(ptrs);
+        let len = end.saturating_sub(start);
+        if end < start || end > self.inner.num_envs() || len != sp.count {
+            return Err(PyValueError::new_err(format!(
+                "invalid step_range {start}..{end} for count={} num_envs={}",
+                sp.count,
+                self.inner.num_envs()
+            )));
+        }
+        let actions: Vec<usize> = if actions_is_i64 {
+            let s: &[i64] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
+            s.iter().map(|&a| a.max(0) as usize).collect()
+        } else {
+            let s: &[i32] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
+            s.iter().map(|&a| a.max(0) as usize).collect()
+        };
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &mut self.inner;
+        py.detach(move || {
+            inner.step_range_into_slices(start..end, &actions, &mut slices);
+        });
+        Ok(())
+    }
+
+    fn search_actions_masked(
+        &self,
+        py: Python<'_>,
+        depth: u8,
+        run_mask: Vec<bool>,
+    ) -> PyResult<Vec<i64>> {
+        if run_mask.len() != self.inner.num_envs() {
+            return Err(PyValueError::new_err(format!(
+                "run_mask len {} != num_envs {}",
+                run_mask.len(),
+                self.inner.num_envs()
+            )));
+        }
+        let inner = &self.inner;
+        let out = py.detach(move || inner.search_actions_masked(depth, &run_mask));
+        Ok(out.into_iter().map(|a| a as i64).collect())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+fn compute_gae_eor_hl_targets_ptrs(
+    py: Python<'_>,
+    n: usize,
+    t_steps: usize,
+    gamma: f32,
+    gae_lambda: f32,
+    ema_adv_std: f32,
+    val_ptr: usize,
+    pwin_ptr: usize,
+    logp_ptr: usize,
+    rew_ptr: usize,
+    done_ptr: usize,
+    winner_ptr: usize,
+    actor_id_ptr: usize,
+    learner_mask_ptr: usize,
+    sp_mask_ptr: usize,
+    cur_round_ptr: usize,
+    cur_hp_diff_ptr: usize,
+    cur_alive_ptr: usize,
+    fin_hp_diff_ptr: usize,
+    fin_alive_ptr: usize,
+    next_vals_ptr: usize,
+    next_pwins_ptr: usize,
+    boot_actors_ptr: usize,
+    boot_rounds_ptr: usize,
+    boot_hp_diff_ptr: usize,
+    boot_alive_ptr: usize,
+    packed_targets_ptr: usize,
+    hl_targets_ptr: usize,
+    aux_eor_ko_ptr: usize,
+    aux_char_surv_ptr: usize,
+) -> PyResult<(f32, f32, f32, f32)> {
+    let bt = n * t_steps;
+    let inp = GaeTargetsInput {
+        n,
+        t_steps,
+        gamma,
+        gae_lambda,
+        ema_adv_std,
+        val_buf: unsafe { slice_from_ptr(val_ptr, bt, "val_buf")? },
+        pwin_buf: unsafe { slice_from_ptr(pwin_ptr, bt, "pwin_buf")? },
+        logp_buf: unsafe { slice_from_ptr(logp_ptr, bt, "logp_buf")? },
+        rew_buf: unsafe { slice_from_ptr(rew_ptr, bt, "rew_buf")? },
+        done_buf: unsafe { slice_from_ptr(done_ptr, bt, "done_buf")? },
+        winner_buf: unsafe { slice_from_ptr(winner_ptr, bt, "winner_buf")? },
+        actor_id_buf: unsafe { slice_from_ptr(actor_id_ptr, bt, "actor_id_buf")? },
+        learner_mask_buf: unsafe { slice_from_ptr(learner_mask_ptr, bt, "learner_mask_buf")? },
+        sp_mask_buf: unsafe { slice_from_ptr(sp_mask_ptr, bt, "sp_mask_buf")? },
+        cur_round_buf: unsafe { slice_from_ptr(cur_round_ptr, bt, "cur_round_buf")? },
+        cur_hp_diff_buf: unsafe { slice_from_ptr(cur_hp_diff_ptr, bt, "cur_hp_diff_buf")? },
+        cur_alive_buf: unsafe { slice_from_ptr(cur_alive_ptr, bt, "cur_alive_buf")? },
+        fin_hp_diff_buf: unsafe { slice_from_ptr(fin_hp_diff_ptr, bt, "fin_hp_diff_buf")? },
+        fin_alive_buf: unsafe { slice_from_ptr(fin_alive_ptr, bt, "fin_alive_buf")? },
+        next_vals: unsafe { slice_from_ptr(next_vals_ptr, n, "next_vals")? },
+        next_pwins: unsafe { slice_from_ptr(next_pwins_ptr, n, "next_pwins")? },
+        boot_actors: unsafe { slice_from_ptr(boot_actors_ptr, n, "boot_actors")? },
+        boot_rounds: unsafe { slice_from_ptr(boot_rounds_ptr, n, "boot_rounds")? },
+        boot_hp_diff: unsafe { slice_from_ptr(boot_hp_diff_ptr, n, "boot_hp_diff")? },
+        boot_alive: unsafe { slice_from_ptr(boot_alive_ptr, n, "boot_alive")? },
+    };
+    let out = GaeTargetsOutput {
+        packed_targets: unsafe {
+            slice_mut_from_ptr(packed_targets_ptr, bt * 9, "packed_targets")?
+        },
+        hl_targets: unsafe { slice_mut_from_ptr(hl_targets_ptr, bt * HL_NUM_BINS, "hl_targets")? },
+        aux_eor_ko: unsafe { slice_mut_from_ptr(aux_eor_ko_ptr, bt * 2, "aux_eor_ko")? },
+        aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt * 6, "aux_char_surv")? },
+    };
+    let summary = py.detach(move || compute_gae_eor_hl_targets(inp, out));
+    Ok((
+        summary.ema_adv_std,
+        summary.adv_scale,
+        summary.pwin_brier,
+        summary.adv_std,
+    ))
+}
+
+#[pyfunction]
+fn dense_to_vocab_lut() -> Vec<i32> {
+    build_dense_to_vocab_lut()
+}
+
+#[pyfunction]
+fn static_sem_table() -> Vec<f32> {
+    build_static_sem_table()
+}
+
+#[pyfunction]
+fn hl_bin_centers() -> Vec<f32> {
+    hl_bin_centers_f32().to_vec()
+}
+
+#[pyfunction]
+fn upstream_info() -> (String, String) {
+    (
+        parse_upstream_field("commit"),
+        parse_upstream_field("game_version"),
+    )
+}
+
+#[pymodule]
+fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("ARCH_NAME", ARCH_NAME)?;
+    m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
+    m.add("ACTOR_OBS_DIM", ACTOR_OBS_DIM)?;
+    m.add("GLOBAL_FEAT_DIM", GLOBAL_FEAT_DIM)?;
+    m.add("NUM_ENTITY_TOKENS", NUM_ENTITY_TOKENS)?;
+    m.add("CORE_TOKENS", CORE_TOKENS)?;
+    m.add("CONTEXT_TOKENS", CONTEXT_TOKENS)?;
+    m.add("TOKEN_FEAT_DIM", TOKEN_FEAT_DIM)?;
+    m.add("CHAR_EQUIP_SLOTS", CHAR_EQUIP_SLOTS)?;
+    m.add("PRIVILEGED_DIM", PRIVILEGED_DIM)?;
+    m.add("ACTION_SPACE_SIZE", ACTION_SPACE_SIZE)?;
+    m.add("NUM_REROLL_PRESETS", NUM_REROLL_PRESETS)?;
+    m.add("PLAY_TARGETS_PER_CARD", PLAY_TARGETS_PER_CARD)?;
+    m.add("DENSE_VOCAB_SIZE", DENSE_VOCAB_SIZE)?;
+    m.add("VOCAB_SIZE", VOCAB_SIZE)?;
+    m.add("STATIC_SEM_DIM", STATIC_SEM_DIM)?;
+    m.add("GLOBAL_CLS_TOK_IDX", GLOBAL_CLS_TOK_IDX)?;
+    m.add("MY_CHARS_TOK_START", MY_CHARS_TOK_START)?;
+    m.add("OPP_CHARS_TOK_START", OPP_CHARS_TOK_START)?;
+    m.add("MY_HANDS_TOK_START", MY_HANDS_TOK_START)?;
+    m.add("ACTIVE_SKILLS_TOK_START", ACTIVE_SKILLS_TOK_START)?;
+    m.add("MY_SUPPORTS_TOK_START", MY_SUPPORTS_TOK_START)?;
+    m.add("MY_SUMMONS_TOK_START", MY_SUMMONS_TOK_START)?;
+    m.add("OPP_SUMMONS_TOK_START", OPP_SUMMONS_TOK_START)?;
+    m.add("SELECT_CANDS_TOK_START", SELECT_CANDS_TOK_START)?;
+    m.add("OPP_DECK_TOK_IDX", OPP_DECK_TOK_IDX)?;
+    m.add("HAND_BANK_FEAT_START", HAND_BANK_FEAT_START)?;
+    m.add("HAND_BANK_FEAT_END", HAND_BANK_FEAT_END)?;
+    m.add("HL_NUM_BINS", HL_NUM_BINS)?;
+    m.add("HL_VMIN", HL_VMIN)?;
+    m.add("HL_VMAX", HL_VMAX)?;
+    m.add("EMA_ADV_DECAY", EMA_ADV_DECAY)?;
+    m.add("ADV_SCALE_MIN", ADV_SCALE_MIN)?;
+    m.add("ADV_SCALE_MAX", ADV_SCALE_MAX)?;
+
+    m.add_class::<StepBufPtrs>()?;
+    m.add_class::<PyBatchEnv>()?;
+    m.add_function(wrap_pyfunction!(compute_gae_eor_hl_targets_ptrs, m)?)?;
+    m.add_function(wrap_pyfunction!(dense_to_vocab_lut, m)?)?;
+    m.add_function(wrap_pyfunction!(static_sem_table, m)?)?;
+    m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
+    m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
+    Ok(())
+}

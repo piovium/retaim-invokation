@@ -2,12 +2,14 @@
 resolver = "2"
 members = [
   "crates/retaim-core",
+  "crates/retaim-env",
   "crates/retaim-proto",
   "crates/retaim-ai",
   "crates/retaim-bench",
   "crates/retaim-diff",
   "crates/xtask",
 ]
+exclude = ["crates/retaim-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -26,6 +28,7 @@ correctness = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
 retaim-core = { path = "crates/retaim-core" }
+retaim-env = { path = "crates/retaim-env" }
 retaim-proto = { path = "crates/retaim-proto" }
 rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
@@ -36,7 +39,7 @@ protoc-bin-vendored = "3.1"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 ctrlc = { version = "3.4", features = ["termination"] }
-burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "optim"] }
+burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "optim", "safetensors"] }
 
 [profile.release]
 opt-level = 3

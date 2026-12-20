@@ -1,0 +1,363 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Shared HL-Gauss 31-bin distributional targets, alternating-turn zero-sum GAE,
+// gamma=1.0 z_targets, KataGo End-of-Round (EOR) auxiliary targets, and EMA advantage scaling.
+
+pub const HL_NUM_BINS: usize = 31;
+pub const HL_VMIN: f32 = -1.5;
+pub const HL_VMAX: f32 = 1.5;
+pub const EMA_ADV_DECAY: f32 = 0.95;
+pub const ADV_SCALE_MIN: f32 = 0.10;
+pub const ADV_SCALE_MAX: f32 = 1.0;
+
+#[inline]
+pub fn hl_bin_centers_f32() -> [f32; HL_NUM_BINS] {
+    let step = (HL_VMAX - HL_VMIN) / (HL_NUM_BINS - 1) as f32;
+    let mut centers = [0.0f32; HL_NUM_BINS];
+    for (k, slot) in centers.iter_mut().enumerate() {
+        *slot = HL_VMIN + (k as f32) * step;
+    }
+    centers
+}
+
+/// Complementary error function `erfc(x)` for `x >= 0` using Abramowitz & Stegun 7.1.26
+/// (max absolute error `< 1.5e-7`).
+#[inline]
+fn erfc_nonneg(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    poly * (-x * x).exp()
+}
+
+/// Exact Gaussian interval mass `Phi(hi) - Phi(lo)` without catastrophic cancellation in tails.
+#[inline]
+fn normal_interval_mass(lo: f64, hi: f64) -> f64 {
+    let a = lo * std::f64::consts::FRAC_1_SQRT_2;
+    let b = hi * std::f64::consts::FRAC_1_SQRT_2;
+    if a >= 0.0 {
+        0.5 * (erfc_nonneg(a) - erfc_nonneg(b))
+    } else if b <= 0.0 {
+        0.5 * (erfc_nonneg(-b) - erfc_nonneg(-a))
+    } else {
+        1.0 - 0.5 * (erfc_nonneg(b) + erfc_nonneg(-a))
+    }
+}
+
+/// Write exact CDF-based HL-Gauss 31-bin target probabilities (`delta = 0.1`, `sigma = 0.075`)
+/// for scalar returns clamped to `[HL_VMIN, HL_VMAX]` into `out` (`len == values.len() * 31`).
+pub fn hl_gauss_targets_into(values: &[f32], out: &mut [f32]) {
+    assert_eq!(out.len(), values.len() * HL_NUM_BINS);
+    if values.is_empty() {
+        return;
+    }
+    let delta = f64::from(HL_VMAX - HL_VMIN) / (HL_NUM_BINS - 1) as f64;
+    let sigma = 0.75 * delta;
+    let inv_sigma = 1.0 / sigma;
+    let left_edge0 = f64::from(HL_VMIN) - 0.5 * delta;
+
+    let mut edges = [0.0f64; HL_NUM_BINS + 1];
+    for (k, slot) in edges.iter_mut().enumerate() {
+        *slot = left_edge0 + (k as f64) * delta;
+    }
+
+    for (i, &raw_v) in values.iter().enumerate() {
+        let v = if raw_v.is_finite() {
+            f64::from(raw_v.clamp(HL_VMIN, HL_VMAX))
+        } else {
+            0.0
+        };
+        let row = &mut out[i * HL_NUM_BINS..(i + 1) * HL_NUM_BINS];
+        let mut total = 0.0f64;
+        let mut raw_probs = [0.0f64; HL_NUM_BINS];
+        for k in 0..HL_NUM_BINS {
+            let lo = (edges[k] - v) * inv_sigma;
+            let hi = (edges[k + 1] - v) * inv_sigma;
+            let p = normal_interval_mass(lo, hi).max(0.0);
+            raw_probs[k] = p;
+            total += p;
+        }
+        let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
+        for (dst, &p) in row.iter_mut().zip(raw_probs.iter()) {
+            *dst = (p * inv_total) as f32;
+        }
+    }
+}
+
+/// Exact CDF-based HL-Gauss 31-bin target probabilities (`delta = 0.1`, `sigma = 0.75 * delta = 0.075`)
+/// for scalar returns clamped to `[HL_VMIN, HL_VMAX]`. Output length = `values.len() * HL_NUM_BINS`.
+pub fn hl_gauss_targets_f32(values: &[f32]) -> Vec<f32> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![0.0f32; values.len() * HL_NUM_BINS];
+    hl_gauss_targets_into(values, &mut out);
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GaeTargetsSummary {
+    pub ema_adv_std: f32,
+    pub adv_scale: f32,
+    pub pwin_brier: f32,
+    pub adv_std: f32,
+}
+
+pub struct GaeTargetsInput<'a> {
+    pub n: usize,
+    pub t_steps: usize,
+    pub gamma: f32,
+    pub gae_lambda: f32,
+    pub ema_adv_std: f32,
+    pub val_buf: &'a [f32],
+    pub pwin_buf: &'a [f32],
+    pub logp_buf: &'a [f32],
+    pub rew_buf: &'a [f32],
+    pub done_buf: &'a [u8],
+    pub winner_buf: &'a [u8],
+    pub actor_id_buf: &'a [u8],
+    pub learner_mask_buf: &'a [f32],
+    pub sp_mask_buf: &'a [f32],
+    pub cur_round_buf: &'a [u16],
+    pub cur_hp_diff_buf: &'a [i16],
+    pub cur_alive_buf: &'a [u8],
+    pub fin_hp_diff_buf: &'a [i16],
+    pub fin_alive_buf: &'a [u8],
+    pub next_vals: &'a [f32],
+    pub next_pwins: &'a [f32],
+    pub boot_actors: &'a [u8],
+    pub boot_rounds: &'a [u16],
+    pub boot_hp_diff: &'a [i16],
+    pub boot_alive: &'a [u8],
+}
+
+pub struct GaeTargetsOutput<'a> {
+    pub packed_targets: &'a mut [f32], // [T*N, 9]
+    pub hl_targets: &'a mut [f32],     // [T*N, 31]
+    pub aux_eor_ko: &'a mut [f32],     // [T*N, 2]
+    pub aux_char_surv: &'a mut [f32],  // [T*N, 6]
+}
+
+/// Compute alternating-turn zero-sum GAE, `gamma = 1.0` `z_targets`, KataGo EOR auxiliary targets,
+/// `p_win` Brier calibration, EMA advantage scaling, and HL-Gauss 31-bin target distributions.
+pub fn compute_gae_eor_hl_targets(
+    inp: GaeTargetsInput<'_>,
+    out: GaeTargetsOutput<'_>,
+) -> GaeTargetsSummary {
+    let n = inp.n;
+    let t_steps = inp.t_steps;
+    let batch_total = n * t_steps;
+    assert_eq!(inp.val_buf.len(), batch_total);
+    assert_eq!(inp.pwin_buf.len(), batch_total);
+    assert_eq!(inp.logp_buf.len(), batch_total);
+    assert_eq!(inp.rew_buf.len(), batch_total);
+    assert_eq!(inp.done_buf.len(), batch_total);
+    assert_eq!(inp.winner_buf.len(), batch_total);
+    assert_eq!(inp.actor_id_buf.len(), batch_total);
+    assert_eq!(inp.learner_mask_buf.len(), batch_total);
+    assert_eq!(inp.sp_mask_buf.len(), batch_total);
+    assert_eq!(inp.cur_round_buf.len(), batch_total);
+    assert_eq!(inp.cur_hp_diff_buf.len(), batch_total);
+    assert_eq!(inp.cur_alive_buf.len(), batch_total);
+    assert_eq!(inp.fin_hp_diff_buf.len(), batch_total);
+    assert_eq!(inp.fin_alive_buf.len(), batch_total);
+    assert_eq!(inp.next_vals.len(), n);
+    assert_eq!(inp.next_pwins.len(), n);
+    assert_eq!(inp.boot_actors.len(), n);
+    assert_eq!(inp.boot_rounds.len(), n);
+    assert_eq!(inp.boot_hp_diff.len(), n);
+    assert_eq!(inp.boot_alive.len(), n);
+    assert_eq!(out.packed_targets.len(), batch_total * 9);
+    assert_eq!(out.hl_targets.len(), batch_total * HL_NUM_BINS);
+    assert_eq!(out.aux_eor_ko.len(), batch_total * 2);
+    assert_eq!(out.aux_char_surv.len(), batch_total * 6);
+
+    let mut last_gae = vec![0.0f32; n];
+    let mut advantages = vec![0.0f32; batch_total];
+    let mut returns = vec![0.0f32; batch_total];
+    let mut z_targets = vec![0.0f32; batch_total];
+    let mut aux_valid_buf = vec![0.0f32; batch_total];
+    let mut aux_eor_hp_buf = vec![0.0f32; batch_total];
+
+    for t in (0..t_steps).rev() {
+        let row = t * n;
+        for (i, gae_slot) in last_gae.iter_mut().enumerate() {
+            let idx = row + i;
+            let is_done = inp.done_buf[idx] != 0;
+            let non_term = if is_done { 0.0 } else { 1.0 };
+            let (nv, na) = if t == t_steps - 1 {
+                (inp.next_vals[i], inp.boot_actors[i])
+            } else {
+                (
+                    inp.val_buf[(t + 1) * n + i],
+                    inp.actor_id_buf[(t + 1) * n + i],
+                )
+            };
+            let same_actor = na == inp.actor_id_buf[idx];
+            let sign = if same_actor { 1.0 } else { -1.0 };
+            let delta = inp.rew_buf[idx] + inp.gamma * non_term * sign * nv - inp.val_buf[idx];
+            *gae_slot = delta + inp.gamma * inp.gae_lambda * non_term * sign * (*gae_slot);
+            advantages[idx] = *gae_slot;
+            returns[idx] = *gae_slot + inp.val_buf[idx];
+
+            z_targets[idx] = if is_done {
+                let w = inp.winner_buf[idx];
+                if w == inp.actor_id_buf[idx] {
+                    1.0
+                } else if w == 1u8.wrapping_sub(inp.actor_id_buf[idx]) {
+                    0.0
+                } else {
+                    0.5
+                }
+            } else {
+                let z_next = if t == t_steps - 1 {
+                    inp.next_pwins[i].clamp(0.0, 1.0)
+                } else {
+                    z_targets[(t + 1) * n + i]
+                };
+                if same_actor { z_next } else { 1.0 - z_next }
+            };
+        }
+    }
+
+    // Backward scan KataGo End-of-Round (EOR) auxiliary targets per environment
+    for i in 0..n {
+        let mut eor_valid = false;
+        let mut eor_hp_diff_p0 = 0i16;
+        let mut eor_alive_bits = 0x3Fu8;
+        for t in (0..t_steps).rev() {
+            let idx = t * n + i;
+            if inp.done_buf[idx] != 0 {
+                eor_valid = true;
+                eor_hp_diff_p0 = inp.fin_hp_diff_buf[idx];
+                eor_alive_bits = inp.fin_alive_buf[idx];
+            } else {
+                let next_round = if t == t_steps - 1 {
+                    inp.boot_rounds[i]
+                } else {
+                    inp.cur_round_buf[(t + 1) * n + i]
+                };
+                if next_round > inp.cur_round_buf[idx] {
+                    eor_valid = true;
+                    if t == t_steps - 1 {
+                        eor_hp_diff_p0 = inp.boot_hp_diff[i];
+                        eor_alive_bits = inp.boot_alive[i];
+                    } else {
+                        eor_hp_diff_p0 = inp.cur_hp_diff_buf[(t + 1) * n + i];
+                        eor_alive_bits = inp.cur_alive_buf[(t + 1) * n + i];
+                    }
+                }
+            }
+            if eor_valid && inp.cur_round_buf[idx] >= 1 {
+                let actor = inp.actor_id_buf[idx];
+                let (cur_hp_me, eor_hp_me, cur_my_al, cur_opp_al, eor_my_al, eor_opp_al) =
+                    if actor == 0 {
+                        (
+                            inp.cur_hp_diff_buf[idx],
+                            eor_hp_diff_p0,
+                            inp.cur_alive_buf[idx] & 0x7,
+                            (inp.cur_alive_buf[idx] >> 3) & 0x7,
+                            eor_alive_bits & 0x7,
+                            (eor_alive_bits >> 3) & 0x7,
+                        )
+                    } else {
+                        (
+                            -inp.cur_hp_diff_buf[idx],
+                            -eor_hp_diff_p0,
+                            (inp.cur_alive_buf[idx] >> 3) & 0x7,
+                            inp.cur_alive_buf[idx] & 0x7,
+                            (eor_alive_bits >> 3) & 0x7,
+                            eor_alive_bits & 0x7,
+                        )
+                    };
+                aux_valid_buf[idx] = 1.0;
+                aux_eor_hp_buf[idx] = ((eor_hp_me - cur_hp_me) as f32 / 10.0).clamp(-3.0, 3.0);
+                out.aux_eor_ko[idx * 2] = if (cur_my_al & !eor_my_al) != 0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                out.aux_eor_ko[idx * 2 + 1] = if (cur_opp_al & !eor_opp_al) != 0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                for ci in 0..3 {
+                    out.aux_char_surv[idx * 6 + ci] = if (eor_my_al & (1 << ci)) != 0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    out.aux_char_surv[idx * 6 + 3 + ci] = if (eor_opp_al & (1 << ci)) != 0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                }
+            } else {
+                aux_valid_buf[idx] = 0.0;
+                aux_eor_hp_buf[idx] = 0.0;
+                out.aux_eor_ko[idx * 2] = 0.0;
+                out.aux_eor_ko[idx * 2 + 1] = 0.0;
+                out.aux_char_surv[idx * 6..idx * 6 + 6].fill(0.0);
+            }
+        }
+    }
+
+    let mut brier_sum = 0.0f32;
+    let mut lm_sum = 0.0f32;
+    let mut adv_sum = 0.0f32;
+    for i in 0..batch_total {
+        let lm = inp.learner_mask_buf[i];
+        adv_sum += advantages[i] * lm;
+        lm_sum += lm;
+        if lm > 0.5 {
+            let d = inp.pwin_buf[i] - z_targets[i];
+            brier_sum += d * d;
+        }
+    }
+    let lm_denom = lm_sum.max(1.0);
+    let adv_mean = adv_sum / lm_denom;
+    let mut adv_var_sum = 0.0f32;
+    for (&a, &lm) in advantages.iter().zip(inp.learner_mask_buf.iter()) {
+        let d = a - adv_mean;
+        adv_var_sum += d * d * lm;
+    }
+    let adv_std = (adv_var_sum / lm_denom + 1e-8).sqrt();
+    let mut ema_adv_std = inp.ema_adv_std;
+    if adv_std.is_finite() && adv_std > 1e-6 {
+        ema_adv_std = EMA_ADV_DECAY * ema_adv_std + (1.0 - EMA_ADV_DECAY) * adv_std;
+    }
+    let adv_scale = ema_adv_std.clamp(ADV_SCALE_MIN, ADV_SCALE_MAX);
+    let pwin_brier = brier_sum / lm_denom;
+
+    hl_gauss_targets_into(&returns, out.hl_targets);
+    for i in 0..batch_total {
+        let lm = inp.learner_mask_buf[i];
+        let norm_adv = if lm > 0.5 {
+            (advantages[i] - adv_mean) / adv_scale
+        } else {
+            0.0
+        };
+        let off = i * 9;
+        out.packed_targets[off] = inp.logp_buf[i];
+        out.packed_targets[off + 1] = inp.val_buf[i];
+        out.packed_targets[off + 2] = norm_adv;
+        out.packed_targets[off + 3] = returns[i];
+        out.packed_targets[off + 4] = z_targets[i];
+        out.packed_targets[off + 5] = lm;
+        out.packed_targets[off + 6] = inp.sp_mask_buf[i];
+        out.packed_targets[off + 7] = aux_valid_buf[i];
+        out.packed_targets[off + 8] = aux_eor_hp_buf[i];
+    }
+
+    GaeTargetsSummary {
+        ema_adv_std,
+        adv_scale,
+        pwin_brier,
+        adv_std,
+    }
+}

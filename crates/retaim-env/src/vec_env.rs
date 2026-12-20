@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Zero-allocation-per-step pure-Rust Rayon `RustBatchEnv` writing in-place into pre-allocated
-// flat buffers fed directly into Burn GPU/CPU tensors.
+// flat buffers (Burn `StepBatchOut` or PyTorch pinned host tensors via `retaim-py`).
 // - Reuses cached `u128` legal masks (eliminating double `legal_action_mask` calls per step).
 // - Auto-advances forced 1-action states (0-entropy / 0-gradient steps) to cut wasted NN evals ~20%.
 // - Exact Potential-Based HP Shaping: `F_t = gamma * (1 - d_t) * sigma_t * Phi(s_{t+1}) - Phi(s_t)`
@@ -39,6 +39,45 @@ fn pack_f32_to_bf16_bytes(src: &[f32], dst: &mut [u8]) {
     for (&v, out) in src.iter().zip(chunks) {
         *out = f32_to_bf16_bits(v).to_le_bytes();
     }
+}
+
+#[inline]
+fn pack_f32_to_bf16_u16(src: &[f32], dst: &mut [u16]) {
+    debug_assert_eq!(src.len(), dst.len());
+    for (&v, out) in src.iter().zip(dst.iter_mut()) {
+        *out = f32_to_bf16_bits(v);
+    }
+}
+
+/// Zero-copy output view for `actor_obs` and `critic_priv` (either BF16 `u16` or FP32 `f32`).
+pub enum ObsOutSlices<'a> {
+    Bf16 {
+        actor_obs: &'a mut [u16],
+        critic_priv: &'a mut [u16],
+    },
+    F32 {
+        actor_obs: &'a mut [f32],
+        critic_priv: &'a mut [f32],
+    },
+}
+
+/// Caller-owned zero-copy output buffers (e.g., PyTorch `pin_memory=True` tensors).
+pub struct EnvStepSlices<'a> {
+    pub obs: ObsOutSlices<'a>,
+    pub token_ids: &'a mut [i32],
+    pub char_equip_ids: &'a mut [i32],
+    pub action_mask_f32: &'a mut [f32],
+    pub next_actors: &'a mut [u8],
+    pub rewards: &'a mut [f32],
+    pub dones: &'a mut [u8],
+    pub winners: &'a mut [u8],
+    pub finished_rounds: &'a mut [u16],
+    pub finished_focus_seat: &'a mut [u8],
+    pub cur_rounds: &'a mut [u16],
+    pub cur_hp_diff_p0: &'a mut [i16],
+    pub cur_char_alive_bits: &'a mut [u8],
+    pub finished_hp_diff_p0: &'a mut [i16],
+    pub finished_char_alive_bits: &'a mut [u8],
 }
 
 pub struct StepBatchOut {
@@ -307,6 +346,50 @@ fn calc_char_alive_bits(state: &GameStateV2) -> u8 {
     bits
 }
 
+#[inline]
+fn encode_slot_bf16(
+    slot: &mut EnvSlot,
+    a_dst: &mut [u16],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [u16],
+    m_out: &mut [f32],
+) {
+    let mut a_tmp = [0.0f32; ACTOR_OBS_DIM];
+    let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
+    slot.legal_bits = encode_observation_f32_mask(
+        &REGISTRY_V2,
+        &slot.game,
+        &mut a_tmp,
+        t_out.try_into().unwrap(),
+        eq_out.try_into().unwrap(),
+        &mut c_tmp,
+        m_out.try_into().unwrap(),
+    );
+    pack_f32_to_bf16_u16(&a_tmp, a_dst);
+    pack_f32_to_bf16_u16(&c_tmp, c_dst);
+}
+
+#[inline]
+fn encode_slot_f32(
+    slot: &mut EnvSlot,
+    a_dst: &mut [f32],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [f32],
+    m_out: &mut [f32],
+) {
+    slot.legal_bits = encode_observation_f32_mask(
+        &REGISTRY_V2,
+        &slot.game,
+        a_dst.try_into().unwrap(),
+        t_out.try_into().unwrap(),
+        eq_out.try_into().unwrap(),
+        c_dst.try_into().unwrap(),
+        m_out.try_into().unwrap(),
+    );
+}
+
 pub struct RustBatchEnv {
     envs: Vec<EnvSlot>,
     hp_shaping: f32,
@@ -319,12 +402,10 @@ pub struct RustBatchEnv {
 }
 
 impl RustBatchEnv {
-    #[cfg(test)]
     pub fn new(num_envs: usize, seed: u32, hp_shaping: f32) -> Self {
         Self::with_decks(num_envs, seed, hp_shaping, DeckPool::builtin_v73(), 0.0)
     }
 
-    #[cfg(test)]
     pub fn with_decks(
         num_envs: usize,
         seed: u32,
@@ -371,7 +452,21 @@ impl RustBatchEnv {
         }
     }
 
-    #[cfg(test)]
+    #[inline]
+    pub fn num_envs(&self) -> usize {
+        self.envs.len()
+    }
+
+    #[inline]
+    pub fn deck_source(&self) -> &str {
+        &self.deck_pool.source
+    }
+
+    #[inline]
+    pub fn num_decks(&self) -> usize {
+        self.deck_pool.len()
+    }
+
     pub fn seat_char_ids(&self, env_idx: usize) -> [[u32; 3]; 2] {
         let g = &self.envs[env_idx].game.state;
         let get = |p: usize| -> [u32; 3] {
@@ -479,6 +574,459 @@ impl RustBatchEnv {
     #[inline]
     pub fn set_mutate_ratio(&mut self, mutate_ratio: f32) {
         self.mutate_ratio = mutate_ratio.clamp(0.0, 1.0);
+    }
+
+    #[inline]
+    pub fn phase_tag(&self, env_idx: usize) -> u8 {
+        self.envs[env_idx].game.state.phase as u8
+    }
+
+    /// Encode current state of all environments directly into caller-owned slices.
+    pub fn encode_all_into_slices(&mut self, out: &mut EnvStepSlices<'_>) {
+        let len = self.envs.len();
+        assert_eq!(out.next_actors.len(), len);
+        out.rewards.fill(0.0);
+        out.dones.fill(0);
+        out.winners.fill(255);
+        out.finished_rounds.fill(0);
+        out.finished_focus_seat.fill(255);
+        out.finished_hp_diff_p0.fill(0);
+        out.finished_char_alive_bits.fill(0);
+        match &mut out.obs {
+            ObsOutSlices::Bf16 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs
+                    .par_iter_mut()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    ((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out),
+                                    cr,
+                                ),
+                                chp,
+                            ),
+                            cal,
+                        )| {
+                            *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                            *cr = slot.game.state.round;
+                            *chp = calc_hp_diff(&slot.game.state)[0];
+                            *cal = calc_char_alive_bits(&slot.game.state);
+                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+            ObsOutSlices::F32 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs
+                    .par_iter_mut()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    ((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out),
+                                    cr,
+                                ),
+                                chp,
+                            ),
+                            cal,
+                        )| {
+                            *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                            *cr = slot.game.state.round;
+                            *chp = calc_hp_diff(&slot.game.state)[0];
+                            *cal = calc_char_alive_bits(&slot.game.state);
+                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+        }
+    }
+
+    /// Reset a sub-range of environments directly into caller-owned slices (zero heap alloc,
+    /// L1d-stack BF16 packing when `ObsOutSlices::Bf16` is used).
+    pub fn reset_range_into_slices(
+        &mut self,
+        range: std::ops::Range<usize>,
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        assert_eq!(range.len(), out.next_actors.len());
+        out.rewards.fill(0.0);
+        out.dones.fill(0);
+        out.winners.fill(255);
+        out.finished_rounds.fill(0);
+        out.finished_focus_seat.fill(255);
+        out.finished_hp_diff_p0.fill(0);
+        out.finished_char_alive_bits.fill(0);
+        let pool = &self.deck_pool;
+        let mix = self.mix_random;
+        let mutate = self.mutate_ratio;
+        let focus_pool = self.focus_pool.as_ref();
+        let focus_ratio = self.focus_ratio;
+
+        match &mut out.obs {
+            ObsOutSlices::Bf16 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs[range]
+                    .par_iter_mut()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    ((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out),
+                                    cr,
+                                ),
+                                chp,
+                            ),
+                            cal,
+                        )| {
+                            slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                            *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                            *cr = slot.game.state.round;
+                            *chp = calc_hp_diff(&slot.game.state)[0];
+                            *cal = calc_char_alive_bits(&slot.game.state);
+                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+            ObsOutSlices::F32 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs[range]
+                    .par_iter_mut()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    ((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out),
+                                    cr,
+                                ),
+                                chp,
+                            ),
+                            cal,
+                        )| {
+                            slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                            *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                            *cr = slot.game.state.round;
+                            *chp = calc_hp_diff(&slot.game.state)[0];
+                            *cal = calc_char_alive_bits(&slot.game.state);
+                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+        }
+    }
+
+    /// Step a sub-range of environments directly into caller-owned slices (zero heap alloc,
+    /// L1d-stack BF16 packing when `ObsOutSlices::Bf16` is used).
+    pub fn step_range_into_slices(
+        &mut self,
+        range: std::ops::Range<usize>,
+        actions: &[usize],
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        assert_eq!(actions.len(), range.len());
+        assert_eq!(out.next_actors.len(), range.len());
+        let shaping = self.hp_shaping;
+        let gamma = self.gamma;
+        let pool = &self.deck_pool;
+        let mix = self.mix_random;
+        let mutate = self.mutate_ratio;
+        let focus_pool = self.focus_pool.as_ref();
+        let focus_ratio = self.focus_ratio;
+
+        let step_logic = |slot: &mut EnvSlot,
+                          act_idx: usize,
+                          n_act: &mut u8,
+                          rew: &mut f32,
+                          done: &mut u8,
+                          win_out: &mut u8,
+                          fin_round: &mut u16,
+                          fin_focus: &mut u8,
+                          cr: &mut u16,
+                          chp: &mut i16,
+                          cal: &mut u8,
+                          fhp: &mut i16,
+                          fal: &mut u8| {
+            let actor = slot.game.state.current_actor().unwrap_or(0);
+            let phi_t = if shaping != 0.0 {
+                shaping * f32::from(calc_hp_diff(&slot.game.state)[actor as usize])
+            } else {
+                0.0
+            };
+            let is_choose = slot.game.state.waiting.is_choose_active();
+            let valid_idx =
+                if act_idx < ACTION_SPACE_SIZE && ((slot.legal_bits >> act_idx) & 1) != 0 {
+                    act_idx
+                } else if slot.legal_bits != 0 {
+                    slot.legal_bits.trailing_zeros() as usize
+                } else {
+                    IDX_DECLARE_END
+                };
+            let action = Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
+
+            let mut outcome = slot.game.step_rl(&REGISTRY_V2, action);
+            if !outcome.terminal {
+                let _ = advance_forced_states(&mut slot.game);
+                if slot.game.state.is_terminal() {
+                    outcome.terminal = true;
+                    outcome.winner = slot.game.state.winner;
+                }
+            }
+
+            if outcome.terminal {
+                *done = 1;
+                *win_out = outcome.winner;
+                *fin_round = slot.game.state.round;
+                *fin_focus = slot.focus_seat;
+                *fhp = calc_hp_diff(&slot.game.state)[0];
+                *fal = calc_char_alive_bits(&slot.game.state);
+                let term_r = if outcome.winner == actor {
+                    1.0
+                } else if outcome.winner == (actor ^ 1) {
+                    -1.0
+                } else {
+                    0.0
+                };
+                *rew = term_r - phi_t;
+                slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+            } else {
+                let f_t = if shaping != 0.0 {
+                    let next_actor = slot.game.state.current_actor().unwrap_or(0);
+                    let sigma = if next_actor == actor { 1.0 } else { -1.0 };
+                    let phi_next =
+                        shaping * f32::from(calc_hp_diff(&slot.game.state)[next_actor as usize]);
+                    gamma * sigma * phi_next - phi_t
+                } else {
+                    0.0
+                };
+                *done = 0;
+                *win_out = 255;
+                *fin_round = 0;
+                *fin_focus = 255;
+                *fhp = 0;
+                *fal = 0;
+                *rew = f_t;
+            }
+
+            *n_act = slot.game.state.current_actor().unwrap_or(0);
+            *cr = slot.game.state.round;
+            *chp = calc_hp_diff(&slot.game.state)[0];
+            *cal = calc_char_alive_bits(&slot.game.state);
+        };
+
+        match &mut out.obs {
+            ObsOutSlices::Bf16 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs[range]
+                    .par_iter_mut()
+                    .zip(actions.par_iter())
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.rewards.par_iter_mut())
+                    .zip(out.dones.par_iter_mut())
+                    .zip(out.winners.par_iter_mut())
+                    .zip(out.finished_rounds.par_iter_mut())
+                    .zip(out.finished_focus_seat.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .zip(out.finished_hp_diff_p0.par_iter_mut())
+                    .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    (
+                                        (
+                                            (
+                                                (
+                                                    (
+                                                        (
+                                                            (
+                                                                (
+                                                                    (
+                                                                        (
+                                                                            (
+                                                                                (
+                                                                                    (
+                                                                                        (
+                                                                                            slot,
+                                                                                            &act_idx,
+                                                                                        ),
+                                                                                        a_out,
+                                                                                    ),
+                                                                                    t_out,
+                                                                                ),
+                                                                                eq_out,
+                                                                            ),
+                                                                            c_out,
+                                                                        ),
+                                                                        m_out,
+                                                                    ),
+                                                                    n_act,
+                                                                ),
+                                                                rew,
+                                                            ),
+                                                            done,
+                                                        ),
+                                                        win_out,
+                                                    ),
+                                                    fin_round,
+                                                ),
+                                                fin_focus,
+                                            ),
+                                            cr,
+                                        ),
+                                        chp,
+                                    ),
+                                    cal,
+                                ),
+                                fhp,
+                            ),
+                            fal,
+                        )| {
+                            step_logic(
+                                slot, act_idx, n_act, rew, done, win_out, fin_round, fin_focus, cr,
+                                chp, cal, fhp, fal,
+                            );
+                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+            ObsOutSlices::F32 {
+                actor_obs,
+                critic_priv,
+            } => {
+                self.envs[range]
+                    .par_iter_mut()
+                    .zip(actions.par_iter())
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.rewards.par_iter_mut())
+                    .zip(out.dones.par_iter_mut())
+                    .zip(out.winners.par_iter_mut())
+                    .zip(out.finished_rounds.par_iter_mut())
+                    .zip(out.finished_focus_seat.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .zip(out.finished_hp_diff_p0.par_iter_mut())
+                    .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    (
+                                        (
+                                            (
+                                                (
+                                                    (
+                                                        (
+                                                            (
+                                                                (
+                                                                    (
+                                                                        (
+                                                                            (
+                                                                                (
+                                                                                    (
+                                                                                        (
+                                                                                            slot,
+                                                                                            &act_idx,
+                                                                                        ),
+                                                                                        a_out,
+                                                                                    ),
+                                                                                    t_out,
+                                                                                ),
+                                                                                eq_out,
+                                                                            ),
+                                                                            c_out,
+                                                                        ),
+                                                                        m_out,
+                                                                    ),
+                                                                    n_act,
+                                                                ),
+                                                                rew,
+                                                            ),
+                                                            done,
+                                                        ),
+                                                        win_out,
+                                                    ),
+                                                    fin_round,
+                                                ),
+                                                fin_focus,
+                                            ),
+                                            cr,
+                                        ),
+                                        chp,
+                                    ),
+                                    cal,
+                                ),
+                                fhp,
+                            ),
+                            fal,
+                        )| {
+                            step_logic(
+                                slot, act_idx, n_act, rew, done, win_out, fin_round, fin_focus, cr,
+                                chp, cal, fhp, fal,
+                            );
+                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                        },
+                    );
+            }
+        }
     }
 
     /// Encode current state of all environments in-place without resetting (used after `paired_eval`).

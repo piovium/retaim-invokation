@@ -4,3 +4,10 @@
 checkpoints/
 runs/
 .DS_Store
+.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+train/dist/
+train/build/
+crates/retaim-py/target/

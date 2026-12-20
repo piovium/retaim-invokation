@@ -24,6 +24,9 @@ use burn::config::Config;
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param, ParamId};
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
 use burn::prelude::*;
+use burn::store::{
+    FloatCastAdapter, ModuleAdapter, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore,
+};
 use burn::tensor::{
     DType, FloatDType,
     activation::{log_softmax, relu, sigmoid, silu, softmax},
@@ -37,10 +40,9 @@ use retaim_core::encoder::{
     SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
     build_static_sem_table,
 };
-
-pub const HL_NUM_BINS: usize = 31;
-pub const HL_VMIN: f32 = -1.5;
-pub const HL_VMAX: f32 = 1.5;
+use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_env::ARCH_NAME;
+pub use retaim_env::rl_targets::{HL_NUM_BINS, HL_VMAX, HL_VMIN};
 
 const MY_CHARS_LEN: usize = 3;
 const OPP_CHARS_LEN: usize = 3;
@@ -81,72 +83,203 @@ const _: () = assert!(
         == ACTION_SPACE_SIZE
 );
 
-/// Complementary error function `erfc(x)` for `x >= 0` using Abramowitz & Stegun 7.1.26
-/// (max absolute error `< 1.5e-7`).
-#[inline]
-fn erfc_nonneg(x: f64) -> f64 {
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let poly = t
-        * (0.254_829_592
-            + t * (-0.284_496_736
-                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
-    poly * (-x * x).exp()
+/// Expected tensor-shape contract stored in `.safetensors` `__metadata__["dims"]`.
+pub const SAFETENSORS_DIMS_STR: &str = "2368,96,24,122,64";
+
+/// Parsed `.safetensors` header JSON + byte offset where tensor payload begins.
+pub struct SafetensorsHeader {
+    pub json: serde_json::Value,
+    pub data_start: u64,
 }
 
-/// Exact Gaussian interval mass `Phi(hi) - Phi(lo)` without catastrophic cancellation in tails.
-#[inline]
-fn normal_interval_mass(lo: f64, hi: f64) -> f64 {
-    let a = lo * std::f64::consts::FRAC_1_SQRT_2;
-    let b = hi * std::f64::consts::FRAC_1_SQRT_2;
-    if a >= 0.0 {
-        0.5 * (erfc_nonneg(a) - erfc_nonneg(b))
-    } else if b <= 0.0 {
-        0.5 * (erfc_nonneg(-b) - erfc_nonneg(-a))
-    } else {
-        // 0.5 * ((1 - erfc(b)) - (erfc(-a) - 1)) = 1 - 0.5 * (erfc(b) + erfc(-a))
-        1.0 - 0.5 * (erfc_nonneg(b) + erfc_nonneg(-a))
+/// Read the standard SafeTensors 8-byte LE header length and UTF-8 JSON header.
+pub fn read_safetensors_header(path: &std::path::Path) -> Result<SafetensorsHeader, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("failed to open safetensors {}: {e}", path.display()))?;
+    let mut len_buf = [0u8; 8];
+    f.read_exact(&mut len_buf)
+        .map_err(|e| format!("failed to read safetensors header length: {e}"))?;
+    let header_len = u64::from_le_bytes(len_buf);
+    if header_len == 0 || header_len > 64 * 1024 * 1024 {
+        return Err(format!("invalid safetensors header length: {header_len}"));
     }
+    let mut header_bytes = vec![0u8; header_len as usize];
+    f.read_exact(&mut header_bytes)
+        .map_err(|e| format!("failed to read safetensors header bytes: {e}"))?;
+    let json: serde_json::Value = serde_json::from_slice(&header_bytes)
+        .map_err(|e| format!("invalid safetensors header JSON: {e}"))?;
+    Ok(SafetensorsHeader {
+        json,
+        data_start: 8 + header_len,
+    })
 }
 
-/// Exact CDF-based HL-Gauss 31-bin target probabilities (`delta = 0.1`, `sigma = 0.75 * delta = 0.075`)
-/// for scalar returns clamped to `[HL_VMIN, HL_VMAX]`. Output length = `values.len() * HL_NUM_BINS`.
-pub fn hl_gauss_targets_f32(values: &[f32]) -> Vec<f32> {
-    if values.is_empty() {
-        return Vec::new();
-    }
-    let delta = f64::from(HL_VMAX - HL_VMIN) / (HL_NUM_BINS - 1) as f64; // 0.1
-    let sigma = 0.75 * delta; // 0.075
-    let inv_sigma = 1.0 / sigma;
-    let left_edge0 = f64::from(HL_VMIN) - 0.5 * delta; // -1.55
-
-    let mut edges = [0.0f64; HL_NUM_BINS + 1];
-    for (k, slot) in edges.iter_mut().enumerate() {
-        *slot = left_edge0 + (k as f64) * delta;
-    }
-
-    let mut out = vec![0.0f32; values.len() * HL_NUM_BINS];
-    for (i, &raw_v) in values.iter().enumerate() {
-        let v = if raw_v.is_finite() {
-            f64::from(raw_v.clamp(HL_VMIN, HL_VMAX))
-        } else {
-            0.0
-        };
-        let row = &mut out[i * HL_NUM_BINS..(i + 1) * HL_NUM_BINS];
-        let mut total = 0.0f64;
-        let mut raw_probs = [0.0f64; HL_NUM_BINS];
-        for k in 0..HL_NUM_BINS {
-            let lo = (edges[k] - v) * inv_sigma;
-            let hi = (edges[k + 1] - v) * inv_sigma;
-            let p = normal_interval_mass(lo, hi).max(0.0);
-            raw_probs[k] = p;
-            total += p;
-        }
-        let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
-        for (dst, &p) in row.iter_mut().zip(raw_probs.iter()) {
-            *dst = (p * inv_total) as f32;
+/// Extract string metadata map from a parsed `.safetensors` header.
+pub fn safetensors_metadata(hdr: &SafetensorsHeader) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(obj) = hdr.json.get("__metadata__").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                map.insert(k.clone(), s.to_string());
+            }
         }
     }
-    out
+    map
+}
+
+/// Read a named tensor as `Vec<f32>` (supports `F32` and `BF16` dtypes) from a `.safetensors` file.
+pub fn read_safetensors_tensor_f32(
+    path: &std::path::Path,
+    hdr: &SafetensorsHeader,
+    name: &str,
+) -> Result<(Vec<usize>, Vec<f32>), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let entry = hdr
+        .json
+        .get(name)
+        .ok_or_else(|| format!("missing tensor `{name}` in {}", path.display()))?;
+    let dtype = entry
+        .get("dtype")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("missing dtype for `{name}`"))?;
+    let shape: Vec<usize> = entry
+        .get("shape")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("missing shape for `{name}`"))?
+        .iter()
+        .map(|d| {
+            d.as_u64()
+                .ok_or_else(|| "invalid dim".to_string())
+                .map(|x| x as usize)
+        })
+        .collect::<Result<_, _>>()?;
+    let offsets = entry
+        .get("data_offsets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("missing data_offsets for `{name}`"))?;
+    if offsets.len() != 2 {
+        return Err(format!("invalid data_offsets for `{name}`"));
+    }
+    let start = offsets[0].as_u64().ok_or("invalid start offset")?;
+    let end = offsets[1].as_u64().ok_or("invalid end offset")?;
+    let byte_len = end
+        .checked_sub(start)
+        .ok_or_else(|| format!("inverted data_offsets for `{name}`"))? as usize;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    f.seek(SeekFrom::Start(hdr.data_start + start))
+        .map_err(|e| format!("seek failed for `{name}`: {e}"))?;
+    let mut bytes = vec![0u8; byte_len];
+    f.read_exact(&mut bytes)
+        .map_err(|e| format!("read failed for `{name}`: {e}"))?;
+    let out = match dtype {
+        "F32" => {
+            if !byte_len.is_multiple_of(4) {
+                return Err(format!("unaligned F32 byte_len={byte_len} for `{name}`"));
+            }
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect()
+        }
+        "BF16" => {
+            if !byte_len.is_multiple_of(2) {
+                return Err(format!("unaligned BF16 byte_len={byte_len} for `{name}`"));
+            }
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f32::from_bits((u16::from_le_bytes(*c) as u32) << 16))
+                .collect()
+        }
+        other => {
+            return Err(format!(
+                "unsupported dtype `{other}` for f32 tensor `{name}` (expected F32/BF16)"
+            ));
+        }
+    };
+    Ok((shape, out))
+}
+
+/// Read a named tensor as `Vec<i32>` (supports `I32` and `I64` dtypes) from a `.safetensors` file.
+pub fn read_safetensors_tensor_i32(
+    path: &std::path::Path,
+    hdr: &SafetensorsHeader,
+    name: &str,
+) -> Result<(Vec<usize>, Vec<i32>), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let entry = hdr
+        .json
+        .get(name)
+        .ok_or_else(|| format!("missing tensor `{name}` in {}", path.display()))?;
+    let dtype = entry
+        .get("dtype")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("missing dtype for `{name}`"))?;
+    let shape: Vec<usize> = entry
+        .get("shape")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("missing shape for `{name}`"))?
+        .iter()
+        .map(|d| {
+            d.as_u64()
+                .ok_or_else(|| "invalid dim".to_string())
+                .map(|x| x as usize)
+        })
+        .collect::<Result<_, _>>()?;
+    let offsets = entry
+        .get("data_offsets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("missing data_offsets for `{name}`"))?;
+    if offsets.len() != 2 {
+        return Err(format!("invalid data_offsets for `{name}`"));
+    }
+    let start = offsets[0].as_u64().ok_or("invalid start offset")?;
+    let end = offsets[1].as_u64().ok_or("invalid end offset")?;
+    let byte_len = end
+        .checked_sub(start)
+        .ok_or_else(|| format!("inverted data_offsets for `{name}`"))? as usize;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    f.seek(SeekFrom::Start(hdr.data_start + start))
+        .map_err(|e| format!("seek failed for `{name}`: {e}"))?;
+    let mut bytes = vec![0u8; byte_len];
+    f.read_exact(&mut bytes)
+        .map_err(|e| format!("read failed for `{name}`: {e}"))?;
+    let out = match dtype {
+        "I32" => {
+            if !byte_len.is_multiple_of(4) {
+                return Err(format!("unaligned I32 byte_len={byte_len} for `{name}`"));
+            }
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c))
+                .collect()
+        }
+        "I64" => {
+            if !byte_len.is_multiple_of(8) {
+                return Err(format!("unaligned I64 byte_len={byte_len} for `{name}`"));
+            }
+            bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| i64::from_le_bytes(*c) as i32)
+                .collect()
+        }
+        other => {
+            return Err(format!(
+                "unsupported dtype `{other}` for i32 tensor `{name}` (expected I32/I64)"
+            ));
+        }
+    };
+    Ok((shape, out))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -926,6 +1059,65 @@ pub struct RetaimNet {
 }
 
 impl RetaimNet {
+    /// Load PyTorch-exported `.safetensors` weights into this `RetaimNet` with fail-closed
+    /// `__metadata__` validation (`arch`, `vocab_hash`, `dims`) and automatic `Linear` weight
+    /// transposition (`[out, in]` -> `[in, out]`) via `burn::store::PyTorchToBurnAdapter`.
+    pub fn load_safetensors(
+        mut self,
+        path: &str,
+        target_dtype: FloatDType,
+    ) -> Result<Self, String> {
+        let p = std::path::Path::new(path);
+        let hdr = read_safetensors_header(p)?;
+        let meta = safetensors_metadata(&hdr);
+        let expected_hash = format!("{VOCAB_HASH:#018x}");
+        if let Some(arch) = meta.get("arch")
+            && arch != ARCH_NAME
+        {
+            return Err(format!(
+                "safetensors arch mismatch in {path}: saved=`{arch}` expected=`{ARCH_NAME}`"
+            ));
+        }
+        if let Some(sh) = meta.get("vocab_hash")
+            && sh != &expected_hash
+        {
+            return Err(format!(
+                "safetensors vocab_hash mismatch in {path}: saved=`{sh}` expected=`{expected_hash}`"
+            ));
+        }
+        if let Some(dims) = meta.get("dims")
+            && dims != SAFETENSORS_DIMS_STR
+        {
+            return Err(format!(
+                "safetensors dims mismatch in {path}: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
+            ));
+        }
+
+        let adapter = PyTorchToBurnAdapter.chain(FloatCastAdapter::to(DType::from(target_dtype)));
+        let mut store = SafetensorsStore::from_file(p).with_from_adapter(adapter);
+        let res = self.load_from(&mut store).map_err(|e| format!("{e}"))?;
+        if !res.missing.is_empty() {
+            return Err(format!(
+                "safetensors missing required tensors in {path}: {:?}",
+                res.missing
+            ));
+        }
+        if !res.errors.is_empty() {
+            return Err(format!(
+                "safetensors load errors in {path}: {:?}",
+                res.errors
+            ));
+        }
+        for key in &res.unused {
+            if !key.starts_with("critic_") && !key.starts_with("aux_") {
+                return Err(format!(
+                    "safetensors unexpected unused tensor `{key}` in {path}"
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     /// Cast all floating-point parameters of this module to `dtype` (e.g. `BF16` / `F16` on GPU).
     pub fn cast_float_dtype(self, dtype: FloatDType) -> Self {
         struct CastMapper(FloatDType);
@@ -1792,6 +1984,7 @@ impl RetaimNet {
 mod tests {
     use super::*;
     use retaim_core::encoder::{ACTOR_OBS_DIM, OPP_DECK_TOK_IDX};
+    use retaim_env::rl_targets::hl_gauss_targets_f32;
 
     #[test]
     fn split_k_matmul_1stage_and_2stage_match_standard_fwd_and_bwd() {
@@ -2195,5 +2388,76 @@ mod tests {
         let (c_lp, c_val) = custom_model.forward_search(obs_i, tok_i, eq_i, msk_i);
         assert_eq!(c_lp.dims(), [bsz, ACTION_SPACE_SIZE]);
         assert_eq!(c_val.dims(), [bsz]);
+    }
+
+    #[test]
+    fn safetensors_pytorch_adapter_roundtrip_and_fail_closed_vocab_hash() {
+        use burn::store::{BurnToPyTorchAdapter, ModuleSnapshot, SafetensorsStore};
+
+        let device = Device::default();
+        let cfg = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(4)
+            .with_n_layers(2)
+            .with_use_relu_sq(true);
+        let src = cfg.init(&device);
+
+        let expected_hash = format!("{VOCAB_HASH:#018x}");
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let ok_path = std::env::temp_dir().join(format!("retaim_st_ok_{ts}.safetensors"));
+        let bad_path = std::env::temp_dir().join(format!("retaim_st_bad_{ts}.safetensors"));
+
+        let mut store_ok = SafetensorsStore::from_file(&ok_path)
+            .overwrite(true)
+            .with_to_adapter(BurnToPyTorchAdapter)
+            .metadata("arch", ARCH_NAME)
+            .metadata("vocab_hash", &expected_hash)
+            .metadata("dims", SAFETENSORS_DIMS_STR);
+        src.save_into(&mut store_ok).expect("save ok safetensors");
+
+        let dst = cfg
+            .init(&device)
+            .load_safetensors(ok_path.to_str().unwrap(), FloatDType::F32)
+            .expect("load ok safetensors");
+
+        let n = 2usize;
+        let obs = Tensor::<2>::zeros([n, ACTOR_OBS_DIM], &device);
+        let tok = Tensor::<2, Int>::zeros([n, NUM_ENTITY_TOKENS], &device);
+        let eq = Tensor::<2, Int>::zeros([n, CHAR_EQUIP_SLOTS], &device);
+        let msk = Tensor::<2>::ones([n, ACTION_SPACE_SIZE], &device);
+        let (lp_a, v_a, b_a) =
+            src.forward_search_with_belief(obs.clone(), tok.clone(), eq.clone(), msk.clone());
+        let (lp_b, v_b, b_b) = dst.forward_search_with_belief(obs, tok, eq, msk);
+        let va: Vec<f32> = lp_a.into_data().try_to_vec().unwrap();
+        let vb: Vec<f32> = lp_b.into_data().try_to_vec().unwrap();
+        assert!(va.iter().zip(vb.iter()).all(|(a, b)| (a - b).abs() < 1e-5));
+        let wa: Vec<f32> = v_a.into_data().try_to_vec().unwrap();
+        let wb: Vec<f32> = v_b.into_data().try_to_vec().unwrap();
+        assert!(wa.iter().zip(wb.iter()).all(|(a, b)| (a - b).abs() < 1e-5));
+        let ba: Vec<f32> = b_a.into_data().try_to_vec().unwrap();
+        let bb: Vec<f32> = b_b.into_data().try_to_vec().unwrap();
+        assert!(ba.iter().zip(bb.iter()).all(|(a, b)| (a - b).abs() < 1e-5));
+
+        let mut store_bad = SafetensorsStore::from_file(&bad_path)
+            .overwrite(true)
+            .with_to_adapter(BurnToPyTorchAdapter)
+            .metadata("arch", ARCH_NAME)
+            .metadata("vocab_hash", "0x000000000000dead")
+            .metadata("dims", SAFETENSORS_DIMS_STR);
+        src.save_into(&mut store_bad).expect("save bad safetensors");
+        let err = cfg
+            .init(&device)
+            .load_safetensors(bad_path.to_str().unwrap(), FloatDType::F32)
+            .unwrap_err();
+        assert!(
+            err.contains("vocab_hash mismatch"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_file(&ok_path);
+        let _ = std::fs::remove_file(&bad_path);
     }
 }
