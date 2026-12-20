@@ -38,6 +38,13 @@ const ACTIVE_SKILLS_LEN: usize = 4;
 const PTR_DIM: usize = 32;
 const HAND_OPP_TARGET_FEAT_IDX: usize = 14;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SplitKMode {
+    Off,
+    Infer,
+    Train,
+}
+
 #[inline]
 fn cuda_split_k_groups() -> usize {
     #[cfg(feature = "cuda")]
@@ -58,11 +65,97 @@ fn cuda_split_k_groups() -> usize {
 }
 
 #[inline]
-fn pick_split_k(rows: usize) -> usize {
-    if rows < 2048 {
-        return 1;
+fn cuda_infer_split_k_groups() -> usize {
+    #[cfg(feature = "cuda")]
+    {
+        static INFER_SPLIT_K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *INFER_SPLIT_K.get_or_init(|| {
+            std::env::var("RETAIM_CUDA_INFER_SPLIT_K")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
     }
-    let mut g = cuda_split_k_groups();
+    #[cfg(not(feature = "cuda"))]
+    {
+        0
+    }
+}
+
+#[inline]
+fn cuda_target_m() -> usize {
+    #[cfg(feature = "cuda")]
+    {
+        static TARGET_M: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *TARGET_M.get_or_init(|| {
+            std::env::var("RETAIM_CUDA_TARGET_M")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        0
+    }
+}
+
+#[inline]
+fn split_k_mode(pure_lowp_infer: bool) -> SplitKMode {
+    if !cfg!(feature = "cuda") {
+        SplitKMode::Off
+    } else if pure_lowp_infer {
+        if cuda_infer_split_k_groups() > 1 {
+            SplitKMode::Infer
+        } else {
+            SplitKMode::Off
+        }
+    } else {
+        SplitKMode::Train
+    }
+}
+
+#[inline]
+fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usize {
+    let max_g = match mode {
+        SplitKMode::Off => return 1,
+        SplitKMode::Train => {
+            let cfg_g = cuda_split_k_groups();
+            if cfg_g <= 1 || rows < 2048 {
+                return 1;
+            }
+            // If RETAIM_CUDA_TARGET_M > 0, allow larger g on large-S layers (token_fc/cross_kv)
+            // capped so intermediate dW `[g, d_in, d_out]` stays <= 256 MiB (BF16/F16 = 2 bytes).
+            let target_m = cuda_target_m();
+            if target_m > 0 {
+                let elem_bytes = 2usize;
+                let max_vram_g =
+                    (256 * 1024 * 1024) / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
+                let vram_pow2 = if max_vram_g >= 1 {
+                    1usize << max_vram_g.ilog2()
+                } else {
+                    1
+                };
+                let desired = rows.div_ceil(target_m).next_power_of_two();
+                desired.max(cfg_g).min(vram_pow2)
+            } else {
+                cfg_g
+            }
+        }
+        SplitKMode::Infer => {
+            let cfg_g = cuda_infer_split_k_groups();
+            if cfg_g <= 1 || rows < 2048 {
+                return 1;
+            }
+            let target_m = cuda_target_m();
+            if target_m > 0 {
+                rows.div_ceil(target_m).next_power_of_two().min(cfg_g)
+            } else {
+                cfg_g
+            }
+        }
+    };
+    let mut g = max_g;
     while g > 1 {
         if rows.is_multiple_of(g) && rows / g >= 32 {
             return g;
@@ -70,6 +163,34 @@ fn pick_split_k(rows: usize) -> usize {
         g /= 2;
     }
     1
+}
+
+#[inline]
+fn add_bias_split_k(
+    out: Tensor<3>,
+    bias: &Param<Tensor<1>>,
+    g: usize,
+    d_out: usize,
+    mode: SplitKMode,
+) -> Tensor<3> {
+    if mode == SplitKMode::Train {
+        // Force a 2-stage parallel reduction in backward:
+        // 1) `out + b_g` broadcasts only over dim 1 (`b/g` rows) -> `sum_dim(1)` across `g * d_out` parallel lanes.
+        // 2) `ones([g, 1]) @ bias([1, d_out])` backward is `[1, g] @ [g, d_out]` GEMM.
+        // Eliminates Burn's `float_sum_dims(&[0, 1])` single-warp `G=1x1x1` kernel!
+        let w_dtype = match out.dtype() {
+            DType::F16 => FloatDType::F16,
+            DType::BF16 => FloatDType::BF16,
+            _ => FloatDType::F32,
+        };
+        let ones = Tensor::<2>::ones([g, 1], &out.device()).cast(w_dtype);
+        let b_g = ones
+            .matmul(bias.val().reshape([1, d_out]))
+            .reshape([g, 1, d_out]);
+        out + b_g
+    } else {
+        out + bias.val().reshape([1, 1, d_out])
+    }
 }
 
 #[inline]
@@ -90,17 +211,17 @@ fn cuda_fused_infer() -> bool {
 }
 
 #[inline]
-fn linear_2d(lin: &Linear, x: Tensor<2>, split_k: bool) -> Tensor<2> {
-    if split_k {
+fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
+    if mode != SplitKMode::Off {
         let [b, d_in] = x.dims();
         let d_out = lin.weight.dims()[1];
-        let g = pick_split_k(b);
+        let g = pick_split_k(b, mode, d_in, d_out);
         if g > 1 {
             let x3 = x.reshape([g, b / g, d_in]);
             let w3 = lin.weight.val().unsqueeze_dim::<3>(0);
             let mut out = x3.matmul(w3);
             if let Some(bias) = &lin.bias {
-                out = out + bias.val().reshape([1, 1, d_out]);
+                out = add_bias_split_k(out, bias, g, d_out, mode);
             }
             return out.reshape([b, d_out]);
         }
@@ -109,18 +230,18 @@ fn linear_2d(lin: &Linear, x: Tensor<2>, split_k: bool) -> Tensor<2> {
 }
 
 #[inline]
-fn linear_3d(lin: &Linear, x: Tensor<3>, split_k: bool) -> Tensor<3> {
+fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
     let [b, s, d_in] = x.dims();
     let n = b * s;
     let d_out = lin.weight.dims()[1];
-    if split_k {
-        let g = pick_split_k(n);
+    if mode != SplitKMode::Off {
+        let g = pick_split_k(n, mode, d_in, d_out);
         if g > 1 {
             let x3 = x.reshape([g, n / g, d_in]);
             let w3 = lin.weight.val().unsqueeze_dim::<3>(0);
             let mut out = x3.matmul(w3);
             if let Some(bias) = &lin.bias {
-                out = out + bias.val().reshape([1, 1, d_out]);
+                out = add_bias_split_k(out, bias, g, d_out, mode);
             }
             return out.reshape([b, s, d_out]);
         }
@@ -129,15 +250,15 @@ fn linear_3d(lin: &Linear, x: Tensor<3>, split_k: bool) -> Tensor<3> {
 }
 
 #[inline]
-fn linear_3d_split2(lin: &Linear, x: Tensor<3>, split_k: bool) -> (Tensor<3>, Tensor<3>) {
+fn linear_3d_split2(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> (Tensor<3>, Tensor<3>) {
     debug_assert!(lin.bias.is_none());
     let [b, s, d_in] = x.dims();
     let [_, d_tot] = lin.weight.dims();
     let d_half = d_tot / 2;
     let n = b * s;
     let w = lin.weight.val();
-    if split_k {
-        let g = pick_split_k(n);
+    if mode != SplitKMode::Off {
+        let g = pick_split_k(n, mode, d_in, d_half);
         if g > 1 {
             let x3 = x.reshape([g, n / g, d_in]);
             let w0 = w.clone().slice([0..d_in, 0..d_half]).unsqueeze_dim::<3>(0);
@@ -161,7 +282,7 @@ fn linear_3d_split2(lin: &Linear, x: Tensor<3>, split_k: bool) -> (Tensor<3>, Te
 fn linear_3d_split3(
     lin: &Linear,
     x: Tensor<3>,
-    split_k: bool,
+    mode: SplitKMode,
 ) -> (Tensor<3>, Tensor<3>, Tensor<3>) {
     debug_assert!(lin.bias.is_none());
     let [b, s, d_in] = x.dims();
@@ -169,8 +290,8 @@ fn linear_3d_split3(
     let d_third = d_tot / 3;
     let n = b * s;
     let w = lin.weight.val();
-    if split_k {
-        let g = pick_split_k(n);
+    if mode != SplitKMode::Off {
+        let g = pick_split_k(n, mode, d_in, d_third);
         if g > 1 {
             let x3 = x.reshape([g, n / g, d_in]);
             let w0 = w.clone().slice([0..d_in, 0..d_third]).unsqueeze_dim::<3>(0);
@@ -282,10 +403,10 @@ impl LatentBlock {
     ) -> Tensor<3> {
         let [bsz, seq, d] = x.dims();
         let use_fused_infer = pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let h1 = fast_rms_norm(x.clone(), pure_f16_infer);
         let (q_raw, k_raw, v_raw) = if use_fused_infer {
-            let qkv = linear_3d(&self.qkv, h1, false);
+            let qkv = linear_3d(&self.qkv, h1, split_k);
             let mut parts = qkv.chunk(3, 2);
             let v = parts.pop().unwrap();
             let k = parts.pop().unwrap();
@@ -316,7 +437,7 @@ impl LatentBlock {
 
         let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
         let (gate, up) = if use_fused_infer {
-            let mut gu = linear_3d(&self.gate_up, h2, false).chunk(2, 2);
+            let mut gu = linear_3d(&self.gate_up, h2, split_k).chunk(2, 2);
             let up = gu.pop().unwrap();
             let gate = gu.pop().unwrap();
             (gate, up)
@@ -547,7 +668,7 @@ impl RetaimNet {
         let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
         let use_fused_infer = pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let actor_obs = if actor_obs.dtype() != DType::from(w_dtype) {
             actor_obs.cast(w_dtype)
         } else {
@@ -690,8 +811,30 @@ impl RetaimNet {
         };
 
         // 1. Perceiver Cross-Encode: [B, M, D] queries <- [B, 64, D] keys/values (pre-swap QK-Norm!)
-        let base_q = self.latent_queries.weight.val().unsqueeze_dim::<3>(0); // [1, M, D]
-        let lat0 = base_q + g_ctx.clone().unsqueeze_dim::<3>(1); // [B, M, D]
+        // During CUDA Split-K training, expand `latent_queries` through `ones([g, 1]) @ base_q` so
+        // backward reduces `bsz/g` rows across `g * M * D` parallel lanes instead of `G=2x1x1` (2 blocks).
+        let lat0 = if split_k == SplitKMode::Train {
+            let g = pick_split_k(bsz, split_k, 1, self.num_latents * d);
+            if g > 1 {
+                let ones = Tensor::<2>::ones([g, 1], &g_ctx.device()).cast(w_dtype);
+                let base_g = ones
+                    .matmul(
+                        self.latent_queries
+                            .weight
+                            .val()
+                            .reshape([1, self.num_latents * d]),
+                    )
+                    .reshape([g, 1, self.num_latents, d]);
+                let g_ctx_4 = g_ctx.clone().reshape([g, bsz / g, 1, d]);
+                (base_g + g_ctx_4).reshape([bsz, self.num_latents, d])
+            } else {
+                let base_q = self.latent_queries.weight.val().unsqueeze_dim::<3>(0); // [1, M, D]
+                base_q + g_ctx.clone().unsqueeze_dim::<3>(1) // [B, M, D]
+            }
+        } else {
+            let base_q = self.latent_queries.weight.val().unsqueeze_dim::<3>(0); // [1, M, D]
+            base_q + g_ctx.clone().unsqueeze_dim::<3>(1) // [B, M, D]
+        };
 
         let q_enc = fast_rms_norm(
             linear_3d(
@@ -705,7 +848,7 @@ impl RetaimNet {
         .swap_dims(1, 2); // [B, H, M, Dh]
         let enc_in = fast_rms_norm(e_tok.clone(), pure_f16_infer);
         let (k_enc_raw, v_enc_raw) = if use_fused_infer {
-            let mut kv_enc = linear_3d(&self.cross_kv, enc_in, false).chunk(2, 2);
+            let mut kv_enc = linear_3d(&self.cross_kv, enc_in, split_k).chunk(2, 2);
             let v = kv_enc.pop().unwrap();
             let k = kv_enc.pop().unwrap();
             (k, v)
@@ -758,7 +901,7 @@ impl RetaimNet {
             .swap_dims(1, 2); // [B, H, 20, Dh]
             let dec_in = fast_rms_norm(lat.clone(), pure_f16_infer);
             let (k_dec_raw, v_dec_raw) = if use_fused_infer {
-                let mut kv_dec = linear_3d(&self.dec_kv, dec_in, false).chunk(2, 2);
+                let mut kv_dec = linear_3d(&self.dec_kv, dec_in, split_k).chunk(2, 2);
                 let v = kv_dec.pop().unwrap();
                 let k = kv_dec.pop().unwrap();
                 (k, v)
@@ -806,7 +949,7 @@ impl RetaimNet {
         let [bsz, d] = ctx.dims();
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let ctx_3 = ctx.clone().unsqueeze_dim::<3>(1); // [B, 1, D]
 
         let dec_act = silu(dec_tok + ctx_3); // [B, 20, D]
@@ -889,12 +1032,12 @@ impl RetaimNet {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let h = silu(fast_rms_norm(
             linear_2d(&self.pub_val_fc1, ctx, split_k),
             pure_f16_infer,
         ));
-        let v = linear_2d(&self.pub_val_fc2, h, false).squeeze_dim::<1>(1);
+        let v = linear_2d(&self.pub_val_fc2, h, split_k).squeeze_dim::<1>(1);
         if v.dtype() != DType::F32 {
             v.cast(FloatDType::F32)
         } else {
@@ -906,7 +1049,7 @@ impl RetaimNet {
     fn belief_from_ctx(&self, ctx: Tensor<2>) -> Tensor<2> {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let h = silu(linear_2d(&self.belief_fc1, ctx, split_k));
         let out = linear_2d(&self.belief_fc2, h, split_k);
         if out.dtype() != DType::F32 {
@@ -922,7 +1065,7 @@ impl RetaimNet {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = cfg!(feature = "cuda") && !pure_lowp_infer;
+        let split_k = split_k_mode(pure_lowp_infer);
         let priv_vec = if priv_vec.dtype() != DType::from(w_dtype) {
             priv_vec.cast(w_dtype)
         } else {
@@ -933,7 +1076,7 @@ impl RetaimNet {
             linear_2d(&self.critic_fc1, critic_in, split_k),
             pure_f16_infer,
         ));
-        let v = linear_2d(&self.critic_fc2, v_h, false).squeeze_dim::<1>(1);
+        let v = linear_2d(&self.critic_fc2, v_h, split_k).squeeze_dim::<1>(1);
         if v.dtype() != DType::F32 {
             v.cast(FloatDType::F32)
         } else {
