@@ -227,6 +227,42 @@ fn split_k_mode(pure_lowp_infer: bool) -> SplitKMode {
 }
 
 #[inline]
+fn cuda_split_k_2stage() -> bool {
+    #[cfg(feature = "cuda")]
+    {
+        static TWO_STAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *TWO_STAGE.get_or_init(|| {
+            std::env::var("RETAIM_CUDA_2STAGE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+        })
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        false
+    }
+}
+
+#[inline]
+fn cuda_split_k_max_mb() -> usize {
+    #[cfg(feature = "cuda")]
+    {
+        static MAX_MB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *MAX_MB.get_or_init(|| {
+            std::env::var("RETAIM_CUDA_SPLIT_K_MB")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(256)
+                .max(16)
+        })
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        256
+    }
+}
+
+#[inline]
 fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usize {
     let max_g = match mode {
         SplitKMode::Off => return 1,
@@ -236,13 +272,13 @@ fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usi
                 return 1;
             }
             // If RETAIM_CUDA_TARGET_M > 0, allow larger g on large-S layers (token_fc/cross_kv)
-            // capped so intermediate dW `[g, d_in, d_out]` stays <= 64 MiB (BF16/F16 = 2 bytes,
-            // fits inside Blackwell's 128 MiB L2 cache).
+            // capped so intermediate dW `[g, d_in, d_out]` stays <= RETAIM_CUDA_SPLIT_K_MB MiB
+            // (default 256 MiB, BF16/F16 = 2 bytes).
             let target_m = cuda_target_m();
             if target_m > 0 {
                 let elem_bytes = 2usize;
-                let max_vram_g =
-                    (64 * 1024 * 1024) / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
+                let max_bytes = cuda_split_k_max_mb() * 1024 * 1024;
+                let max_vram_g = max_bytes / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
                 let vram_pow2 = if max_vram_g >= 1 {
                     1usize << max_vram_g.ilog2()
                 } else {
@@ -321,7 +357,7 @@ fn cuda_fused_infer() -> bool {
 #[inline]
 fn pick_split_k_2stage(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> (usize, usize) {
     let g = pick_split_k(rows, mode, d_in, d_out);
-    if mode != SplitKMode::Train || g < 16 || d_in * d_out < 1024 {
+    if !cuda_split_k_2stage() || mode != SplitKMode::Train || g < 16 || d_in * d_out < 1024 {
         return (1, g);
     }
     let elem_bytes = 2usize;
@@ -572,7 +608,6 @@ struct HybridBlock {
     qkv: Linear,
     o_proj: Linear,
     cross_q: Linear,
-    cross_kv: Linear,
     cross_o: Linear,
     // SwiGLU (`!use_relu_sq`)
     gate_up: Option<Linear>,
@@ -608,7 +643,6 @@ impl HybridBlock {
             qkv: LinearConfig::new(d, d * 3).with_bias(false).init(device),
             o_proj: LinearConfig::new(d, d).with_bias(false).init(device),
             cross_q: LinearConfig::new(d, d).with_bias(false).init(device),
-            cross_kv: LinearConfig::new(d, d * 2).with_bias(false).init(device),
             cross_o: LinearConfig::new(d, d).with_bias(false).init(device),
             gate_up,
             down,
@@ -624,14 +658,14 @@ impl HybridBlock {
     fn forward(
         &self,
         x: Tensor<3>,
-        ctx_tok_norm: &Tensor<3>,
+        k_ctx_t: &Tensor<4>,
+        v_ctx: &Tensor<4>,
         ctx_pad: &Tensor<4, Bool>,
         w_dtype: FloatDType,
         pure_f16_infer: bool,
         pure_lowp_infer: bool,
     ) -> Tensor<3> {
         let [bsz, seq, d] = x.dims();
-        let ctx_seq = ctx_tok_norm.dims()[1];
         let use_fused_infer = pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
         let split_k = split_k_mode(pure_lowp_infer);
 
@@ -662,25 +696,10 @@ impl HybridBlock {
         let self_out = attn.matmul(v).swap_dims(1, 2).reshape([bsz, seq, d]);
         let x = x + linear_3d(&self.o_proj, self_out, split_k);
 
-        // 2. Core -> Context Cross-Attention (32 x 64)
+        // 2. Core -> Context Cross-Attention (32 x 64, shared projected K/V)
         let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
         let q_c = fast_rms_norm_swap12(
             linear_3d(&self.cross_q, h2, split_k).reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
-        let (kc_raw, vc_raw) = if use_fused_infer {
-            let mut parts = linear_3d(&self.cross_kv, ctx_tok_norm.clone(), split_k).chunk(2, 2);
-            let v = parts.pop().unwrap();
-            let k = parts.pop().unwrap();
-            (k, v)
-        } else {
-            linear_3d_split2(&self.cross_kv, ctx_tok_norm.clone(), split_k)
-        };
-        let v_c = vc_raw
-            .reshape([bsz, ctx_seq, self.n_heads, self.head_dim])
-            .swap_dims(1, 2);
-        let k_c = fast_rms_norm_swap12(
-            kc_raw.reshape([bsz, ctx_seq, self.n_heads, self.head_dim]),
             pure_f16_infer,
         );
         let mask_val = if w_dtype == FloatDType::F16 {
@@ -689,11 +708,14 @@ impl HybridBlock {
             -1e9f32
         };
         let c_scores = q_c
-            .matmul(k_c.swap_dims(2, 3))
+            .matmul(k_ctx_t.clone())
             .mul_scalar(self.scale)
             .mask_fill(ctx_pad.clone(), mask_val);
         let c_attn = safe_attn_softmax(c_scores, w_dtype);
-        let cross_out = c_attn.matmul(v_c).swap_dims(1, 2).reshape([bsz, seq, d]);
+        let cross_out = c_attn
+            .matmul(v_ctx.clone())
+            .swap_dims(1, 2)
+            .reshape([bsz, seq, d]);
         let x = x + linear_3d(&self.cross_o, cross_out, split_k);
 
         // 3. FFN (Core 32 tokens only)
@@ -764,6 +786,8 @@ impl RetaimNetConfig {
         let core_pos_emb = EmbeddingConfig::new(CORE_TOKENS, d).init(device);
         let ctx_pos_emb = EmbeddingConfig::new(CONTEXT_TOKENS, d).init(device);
 
+        let head_dim = (d / n_heads).max(1);
+        let cross_kv = LinearConfig::new(d, d * 2).with_bias(false).init(device);
         let blocks = (0..self.n_layers)
             .map(|_| HybridBlock::new(d, n_heads, self.use_relu_sq, device))
             .collect();
@@ -816,7 +840,10 @@ impl RetaimNetConfig {
             token_fc,
             core_pos_emb,
             ctx_pos_emb,
+            cross_kv,
             blocks,
+            n_heads,
+            head_dim,
             ctx_fc,
             ptr_switch,
             ptr_skill,
@@ -861,7 +888,10 @@ pub struct RetaimNet {
     token_fc: Linear,
     core_pos_emb: Embedding,
     ctx_pos_emb: Embedding,
+    cross_kv: Linear,
     blocks: Vec<HybridBlock>,
+    n_heads: usize,
+    head_dim: usize,
     ctx_fc: Linear,
     ptr_switch: Linear,
     ptr_skill: Linear,
@@ -1141,15 +1171,24 @@ impl RetaimNet {
             let tok_6_32 = tok_mapped
                 .clone()
                 .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS]);
-            let tok_32_96 = tok_mapped.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS]);
+            let tok_32_96 = tok_mapped
+                .clone()
+                .slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS]);
 
-            let emb_0_6 = self.embed_ids(tok_0_6.clone(), w_dtype, pure_lowp_infer);
-            let emb_6_32 = self.embed_ids(tok_6_32.clone(), w_dtype, pure_lowp_infer);
-            let emb_32_96 = self.embed_ids(tok_32_96.clone(), w_dtype, pure_lowp_infer);
+            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype, pure_lowp_infer);
+            let emb_6_32 = self.embed_ids(tok_6_32, w_dtype, pure_lowp_infer);
+            let emb_32_96 = self.embed_ids(tok_32_96, w_dtype, pure_lowp_infer);
 
-            let sem_0_6 = self.lookup_static_sem(tok_0_6, w_dtype);
-            let sem_6_32 = self.lookup_static_sem(tok_6_32, w_dtype);
-            let sem_32_96 = self.lookup_static_sem(tok_32_96, w_dtype);
+            let sem_all = self.lookup_static_sem(tok_mapped, w_dtype);
+            let sem_0_6 = sem_all
+                .clone()
+                .slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..STATIC_SEM_DIM]);
+            let sem_6_32 =
+                sem_all
+                    .clone()
+                    .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS, 0..STATIC_SEM_DIM]);
+            let sem_32_96 =
+                sem_all.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..STATIC_SEM_DIM]);
 
             let eq_vec = self
                 .embed_ids(eq_mapped, w_dtype, pure_lowp_infer)
@@ -1283,12 +1322,29 @@ impl RetaimNet {
             ctx_tok_raw + self.ctx_pos_emb.weight.val().unsqueeze_dim::<3>(0)
         };
 
-        // Pre-normalize Context 64 ONCE before the L HybridBlocks
+        // Pre-normalize Context 64 and project shared K/V ONCE before the L HybridBlocks
         let ctx_tok_norm = fast_rms_norm(ctx_tok.clone(), pure_f16_infer);
+        let (kc_raw, vc_raw) = if use_fused_infer {
+            let mut parts = linear_3d(&self.cross_kv, ctx_tok_norm, split_k).chunk(2, 2);
+            let v = parts.pop().unwrap();
+            let k = parts.pop().unwrap();
+            (k, v)
+        } else {
+            linear_3d_split2(&self.cross_kv, ctx_tok_norm, split_k)
+        };
+        let v_ctx = vc_raw
+            .reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim])
+            .swap_dims(1, 2);
+        let k_ctx_t = fast_rms_norm_swap12(
+            kc_raw.reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim]),
+            pure_f16_infer,
+        )
+        .swap_dims(2, 3);
         for blk in &self.blocks {
             core = blk.forward(
                 core,
-                &ctx_tok_norm,
+                &k_ctx_t,
+                &v_ctx,
                 &ctx_pad,
                 w_dtype,
                 pure_f16_infer,
@@ -2045,6 +2101,7 @@ mod tests {
                 ),
                 ("core_pos_emb", model.core_pos_emb.weight.val().grad(&grads)),
                 ("ctx_pos_emb", model.ctx_pos_emb.weight.val().grad(&grads)),
+                ("cross_kv", model.cross_kv.weight.val().grad(&grads)),
                 (
                     "ptr_my_summ_k",
                     model.ptr_my_summ_k.weight.val().grad(&grads),
