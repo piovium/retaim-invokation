@@ -742,9 +742,11 @@ fn run_neural_server_bot(
                                 });
                             let (seen_initial_counts, hidden_initial_removed) =
                                 session.borrow().opp_seen_initial_counts();
+                            let known_hand_slots = session.borrow().opp_known_hand_slots(state);
                             let opp_evidence = OppDeckEvidence {
                                 seen_initial_counts,
                                 hidden_initial_removed,
+                                known_hand_slots,
                             };
                             let dec = belief_puct_search_detailed_masked_with_evidence(
                                 &REGISTRY_V2,

@@ -200,17 +200,20 @@ pub struct ShadowSession {
     pending_dice_spent: [u8; 2],
     tracked_dice_len: [usize; 2],
     last_skill_caller_def: [u32; 2],
+    active_gen_skill: [(u32, u32); 2],
     pending_play_for_on_play: Option<(usize, i32, u32)>,
     pending_play_for_on_action: Option<(usize, i32, u32)>,
     pending_skill_plunging: Option<usize>,
     pending_action_is_fast: bool,
     pending_on_dispose: VecDeque<Option<(usize, i32)>>,
+    active_on_dispose: Vec<Option<(usize, i32)>>,
     pending_damage_types: Vec<Option<(usize, u8)>>,
     pending_own_play_target: VecDeque<(i32, u8)>,
     entities: HashMap<i32, EntityRecord>,
     own_deck: OwnDeckTracker,
     opp_seen_initial_by_pb_id: HashMap<i32, u32>,
     opp_hidden_initial_removed: u8,
+    opp_hand_candidates: HashMap<i32, Vec<u32>>,
     extensions: ExtensionsState,
     round_skill_log: [FixedVec<RoundSkillEntry, MAX_ROUND_SKILL_LOG>; 2],
     phase_damage_log: [Vec<TrackedDamageRecord>; 2],
@@ -249,17 +252,20 @@ impl ShadowSession {
             pending_dice_spent: [0; 2],
             tracked_dice_len: [0; 2],
             last_skill_caller_def: [0; 2],
+            active_gen_skill: [(0, 0); 2],
             pending_play_for_on_play: None,
             pending_play_for_on_action: None,
             pending_skill_plunging: None,
             pending_action_is_fast: false,
             pending_on_dispose: VecDeque::new(),
+            active_on_dispose: Vec::new(),
             pending_damage_types: Vec::new(),
             pending_own_play_target: VecDeque::new(),
             entities: HashMap::new(),
             own_deck: OwnDeckTracker::new(own_deck),
             opp_seen_initial_by_pb_id: HashMap::new(),
             opp_hidden_initial_removed: 0,
+            opp_hand_candidates: HashMap::new(),
             extensions: ExtensionsState::default(),
             round_skill_log: [FixedVec::new(), FixedVec::new()],
             phase_damage_log: [Vec::new(), Vec::new()],
@@ -326,6 +332,35 @@ impl ShadowSession {
         let mut pairs: Vec<(u32, u8)> = counts.into_iter().collect();
         pairs.sort_unstable_by_key(|&(def_id, _)| def_id);
         (pairs, self.opp_hidden_initial_removed)
+    }
+
+    /// Publicly known or AOT-inferred candidate `official_id`s for opponent's current hand slots:
+    /// `(hand_slot_idx, candidate_official_ids, is_non_initial)`.
+    /// Strictly uses public wire notifications; never peeks at hidden deck cards.
+    pub fn opp_known_hand_slots(&self, state: &pb::State) -> Vec<(usize, Vec<u32>, bool)> {
+        let opp = self.my_who ^ 1;
+        let Some(pb_opp) = state.player.get(opp) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (slot, hc) in pb_opp.hand_card.iter().take(MAX_HANDS).enumerate() {
+            if let Some(rec) = self.entities.get(&hc.id)
+                && rec.def_id != 0
+            {
+                let is_non_initial = matches!(
+                    rec.origin,
+                    CardOrigin::Generated { .. }
+                        | CardOrigin::StolenFromOther
+                        | CardOrigin::ReturnedGeneratedToInitial
+                );
+                out.push((slot, vec![rec.def_id], is_non_initial));
+            } else if let Some(cands) = self.opp_hand_candidates.get(&hc.id)
+                && !cands.is_empty()
+            {
+                out.push((slot, cands.clone(), true));
+            }
+        }
+        out
     }
 
     #[inline]
@@ -697,6 +732,22 @@ impl ShadowSession {
                             self.plunging = [PlungingKind::None; 2];
                         } else if matches!(he.event_name.as_str(), "onActionPhase" | "onAction") {
                             self.pending_action_is_fast = false;
+                        } else if he.event_name == "onDispose"
+                            && let Some(Some((w, area))) = self.active_on_dispose.pop()
+                        {
+                            if area == pb::EntityArea::Support as i32 {
+                                self.extensions.disposed_support_count[w] =
+                                    self.extensions.disposed_support_count[w].saturating_add(1);
+                                self.extensions.disposed_support_and_summons[w].0 =
+                                    self.extensions.disposed_support_and_summons[w]
+                                        .0
+                                        .saturating_add(1);
+                            } else if area == pb::EntityArea::Summon as i32 {
+                                self.extensions.disposed_support_and_summons[w].1 =
+                                    self.extensions.disposed_support_and_summons[w]
+                                        .1
+                                        .saturating_add(1);
+                            }
                         }
                     } else {
                         match he.event_name.as_str() {
@@ -730,22 +781,8 @@ impl ShadowSession {
                                 }
                             }
                             "onDispose" => {
-                                if let Some(Some((w, area))) = self.pending_on_dispose.pop_front() {
-                                    if area == pb::EntityArea::Support as i32 {
-                                        self.extensions.disposed_support_count[w] =
-                                            self.extensions.disposed_support_count[w]
-                                                .saturating_add(1);
-                                        self.extensions.disposed_support_and_summons[w].0 =
-                                            self.extensions.disposed_support_and_summons[w]
-                                                .0
-                                                .saturating_add(1);
-                                    } else if area == pb::EntityArea::Summon as i32 {
-                                        self.extensions.disposed_support_and_summons[w].1 =
-                                            self.extensions.disposed_support_and_summons[w]
-                                                .1
-                                                .saturating_add(1);
-                                    }
-                                }
+                                let item = self.pending_on_dispose.pop_front().flatten();
+                                self.active_on_dispose.push(item);
                             }
                             "onDamageOrHeal" => {
                                 // LIFO pop matches nested `onReaction -> Damage -> onDamageOrHeal`
@@ -773,8 +810,10 @@ impl ShadowSession {
                     self.pending_skill_plunging = None;
                     self.pending_action_is_fast = false;
                     self.pending_on_dispose.clear();
+                    self.active_on_dispose.clear();
                     self.pending_damage_types.clear();
                     self.pending_own_play_target.clear();
+                    self.active_gen_skill = [(0, 0); 2];
                     for pl in &mut self.plunging {
                         if *pl == PlungingKind::Consumed {
                             *pl = PlungingKind::None;
@@ -788,6 +827,7 @@ impl ShadowSession {
                 pb::exposed_mutation::Mutation::SwitchTurn(_) => {
                     self.handle_event_depth = 0;
                     self.pending_action_is_fast = false;
+                    self.active_gen_skill = [(0, 0); 2];
                     if let Some(pw) = self.pending_skill_plunging.take() {
                         self.plunging[pw] = PlungingKind::None;
                     }
@@ -800,6 +840,7 @@ impl ShadowSession {
                 pb::exposed_mutation::Mutation::StepRound(_) => {
                     self.pending_dice_spent = [0; 2];
                     self.pending_action_is_fast = false;
+                    self.active_gen_skill = [(0, 0); 2];
                     self.clear_phase_logs();
                     self.skip_next_turn = [false, false];
                     if self.last_round >= 1 {
@@ -854,11 +895,32 @@ impl ShadowSession {
                             rec.def_id = ent.definition_id as u32;
                         }
                         rec.origin = CardOrigin::Generated { uninit_vars };
+                        let w = (ce.who as usize) & 1;
+                        if w != self.my_who && ce.r#where == pb::EntityArea::Hand as i32 {
+                            if ent.definition_id == 0 {
+                                let (sid, cid) = self.active_gen_skill[w];
+                                let cands = reg.generated_hand_cards_for(sid, cid);
+                                if !cands.is_empty() {
+                                    self.opp_hand_candidates.insert(
+                                        ent.id,
+                                        cands
+                                            .iter()
+                                            .map(|&di| reg.entities[di as usize].official_id)
+                                            .collect(),
+                                    );
+                                }
+                            } else {
+                                self.opp_hand_candidates.remove(&ent.id);
+                            }
+                        }
                     }
                 }
                 pb::exposed_mutation::Mutation::TransformDefinition(td) => {
                     let old_def_id = self.entities.get(&td.entity_id).map_or(0, |r| r.def_id);
                     let new_def_id = td.new_entity_definition_id as u32;
+                    if new_def_id != 0 {
+                        self.opp_hand_candidates.remove(&td.entity_id);
+                    }
                     let rec = self.entities.entry(td.entity_id).or_default();
                     rec.def_id = new_def_id;
                     let absorbed_elem = match new_def_id {
@@ -960,6 +1022,7 @@ impl ShadowSession {
                     if cid != 0 {
                         self.last_skill_caller_def[w] = cid;
                     }
+                    self.active_gen_skill[w] = (sid, cid);
 
                     // Exact extension updates triggered by SkillUsedEM
                     if sid == 11013 {
@@ -1112,6 +1175,9 @@ impl ShadowSession {
                     let w = (rem.who as usize) & 1;
                     let ent_id = rem.entity.as_ref().map_or(0, |e| e.id);
                     let did = rem.entity.as_ref().map_or(0, |e| e.definition_id as u32);
+                    if ent_id != 0 {
+                        self.opp_hand_candidates.remove(&ent_id);
+                    }
                     let prev_origin = if ent_id != 0 {
                         self.entities
                             .get(&ent_id)
@@ -1282,6 +1348,11 @@ impl ShadowSession {
                     if ent_id != 0 && did != 0 {
                         let rec = self.entities.entry(ent_id).or_default();
                         rec.def_id = did;
+                    }
+                    if ent_id != 0
+                        && (to_w != (self.my_who ^ 1) || mv.to_where != pb::EntityArea::Hand as i32)
+                    {
+                        self.opp_hand_candidates.remove(&ent_id);
                     }
                     if from_w != to_w {
                         // Record exit from original owner BEFORE tagging as `StolenFromOther`.

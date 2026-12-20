@@ -96,6 +96,9 @@ impl Default for BeliefSearchConfig {
 pub struct OppDeckEvidence {
     pub seen_initial_counts: Vec<(u32, u8)>,
     pub hidden_initial_removed: u8,
+    /// Publicly revealed or AOT-inferred opponent hand slots:
+    /// `(slot_idx, candidate_official_ids, is_non_initial)`.
+    pub known_hand_slots: Vec<(usize, Vec<u32>, bool)>,
 }
 
 /// Zero-alloc semantic move identity invariant to shifting hand-card indices:
@@ -800,6 +803,7 @@ struct OppLegalCardPool {
     seen_defs: Vec<(DefIdx, u8)>,
     unseen_budget: usize,
     legend_already_seen: bool,
+    known_hand_slots: Vec<(usize, Vec<DefIdx>, bool)>,
 }
 
 impl OppLegalCardPool {
@@ -960,11 +964,30 @@ impl OppLegalCardPool {
             }
         }
 
+        let mut known_hand_slots: Vec<(usize, Vec<DefIdx>, bool)> = Vec::new();
+        if let Some(ev) = evidence {
+            for &(slot, ref ids, is_non_initial) in &ev.known_hand_slots {
+                if slot >= MAX_HANDS {
+                    continue;
+                }
+                let mut resolved: Vec<DefIdx> = Vec::with_capacity(ids.len());
+                for &oid in ids {
+                    if let Some(di) = reg.find_entity(oid) {
+                        resolved.push(di);
+                    }
+                }
+                if !resolved.is_empty() {
+                    known_hand_slots.push((slot, resolved, is_non_initial));
+                }
+            }
+        }
+
         Self {
             candidates,
             seen_defs,
             unseen_budget,
             legend_already_seen,
+            known_hand_slots,
         }
     }
 }
@@ -1056,7 +1079,15 @@ fn sample_belief_determinization_with_pool(
         // Overwrite ALL opponent hand + pile slots in-place while preserving `uid` so any
         // `AttachmentInst.host_uid` stays valid without pinning `fallback_card` or leaking IDs.
         let p_opp = &mut det.state.players[opp];
-        let total_slots = hand_len + pile_len;
+        let mut pinned_slot: [Option<usize>; MAX_HANDS] = [None; MAX_HANDS];
+        let mut pinned_count = 0usize;
+        for (pi, &(slot, _, _)) in pool.known_hand_slots.iter().enumerate() {
+            if slot < hand_len && pinned_slot[slot].is_none() {
+                pinned_slot[slot] = Some(pi);
+                pinned_count += 1;
+            }
+        }
+        let unpinned_slots = (hand_len - pinned_count) + pile_len;
 
         // Precompute universal functional threat-bucket weights once per world.
         let mut bucket_w = [BELIEF_EPS; NUM_THREAT_BUCKETS];
@@ -1066,8 +1097,8 @@ fn sample_belief_determinization_with_pool(
             *dst = BELIEF_EPS + 3.0 * sig;
         }
 
-        let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(total_slots);
-        if total_slots > 0 && !pool.candidates.is_empty() {
+        let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unpinned_slots);
+        if unpinned_slots > 0 && !pool.candidates.is_empty() {
             let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
             for (ci, cand) in pool.candidates.iter().enumerate() {
                 let base_w = cand
@@ -1080,7 +1111,7 @@ fn sample_belief_determinization_with_pool(
             keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut legend_picked = pool.legend_already_seen;
             for &(_, ci) in &keyed {
-                if sampled.len() >= total_slots || sampled.len() >= pool.unseen_budget {
+                if sampled.len() >= unpinned_slots || sampled.len() >= pool.unseen_budget {
                     break;
                 }
                 let cand = &pool.candidates[ci];
@@ -1094,9 +1125,9 @@ fn sample_belief_determinization_with_pool(
             }
             // If opponent holds extra generated cards beyond remaining initial-deck budget,
             // fill remaining slots with non-legend legal cards without violating legend <= 1.
-            if sampled.len() < total_slots {
+            if sampled.len() < unpinned_slots {
                 for &(_, ci) in &keyed {
-                    if sampled.len() >= total_slots {
+                    if sampled.len() >= unpinned_slots {
                         break;
                     }
                     let cand = &pool.candidates[ci];
@@ -1107,13 +1138,21 @@ fn sample_belief_determinization_with_pool(
                 }
             }
         }
-        while sampled.len() < total_slots {
+        while sampled.len() < unpinned_slots {
             sampled.push((fallback_card, true));
         }
 
         let mut k = 0usize;
-        for hc in p_opp.hands.as_mut_slice().iter_mut() {
-            let (didx, is_extra) = sampled[k];
+        for (slot, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
+            let (didx, is_extra) = if let Some(pi) = pinned_slot[slot] {
+                let (_, ref cands, is_non_initial) = pool.known_hand_slots[pi];
+                let d = cands[rng.next_bound(cands.len())];
+                (d, is_non_initial)
+            } else {
+                let pair = sampled[k];
+                k += 1;
+                pair
+            };
             hc.def_idx = didx;
             hc.not_initial = is_extra;
             hc.uninit_vars = false;
@@ -1123,7 +1162,6 @@ fn sample_belief_determinization_with_pool(
                 &[],
                 false,
             );
-            k += 1;
         }
         for pc in p_opp.pile.as_mut_slice().iter_mut() {
             let (didx, is_extra) = sampled[k];
@@ -1242,7 +1280,8 @@ fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool) -> f32 {
 /// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
 /// so collapsed Action priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
 /// Beyond `root_rel_lp < -18` on Action roots, applies [`ood_tail_penalty`] to deter OOD value-hacking.
-/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.022` prior floor
+/// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.022` prior floor;
+/// on `InitActives` (pre-R1 16-dice roll), keeps a mild `0.010` prior floor (max `-0.040 Q`)
 /// so tiny-prior actions cannot win on MC sampling noise alone.
 #[inline]
 fn halving_score_with_phase(
@@ -1252,6 +1291,7 @@ fn halving_score_with_phase(
     visits: u32,
     max_visits: u32,
     stochastic_root: bool,
+    prior_floor: f32,
 ) -> f32 {
     let bounded_lp = rel_lp.clamp(-4.0, 0.0);
     let ood_tail = ood_tail_penalty(root_rel_lp, stochastic_root);
@@ -1259,11 +1299,7 @@ fn halving_score_with_phase(
         return q + 0.1 * bounded_lp + ood_tail;
     }
     let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
-    let prior_w = if stochastic_root {
-        base_prior_w.max(0.022)
-    } else {
-        base_prior_w
-    };
+    let prior_w = base_prior_w.max(prior_floor);
     let lcb = 0.12 / (visits as f32).sqrt();
     q - lcb + prior_w * bounded_lp + ood_tail
 }
@@ -1271,7 +1307,7 @@ fn halving_score_with_phase(
 #[cfg(test)]
 #[inline]
 fn halving_score(rel_lp: f32, q: f32, visits: u32, max_visits: u32) -> f32 {
-    halving_score_with_phase(rel_lp, rel_lp, q, visits, max_visits, false)
+    halving_score_with_phase(rel_lp, rel_lp, q, visits, max_visits, false, 0.0)
 }
 
 #[inline]
@@ -2187,7 +2223,18 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     });
     let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
     let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
+    let is_init_active = matches!(
+        game.state.waiting,
+        WaitingV2::ChooseActive { is_init: true, .. }
+    );
     let is_stochastic_root = is_mulligan || is_reroll;
+    let prior_floor: f32 = if is_stochastic_root {
+        0.022
+    } else if is_init_active {
+        0.010
+    } else {
+        0.0
+    };
     if is_stochastic_root {
         let max_lp = candidates
             .iter()
@@ -2621,6 +2668,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 e1.visits,
                 max_visits,
                 is_stochastic_root,
+                prior_floor,
             );
             let s2 = halving_score_with_phase(
                 rel2,
@@ -2629,6 +2677,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 e2.visits,
                 max_visits,
                 is_stochastic_root,
+                prior_floor,
             );
             s2.total_cmp(&s1)
         });
@@ -2667,8 +2716,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 4.0);
-        let final_prior_w = if is_stochastic_root {
-            base_prior_w.max(0.022)
+        let final_prior_w = if prior_floor > 0.0 {
+            base_prior_w.max(prior_floor)
         } else if surv_max_v >= 64 {
             1e-4
         } else {
@@ -3064,16 +3113,16 @@ mod tests {
     #[test]
     fn stochastic_root_preserves_prior_floor_against_mc_noise() {
         // room4083 rpc 1: tiny-prior mulligan (rel_lp=-12.5) with +0.0008 MC noise must NOT beat top prior
-        let noise_pick = halving_score_with_phase(-12.5, -12.5, 0.5495, 898, 898, true);
-        let top_prior_pick = halving_score_with_phase(0.0, 0.0, 0.5487, 898, 898, true);
+        let noise_pick = halving_score_with_phase(-12.5, -12.5, 0.5495, 898, 898, true, 0.022);
+        let top_prior_pick = halving_score_with_phase(0.0, 0.0, 0.5487, 898, 898, true, 0.022);
         assert!(
             top_prior_pick > noise_pick,
             "stochastic mulligan noise regression: {top_prior_pick} <= {noise_pick}"
         );
 
         // A genuine +0.08 Q advantage CAN still override a mildly lower prior (rel_lp=-1.5)
-        let strong_alt = halving_score_with_phase(-1.5, -1.5, 0.62, 898, 898, true);
-        let weaker_top = halving_score_with_phase(0.0, 0.0, 0.54, 898, 898, true);
+        let strong_alt = halving_score_with_phase(-1.5, -1.5, 0.62, 898, 898, true, 0.022);
+        let weaker_top = halving_score_with_phase(0.0, 0.0, 0.54, 898, 898, true, 0.022);
         assert!(
             strong_alt > weaker_top,
             "expected genuine +0.08 Q edge to beat mildly lower prior: {strong_alt} <= {weaker_top}"
@@ -3081,8 +3130,8 @@ mod tests {
 
         // room5242 rpc 8: extreme-OOD 6-dice DeclareEnd (rel_lp=-48.8, prior=6.26e-22) must be
         // penalized enough not to beat a reasonable alternative at Q=-0.071 with rel_lp=-18.
-        let ood_end = halving_score_with_phase(-48.8, -48.8, 0.048, 3949, 3949, false);
-        let normal_alt = halving_score_with_phase(-18.0, -18.0, -0.071, 3949, 3949, false);
+        let ood_end = halving_score_with_phase(-48.8, -48.8, 0.048, 3949, 3949, false, 0.0);
+        let normal_alt = halving_score_with_phase(-18.0, -18.0, -0.071, 3949, 3949, false, 0.0);
         assert!(
             normal_alt > ood_end,
             "extreme OOD tail regression: normal_alt={normal_alt} <= ood_end={ood_end}"
@@ -3090,8 +3139,8 @@ mod tests {
 
         // Even after top-prior elimination shifts surviving rel_lp to (-30.8, 0.0), anchoring
         // ood_tail to pre-halving root_max_lp (-48.8, -18.0) keeps normal_alt ahead of ood_end.
-        let ood_after_elim = halving_score_with_phase(-30.8, -48.8, 0.048, 3949, 3949, false);
-        let alt_after_elim = halving_score_with_phase(0.0, -18.0, -0.071, 3949, 3949, false);
+        let ood_after_elim = halving_score_with_phase(-30.8, -48.8, 0.048, 3949, 3949, false, 0.0);
+        let alt_after_elim = halving_score_with_phase(0.0, -18.0, -0.071, 3949, 3949, false, 0.0);
         assert!(
             alt_after_elim > ood_after_elim,
             "OOD tail must stay anchored to pre-halving root_max_lp: {alt_after_elim} <= {ood_after_elim}"
@@ -3645,6 +3694,7 @@ mod tests {
         let ev = OppDeckEvidence {
             seen_initial_counts: vec![(330001, 1), (332004, 2)],
             hidden_initial_removed: 25, // unseen_budget = 30 - 28 = 2
+            known_hand_slots: Vec::new(),
         };
         let pool_ev = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
         assert_eq!(pool_ev.unseen_budget, 2);
@@ -3836,6 +3886,131 @@ mod tests {
         assert!(
             forall_kill.is_some_and(|a| (IDX_SKILL_BASE..IDX_PLAY_BASE).contains(&a)),
             "expected ∀ ChooseActive forced lethal skill across 3 1-HP chars, got {forall_kill:?}"
+        );
+    }
+
+    #[test]
+    fn init_active_prior_floor_blocks_r0_noise_but_allows_real_counter_start() {
+        // `p = 2e-6` vs top-prior `p ≈ 1.0` -> `rel_lp ≈ -13.1`, clamped to `-4.0`.
+        // With `prior_floor = 0.010` (InitActives), penalty is `-0.040 Q`:
+        // - Blocks R0 dice-noise blunder (`+0.030 Q`).
+        let top_init = halving_score_with_phase(0.0, 0.0, 0.100, 128, 128, false, 0.010);
+        let noise_init = halving_score_with_phase(-13.1, -13.1, 0.130, 128, 128, false, 0.010);
+        assert!(
+            top_init > noise_init,
+            "InitActives prior_floor=0.010 must block +0.030 Q noise override ({top_init} vs {noise_init})"
+        );
+
+        // - Still allows a genuine matchup counter-start (`+0.055 Q`).
+        let counter_init = halving_score_with_phase(-13.1, -13.1, 0.155, 128, 128, false, 0.010);
+        assert!(
+            counter_init > top_init,
+            "InitActives prior_floor=0.010 must still allow +0.055 Q counter-start ({counter_init} vs {top_init})"
+        );
+
+        // With `prior_floor = 0.0` (mid-combat `ChooseActive { is_init: false }`), `+0.030 Q` wins.
+        let top_mid = halving_score_with_phase(0.0, 0.0, 0.100, 128, 128, false, 0.0);
+        let mid_override = halving_score_with_phase(-13.1, -13.1, 0.130, 128, 128, false, 0.0);
+        assert!(
+            mid_override > top_mid,
+            "mid-combat ChooseActive (prior_floor=0.0) must keep allowing +0.030 Q ({mid_override} vs {top_mid})"
+        );
+    }
+
+    #[test]
+    fn blind_det_pins_public_and_generated_opp_hand_slots() {
+        let reg = &REGISTRY_V2;
+        let lumi = reg.find_entity(116143).expect("Lumi token card 116143");
+        let friendly = reg.find_entity(116146).expect("FriendlyCompanion 116146");
+        let fierce = reg.find_entity(116147).expect("FierceCompanion 116147");
+        let silver = reg.find_entity(116149).expect("SilverCapybara 116149");
+
+        // Verify AOT-compiled registry tables directly (zero hardcoded card IDs in runtime!).
+        assert_eq!(reg.generated_hand_cards_for(16142, 0), &[lumi]);
+        assert_eq!(reg.generated_hand_cards_for(16143, 0), &[lumi]);
+        assert_eq!(
+            reg.generated_hand_cards_for(0, 216141),
+            &[friendly, fierce, silver]
+        );
+        let aedon = reg.find_entity(116121).expect("Aedon token card 116121");
+        assert_eq!(reg.generated_hand_cards_for(16122, 0), &[aedon]);
+        assert_eq!(reg.generated_hand_cards_for(0, 216121), &[aedon]);
+
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1102, 1202, 1302],
+            &cards,
+            GameConfigV2::default(),
+            2026,
+        )
+        .expect("new_game");
+        let opp = 1usize;
+        let fallback = reg.find_entity(332004).unwrap();
+        while game.state.players[opp].hands.len() < 4 {
+            let uid = game.state.alloc_uid();
+            game.state.players[opp].hands.push(CardInst {
+                uid,
+                def_idx: fallback,
+                ..CardInst::default()
+            });
+        }
+        let orig_uid0 = game.state.players[opp].hands.as_slice()[0].uid;
+        let orig_uid1 = game.state.players[opp].hands.as_slice()[1].uid;
+
+        let ev = OppDeckEvidence {
+            seen_initial_counts: Vec::new(),
+            hidden_initial_removed: 0,
+            known_hand_slots: vec![
+                (0, vec![116143], true),
+                (1, vec![116146, 116147, 116149], true),
+            ],
+        };
+        let pool = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(987654);
+        let mut seen_slot1 = [false; 3];
+        for _ in 0..48 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool),
+                true,
+                &mut rng,
+            );
+            let h = det.state.players[opp].hands.as_slice();
+            assert_eq!(h[0].uid, orig_uid0);
+            assert_eq!(h[1].uid, orig_uid1);
+            assert_eq!(h[0].def_idx, lumi);
+            assert!(h[0].not_initial);
+            assert!(h[1].not_initial);
+            if h[1].def_idx == friendly {
+                seen_slot1[0] = true;
+            } else if h[1].def_idx == fierce {
+                seen_slot1[1] = true;
+            } else if h[1].def_idx == silver {
+                seen_slot1[2] = true;
+            } else {
+                panic!("slot 1 sampled unexpected def_idx {}", h[1].def_idx);
+            }
+            let init_defs = det.state.players[opp].initial_pile_defs.as_slice();
+            assert!(!init_defs.contains(&lumi));
+            assert!(!init_defs.contains(&friendly));
+            assert!(!init_defs.contains(&fierce));
+            assert!(!init_defs.contains(&silver));
+            // Unpinned slot 2 must remain a legal obtainable initial-deck card.
+            assert!(is_obtainable_action_card(
+                &reg.entities[usize::from(h[2].def_idx)]
+            ));
+        }
+        assert_eq!(
+            seen_slot1,
+            [true, true, true],
+            "expected slot 1 to sample all 3 AOT-compiled Linnea talent tokens"
         );
     }
 }

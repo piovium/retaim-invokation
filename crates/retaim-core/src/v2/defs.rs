@@ -236,6 +236,12 @@ pub struct RegistryV2 {
     pub custom_event_names: &'static [&'static str],
     /// Pre-resolved dense `DefIdx` for the 17 `commons.gts` universal entities.
     pub common_defs: CommonDefsV2,
+    /// AOT-compiled mapping `skill_official_id -> &[DefIdx]` of literal hand cards
+    /// created via `:createHandCard` / `:selectAndCreateHandCard` (sorted by `OfficialId`).
+    pub generated_hand_cards_by_skill: &'static [(OfficialId, &'static [DefIdx])],
+    /// AOT-compiled mapping `caller_official_id -> &[DefIdx]` for entity/equipment/status
+    /// hooks that create hand cards (sorted by `OfficialId`).
+    pub generated_hand_cards_by_caller: &'static [(OfficialId, &'static [DefIdx])],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +288,29 @@ impl RegistryV2 {
             .binary_search_by_key(&(official_id, sub_id), |s| (s.official_id, s.sub_id))
             .ok()
             .map(|i| i as SkillIdx)
+    }
+
+    #[inline]
+    pub fn generated_hand_cards_for(
+        &self,
+        skill_id: OfficialId,
+        caller_id: OfficialId,
+    ) -> &'static [DefIdx] {
+        if skill_id != 0
+            && let Ok(i) = self
+                .generated_hand_cards_by_skill
+                .binary_search_by_key(&skill_id, |&(id, _)| id)
+        {
+            return self.generated_hand_cards_by_skill[i].1;
+        }
+        if caller_id != 0
+            && let Ok(i) = self
+                .generated_hand_cards_by_caller
+                .binary_search_by_key(&caller_id, |&(id, _)| id)
+        {
+            return self.generated_hand_cards_by_caller[i].1;
+        }
+        &[]
     }
 
     #[inline]

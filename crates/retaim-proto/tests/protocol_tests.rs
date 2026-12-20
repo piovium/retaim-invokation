@@ -3894,3 +3894,218 @@ fn untimed_timer_tuning_param_switching_skill_and_bounced_generated_equip() {
         "bounced generated Wolf's Gravestone must NOT subtract initial deck copies from own pile"
     );
 }
+
+#[test]
+fn shadow_session_tracks_opp_public_and_generated_hand_slots_without_obs_leak() {
+    use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    // Opponent (`who = 1`) starts with 1 hidden card in hand.
+    st.player[1].hand_card = vec![pb::EntityState {
+        id: 8001,
+        definition_id: 0,
+        ..Default::default()
+    }];
+
+    let mut baseline = ShadowSession::new(0, None);
+    let mut tracked = ShadowSession::new(0, None);
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    // Baseline observation with no generated-card notifications.
+    baseline.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    let base_view = baseline.prepare_decision(&st, &req);
+    let base_shadow = base_view.shadow_game.expect("base shadow");
+    let mut base_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut base_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut base_eq = [0i32; CHAR_EQUIP_SLOTS];
+    retaim_core::encoder::encode_actor_features(
+        &retaim_core::REGISTRY_V2,
+        &base_shadow.state,
+        &[],
+        0,
+        &mut base_obs,
+        &mut base_tok,
+        &mut base_eq,
+    );
+
+    // 1. SkillUsed(16142 Linnea E) + CreateEntity(opp, Hand, id=9001, def_id=0) -> [116143]
+    let mut st1 = st.clone();
+    st1.player[1].hand_card.push(pb::EntityState {
+        id: 9001,
+        definition_id: 0,
+        ..Default::default()
+    });
+    tracked.observe_notification(
+        &pb::Notification {
+            state: Some(st1.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 16142,
+                        caller_definition_id: 1614,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9001,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        tracked.opp_known_hand_slots(&st1),
+        vec![(1, vec![116143], true)]
+    );
+
+    // 2. TransformDefinition(9001 -> 116144) overrides candidates with exact card [116144]
+    tracked.observe_notification(
+        &pb::Notification {
+            state: Some(st1.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::TransformDefinition(
+                    pb::TransformDefinitionEm {
+                        entity_id: 9001,
+                        new_entity_definition_id: 116144,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        tracked.opp_known_hand_slots(&st1),
+        vec![(1, vec![116144], true)]
+    );
+
+    // 3. SkillUsed(caller=216141 Linnea Talent) + CreateEntity(opp, Hand, id=9002, def_id=0)
+    //    -> [116146, 116147, 116149]
+    let mut st2 = st1.clone();
+    st2.player[1].hand_card.push(pb::EntityState {
+        id: 9002,
+        definition_id: 0,
+        ..Default::default()
+    });
+    tracked.observe_notification(
+        &pb::Notification {
+            state: Some(st2.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 0,
+                        caller_definition_id: 216141,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9002,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        tracked.opp_known_hand_slots(&st2),
+        vec![
+            (1, vec![116144], true),
+            (2, vec![116146, 116147, 116149], true)
+        ]
+    );
+
+    // 4. RemoveEntity clears both tracked cards, and `actor_obs` MUST stay bit-identical to baseline.
+    tracked.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9001,
+                                definition_id: 116144,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9002,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(tracked.opp_known_hand_slots(&st).is_empty());
+
+    // Zero leak check: even WITH 9001/9002 tracked in `opp_known_hand_slots`, `encode_actor_features`
+    // on `build_game_state` MUST NOT expose opponent hand IDs.
+    let mut tracked_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tracked_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut tracked_eq = [0i32; CHAR_EQUIP_SLOTS];
+    let tr_view = tracked.prepare_decision(&st, &req);
+    let tr_shadow = tr_view.shadow_game.expect("tracked shadow");
+    retaim_core::encoder::encode_actor_features(
+        &retaim_core::REGISTRY_V2,
+        &tr_shadow.state,
+        &[],
+        0,
+        &mut tracked_obs,
+        &mut tracked_tok,
+        &mut tracked_eq,
+    );
+    assert_eq!(base_obs, tracked_obs);
+    assert_eq!(base_tok, tracked_tok);
+    assert_eq!(base_eq, tracked_eq);
+}

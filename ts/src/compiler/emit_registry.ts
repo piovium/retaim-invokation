@@ -1588,6 +1588,14 @@ export async function emitRegistryAndQueries(
     ...ir.combatStatuses,
     ...ir.attachments,
   ].sort((a, b) => a.id - b.id);
+  const cardNameToId = new Map<string, number>();
+  const cardIds = new Set<number>();
+  for (const c of ir.cards) {
+    if (c.name) {
+      cardNameToId.set(c.name, c.id);
+    }
+    cardIds.add(c.id);
+  }
   const entIdToDef = new Map<number, number>(allEnts.map((e, i) => [e.id, i]));
 
   // 5. Collect & sort extensions (0..12)
@@ -2306,6 +2314,200 @@ export async function emitRegistryAndQueries(
     return idx;
   };
 
+  // AOT-compile literal `:createHandCard` / `:selectAndCreateHandCard` mappings
+  // (strictly excluding `:transformDefinition`) for zero-hack live opponent hand tracking.
+  const collectVarInits = (node: unknown, vars: Map<string, unknown>): void => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        collectVarInits(item, vars);
+      }
+      return;
+    }
+    const n = node as Record<string, unknown>;
+    if (n.type === "VariableDeclarator") {
+      const id = n.id as Record<string, unknown> | undefined;
+      if (id && id.type === "Identifier" && typeof id.name === "string" && n.init) {
+        vars.set(id.name, n.init);
+      }
+    }
+    for (const v of Object.values(n)) {
+      collectVarInits(v, vars);
+    }
+  };
+
+  const resolveCardExpr = (
+    expr: unknown,
+    vars: Map<string, unknown>,
+    outDefs: Set<number>,
+    seenVars: Set<string>,
+  ): void => {
+    if (!expr || typeof expr !== "object") {
+      if (typeof expr === "number" && cardIds.has(expr)) {
+        const d = entIdToDef.get(expr);
+        if (d !== undefined) {
+          outDefs.add(d);
+        }
+      }
+      return;
+    }
+    if (Array.isArray(expr)) {
+      for (const item of expr) {
+        resolveCardExpr(item, vars, outDefs, seenVars);
+      }
+      return;
+    }
+    const n = expr as Record<string, unknown>;
+    switch (n.type) {
+      case "Identifier": {
+        const name = n.name;
+        if (typeof name !== "string") {
+          return;
+        }
+        const directId = cardNameToId.get(name);
+        if (directId !== undefined) {
+          const d = entIdToDef.get(directId);
+          if (d !== undefined) {
+            outDefs.add(d);
+          }
+          return;
+        }
+        if (vars.has(name) && !seenVars.has(name)) {
+          seenVars.add(name);
+          resolveCardExpr(vars.get(name), vars, outDefs, seenVars);
+          seenVars.delete(name);
+        }
+        return;
+      }
+      case "Literal": {
+        if (typeof n.value === "number" && cardIds.has(n.value)) {
+          const d = entIdToDef.get(n.value);
+          if (d !== undefined) {
+            outDefs.add(d);
+          }
+        }
+        return;
+      }
+      case "ConditionalExpression": {
+        resolveCardExpr(n.consequent, vars, outDefs, seenVars);
+        resolveCardExpr(n.alternate, vars, outDefs, seenVars);
+        return;
+      }
+      case "ArrayExpression": {
+        for (const el of (n.elements as unknown[]) ?? []) {
+          resolveCardExpr(el, vars, outDefs, seenVars);
+        }
+        return;
+      }
+      case "ParenthesizedExpression":
+      case "TSAsExpression":
+      case "TSNonNullExpression": {
+        resolveCardExpr(n.expression, vars, outDefs, seenVars);
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  const walkAstForCreateHand = (
+    node: unknown,
+    vars: Map<string, unknown>,
+    outDefs: Set<number>,
+  ): void => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walkAstForCreateHand(item, vars, outDefs);
+      }
+      return;
+    }
+    const n = node as Record<string, unknown>;
+    if (n.type === "CallExpression") {
+      const callee = n.callee as Record<string, unknown> | undefined;
+      let cname = "";
+      if (callee?.type === "Identifier" && typeof callee.name === "string") {
+        cname = callee.name;
+      } else if (callee?.type === "GTSShortcutArgumentExpression") {
+        const prop = callee.property as Record<string, unknown> | undefined;
+        if (typeof prop?.name === "string") {
+          cname = prop.name;
+        }
+      } else if (callee?.type === "MemberExpression") {
+        const prop = callee.property as Record<string, unknown> | undefined;
+        if (typeof prop?.name === "string") {
+          cname = prop.name;
+        }
+      }
+      if (cname === "createHandCard" || cname === "selectAndCreateHandCard") {
+        const args = (n.arguments as unknown[]) ?? [];
+        if (args.length > 0) {
+          resolveCardExpr(args[0], vars, outDefs, new Set());
+        }
+      }
+    }
+    for (const v of Object.values(n)) {
+      walkAstForCreateHand(v, vars, outDefs);
+    }
+  };
+
+  const collectGeneratedHandCards = (hook: SkillIr["hook"], outDefs: Set<number>): void => {
+    if (!hook) {
+      return;
+    }
+    for (const op of hook.ops ?? []) {
+      if (op.op === ":createHandCard" || op.op === ":selectAndCreateHandCard") {
+        if (op.args && op.args.length > 0) {
+          resolveCardExpr(op.args[0], new Map(), outDefs, new Set());
+        }
+      }
+    }
+    if (hook.ast) {
+      const vars = new Map<string, unknown>();
+      collectVarInits(hook.ast, vars);
+      walkAstForCreateHand(hook.ast, vars, outDefs);
+    }
+  };
+
+  const genBySkill = new Map<number, Set<number>>();
+  for (const s of ir.skills) {
+    const outDefs = new Set<number>();
+    const sk = (s as { skill?: SkillIr }).skill ?? (s as unknown as SkillIr);
+    collectGeneratedHandCards(sk?.hook, outDefs);
+    if (outDefs.size > 0) {
+      const cur = genBySkill.get(s.id) ?? new Set<number>();
+      for (const d of outDefs) {
+        cur.add(d);
+      }
+      genBySkill.set(s.id, cur);
+    }
+  }
+  const genByCaller = new Map<number, Set<number>>();
+  for (const e of allEnts) {
+    const outDefs = new Set<number>();
+    for (const sk of e.skills ?? []) {
+      collectGeneratedHandCards(sk.hook, outDefs);
+    }
+    if (outDefs.size > 0) {
+      const cur = genByCaller.get(e.id) ?? new Set<number>();
+      for (const d of outDefs) {
+        cur.add(d);
+      }
+      genByCaller.set(e.id, cur);
+    }
+  }
+  const formatGenTable = (m: Map<number, Set<number>>): string[] =>
+    [...m.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, defs]) => {
+        const sortedDefs = [...defs].sort((a, b) => a - b).join(", ");
+        return `    (${id}, &[${sortedDefs}]),`;
+      });
+
   const regLines = [
     HEADER,
     `use super::meta::{CUSTOM_EVENT_NAMES, VAR_NAMES};`,
@@ -2348,6 +2550,14 @@ export async function emitRegistryAndQueries(
     })()}`,
     `];`,
     "",
+    `pub static GENERATED_HAND_CARDS_BY_SKILL: &[(OfficialId, &[DefIdx])] = &[`,
+    ...formatGenTable(genBySkill),
+    `];`,
+    "",
+    `pub static GENERATED_HAND_CARDS_BY_CALLER: &[(OfficialId, &[DefIdx])] = &[`,
+    ...formatGenTable(genByCaller),
+    `];`,
+    "",
     `pub static REGISTRY_V2: RegistryV2 = RegistryV2 {`,
     `    characters: CHARACTERS,`,
     `    entities: ENTITIES,`,
@@ -2375,6 +2585,8 @@ export async function emitRegistryAndQueries(
     `        lunar_symphony: ${common(211)},`,
     `        satiated: ${common(303300)},`,
     `    },`,
+    `    generated_hand_cards_by_skill: GENERATED_HAND_CARDS_BY_SKILL,`,
+    `    generated_hand_cards_by_caller: GENERATED_HAND_CARDS_BY_CALLER,`,
     `};`,
     "",
   ];
