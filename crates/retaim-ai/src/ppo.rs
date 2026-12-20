@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v3.5 Pure-Rust Self-Play Rao-Blackwellized R-NaD + PPO + Stratified Reservoir PFSP League
+// SOTA v4.0 Pure-Rust Self-Play Rao-Blackwellized R-NaD + PPO + Stratified Reservoir PFSP League
 // trainer on Burn 0.22:
 // - Rao-Blackwellized Exact Single-Counted R-NaD: state-level `k_t = D_KL(pi_old || pi_reg)` in
 //   transformed self-play reward `r_tilde_t = r_t + F_t - eta * m_sp_t * k_t` (symmetric on
@@ -10,9 +10,9 @@
 // - Decoupled Public Value Head (`V_pub`) 50/50 Huber distillation against `sg(V_oracle)` + `R_t`.
 // - Permutation-Invariant Belief Loss (`[0..8]` dice Huber + `[8..32]` bag Huber + `[32..64]` BCE).
 // - True Zero-Sync GPU Global L2 Grad Norm Clipping (`0.5`) via 2-pass `ModuleVisitor`.
-// - Per-Env Stratified Reservoir PFSP (20 slots: 4 anchors + 12 reservoir + 4 recent, up to 4
-//   active opponents per rollout).
-// - Gated Double-Buffered CPU<->GPU Ping-Pong Rollout (`n >= 128 && (cuda || metal)`) with
+// - Per-Env Stratified Reservoir PFSP (20 slots: 4 anchors + 12 reservoir + 4 recent; static-shape
+//   single-opponent fast path on `n < 512`, up to 4 active opponents on `n >= 512`).
+// - Gated Double-Buffered CPU<->GPU Ping-Pong Rollout (`n >= 512 && cuda`) with
 //   `infer_dtype` VRAM-halved observation storage.
 // - Full `--resume` persistence (model + AdamW optimizer + `rnad_reg` + `state.json`).
 // - Held-out Generalization Eval (`meta` + `mutated-meta` + `unseen-synergy`) with paired-seat
@@ -1191,7 +1191,7 @@ fn infer_rollout_chunk(
 }
 
 // ============================================================================
-// Main SOTA v3.5 Training Loop
+// Main SOTA v4.0 Training Loop
 // ============================================================================
 
 pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {

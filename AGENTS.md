@@ -18,11 +18,11 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Crate / Dir | Responsibility | Key Entry Points |
 | --- | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) generating `crates/retaim-core/src/v2/generated/` (157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks) | `ts/src/compiler/export_gts_ir.ts`, `ts/src/compiler/emit_registry.ts`, `ts/src/compiler/emit_hooks.ts` |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), 110-action bijection (`IDX_TECHNIQUE = 109`), L1d-resident 27.2 KiB LUT 64-token / 24-equip-slot encoder (`VOCAB_SIZE = 5400`), 68-char share-code codec, `decks/{meta,classic}.toml` + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
-| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `LiveHistoryTracker`, single-encoder shadow `GameV2` reconstructor (0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 E2E | `src/bridge.rs`, `src/client.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
-| `crates/retaim-ai` | Burn 0.22 **SOTA v3.5 `RetaimNet`** (PerceiverIO Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Card × Target Pointer routed by hand feature `[14]` `EF2_OPP_TARGET` + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), GPU-resident **R-NaD + PPO + Stratified PFSP** (`anchors` + `recent` + `reservoir`), and **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS** | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), 110-action bijection (`IDX_TECHNIQUE = 109`), L1d-resident LUT (≤ 28 KiB) 80-token unified chronological entity encoder (`ACTOR_OBS_DIM = 1328`, `MAX_ENCODED_CHAR_ENTITIES_PER_SIDE = 13`, `CHAR_EQUIP_SLOTS = 24`, `VOCAB_SIZE = 5400`), 68-char share-code codec, `decks/{meta,classic,community,focus_linnea}.toml` (339 decks) + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
+| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `RoomCleanupHandle`, `fetch_game_log`, stateful `ShadowSession` delta `GameV2` reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E | `src/bridge.rs`, `src/client.rs`, `src/session.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
+| `crates/retaim-ai` | Burn 0.22 **SOTA v4.0 `RetaimNet`** (PerceiverIO 80→M Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Card × Target Pointer routed by hand feature `[14]` `EF2_OPP_TARGET` + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), GPU-resident **R-NaD + PPO + Stratified PFSP** (static-shape single-opponent Metal fast path for `n < 512`, `anchors` + `recent` + `reservoir`), asymmetric **1vN focus-deck training**, `.metrics.jsonl` observability, **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS**, and `runs/matches/*.{json,think.jsonl}` (5-ply PV, full board state, `match_end` summary) | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/vec_env.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
-| `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (188/188 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
+| `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (189/189 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
 | `crates/xtask` | Workspace automation (`verify`, `check-upstream`, `check-decks`, `sync [--apply]`) | `src/main.rs` |
 | `ts/` | Canonical JSON snapshot serializer, Vitest trace capture, strict TS oracle worker, and Layer 4 Live Protobuf Wire E2E runner | `ts/src/canonical.ts`, `ts/src/capture/`, `ts/src/oracle/worker.ts`, `ts/src/e2e_proto/run_e2e.ts` |
 
@@ -55,14 +55,14 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 
 | Preset | `envs × T` | `minibatch` | Model (`d / h / L`) | Default Save Stem |
 | --- | --- | --- | --- | --- |
-| `m4` | `128 × 64` | `1024` | `128 / 4 / 3` | `checkpoints/m4_sota_v2` |
-| `m4-pro` | `256 × 64` | `2048` | `192 / 6 / 4` | `checkpoints/m4_pro_sota_v2` |
-| `l4` | `1024 × 128` | `4096` | `256 / 8 / 5` | `checkpoints/gcp_l4_sota_v2` |
+| `m4` | `128 × 64` | `1024` | `128 / 4 / 3` | `checkpoints/m4_sota_v35` |
+| `m4-pro` | `256 × 64` | `2048` | `192 / 6 / 4` | `checkpoints/m4_pro_sota_v35` |
+| `l4` | `1024 × 128` | `4096` | `256 / 8 / 5` | `checkpoints/gcp_l4_sota_v35` |
 | `cpu` | `32 × 32` | `256` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
 
-- `train`: `--preset`, `--precision <f16|bf16|f32>`, `--decks <v7.3|classic|path.toml>`, `--mix-random 0.30`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 3`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>`
-- `eval`: `--preset`, `--decks`, `--checkpoint`, `--d-model`, `--heads`, `--layers`, `--games 32`, `--search-worlds 8`, `--search-sims 0`
-- `bot`: `--preset`, `--deck-code <68-char-code>`, `--decks`, `--server http://127.0.0.1:3000`, `--room <id>`, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint`, `--d-model`, `--heads`, `--layers`, `--search-worlds 8`, `--search-sims 0`
+- `train`: `--preset`, `--precision <f16|bf16|f32>`, `--decks <v7.3|classic|path.toml>`, `--focus-decks <v7.3|classic|path.toml|codes>`, `--focus-ratio 0.85`, `--mix-random 0.30`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 2`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 25`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>`
+- `eval`: `--preset`, `--decks`, `--checkpoint`, `--d-model`, `--heads`, `--layers`, `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`
+- `bot`: `--preset`, `--deck-code <68-char-code>`, `--decks`, `--server http://127.0.0.1:3000`, `--room <id>`, `--name RetaimBurnAI`, `--heuristic`, `--checkpoint`, `--d-model`, `--heads`, `--layers`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--private`, `--loop`, `--duration-mins <N>`, `--log-dir runs/matches`, `--no-match-logs`
 
 ---
 
@@ -70,15 +70,16 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 
 Install the pinned toolchain once via `mise install`. Run before every commit:
 ```bash
-# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 43 tests, UPSTREAM.toml, 24 decks)
+# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 65 tests, UPSTREAM.toml, 339 decks)
 mise run verify      # wraps: cargo xtask verify
 
 # 2. TypeScript compiler/oracle/E2E typecheck
 mise run typecheck   # wraps: npm --prefix ts run typecheck
 
-# 3. Full 4-layer TS oracle parity + Layer 4 Live Protobuf Wire E2E (requires built vendor/genius-invokation)
+# 3. Full multi-layer TS oracle parity + Layer 4 / 4.5 Live Protobuf Wire E2E (requires built vendor/genius-invokation)
 mise run parity
 mise run e2e
+mise run bridge-parity
 ```
 
 ### Syncing `vendor/genius-invokation` (`UPSTREAM.toml`)
@@ -87,7 +88,7 @@ mise run e2e
 cargo xtask sync
 
 # Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.ts -> emit_registry.ts,
-# and verifies UPSTREAM.toml + all 24 TOML decks
+# and verifies UPSTREAM.toml + all 339 TOML decks
 mise run sync        # wraps: cargo xtask sync --apply
 ```
 
@@ -96,9 +97,9 @@ mise run sync        # wraps: cargo xtask sync --apply
 ## 5. Non-Negotiable Core Invariants
 
 1. **Zero per-card special-case hacks in `v2/`**: Never add per-card `official_id == ...` branches in `crates/retaim-core/src/v2/`. Only the 17 universal `commons.gts` mechanic IDs (`common_id`) and the 12 official `Extension` IDs belong in runtime code; all card semantics MUST be compiled from `.gts` via `ts/src/compiler/`.
-2. **100.000% zero-ignored-fields parity**: `v2-upstream` (`188/188` official Vitest traces) and `v2-fuzz` (`--real-dice` and `--always-omni`) must pass with `0 failed` and **zero ignored canonical fields**.
+2. **100.000% zero-ignored-fields parity**: `v2-upstream` (`189/189` official Vitest traces) and `v2-fuzz` (`--real-dice` and `--always-omni`) must pass with `0 failed` and **zero ignored canonical fields**.
 3. **Zero heap allocations in RL hot paths & L1d LUT budget**: `legal_actions_into` / `legal_action_bits` / `step_rl` never allocate on the heap; `GameV2::clone_into` copies only active `ContStack` prefixes; `encoder::TOTAL_LUT_BYTES` is compile-time guarded `<= 28 KiB`.
 4. **Action-space & encoder train-serve parity**: `ACTION_SPACE_SIZE = 110` (`0..3` switch/choose, `3..7` visible innate skills 0..3, `7..47` play card × target, `47..57` tuning, `57` declare end, `58..90` mulligan, `90..104` reroll presets, `104..109` select card/option, `109` dedicated Technique). Hand feature `[14]` MUST carry `EF2_OPP_TARGET` (`ent_flag::OPP_TARGET`) for `model.rs`'s dual-bank card pointer. `retaim-proto` MUST delegate observation encoding directly to `retaim_core::encoder::encode_actor_features`.
 5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile.
-6. **100% legal live Protobuf responses**: `ts/src/e2e_proto/run_e2e.ts` must complete across all 24 v7.3.0 meta & classic decks with `0 GiTcgIoError`.
+6. **100% legal live Protobuf responses**: `mise run e2e` and `mise run bridge-parity` must complete across all 28 v7.3.0 meta & classic decks with `0 GiTcgIoError` and `0 parity_errors`.
 7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs` and `.ts` file.

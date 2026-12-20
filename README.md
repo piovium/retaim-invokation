@@ -7,7 +7,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 ---
 
-## Architecture (v2 GTS-Compiled Micro-Kernel + SOTA v3.5 RL)
+## Architecture (v2 GTS-Compiled Micro-Kernel + SOTA v4.0 RL)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -20,16 +20,16 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 │  crates/retaim-core (v2 EventBatch Micro-Kernel · Zero-Alloc Copy GameV2)    │
 │  · Exact stackless DFS ContStack + EventBatch (0 async, 0 per-card hacks)    │
 │  · SWAR u64 Dice · O(N) single-pass entity queries · u128 110-action bitmask │
-│  · L1d-resident 27 KiB LUT 64-token Entity Encoder · Alpha-Beta Search       │
+│  · L1d-resident LUT 80-token Unified Entity Encoder · Alpha-Beta Search      │
 └──────────────────────────┬─────────────────────────────┬─────────────────────┘
                            ▼                             ▼
 ┌────────────────────────────────────┐   ┌─────────────────────────────────────┐
 │  crates/retaim-ai  (Burn 0.22)     │   │  crates/retaim-proto (prost + SSE)  │
-│  · RetaimNetV3_5 (PerceiverIO +    │◄─►│  · /api/rooms Guest HTTP + SSE      │
-│    QK-Norm + Dual-Bank Card Ptr +  │   │  · Single-Encoder Shadow GameV2     │
-│    Decoupled V_pub + Oracle Critic)│   │  · LiveHistoryTracker               │
-│  · R-NaD + PPO + Stratified PFSP   │   │  · Guaranteed-Legal 6-RPC Bridge    │
-│  · Gumbel Halving + SO-ISMCTS      │   │  · Layer 4 Live Protobuf Wire E2E   │
+│  · RetaimNet v4.0 (PerceiverIO     │◄─►│  · /api/rooms Guest HTTP + SSE      │
+│    80->M + QK-Norm + Dual-Bank     │   │  · ShadowSession Delta GameV2       │
+│    Card Ptr + V_pub + Oracle)      │   │  · RoomCleanupHandle + gameLog      │
+│  · R-NaD + PPO + StratPFSP + 1vN   │   │  · Guaranteed-Legal 6-RPC Bridge    │
+│  · Gumbel Halving + SO-ISMCTS      │   │  · Layer 4 & 4.5 Live Wire E2E      │
 └────────────────────────────────────┘   └──────────────────┬──────────────────┘
                                                             ▼
                                            piovium/genius-invokation server
@@ -38,43 +38,44 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | Crate / Dir | Role |
 | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), verified TOML deck pools (`decks/meta.toml` + `decks/classic.toml`) + Synergy-Aware General Deck Generator, L1d-resident 64-token / 110-action encoder (`VOCAB_SIZE = 5400`, dedicated Technique slot `109`), Alpha-Beta search |
-| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `LiveHistoryTracker`, single-encoder shadow `GameV2` reconstructor (0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 E2E |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v3.5 `RetaimNet`** (PerceiverIO Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Bilinear Card × Target Entity Pointer + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), **GPU-Resident R-NaD + PPO + Stratified PFSP** (`anchors` + `recent` + Algorithm-R `reservoir`), and **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS** |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 4 verified TOML deck pools (`decks/{meta,classic,community,focus_linnea}.toml`, 339 decks total) + Synergy-Aware General Deck Generator, L1d-resident 80-token unified chronological entity encoder (`ACTOR_OBS_DIM = 1328`, `MAX_ENCODED_CHAR_ENTITIES_PER_SIDE = 13`, `CHAR_EQUIP_SLOTS = 24`, `VOCAB_SIZE = 5400`, dedicated Technique slot `109`), Alpha-Beta search |
+| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v4.0 `RetaimNet`** (PerceiverIO 80→M Cross-Encode/Decode + QK-Norm + SwiGLU + Dual-Bank Bilinear Card × Target Entity Pointer + Decoupled `V_pub` + Asymmetric Oracle Critic + 64-dim Belief Head), **GPU-Resident R-NaD + PPO + Stratified PFSP** (static-shape single-opponent Metal fast path on `n < 512`, `anchors` + `recent` + Algorithm-R `reservoir`), asymmetric **1vN focus-deck training** (`--focus-decks` / `--focus-ratio`), granular `.metrics.jsonl` (pre-clip `grad_norm`, `v_pub_ev`/`v_oracle_ev`, focus first/second WR, PFSP tier WRs, per-archetype 1vN eval), **Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl` with 5-ply PV, full board state snapshot, and `match_end` summary) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
-| `crates/retaim-diff` | 3-Layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 188 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
+| `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 189 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
-| `ts/` | TypeScript compiler, canonical snapshot serializer, strict TS oracle worker, Vitest trace capture, and Layer 4 Live Protobuf Wire E2E runner (`ts/src/e2e_proto/run_e2e.ts`) |
+| `ts/` | TypeScript compiler, canonical snapshot serializer, strict TS oracle worker, Vitest trace capture, and Layer 4 / 4.5 Live Protobuf Wire E2E runner (`ts/src/e2e_proto/run_e2e.ts`) |
 
 ---
 
-## Verified 4-Layer 100.000% Upstream Parity (GI v7.3.0)
+## Verified Multi-Layer 100.000% Upstream Parity (GI v7.3.0)
 
-Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `b21dfa2978c1ee0d706b3ae8d3afbcd7aef33ec1`):
+Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `bdaeec6357be2bc0cb9c395fd3bb047ccaad1196`):
 
 1. **Layer 1 — Pure-Rust Workspace & Invariant Suite (`cargo xtask verify`)**:
    - `cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings)
-   - **43/43 workspace tests** across all 6 crates (`retaim-core`, `retaim-proto`, `retaim-ai`, `retaim-bench`, `retaim-diff`, `xtask`), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 110-action bijection, dual-bank opponent-target pointer routing, 4-skill + Technique separation (Ganyu), and train-serve feature parity
-   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (24/24 TOML decks verified against `REGISTRY_V2`)
+   - **65/65 workspace tests** across all 6 crates (`retaim-core`, `retaim-proto`, `retaim-ai`, `retaim-bench`, `retaim-diff`, `xtask`), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 110-action bijection, unified chronological entity ordering, dual-bank opponent-target pointer routing, 4-skill + Technique separation (Ganyu), 1vN focus-deck metrics, PV extraction, and train-serve feature parity
+   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (**339/339** TOML decks verified across `meta.toml` (20), `classic.toml` (8), `community.toml` (310), and `focus_linnea.toml` (1))
 2. **Layer 2 — Official Upstream Vitest Trace Parity (`v2-upstream --fail-on-diff`)**:
-   - **`188/188 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
+   - **`189/189 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
 3. **Layer 3 — Strict Zero-Sync Live `@gi-tcg/core` Oracle Fuzzing (`v2-fuzz --fail-on-diff`)**:
-   - **`100/100 PASSED (0 failed, 14,623 steps verified)`** in `--real-dice` mode (**ZERO ignored fields**)
-   - **`50/50 PASSED (0 failed, 6,730 steps verified)`** in `--always-omni` mode (**ZERO ignored fields**)
-4. **Layer 4 — Live `@gi-tcg/core` Protobuf Wire E2E (`ts/src/e2e_proto/run_e2e.ts`)**:
-   - **`12/12 games PASSED`** across all **24/24 unique v7.3.0 meta & classic decks** over real Protobuf `Notification` / `RpcRequest` / `RpcResponse` wire frames (**1,682 live RPCs · 96,977 notifications · `0 GiTcgIoError`**)
+   - **`50/50 PASSED (0 failed)`** in `--real-dice` mode (**ZERO ignored fields**)
+   - **`30/30 PASSED (0 failed)`** in `--always-omni` mode (**ZERO ignored fields**)
+4. **Layer 4 & 4.5 — Live `@gi-tcg/core` Protobuf Wire E2E & ShadowSession Parity (`mise run e2e` / `mise run bridge-parity`)**:
+   - **`28/28 games PASSED`** across all **28 v7.3.0 `meta.toml` + `classic.toml` decks** over real Protobuf `Notification` / `RpcRequest` / `RpcResponse` wire frames (**3,655 live RPCs · 209,637 notifications · `0 GiTcgIoError` · `0 parity_errors`**)
 
 ---
 
 ## Verified Benchmarks
 
-Measured on a **2-vCPU x86_64** Linux machine (3-run median, `cargo run --release -p retaim-bench -- 400`, full zero-diff GI v7.3.0 v2 micro-kernel with all 157 chars / 1,220 entities / 3,520 skills / 12 extensions):
-
-- Struct footprint: `GameStateV2 = 12,312 B`, `GameV2 = 34,496 B` (`Copy`, zero heap allocations in RL step/legal hot path; `clone_into` copies ~12 KiB active state on search branches), L1d encoder LUTs = **27.2 KiB** (compile-time guarded ≤ 28 KiB)
-- Core rollout (1 thread, raw): **663 games/s · 103,309 steps/s** (peak **694 games/s · 108,145 steps/s**)
-- Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
-- Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
-- Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
+- **Core engine baseline (2-vCPU x86_64 Linux, v3.5 64-token baseline, 3-run median, `cargo run --release -p retaim-bench -- 400`)**:
+  - Core rollout (1 thread, raw): **663 games/s · 103,309 steps/s** (peak **694 games/s · 108,145 steps/s**)
+  - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
+  - Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
+  - Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
+- **v4.0 End-to-End RL Training (Apple M4 10-core GPU, Metal + FP16 AMP, `d=128 h=4 L=3`, 80-token unified encoder, `128 envs × 64`, `mb=1024`)**:
+  - Steady-state throughput (with 20-slot Stratified PFSP active): **~3,640–4,170 steps/s** (`cpu_env ≈ 16–22 ms`, `opt ≈ 1,395 ms`)
+  - L1d encoder LUTs: compile-time guarded **≤ 28 KiB** (`TOTAL_LUT_BYTES`)
 
 ---
 
@@ -103,21 +104,29 @@ cargo run --release -p retaim-bench -- 400
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- train --preset m4
 
+# Asymmetric 1vN focus training against the 310-deck community pool
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
+  --no-default-features --features metal -- train --preset m4 \
+  --decks decks/community.toml --focus-decks decks/focus_linnea.toml \
+  --focus-ratio 0.85 --mix-random 0.15 --updates 30000 \
+  --save checkpoints/m4_v4_linnea_1vn
+
 # Resume training seamlessly from a saved checkpoint (or --preset m4-pro for M4 Pro/Max)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- train --preset m4 \
-  --updates 5000 --resume checkpoints/m4_sota_v2 --lr 1.5e-4 --save checkpoints/m4_strong
+  --updates 5000 --resume checkpoints/m4_sota_v35 --lr 1.5e-4 --save checkpoints/m4_strong
 
 # Evaluate raw policy + Gumbel SO-ISMCTS (8 determinized worlds x 16 sims = 128 sims)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- eval --preset m4 \
   --checkpoint checkpoints/m4_strong --games 32 --search-worlds 8 --search-sims 16
 
-# Play live on genius-invokation/packages/server with Gumbel SO-ISMCTS
+# Play live on genius-invokation/packages/server with low-latency AMX + Gumbel SO-ISMCTS
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
-  --no-default-features --features metal -- bot --preset m4 \
-  --server http://127.0.0.1:3000 --checkpoint checkpoints/m4_strong \
-  --search-worlds 8 --search-sims 16
+  --no-default-features --features amx -- bot --preset m4 \
+  --server https://play.piovium.org --name "Retaim v4.0-1vN" \
+  --checkpoint checkpoints/m4_strong --loop \
+  --search-worlds 64 --search-sims 256 --search-max-actions 20
 ```
 
 ### 3. GCP Spot L4 (`g2-standard-8` / `g2-standard-16` — CUDA + CubeCL Fusion)
@@ -126,7 +135,7 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features cuda -- train --preset l4
 ```
 
-### 4. CPU Smoke Test & Heuristic Server Bot
+### 4. CPU Smoke Test, Heuristic Server Bot & Pre-Built Releases
 ```bash
 # Fast CPU smoke test
 cargo run --release -p retaim-ai -- train --preset cpu --updates 10
@@ -135,6 +144,8 @@ cargo run --release -p retaim-ai -- train --preset cpu --updates 10
 cargo run --release -p retaim-ai -- bot \
   --server http://127.0.0.1:3000 --heuristic --name RetaimHeuristic
 ```
+
+Pre-built release binaries for 6 targets (`macos-arm64-{amx,metal}`, `linux-x86_64-{flex,wgpu}`, `windows-x86_64-{flex,wgpu}`) are built automatically by [`.github/workflows/release.yml`](./.github/workflows/release.yml) on `v*` / `model/*` tags or manual `workflow_dispatch`.
 
 ---
 
@@ -145,7 +156,7 @@ cargo run --release -p retaim-ai -- bot \
 git clone --recursive https://github.com/piovium/retaim-invokation.git
 mise install
 
-# Run all pure-Rust checks (fmt, clippy -D warnings, 43 tests, UPSTREAM.toml & 24 decks)
+# Run all pure-Rust checks (fmt, clippy -D warnings, 65 tests, UPSTREAM.toml & 339 decks)
 mise run verify   # or: cargo xtask verify
 
 # Typecheck TypeScript compiler/oracle/E2E harness
@@ -154,11 +165,12 @@ mise run typecheck
 # Sync to a newer vendor/genius-invokation commit (copies protos, regenerates v2 tables, checks decks)
 mise run sync
 
-# Run full 4-layer TS oracle parity + Layer 4 Protobuf Wire E2E (requires built submodule)
+# Run full multi-layer TS oracle parity + Layer 4 / 4.5 Protobuf Wire E2E (requires built submodule)
 pnpm --dir vendor/genius-invokation install --frozen-lockfile
 pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
 mise run parity
 mise run e2e
+mise run bridge-parity
 ```
 
 ---

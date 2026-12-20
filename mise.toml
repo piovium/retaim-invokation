@@ -23,11 +23,11 @@ description = "Sync pinned vendor/genius-invokation protos and regenerate v2 Rus
 run = "cargo xtask sync --apply"
 
 [tasks.parity]
-description = "Run zero-ignored-fields upstream Vitest (188) and live TS oracle fuzz suites"
+description = "Run zero-ignored-fields upstream Vitest (189) and live TS oracle fuzz suites"
 run = "cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1"
 
 [tasks.e2e]
-description = "Run Layer 4 live @gi-tcg/core Protobuf Wire E2E across all 24 TOML decks"
+description = "Run Layer 4 live @gi-tcg/core Protobuf Wire E2E across v7.3.0 meta & classic TOML decks"
 run = [
   "cargo build --release -p retaim-proto --example proto_stdio_bot",
   "node ts/src/e2e_proto/run_e2e.ts --games 12 --bot target/release/examples/proto_stdio_bot",
