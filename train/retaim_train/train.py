@@ -821,29 +821,18 @@ def run_training(cfg: TrainConfig) -> None:
     rnad_chunk = _maybe_compile(_rnad_chunk_raw, cfg.compile_mode, device)
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
-    def _ppo_step_raw(
+    def _fwd_bwd_raw(
         obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, ent_c, lam_kl
     ):
-        for opt in optimizers:
-            opt.zero_grad(set_to_none=True)
         loss, metrics = _compute_ppo_loss(
             model, obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m,
             belief_col_w, hl_bin_centers, cfg.clip_coef, cfg.vf_coef, cfg.belief_coef,
             ent_c, lam_kl, amp_dtype,
         )
         loss.backward()
-        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
-        for opt in optimizers:
-            opt.step()
-        if cfg.simba_proj:
-            apply_simba_projection_(trunk_2d)
-        return metrics.clone(), gnorm.detach().clone()
+        return metrics.clone()
 
-    # Use non-cudagraph mode for backward+optimizer if reduce-overhead conflicts with multiple optimizers
-    ppo_compile_mode = cfg.compile_mode
-    if ppo_compile_mode == "reduce-overhead" and cfg.optimizer == "muon":
-        ppo_compile_mode = "default"
-    ppo_step = _maybe_compile(_ppo_step_raw, ppo_compile_mode, device)
+    fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
 
     mark_step = (
         torch.compiler.cudagraph_mark_step_begin
@@ -1255,9 +1244,11 @@ def run_training(cfg: TrainConfig) -> None:
                 ep_mbs = 0
                 for start in range(0, batch_total, mb):
                     idx = perm[start : start + mb]
+                    for opt in optimizers:
+                        opt.zero_grad(set_to_none=True)
                     mark_step()
                     reg_slice = gpu_reg_lp.index_select(0, idx) if gpu_reg_lp is not None else None
-                    m_vec, gn = ppo_step(
+                    m_vec = fwd_bwd_step(
                         all_obs.index_select(0, idx),
                         all_tok.index_select(0, idx),
                         all_eq.index_select(0, idx),
@@ -1272,8 +1263,13 @@ def run_training(cfg: TrainConfig) -> None:
                         cur_ent_coef,
                         lambda_kl,
                     )
+                    gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    for opt in optimizers:
+                        opt.step()
+                    if cfg.simba_proj:
+                        apply_simba_projection_(trunk_2d)
                     metrics_acc.add_(m_vec)
-                    gnorm_acc.add_(gn)
+                    gnorm_acc.add_(gn.detach())
                     ep_akl.add_(m_vec[7])
                     mb_count += 1
                     ep_mbs += 1
