@@ -4,6 +4,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 - **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
 - **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for the complete operational handbook covering CLI flags, backends, `xtask` sync/verify workflows, and invariants.
+- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living v1 roadmap synthesized from our 4-specialist cross-challenge audit (`v4.1` → `v6.0`).
 
 ---
 
