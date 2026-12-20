@@ -1,6 +1,6 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v1.3 (2026-12-20)**
+> **Living Document — v1.4 (2026-12-20)**
 > Synthesized from a 3-pass multi-model audit: (1) 4-specialist codebase/log cross-challenge, (2) independent `Gemini Helium (XHigh)` fact-check & red-team review, and (3) fresh-context `inherit`-model source verification grounded directly in the v4.0 codebase and 24 live human matches on `play.piovium.org`.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
@@ -55,12 +55,12 @@
 > **Target**: Weeks 1–2 · **Zero retraining & zero checkpoint format break**
 
 ### 1A. Search & Live-Play Correctness
-- [ ] **Fix Gumbel prior-collapse veto & inner-wave deadline check** (`crates/retaim-ai/src/search_nn.rs:626, 1012, 1112–1138`): use budget-invariant halving (scale prior weight relative to `gumbel_sigma` or drop priors from Phase 2+ ranking, using priors only for `m_init` & tiebreaks), select finalists with `visits >= 128` by best empirical `Q` (or mild LCB), and add a deadline check inside the inner wave loop (`L1012`) to prevent 1-wave overshoot.
-- [ ] **Fix `all_placeholder` attachment bug** (`crates/retaim-ai/src/search_nn.rs:494`): synthesize unattached opponent hand/pile placeholders individually while preserving attached UIDs (e.g., Conductive).
-- [ ] **Collapse duplicate `RerollDice` presets** (`crates/retaim-ai/src/search_nn.rs:939–962`): deduplicate root candidates via `reroll_preset_to_keep_mask_v2` / `reroll_keep_mask_to_pool` **before** `candidates.truncate(m_init)` and sum their priors (reclaims ~50–70% Phase 2 compute both live and offline).
-- [ ] **Adaptive time budgeting & early stopping** (`crates/retaim-ai/src/main.rs:688`): scale per-move cap by `t.current` bank time, phase, legal branching, policy entropy, and Q-margin (`<200ms` on trivial `prior > 0.98` moves; `8–12s` on critical round-2/3 turns).
-- [ ] **Deterministic multi-ply Fast-Action Lethal DFS** (`crates/retaim-ai/src/search_nn.rs:808`): bounded DFS (depth `≤ 5`, `<5ms`) over zero-opponent-response fast actions + final combat kill (`observer == current_actor`).
-- [ ] **`rayon` parallel wave descent + GPU-only `F16`/bucketing**: parallelize CPU tree descent/encoding across the wave on all backends; explicitly cast loaded F32 `.bpk` checkpoints to **`F16` on `metal`/`cuda`/`wgpu`** with fixed batch buckets (`16/32/64`) for live `bot`/`eval`; keep **`F32`** on `flex`/`amx` (with a defensive `F32` load guard if an `F16`/`.rnad.mpk` file is ever passed, preventing scalar `f16` loops in `burn-flex-0.22.1`). Benchmark `amx` vs `flex` wave latency before locking bot defaults.
+- [x] **Fix Gumbel prior-collapse veto & inner-wave deadline check** (`crates/retaim-ai/src/search_nn.rs`): bounded-prior `halving_score` caps relative log-prob penalty to `[-4, 0]` with visit-decayed prior weight, finalist re-ranking among visited edges (`visits >= 64 && visits >= max_visits / 2`) uses empirical `Q + 1e-4 * clamp(rel_lp, -4, 0)`, and Stage-2 wave descent checks `deadline` before each simulation.
+- [x] **Fix `all_placeholder` attachment bug** (`crates/retaim-ai/src/search_nn.rs`): synthesizes unattached opponent hand/pile placeholders individually while preserving attached UIDs (e.g., Conductive).
+- [x] **Collapse duplicate `RerollDice` presets** (`crates/retaim-ai/src/search_nn.rs`): deduplicates root candidates via `reroll_preset_to_keep_mask_v2` / `reroll_keep_mask_to_pool` **before** `candidates.truncate(m_init)`, aggregates log-probs (LSE) and edge priors, and short-circuits when only 1 unique pool remains.
+- [x] **Adaptive time budgeting & early stopping** (`crates/retaim-ai/src/main.rs`, `search_nn.rs`): `compute_adaptive_move_cap` scales per-move cap by `t.current` bank time, phase, round, and legal branching (`[0.4s, 9.0s]`), plus live-deadline early stopping when top-1 decisively leads top-2.
+- [x] **Deterministic multi-ply Fast-Action Lethal DFS** (`crates/retaim-ai/src/search_nn.rs`): bounded DFS (depth `≤ 4`, `≤ 128` nodes, `< 4ms`) over zero-RNG, zero-draw, observer-only fast actions ending in a guaranteed combat kill.
+- [x] **`rayon` parallel wave descent + GPU-only `F16`/bucketing**: parallelizes CPU determinization and leaf encoding across waves (`>= 16` leaves); `load_checkpoint_for_inference` casts `.bpk` to `F16` on `metal`/`cuda`/`wgpu` with fixed batch buckets (`16/32/64`) and keeps `F32` defensively on `flex`/`amx`. *(AMX vs Flex latency benchmark remains to be recorded.)*
 
 ### 1B. Honest Evaluation & Post-Mortem Tooling
 - [ ] **`retaim-ai arena` (offline Elo ladder)**: maintain 5–6 immutable anchor checkpoints per patch + a frozen 20-deck stratified benchmark pool (top 5 archetypes). Run **400 paired mirror games** per pairing (95% Wilson CI `≈ ±34 Elo`), compute **Bradley-Terry / BayesElo**, and enforce a mandatory **Search-Delta Gate (`Search vs Raw > +50 Elo`)**.
@@ -69,10 +69,10 @@
 - [ ] **`retaim-ai eval-replays`**: score win-probability calibration against held-out matches (`runs/matches/*.json` or frozen bot-vs-anchor games) — report **Brier skill score, 10-bin ECE (gated at `n ≥ 100` matches), and top-1 human action agreement**.
 
 ### 1C. Cloud Spot Resilience, Patch-Cliff Buffer & CI
-- [ ] **Spot-safe atomic checkpoints + `ckpt_stem` `.bpk` fix + PFSP resume + FP16 guard**: fix `ckpt_stem` (`ppo.rs:899–901`) to strip both `.bpk` and `.mpk` (preventing silent `--resume *.bpk` metadata loss), handle `SIGTERM`, write `<stem>.tmp` → atomic `rename`, persist the 20-slot `StratifiedPfspPool` weights/stats and RNG state on `--resume`, and skip `optim.step` if gradients contain `Inf`/`NaN` on Metal FP16.
-- [ ] **Atomic `cargo xtask sync --apply`**: stage `v2/generated/`, `generated_share_ids.rs`, and `game_version` in a temp dir before swapping; make `check-upstream` fail CI if `generated_share_ids.rs` commit header drifts from `UPSTREAM.toml`.
-- [ ] **Extend compile-time headroom**: shrink `SKILL_PACKED_LUT` from `[u8; 4]` to `u16` (15 used bits → `TOTAL_LUT_BYTES` drops from `27,461 → 20,421 B` / `19.9 KiB`, ~15+ patches headroom) with **compile-time `const` assertions** for `max_dice < 8`, `max_energy < 8`, and `≤ 6` flags, and widen `tag_bit` from `u64 → u128`.
-- [ ] **CI & Release hardening**: add Linux `cuda` archive to `.github/workflows/release.yml`; add `wgpu`/`amx` compile checks and TS `typecheck` to `.github/workflows/ci.yml`.
+- [~] **Spot-safe atomic checkpoints + `ckpt_stem` `.bpk` fix + PFSP resume + FP16 guard**: `SIGTERM` graceful save & `ckpt_stem` `.bpk` fix landed in `bc80b1f`; atomic `<stem>.tmp` → `rename` checkpoint/optim/json saves added. *Remaining: persist 20-slot `StratifiedPfspPool` + RNG state on `--resume`, and add finite-grad guard on Metal FP16.*
+- [x] **Atomic `cargo xtask sync --apply`**: stages `v2/generated/` in `target/v2_generated_staging` before swapping atomically, regenerates `generated_share_ids.rs` atomically from `vendor/genius-invokation/packages/assets-manager/src/data/share_id.json` (`cargo xtask regen-share-ids`), and `check-upstream` now fails CI on commit-header drift.
+- [~] **Extend compile-time headroom**: `SKILL_PACKED_LUT` shrunk from `[u8; 4]` to `u16` (`TOTAL_LUT_BYTES <= 21 KiB` compile-time guard, `27,461 → 20,421 B`) with `const` overflow assertions. *Remaining: widen `tag_bit` from `u64 → u128`.*
+- [~] **CI & Release hardening**: added `wgpu` compile check and parallel TS `typecheck` job to `.github/workflows/ci.yml`. *Remaining: add Linux `cuda` archive to `.github/workflows/release.yml` and `amx` compile check.*
 
 ### Phase 1 Exit Criteria
 - Zero lower-Q picks from collapsed priors on regression replays (`room162` rpc 88, `room8858` rpc 28).
@@ -114,7 +114,7 @@
   - Add a **separate undiscounted win-outcome BCE head (`z ∈ {0, 1}`)** using **cross-rollout deferred episode outcome labeling** (avoiding truncation bias since `T = 64 < avg_ep_len ≈ 72`), keeping discounted `ret_t` on `V_oracle`/`V_pub` for GAE/RL consistency — and wire **`2·σ(win_logit) - 1`** into `forward_search` so MCTS leaf evaluation actually consumes the calibrated win probability.
   - Add legal-action **logit z-loss** (`1e-4 * mean(logits^2)`) to prevent unbounded Action-phase logit ratcheting under `rnad_sync`.
   - Switch `PfspEntry` win-rates to **EMA (`α=0.05`)** so opponent priorities stay fresh.
-- [ ] **Full 2-phase Ping-Pong + Async Eval**: overlap Half-B CPU step with `t+1` Half-A GPU inference; unlock Ping-Pong for `n >= 256` on M4/M5 Pro/Max; move periodic anchor eval off the GPU critical path.
+- [~] **Full 2-phase Ping-Pong + Async Eval**: zero-cat 2-phase Ping-Pong landed in `bc80b1f` (with `RETAIM_PINGPONG` toggle); *remaining: unlock Ping-Pong default for `n >= 256` on Apple Silicon and move periodic anchor eval off the GPU critical path.*
 
 ### 3B. `d=256` Generalist Foundation (GCP Spot L4 / RTX 4090–5090)
 - [ ] Train `d=256, h=8, L=5` Foundation with stratified curriculum (**70% top-25 meta / 20% community tail (310 decks) / 10% synergy-random**) for ~500M–800M steps (~15–24h on Spot L4 ≈ `$7–11`, or ~2–4h on RTX 4090/5090).
@@ -168,3 +168,4 @@ Decisions reached in the 4-specialist cross-challenge to keep engineering focuse
 | v1.1 | 2026-12-20 | Upgraded after independent `Gemini Helium (XHigh)` fact-check: fixed 8 code/log inaccuracies (`focus_vs_search_d2_wr`, `room8678`, `332004 = Strategize`, `TOTAL_LUT_BYTES = 27,461 → 20,421 B`, `tag_bit = 52/64`, Huber/1vN diagnosis, `search_nn.rs` RerollDice target, `HashSet` `opp_seen_initial_defs`), added 3 missed blind spots (deadline-abort stale pick, CPU/AMX `F16` load trap, `opp.pile` belief mismatch), tightened Foundation gates (400 games + Linnea H2H + `n ≥ 100` Brier skill score), and moved same-turn deterministic fast-action reuse into Phase 2. |
 | v1.2 | 2026-12-20 | Verified by 3rd-pass `inherit`-model source audit: corrected two false Helium claims (`.bpk` saves F32 master weights, only `.rnad.mpk` is F16; `search_nn.rs:999` break falls through to `L1112` re-sort), added silent `ckpt_stem` `.bpk` `--resume` bug (`ppo.rs:899`), specified cross-rollout deferred `z ∈ {0,1}` labeling + wiring `2·σ(win_logit)-1` into `forward_search`, and refreshed `m4_v4_linnea_1vn` baseline to `upd ~19,900` (`16` consecutive `100%` evals). |
 | v1.3 | 2026-12-20 | Added explicit working-hypothesis disclaimer so future agents and engineers continuously revise (or overturn) planned items, gates, and rejected traps based on real empirical tests. |
+| v1.4 | 2026-12-20 | Landed Phase 1A search fixes (bounded-prior halving + finalist Q-pick, inner-wave deadline, `all_placeholder` attachment fix, `RerollDice` dedup, adaptive time budget + early stop, deterministic fast-action lethal DFS, `rayon` wave prep + GPU-only `F16`/bucketing), Phase 1C items (`SKILL_PACKED_LUT` `u16`, atomic checkpoints, atomic `xtask sync` + `generated_share_ids.rs` regen/check, `ci.yml` `wgpu` + TS `typecheck`), and synced `bc80b1f` (`SIGTERM`, `ckpt_stem` `.bpk`, zero-cat Ping-Pong). |

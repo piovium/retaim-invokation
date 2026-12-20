@@ -187,3 +187,4 @@ Retaim Invokation would not be possible without the help, work, and feedback of 
   - **就是艺术派大星** ([米游社](https://www.miyoushe.com/ys/accountCenter/postList?id=359009211)) for sharing his multi-version pre-built deck collection and strategy guides (v5.2–v7.3).
 - **Live Playtesting & Feedback**: Thanks to **飞翔的蒲公英** ([@nana-nahida](https://github.com/nana-nahida)), **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)), **严傀**, **就是艺术派大星**, and all fellow community players who battled the AI live and provided invaluable replays and feedback.
 - **Project Name**: Thanks to **taim** ([@Taimevraiment](https://github.com/Taimevraiment)) for inspiring the name "Retaim".
+- **AI Engineering Collaborator**: **Antigravity (Google DeepMind)** for collaborating on the v2 GTS AOT compiler, SOTA v4.0 PerceiverIO + R-NaD RL stack, 4-layer zero-diff parity harness, live server integration, and engineering roadmap.
