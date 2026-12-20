@@ -165,7 +165,7 @@ fn cuda_split_k_groups() -> usize {
             std::env::var("RETAIM_CUDA_SPLIT_K")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(64)
+                .unwrap_or(512)
                 .max(1)
         })
     }
@@ -184,7 +184,7 @@ fn cuda_infer_split_k_groups() -> usize {
             std::env::var("RETAIM_CUDA_INFER_SPLIT_K")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(0)
+                .unwrap_or(2048)
         })
     }
     #[cfg(not(feature = "cuda"))]
@@ -202,7 +202,7 @@ fn cuda_target_m() -> usize {
             std::env::var("RETAIM_CUDA_TARGET_M")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(0)
+                .unwrap_or(128)
         })
     }
     #[cfg(not(feature = "cuda"))]
@@ -233,8 +233,8 @@ fn cuda_split_k_2stage() -> bool {
         static TWO_STAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *TWO_STAGE.get_or_init(|| {
             std::env::var("RETAIM_CUDA_2STAGE")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false)
+                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true)
         })
     }
     #[cfg(not(feature = "cuda"))]
@@ -607,8 +607,9 @@ pub struct ForwardAllOut {
 struct HybridBlock {
     qkv: Linear,
     o_proj: Linear,
-    cross_q: Linear,
-    cross_o: Linear,
+    // 2-hop cross-attention (`layer == 0 || layer + 1 == n_layers`)
+    cross_q: Option<Linear>,
+    cross_o: Option<Linear>,
     // SwiGLU (`!use_relu_sq`)
     gate_up: Option<Linear>,
     down: Option<Linear>,
@@ -621,9 +622,17 @@ struct HybridBlock {
 }
 
 impl HybridBlock {
-    fn new(d: usize, n_heads: usize, use_relu_sq: bool, device: &Device) -> Self {
+    fn new(d: usize, n_heads: usize, use_relu_sq: bool, has_cross: bool, device: &Device) -> Self {
         let head_dim = (d / n_heads.max(1)).max(1);
         let d_ff = d * 2;
+        let (cross_q, cross_o) = if has_cross {
+            (
+                Some(LinearConfig::new(d, d).with_bias(false).init(device)),
+                Some(LinearConfig::new(d, d).with_bias(false).init(device)),
+            )
+        } else {
+            (None, None)
+        };
         let (gate_up, down, relu_fc1, relu_fc2) = if use_relu_sq {
             (
                 None,
@@ -642,8 +651,8 @@ impl HybridBlock {
         Self {
             qkv: LinearConfig::new(d, d * 3).with_bias(false).init(device),
             o_proj: LinearConfig::new(d, d).with_bias(false).init(device),
-            cross_q: LinearConfig::new(d, d).with_bias(false).init(device),
-            cross_o: LinearConfig::new(d, d).with_bias(false).init(device),
+            cross_q,
+            cross_o,
             gate_up,
             down,
             relu_fc1,
@@ -660,7 +669,7 @@ impl HybridBlock {
         x: Tensor<3>,
         k_ctx_t: &Tensor<4>,
         v_ctx: &Tensor<4>,
-        ctx_pad: &Tensor<4, Bool>,
+        ctx_bias: &Tensor<4>,
         w_dtype: FloatDType,
         pure_f16_infer: bool,
         pure_lowp_infer: bool,
@@ -694,29 +703,23 @@ impl HybridBlock {
         let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
         let attn = safe_attn_softmax(scores, w_dtype);
         let self_out = attn.matmul(v).swap_dims(1, 2).reshape([bsz, seq, d]);
-        let x = x + linear_3d(&self.o_proj, self_out, split_k);
+        let mut x = x + linear_3d(&self.o_proj, self_out, split_k);
 
-        // 2. Core -> Context Cross-Attention (32 x 64, shared projected K/V)
-        let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
-        let q_c = fast_rms_norm_swap12(
-            linear_3d(&self.cross_q, h2, split_k).reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
-        let mask_val = if w_dtype == FloatDType::F16 {
-            -1e4f32
-        } else {
-            -1e9f32
-        };
-        let c_scores = q_c
-            .matmul(k_ctx_t.clone())
-            .mul_scalar(self.scale)
-            .mask_fill(ctx_pad.clone(), mask_val);
-        let c_attn = safe_attn_softmax(c_scores, w_dtype);
-        let cross_out = c_attn
-            .matmul(v_ctx.clone())
-            .swap_dims(1, 2)
-            .reshape([bsz, seq, d]);
-        let x = x + linear_3d(&self.cross_o, cross_out, split_k);
+        // 2. Core -> Context Cross-Attention (32 x 64, shared projected K/V, additive bias, 2-hop)
+        if let (Some(cross_q), Some(cross_o)) = (&self.cross_q, &self.cross_o) {
+            let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
+            let q_c = fast_rms_norm_swap12(
+                linear_3d(cross_q, h2, split_k).reshape([bsz, seq, self.n_heads, self.head_dim]),
+                pure_f16_infer,
+            );
+            let c_scores = q_c.matmul(k_ctx_t.clone()).mul_scalar(self.scale) + ctx_bias.clone();
+            let c_attn = safe_attn_softmax(c_scores, w_dtype);
+            let cross_out = c_attn
+                .matmul(v_ctx.clone())
+                .swap_dims(1, 2)
+                .reshape([bsz, seq, d]);
+            x = x + linear_3d(cross_o, cross_out, split_k);
+        }
 
         // 3. FFN (Core 32 tokens only)
         let h3 = fast_rms_norm(x.clone(), pure_f16_infer);
@@ -789,7 +792,10 @@ impl RetaimNetConfig {
         let head_dim = (d / n_heads).max(1);
         let cross_kv = LinearConfig::new(d, d * 2).with_bias(false).init(device);
         let blocks = (0..self.n_layers)
-            .map(|_| HybridBlock::new(d, n_heads, self.use_relu_sq, device))
+            .map(|i| {
+                let has_cross = i == 0 || i + 1 == self.n_layers;
+                HybridBlock::new(d, n_heads, self.use_relu_sq, has_cross, device)
+            })
             .collect();
 
         // Pooled context `[core_out[:, 29, :], core_out.mean(1), g_proj] -> d`
@@ -1130,13 +1136,21 @@ impl RetaimNet {
             ])
             .reshape([bsz, NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM]);
 
-        // Context 64 padding mask (`OPP_DECK_TOK_IDX = 95` is always present)
+        // Context 64 additive padding bias (`OPP_DECK_TOK_IDX = 95` is always present)
+        let mask_scale = if w_dtype == FloatDType::F16 {
+            1e4f32
+        } else {
+            1e9f32
+        };
         let ctx_present = t_feat
             .clone()
             .slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..1]);
-        let ctx_pad = ctx_present
-            .reshape([bsz, 1, 1, CONTEXT_TOKENS])
-            .lower_elem(0.5);
+        let ctx_bias = ctx_present
+            .lower_elem(0.5)
+            .float()
+            .cast(w_dtype)
+            .mul_scalar(-mask_scale)
+            .reshape([bsz, 1, 1, CONTEXT_TOKENS]);
 
         // Extract 5-bank target routing one-hot (`t_feat[:, 6..16, 14..19]`)
         let hand_bank_oh = need_policy_tensors.then(|| {
@@ -1345,7 +1359,7 @@ impl RetaimNet {
                 core,
                 &k_ctx_t,
                 &v_ctx,
-                &ctx_pad,
+                &ctx_bias,
                 w_dtype,
                 pure_f16_infer,
                 pure_lowp_infer,
@@ -2151,6 +2165,17 @@ mod tests {
                 "EMA mismatch: {n} vs {expected}"
             );
         }
+
+        // Verify 2-hop cross-attention placement on n_layers = 4 (layers 0 & 3 only)
+        let hop_cfg = RetaimNetConfig::new()
+            .with_d_model(d)
+            .with_n_heads(4)
+            .with_n_layers(4);
+        let hop_model = hop_cfg.init(&infer_device);
+        assert!(hop_model.blocks[0].cross_q.is_some());
+        assert!(hop_model.blocks[1].cross_q.is_none());
+        assert!(hop_model.blocks[2].cross_q.is_none());
+        assert!(hop_model.blocks[3].cross_q.is_some());
 
         // Verify custom vocab_size != 8192 remains safe for id_emb and static_sem lookups
         let custom_model = RetaimNetConfig::new()
