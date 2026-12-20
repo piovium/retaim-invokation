@@ -804,12 +804,17 @@ impl HybridBlock {
         v_ctx: &Tensor<4>,
         ctx_bias: &Tensor<4>,
         w_dtype: FloatDType,
+        is_infer: bool,
         pure_f16_infer: bool,
         pure_lowp_infer: bool,
     ) -> Tensor<3> {
         let [bsz, seq, d] = x.dims();
-        let use_fused_infer = pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = split_k_mode(pure_lowp_infer);
+        let use_fused_infer = is_infer || pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
+        let split_k = if is_infer && !pure_lowp_infer {
+            SplitKMode::Off
+        } else {
+            split_k_mode(pure_lowp_infer)
+        };
 
         // 1. Core Self-Attention (32 x 32)
         let h1 = fast_rms_norm(x.clone(), pure_f16_infer);
@@ -1118,17 +1123,33 @@ impl RetaimNet {
                 ));
             }
         }
+        if target_dtype != FloatDType::F32 {
+            self.cast_infer_buffers(target_dtype);
+        }
         Ok(self)
     }
 
-    /// Cast all floating-point parameters of this module to `dtype` (e.g. `BF16` / `F16` on GPU).
-    pub fn cast_float_dtype(self, dtype: FloatDType) -> Self {
+    #[inline]
+    fn cast_infer_buffers(&mut self, dtype: FloatDType) {
+        if self.static_sem.dtype() != DType::from(dtype) {
+            self.static_sem = self.static_sem.clone().cast(dtype);
+        }
+        if self.mulligan_bits.dtype() != DType::from(dtype) {
+            self.mulligan_bits = self.mulligan_bits.clone().cast(dtype);
+        }
+        // Keep `hl_bin_centers` in FP32 for accurate HL-Gauss expected-value reduction.
+    }
+
+    /// Cast all floating-point parameters (and non-Param inference buffers `static_sem` /
+    /// `mulligan_bits`, keeping `hl_bin_centers` FP32) of this module to `dtype`.
+    pub fn cast_float_dtype(mut self, dtype: FloatDType) -> Self {
         struct CastMapper(FloatDType);
         impl ModuleMapper for CastMapper {
             fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
                 param.map(|t| t.cast(self.0))
             }
         }
+        self.cast_infer_buffers(dtype);
         let mut mapper = CastMapper(dtype);
         self.map(&mut mapper)
     }
@@ -1258,6 +1279,7 @@ impl RetaimNet {
         &self,
         ids: Tensor<2, Int>,
         out_dtype: FloatDType,
+        is_infer: bool,
         pure_lowp_infer: bool,
     ) -> Tensor<3> {
         let max_id_emb = (self.id_emb.weight.dims()[0].saturating_sub(1)) as i64;
@@ -1269,7 +1291,7 @@ impl RetaimNet {
         let emb = {
             #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
             {
-                if pure_lowp_infer {
+                if is_infer || pure_lowp_infer {
                     // Pure inference (no backward): fast vectorized `float_select` without
                     // expanding a 32x index buffer for `gather`.
                     self.id_emb.forward(ids)
@@ -1285,7 +1307,7 @@ impl RetaimNet {
             }
             #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
             {
-                let _ = pure_lowp_infer;
+                let _ = (is_infer, pure_lowp_infer);
                 self.id_emb.forward(ids)
             }
         };
@@ -1304,6 +1326,7 @@ impl RetaimNet {
         token_ids: Tensor<2, Int>,
         char_equip_ids: Tensor<2, Int>,
         need_policy_tensors: bool,
+        is_infer: bool,
     ) -> (
         Tensor<2>,
         Option<Tensor<3>>,
@@ -1314,8 +1337,12 @@ impl RetaimNet {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let use_fused_infer = pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = split_k_mode(pure_lowp_infer);
+        let use_fused_infer = is_infer || pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
+        let split_k = if is_infer && !pure_lowp_infer {
+            SplitKMode::Off
+        } else {
+            split_k_mode(pure_lowp_infer)
+        };
 
         let actor_obs = if actor_obs.dtype() != DType::from(w_dtype) {
             actor_obs.cast(w_dtype)
@@ -1384,9 +1411,9 @@ impl RetaimNet {
                 .clone()
                 .slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS]);
 
-            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype, pure_lowp_infer);
-            let emb_6_32 = self.embed_ids(tok_6_32, w_dtype, pure_lowp_infer);
-            let emb_32_96 = self.embed_ids(tok_32_96, w_dtype, pure_lowp_infer);
+            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype, is_infer, pure_lowp_infer);
+            let emb_6_32 = self.embed_ids(tok_6_32, w_dtype, is_infer, pure_lowp_infer);
+            let emb_32_96 = self.embed_ids(tok_32_96, w_dtype, is_infer, pure_lowp_infer);
 
             let sem_all = self.lookup_static_sem(tok_mapped, w_dtype);
             let sem_0_6 = sem_all
@@ -1400,7 +1427,7 @@ impl RetaimNet {
                 sem_all.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..STATIC_SEM_DIM]);
 
             let eq_vec = self
-                .embed_ids(eq_mapped, w_dtype, pure_lowp_infer)
+                .embed_ids(eq_mapped, w_dtype, is_infer, pure_lowp_infer)
                 .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
 
             let t_0_6 = t_feat
@@ -1452,7 +1479,7 @@ impl RetaimNet {
             let ids_all = Tensor::cat(vec![token_ids, char_equip_ids], 1);
             let mapped_all = self.remap_dense_ids(ids_all);
             let tok_mapped = mapped_all.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS]);
-            let emb_all = self.embed_ids(mapped_all, w_dtype, pure_lowp_infer); // [B, 120, 32]
+            let emb_all = self.embed_ids(mapped_all, w_dtype, is_infer, pure_lowp_infer); // [B, 120, 32]
             let id_vec = emb_all
                 .clone()
                 .slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..EMB_DIM]); // [B, 96, 32]
@@ -1556,6 +1583,7 @@ impl RetaimNet {
                 &v_ctx,
                 &ctx_bias,
                 w_dtype,
+                is_infer,
                 pure_f16_infer,
                 pure_lowp_infer,
             );
@@ -1836,7 +1864,7 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true);
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
         let log_probs = self.policy_from_backbone(
             &ctx,
             core_out.as_ref().unwrap(),
@@ -1855,7 +1883,8 @@ impl RetaimNet {
         char_equip_ids: Tensor<2, Int>,
         critic_priv: Tensor<2>,
     ) -> (Tensor<1>, Tensor<1>) {
-        let (ctx, _, _, _) = self.encode_backbone(actor_obs, token_ids, char_equip_ids, false);
+        let (ctx, _, _, _) =
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, false, true);
         let v_logits = self.oracle_hl_logits_only(ctx.clone(), critic_priv);
         let v_oracle = self.hl_expected_scalar(v_logits);
         let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
@@ -1872,7 +1901,7 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true);
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
         let log_probs = self.policy_from_backbone(
             &ctx,
             core_out.as_ref().unwrap(),
@@ -1895,7 +1924,7 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true);
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
         let log_probs = self.policy_from_backbone(
             &ctx,
             core_out.as_ref().unwrap(),
@@ -1917,7 +1946,7 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true);
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
         let log_probs = self.policy_from_backbone(
             &ctx,
             core_out.as_ref().unwrap(),
@@ -1946,7 +1975,7 @@ impl RetaimNet {
         let split_k = split_k_mode(pure_lowp_infer);
 
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true);
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, false);
         let core_out = core_out.unwrap();
         let ctx_tok = ctx_tok.unwrap();
         let log_probs = self.policy_from_backbone(

@@ -27,6 +27,8 @@ interface CliArgs {
   games: number;
   seed: number;
   verifyParity: boolean;
+  reverseConcurrent: boolean;
+  policy: "greedy" | "random";
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -38,6 +40,8 @@ function parseArgs(argv: string[]): CliArgs {
   let games = 5;
   let seed = 73001;
   let verifyParity = false;
+  let reverseConcurrent = false;
+  let policy: "greedy" | "random" = "greedy";
   let botCmd: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -50,6 +54,14 @@ function parseArgs(argv: string[]): CliArgs {
       seed = Number(argv[++i]!);
     } else if (a === "--verify-parity") {
       verifyParity = true;
+    } else if (a === "--reverse-concurrent") {
+      reverseConcurrent = true;
+    } else if (a === "--policy" && argv[i + 1]) {
+      const p = argv[++i]!;
+      if (p !== "greedy" && p !== "random") {
+        throw new Error(`Invalid --policy "${p}" (expected "greedy" or "random")`);
+      }
+      policy = p;
     } else if (a === "--bot") {
       botCmd = argv.slice(i + 1);
       break;
@@ -66,7 +78,7 @@ function parseArgs(argv: string[]): CliArgs {
       "proto_stdio_bot",
     ];
   }
-  return { giRepo, botCmd, games, seed, verifyParity };
+  return { giRepo, botCmd, games, seed, verifyParity, reverseConcurrent, policy };
 }
 
 class ProtoStdioBot {
@@ -256,15 +268,42 @@ async function main() {
       const d1 = decks[(g * 3 + 1) % decks.length]!;
       const deck0 = { characters: d0.characters, cards: d0.cards };
       const deck1 = { characters: d1.characters, cards: d1.cards };
-      await bots[0]!.send({ op: "reset", who: 0, deck: deck0 });
-      await bots[1]!.send({ op: "reset", who: 1, deck: deck1 });
-
-      const initState = coreMod.Game.createInitialState({
-        decks: [deck0, deck1],
-        data,
-        randomSeed: seed,
-        hostWho: (g & 1) as 0 | 1,
+      await bots[0]!.send({
+        op: "reset",
+        who: 0,
+        deck: deck0,
+        policy: args.policy,
+        seed: seed * 2,
       });
+      await bots[1]!.send({
+        op: "reset",
+        who: 1,
+        deck: deck1,
+        policy: args.policy,
+        seed: seed * 2 + 1,
+      });
+
+      // `Game.createInitialState()` calls `shuffle()` (`utils.ts:1160`), which uses `Math.random()`.
+      // Temporarily seed `Math.random` per game so every run with the same `--seed` is 100% deterministic.
+      const prevMathRandom = Math.random;
+      let mrState = (seed ^ 0x9e3779b9) >>> 0;
+      Math.random = () => {
+        mrState = (mrState + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(mrState ^ (mrState >>> 15), 1 | mrState);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      let initState: ReturnType<typeof coreMod.Game.createInitialState>;
+      try {
+        initState = coreMod.Game.createInitialState({
+          decks: [deck0, deck1],
+          data,
+          randomSeed: seed,
+          hostWho: (g & 1) as 0 | 1,
+        });
+      } finally {
+        Math.random = prevMathRandom;
+      }
 
       const game = new coreMod.Game(initState, { errorLevel: "strict" });
       game.onIoError = (err) => {
@@ -274,6 +313,76 @@ async function main() {
         );
       };
 
+      // Deterministic microtask-batched RPC scheduler matching `ts/src/oracle/worker.ts`:
+      // Ensures concurrent `Promise.all([0, 1])` phases (`initHands`, `chooseActive`, `rollPhase`)
+      // execute all synchronous setup mutations (e.g. both players' `resetDice`) before capturing
+      // canonical truth and drain strictly in `0 -> 1` (or `--reverse-concurrent` `1 -> 0`) order.
+      interface AwaitingRpc {
+        who: 0 | 1;
+        req: RpcRequestType;
+        resolve: (resp: RpcResponseType) => void;
+        reject: (err: unknown) => void;
+      }
+      const awaitingQueue: AwaitingRpc[] = [];
+      let flushing = false;
+      let flushScheduled = false;
+
+      const flushQueue = async () => {
+        if (flushing) return;
+        flushing = true;
+        try {
+          while (awaitingQueue.length > 0) {
+            awaitingQueue.sort((a, b) =>
+              args.reverseConcurrent ? b.who - a.who : a.who - b.who,
+            );
+            const item = awaitingQueue.shift()!;
+            try {
+              totalRpcs++;
+              const b64 = base64Encode(RpcRequest.encode(item.req).finish());
+              const msg: Record<string, unknown> = { op: "rpc", payload_b64: b64 };
+              if (args.verifyParity && item.req.request) {
+                msg.truth_canonical = serializeCanonicalState(game, {
+                  who: item.who,
+                  request: item.req.request,
+                });
+              }
+              const reply = await bots[item.who]!.send(msg);
+              if (args.verifyParity && Array.isArray(reply.parity_errors)) {
+                for (const rawErr of reply.parity_errors) {
+                  const err = String(rawErr);
+                  totalParityErrors++;
+                  const cat = err.split(":")[0]!.replace(/\[\d+\]/g, "[*]");
+                  parityByCategory.set(cat, (parityByCategory.get(cat) ?? 0) + 1);
+                  if (paritySamples.length < 40) {
+                    paritySamples.push(
+                      `[Game ${g} (${d0.name} vs ${d1.name}) p${item.who}] ${err}`,
+                    );
+                  }
+                }
+              }
+              const respB64 = String(reply.response_b64 ?? "");
+              item.resolve(RpcResponse.decode(base64Decode(respB64)));
+              // Yield a microtask so any notifications emitted by resolving this RPC
+              // reach both bots before the next queued RPC is serialized/dispatched.
+              await Promise.resolve();
+            } catch (err) {
+              item.reject(err);
+            }
+          }
+        } finally {
+          flushing = false;
+        }
+      };
+
+      const scheduleFlush = () => {
+        if (flushing || flushScheduled) return;
+        flushScheduled = true;
+        queueMicrotask(() => {
+          flushScheduled = false;
+          void flushQueue();
+        });
+      };
+
       for (const who of [0, 1] as const) {
         const player = game.players[who];
         player.io.notify = (notif) => {
@@ -281,31 +390,11 @@ async function main() {
           const b64 = base64Encode(Notification.encode(notif).finish());
           bots[who]!.sendOneWay({ op: "notify", payload_b64: b64 });
         };
-        player.io.rpc = async (req) => {
-          totalRpcs++;
-          const b64 = base64Encode(RpcRequest.encode(req).finish());
-          const msg: Record<string, unknown> = { op: "rpc", payload_b64: b64 };
-          if (args.verifyParity && req.request) {
-            msg.truth_canonical = serializeCanonicalState(game, {
-              who,
-              request: req.request,
-            });
-          }
-          const reply = await bots[who]!.send(msg);
-          if (args.verifyParity && Array.isArray(reply.parity_errors)) {
-            for (const rawErr of reply.parity_errors) {
-              const err = String(rawErr);
-              totalParityErrors++;
-              const cat = err.split(":")[0]!.replace(/\[\d+\]/g, "[*]");
-              parityByCategory.set(cat, (parityByCategory.get(cat) ?? 0) + 1);
-              if (paritySamples.length < 40) {
-                paritySamples.push(`[Game ${g} (${d0.name} vs ${d1.name}) p${who}] ${err}`);
-              }
-            }
-          }
-          const respB64 = String(reply.response_b64 ?? "");
-          return RpcResponse.decode(base64Decode(respB64));
-        };
+        player.io.rpc = (req) =>
+          new Promise<RpcResponseType>((resolve, reject) => {
+            awaitingQueue.push({ who, req, resolve, reject });
+            scheduleFlush();
+          });
       }
 
       await game.start();
@@ -333,6 +422,8 @@ async function main() {
     `${JSON.stringify({
       status: totalParityErrors === 0 ? "ok" : "parity_drift",
       games: args.games,
+      policy: args.policy,
+      reverse_concurrent: args.reverseConcurrent,
       unique_decks_loaded: decks.length,
       total_rpcs: totalRpcs,
       total_notifications: totalNotifs,

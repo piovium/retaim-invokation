@@ -4,7 +4,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 ## 1. Repository Overview
 
-- **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`) runtime, inference & RL engine, TypeScript AOT compiler & TS-oracle verification harness (`ts/`, Node `26.12.1`, pnpm `12.13.0`) pinned in [mise.toml](./mise.toml), plus an **isolated optional PyTorch 2.9+ Blackwell trainer** (`train/` + `crates/retaim-py/`, excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python).
+- **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`) runtime, inference & RL engine, TypeScript AOT compiler & TS-oracle verification harness (`ts/`, Node `26.15.1`, pnpm `12.30.1`) pinned in [mise.toml](./mise.toml), plus an **isolated optional PyTorch 2.9+ Blackwell trainer** (`train/` + `crates/retaim-py/`, with `python 3.12` + `uv 0.11` pinned in [train/mise.toml](./train/mise.toml), excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python).
 - **RL & Deep Learning**:
   - **Training (Blackwell `sm_120` / Cloud)**: `train/` (**PyTorch 2.9+ `cu128` + `torch.compile` + CUDA Graphs + SDPA/`FlexAttention` + native `torch.optim.Muon` + optional `torchao` FP8**) backed by zero-copy GIL-free `PyO3` (`crates/retaim-py` → `crates/retaim-env`), exporting FP32 `.safetensors` with fail-closed `__metadata__`.
   - **Serving & Legacy Training**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `amx` Apple AMX / `cuda` NVIDIA / `wgpu`) loading PyTorch `.safetensors` directly via `burn::store::SafetensorsStore` + `PyTorchToBurnAdapter` (gated by `retaim-ai verify-parity`, `< 1e-4`).
@@ -16,15 +16,15 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Crate / Dir | Responsibility | Key Entry Points |
 | --- | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) generating `crates/retaim-core/src/v2/generated/` (157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks) | `ts/src/compiler/export_gts_ir.ts`, `ts/src/compiler/emit_registry.ts`, `ts/src/compiler/emit_hooks.ts` |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), 122-action 5-bank bijection (`IDX_DECLARE_END = 67`, `IDX_TECHNIQUE = 121`, `MAX_LEGAL_ACTIONS = 80`), L1d-resident LUT (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `GLOBAL_FEAT_DIM = 64`, `CORE_TOKENS = 32`, `CONTEXT_TOKENS = 64`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`), 32 universal functional threat buckets (`threat_bucket_for_def`), 68-char share-code codec, `decks/{meta,classic,community,focus_linnea}.toml` (339 decks) + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
-| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `RoomCleanupHandle`, `fetch_game_log`, stateful `ShadowSession` delta `GameV2` reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E | `src/bridge.rs`, `src/client.rs`, `src/session.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), AOT `generated_hand_cards_by_{skill,caller}`, 122-action 5-bank bijection (`IDX_DECLARE_END = 67`, `IDX_TECHNIQUE = 121`, `MAX_LEGAL_ACTIONS = 80`), L1d-resident LUT (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `GLOBAL_FEAT_DIM = 64`, `CORE_TOKENS = 32`, `CONTEXT_TOKENS = 64`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`), 32 universal functional threat buckets (`threat_bucket_for_def`), 68-char share-code codec, `decks/{meta,classic,community,focus_linnea,universal}.toml` (11,599 decks) + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
+| `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `RoomCleanupHandle`, `fetch_game_log`, two-pass `EventFrame`-stack `ShadowSession` delta `GameV2` reconstructor (`src/session.rs`, `opp_known_hand_slots`, exact `onDispose` tracking, 0.0 ULP train-serve parity), and `proto_stdio_bot` (`--policy greedy|random`) for Layer 4 / 4.5 E2E | `src/bridge.rs`, `src/client.rs`, `src/session.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv`, stack-local L1d BF16 packing into caller-owned pinned slices), deck pool resolver (`decks.rs`), and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math (`rl_targets.rs`) reused verbatim by both `retaim-ai` and `retaim-py` | `src/vec_env.rs`, `src/rl_targets.rs`, `src/decks.rs` |
 | `crates/retaim-py` | Standalone PyO3 (`abi3-py311`) extension (excluded from root Cargo workspace) exposing zero-copy `py.detach()` GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, static LUTs (`dense_to_vocab`, `static_sem`), and `Search(d=2)` evals to `train/` | `src/lib.rs`, `Cargo.toml` |
-| `train/` | `uv` + `maturin` PyTorch 2.9+ (`cu128` on Linux) Blackwell trainer: bit-exact `RetaimNet` v5.0 (`model.py`), static-shape single-opp Stratified PFSP (`pfsp.py`), lean double-buffered ping-pong `torch.compile` loop + native `Muon` + optional `SimBaV2`/`torchao` FP8 (`train.py`), paired-seat evals (`eval.py`), and automated golden-vector parity verifier (`verify_parity.py`) | `train/pyproject.toml`, `train/retaim_train/{model,train,pfsp,eval,verify_parity}.py` |
-| `crates/retaim-ai` | Burn 0.22 **SOTA v5.0 `RetaimNet`** (Compact Core 32 + Context 64 Hybrid Transformer, 2-hop cross-attn, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM [8192, 32]`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, 32-bucket Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims` check + `verify-parity` CLI**, legacy Burn trainer, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + blind Bayesian determinization + 6-ply lethal DFS** | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs` |
+| `train/` | `uv` + `maturin` PyTorch 2.9+ (`cu128` on Linux) Blackwell trainer: bit-exact `RetaimNet` v5.0 (`model.py`), static-shape single-opp Stratified PFSP (`pfsp.py`), lean double-buffered ping-pong `torch.compile` loop + native `Muon` + optional `SimBaV2`/`torchao` FP8 (`train.py`), paired-seat evals (`eval.py`), and automated golden-vector parity verifier (`verify_parity.py`) | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/{model,train,pfsp,eval,verify_parity}.py` |
+| `crates/retaim-ai` | Burn 0.22 **SOTA v5.0 `RetaimNet`** (Compact Core 32 + Context 64 Hybrid Transformer, 2-hop cross-attn, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM [8192, 32]`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, 32-bucket Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims` check + `verify-parity` CLI + `--precision` override + startup warmup**, legacy Burn trainer, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + blind Bayesian determinization (with AOT generated-hand pinning) + 6-ply lethal DFS** | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
-| `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (189/189 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
-| `crates/xtask` | Workspace automation (`verify`, `check-upstream`, `check-decks`, `sync [--apply]`) | `src/main.rs` |
+| `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (190/190 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
+| `crates/xtask` | Workspace automation (`verify`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync [--apply]`) | `src/main.rs` |
 | `ts/` | Canonical JSON snapshot serializer, Vitest trace capture, strict TS oracle worker, and Layer 4 Live Protobuf Wire E2E runner | `ts/src/canonical.ts`, `ts/src/capture/`, `ts/src/oracle/worker.ts`, `ts/src/e2e_proto/run_e2e.ts` |
 
 ---
@@ -35,9 +35,9 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 | Target Hardware | Cargo Flags | Notes |
 | --- | --- | --- |
-| Linux/macOS CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex pure-Rust SIMD CPU |
+| Linux/macOS CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex pure-Rust SIMD CPU (`burn/simd`, `burn/rayon`) |
 | **Apple Silicon (M4 Mac — Train)** | `--no-default-features --features metal` | Native Metal + CubeCL fusion + persistent autotune cache + default FP16 rollout/R-NaD |
-| **Apple Silicon (M4 Mac — Low-Latency Bot/Search)** | `--no-default-features --features amx` | Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/apple-amx`), zero Metal dispatch overhead |
+| **Apple Silicon (M4 Mac — Low-Latency Bot/Search)** | `--no-default-features --features amx` | Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/simd,burn/rayon,burn/apple-amx`), zero Metal dispatch overhead |
 | **GCP NVIDIA RTX PRO 6000 Blackwell / L4 / A100 / H100** | `--no-default-features --features cuda` | CUDA + CubeCL kernel fusion + 2-stage Split-K (`sm_120` default BF16 rollout/R-NaD + CPU BF16 H2D packing; requires CUDA toolkit installed) |
 | Vulkan / WebGPU | `--no-default-features --features wgpu` | Cross-platform GPU + CubeCL fusion |
 
@@ -49,7 +49,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 ## 3. Exact `retaim-ai` CLI Reference
 
 ```bash
-cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
+cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot|verify-parity> [OPTIONS]
 ```
 
 ### Shared Architecture & Preset Flags (MUST match across `train`, `eval`, and `bot`!)
@@ -62,16 +62,17 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot> [OPTIONS]
 | `cpu` | `32 × 32` | `256` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
 
 - `train`: `--preset`, `--precision <f16|bf16|f32>`, `--decks <v7.3|classic|path.toml>`, `--focus-decks <v7.3|classic|path.toml|codes>`, `--focus-ratio 0.85`, `--mix-random 0.30`, `--mutate-ratio 0.0`, `--relu-sq`, `--grad-checkpoint`, `--ema-decay 0.995`, `--exploiter-ratio 0.20`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 2`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 50`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>`
-- `eval`: `--preset`, `--decks`, `--checkpoint`, `--d-model`, `--heads`, `--layers`, `--relu-sq` (auto-loaded from `.state.json`/`.meta.json`; CLI overrides), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`
+- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--relu-sq` (auto-loaded from `.state.json`/`.meta.json`; CLI overrides), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`
+- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`
 - `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--tol 1e-4]` (auto-loads arch, verifies fail-closed metadata, asserts `< tol` on all heads & 100% argmax match)
 
-### PyTorch Blackwell Trainer (`train/`, isolated via `uv` + `maturin`)
+### PyTorch Blackwell Trainer (`train/`, isolated via `train/mise.toml` + `uv` + `maturin`)
 ```bash
-cd train && uv sync
+cd train && mise install && uv sync
 uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai
-uv run python -m retaim_train.train --preset blackwell --decks decks/community.toml --optimizer muon --updates 2000 --save checkpoints/pt_bw_d256_muon
+uv run python -m retaim_train.train --preset blackwell-384-l6 --optimizer muon --attn sdpa --compile default --save ../checkpoints/pt_bw_d384_l6_univ
 ```
-Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`4096×64 d=256 L=4`), `blackwell-384` (`4096×64 d=384 h=6 L=4`), `blackwell-512` (`4096×64 d=512 h=8 L=6`). Default `--relu-sq` ON (`--swiglu` to disable). Key flags: `--attn <sdpa|flex|math>`, `--compile <none|default|reduce-overhead|max-autotune-no-cudagraphs>`, `--precision <bf16|f16|f32>`, `--optimizer <adamw|muon>`, `--simba-proj`, `--fp8` (for `d >= 512`).
+Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`4096×64 d=256 L=4`), `blackwell-384` (`4096×64 d=384 h=6 L=4`), `blackwell-384-l6` (`4096×64 d=384 h=6 L=6`, `decks/universal.toml`, `5725` upd, `25,862 sps`), `blackwell-512` (`4096×64 d=512 h=8 L=6`). Default `--relu-sq` ON (`--swiglu` to disable). Key flags: `--attn <efficient|sdpa|flex|math>` (default `efficient`), `--compile <none|default|reduce-overhead|max-autotune-no-cudagraphs>`, `--precision <bf16|f16|f32>`, `--optimizer <adamw|muon>`, `--weight-decay`, `--warmup-updates`, `--ent-coef`, `--hp-shaping`, `--gamma`, `--muon-momentum`, `--muon-include-qkv`, `--pfsp-pool-size`, `--pfsp-snapshot-every`, `--pfsp-switch-every`, `--eval-games`, `--simba-proj`, `--fp8` (for `d >= 512`), `--profile`.
 
 ---
 
@@ -79,7 +80,7 @@ Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`
 
 Install the pinned toolchain once via `mise install`. Run before every commit:
 ```bash
-# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 85 tests, UPSTREAM.toml, 339 decks)
+# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 105 tests, UPSTREAM.toml 6f792049, 11,599 decks)
 mise run verify      # wraps: cargo xtask verify
 
 # 2. TypeScript compiler/oracle/E2E typecheck
@@ -97,7 +98,7 @@ mise run bridge-parity
 cargo xtask sync
 
 # Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.ts -> emit_registry.ts,
-# and verifies UPSTREAM.toml + all 339 TOML decks
+# and verifies UPSTREAM.toml + all 11,599 TOML decks
 mise run sync        # wraps: cargo xtask sync --apply
 ```
 
@@ -106,9 +107,9 @@ mise run sync        # wraps: cargo xtask sync --apply
 ## 5. Non-Negotiable Core Invariants
 
 1. **Zero per-card special-case hacks in `v2/`**: Never add per-card `official_id == ...` branches in `crates/retaim-core/src/v2/`. Only the 17 universal `commons.gts` mechanic IDs (`common_id`) and the 12 official `Extension` IDs belong in runtime code; all card semantics MUST be compiled from `.gts` via `ts/src/compiler/`.
-2. **100.000% zero-ignored-fields parity**: `v2-upstream` (`189/189` official Vitest traces) and `v2-fuzz` (`--real-dice` and `--always-omni`) must pass with `0 failed` and **zero ignored canonical fields**.
-3. **Zero heap allocations in RL hot paths & L1d LUT budget**: `legal_actions_into` / `legal_action_bits` / `step_rl` never allocate on the heap; `GameV2::clone_into` copies only active `ContStack` prefixes; `encoder::TOTAL_LUT_BYTES` is compile-time guarded `<= 28 KiB`.
+2. **100.000% zero-ignored-fields parity**: `v2-upstream` (`190/190` official Vitest traces) and `v2-fuzz` (`--real-dice` and `--always-omni`) must pass with `0 failed` and **zero ignored canonical fields**.
+3. **Zero heap allocations in RL hot paths & L1d LUT budget**: `legal_actions_into` / `legal_action_bits` / `step_rl` never allocate on the heap; `GameV2::clone_into` copies only active `ContStack` prefixes; `encoder::TOTAL_LUT_BYTES` is compile-time guarded `<= 21 KiB`.
 4. **Action-space & encoder train-serve parity**: `ACTION_SPACE_SIZE = 122` (`0..3` switch/choose, `3..7` visible innate skills 0..3, `7..57` play card × 5 target banks, `57..67` tuning, `67` declare end, `68..100` mulligan, `100..116` reroll presets incl. `14=0x00` & `15=alive standby`, `116..121` select card/option, `121` dedicated Technique; `MAX_LEGAL_ACTIONS = 80`). Hand features `[14..19]` carry the compiled 5-bank `target_bank` one-hot for `model.rs`'s 5-bank pointer. `retaim-proto` MUST delegate observation encoding directly to `retaim_core::encoder::encode_actor_features`. NEVER encode `non_initial_played[opp]`, raw non-visible `vars[1..2]` on non-chars, hand `vars`, `SelectCard.kind`, or `RerollDice.remaining`.
-5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile; live/blind search (`blind_opp_deck: true`) uses rules-legal universal Bayesian determinization driven strictly by `OppDeckEvidence` (`ShadowSession::opp_seen_initial_counts()`) without peeking at hidden opponent hand/pile cards.
+5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile; live/blind search (`blind_opp_deck: true`) uses rules-legal universal Bayesian determinization driven strictly by `OppDeckEvidence` (`ShadowSession::opp_seen_initial_counts()` + `ShadowSession::opp_known_hand_slots()`) without peeking at hidden opponent hand/pile cards.
 6. **100% legal live Protobuf responses**: `mise run e2e` and `mise run bridge-parity` must complete across all 28 v7.3.0 meta & classic decks with `0 GiTcgIoError` and `0 parity_errors`.
-7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs` and `.ts` file.
+7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs`, `.ts`, and `.py` file.

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Zero-ignored-fields v2 GTS-compiled engine verifier against all 188/188 official
+// Zero-ignored-fields v2 GTS-compiled engine verifier against all 190/190 official
 // upstream v7.3.0 Vitest traces captured by `ts/src/capture/run_capture.ts`.
 
 use std::collections::BTreeMap;

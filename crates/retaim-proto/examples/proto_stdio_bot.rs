@@ -25,7 +25,41 @@ use retaim_proto::client::DeckPayload;
 use retaim_proto::pb;
 use serde_json::{Value, json};
 
-fn pick_legal_rl_index(mask: &[bool; ACTION_SPACE_SIZE]) -> Option<usize> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BotPolicy {
+    Greedy,
+    Random,
+}
+
+#[inline]
+fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn pick_legal_rl_index(
+    mask: &[bool; ACTION_SPACE_SIZE],
+    policy: BotPolicy,
+    rng: &mut u64,
+) -> Option<usize> {
+    if policy == BotPolicy::Random {
+        let mut legal = [0usize; ACTION_SPACE_SIZE];
+        let mut n = 0usize;
+        for (idx, &ok) in mask.iter().enumerate() {
+            if ok {
+                legal[n] = idx;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let pick = (next_u64(rng) as usize) % n;
+        return Some(legal[pick]);
+    }
     // Prefer skills (incl. Technique) -> play cards -> select choices -> switch -> tuning -> reroll -> mulligan -> declare end
     (IDX_SKILL_BASE..IDX_PLAY_BASE)
         .chain(std::iter::once(IDX_TECHNIQUE))
@@ -347,18 +381,20 @@ fn compare_observable_canonical(
                 continue;
             };
             if eid == 50002602 {
-                let s_me = se
-                    .get("state")
-                    .and_then(|s| s.get("absorbed"))
-                    .and_then(|a| a.get(my_who & 1));
-                let t_me = te
-                    .get("state")
-                    .and_then(|s| s.get("absorbed"))
-                    .and_then(|a| a.get(my_who & 1));
-                if s_me != t_me {
-                    errs.push(format!(
-                        "ext[50002602].absorbed[me]: shadow={s_me:?} truth={t_me:?}"
-                    ));
+                for p in 0..2usize {
+                    let s_p = se
+                        .get("state")
+                        .and_then(|s| s.get("absorbed"))
+                        .and_then(|a| a.get(p));
+                    let t_p = te
+                        .get("state")
+                        .and_then(|s| s.get("absorbed"))
+                        .and_then(|a| a.get(p));
+                    if s_p != t_p {
+                        errs.push(format!(
+                            "ext[50002602].absorbed[p{p}]: shadow={s_p:?} truth={t_p:?}"
+                        ));
+                    }
                 }
             } else if eid == 50311308 {
                 // `NonInitialPlayedCardExtension` (`claymore.gts:243`) checks against the player's
@@ -390,11 +426,36 @@ fn compare_observable_canonical(
 }
 
 fn main() {
+    let mut cli_policy = BotPolicy::Greedy;
+    let mut cli_seed: u64 = 0x5EED_CAFE_1234_5678;
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--policy" if i + 1 < args.len() => {
+                cli_policy = match args[i + 1].as_str() {
+                    "random" => BotPolicy::Random,
+                    _ => BotPolicy::Greedy,
+                };
+                i += 2;
+            }
+            "--seed" if i + 1 < args.len() => {
+                if let Ok(s) = args[i + 1].parse::<u64>() {
+                    cli_seed = s;
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
 
     let mut my_who: usize = 0;
+    let mut policy = cli_policy;
+    let mut rng_state = cli_seed;
     let mut session = ShadowSession::new(0, None);
     let mut last_state: Option<pb::State> = None;
 
@@ -416,6 +477,14 @@ fn main() {
         match op {
             "reset" => {
                 my_who = msg.get("who").and_then(Value::as_u64).unwrap_or(0) as usize;
+                policy = match msg.get("policy").and_then(Value::as_str) {
+                    Some("random") => BotPolicy::Random,
+                    Some("greedy") => BotPolicy::Greedy,
+                    _ => cli_policy,
+                };
+                if let Some(s) = msg.get("seed").and_then(Value::as_u64) {
+                    rng_state = s ^ ((my_who as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                }
                 let own_deck = msg.get("deck").and_then(|d| {
                     let characters: Vec<u32> = d
                         .get("characters")?
@@ -452,28 +521,31 @@ fn main() {
                 let st = last_state.as_ref().expect("state must precede rpc");
 
                 let view = session.prepare_decision(st, &req);
-                debug_assert!(view.actor_obs.iter().all(|x| x.is_finite()));
 
                 let mut parity_errors: Vec<String> = Vec::new();
+                if !view.actor_obs.iter().all(|x| x.is_finite()) {
+                    parity_errors.push("actor_obs contains non-finite value".to_string());
+                }
                 if let Some(truth_canon) = msg.get("truth_canonical") {
                     if let Some(ref shadow) = view.shadow_game {
                         let shadow_json = serialize_canonical_json(&REGISTRY_V2, shadow);
                         let shadow_val: Value =
                             serde_json::from_str(&shadow_json).expect("parse shadow canonical");
-                        parity_errors = compare_observable_canonical(
+                        parity_errors.extend(compare_observable_canonical(
                             &shadow_val,
                             truth_canon,
                             my_who,
                             &req,
                             view.shadow_mask_bits,
                             view.mask_bits,
-                        );
+                        ));
                     } else {
                         parity_errors.push("shadow_game is None".to_string());
                     }
                 }
 
-                let chosen_idx = pick_legal_rl_index(&view.mask_bool).unwrap_or(IDX_DECLARE_END);
+                let chosen_idx = pick_legal_rl_index(&view.mask_bool, policy, &mut rng_state)
+                    .unwrap_or(IDX_DECLARE_END);
                 session.observe_own_response(st, &req, chosen_idx);
                 let resp = rl_index_to_pb_response(st, my_who, &req, chosen_idx);
                 let resp_b64 = encode_response_b64(&resp);

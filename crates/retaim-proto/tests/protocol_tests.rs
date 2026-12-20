@@ -2489,7 +2489,7 @@ fn shadow_session_tracks_extensions_lifo_damage_types_and_skip_next_turn() {
                     },
                 )),
             },
-            // Frostflake arrow used (11013) & Radiance in Flux (21052)
+            // Frostflake arrow used (11013) & Radiance in Flux (21052 — counted on `onUseSkill` open!)
             pb::ExposedMutation {
                 mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
                     who: 0,
@@ -2531,19 +2531,53 @@ fn shadow_session_tracks_extensions_lifo_damage_types_and_skip_next_turn() {
     assert_eq!(ext.card_played[0].as_slice(), &[c332004]);
     assert!(!ext.lyresong_is_first[0]);
     assert!(ext.frostflake_used[0]);
-    assert_eq!(ext.radiance_in_flux_count[0], 1);
-    assert!(session.skip_next_turn(1));
-    assert!(!session.skip_next_turn(0));
-
-    // SwitchTurn clears skip_next_turn[1]
+    // Radiance in Flux (21052) MUST NOT increment on SkillUsed alone before `onUseSkill` open!
+    assert_eq!(ext.radiance_in_flux_count[0], 0);
     session.observe_notification(
         &pb::Notification {
             state: Some(st.clone()),
-            mutation: vec![pb::ExposedMutation {
-                mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
-                    pb::SwitchTurnEm {},
-                )),
-            }],
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().radiance_in_flux_count[0], 1);
+    assert!(session.skip_next_turn(1));
+    assert!(!session.skip_next_turn(0));
+
+    // SwitchTurn(0 -> 1) lands on p1; upstream `actionPhase` then clears skip_next_turn[1]
+    // and emits SwitchTurn(1 -> 0).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+            ],
         },
         0,
     );
@@ -4108,4 +4142,1044 @@ fn shadow_session_tracks_opp_public_and_generated_hand_slots_without_obs_leak() 
     assert_eq!(base_obs, tracked_obs);
     assert_eq!(base_tok, tracked_tok);
     assert_eq!(base_eq, tracked_eq);
+}
+
+#[test]
+fn shadow_session_real_wire_order_create_before_skill_used_and_event_card_fallback() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.player[1].hand_card.clear();
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // 1. Real `@gi-tcg/core` wire order (`game.ts:374-379`): `stateMutations` (`CreateEntity`)
+    //    ALWAYS precedes `exposedMutations` (`SkillUsed`) in the same `Notification`.
+    let mut st1 = st.clone();
+    st1.player[1].hand_card.push(pb::EntityState {
+        id: 9101,
+        definition_id: 0,
+        ..Default::default()
+    });
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st1.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9101,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 16142,
+                        caller_definition_id: 1614,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.opp_known_hand_slots(&st1),
+        vec![(0, vec![116143], true)]
+    );
+
+    // 2. EventCard `playCard` suppresses `SkillUsed` (`skill_resolver.ts:111`):
+    //    Pass 1 falls back to `RemoveEntity(EventCardPlayed)` for `batch_gen_skill`.
+    let expected_331004: Vec<u32> = REGISTRY_V2
+        .generated_hand_cards_for(0, 331004)
+        .iter()
+        .map(|&di| REGISTRY_V2.entities[di as usize].official_id)
+        .collect();
+    assert!(!expected_331004.is_empty());
+
+    let mut st2 = st1.clone();
+    st2.player[1].hand_card.push(pb::EntityState {
+        id: 9102,
+        definition_id: 0,
+        ..Default::default()
+    });
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st2.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9100,
+                                definition_id: 331004,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9102,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.opp_known_hand_slots(&st2),
+        vec![(0, vec![116143], true), (1, expected_331004, true)]
+    );
+}
+
+#[test]
+fn shadow_session_signora_immune_defeat_preserves_target_def_and_clears_flags() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::End as i32;
+    // Set p1[0] to La Signora (2102), p1[1] to Ganyu (1101)
+    st.player[1].character[0].definition_id = 2102;
+    st.player[1].character[0].health = 1;
+    st.player[1].character[1].definition_id = 1101;
+    st.player[1].character[1].health = 1;
+    let signora_id = st.player[1].character[0].id;
+    let ganyu_id = st.player[1].character[1].id;
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    // Mark Ganyu frostflake_used[1] = true
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 1,
+                    skill_definition_id: 11013,
+                    skill_type: pb::SkillType::Triggered as i32,
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+    assert!(session.extensions().frostflake_used[1]);
+
+    // Immune-defeat on both Signora (2102 -> transforms to 6301!) and Ganyu (1101):
+    // Upstream sets `DamageEM.cause_defeated = true` BEFORE `modifyZeroHealth`,
+    // and emits NO `ModifyEntityVar("alive", 0)`.
+    let mut st_after = st.clone();
+    st_after.player[1].character[0].definition_id = 6301;
+    st_after.player[1].character[0].health = 1;
+    st_after.player[1].character[1].health = 1;
+
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Pyro as i32,
+                        value: 3,
+                        target_id: signora_id,
+                        target_definition_id: 2102,
+                        cause_defeated: true,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Pyro as i32,
+                        value: 3,
+                        target_id: ganyu_id,
+                        target_definition_id: 1101,
+                        cause_defeated: true,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::TransformDefinition(
+                        pb::TransformDefinitionEm {
+                            entity_id: signora_id,
+                            new_entity_definition_id: 6301,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+
+    // Ganyu immune-defeat MUST NOT clear `frostflake_used[1]`.
+    assert!(session.extensions().frostflake_used[1]);
+
+    // Non-Action RPC (`ChooseActive`) checks projected `phase_damage_log`:
+    // Signora entry MUST retain damage-time def_idx `2102` (NOT `6301`) and `cause_defeated == false` (`flags & 1 == 0`).
+    let req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![st_after.player[0].character[0].id],
+            },
+        )),
+    };
+    let shadow = session
+        .build_shadow_game(&st_after, 0, Some(&req), None, false)
+        .expect("shadow");
+    let log = shadow.state.players[1].phase_damage_log.as_slice();
+    assert_eq!(log.len(), 2);
+    let idx_2102 = REGISTRY_V2.find_char(2102).expect("2102");
+    assert_eq!(log[0].target_def_idx, idx_2102);
+    assert_eq!(
+        log[0].flags & 1,
+        0,
+        "immune-defeat must not set cause_defeated"
+    );
+    assert_eq!(
+        log[1].flags & 1,
+        0,
+        "immune-defeat must not set cause_defeated"
+    );
+
+    // `onBeforeAction` close at depth 0 clears phase logs even for non-Action RPCs (`replaceAction`).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onBeforeAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onBeforeAction".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let shadow_cleared = session
+        .build_shadow_game(&st_after, 0, Some(&req), None, false)
+        .expect("shadow");
+    assert!(shadow_cleared.state.players[1].phase_damage_log.is_empty());
+}
+
+#[test]
+fn shadow_session_nested_on_dispose_event_card_and_support_overflow() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let st = sample_pb_state();
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // 1. Batch disposes EventCard (332004, EventCardPlayed), then Support (322001, Unspecified).
+    //    Inside EventCard's `onDispose`, a nested dispose removes Summon (303245, Unspecified).
+    //    With frame-local `event_stack`, the EventCard must NOT steal the Support's slot,
+    //    and the nested Summon must resolve BEFORE the outer Support.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 500,
+                                definition_id: 332004,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Support as i32,
+                            reason: pb::RemoveEntityReason::Unspecified as i32,
+                            entity: Some(pb::EntityState {
+                                id: 501,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                // Open EventCard `onDispose`: must NOT increment support/summon!
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                // Inside EventCard's `onDispose`, dispose Summon 502 (303245)
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Summon as i32,
+                            reason: pb::RemoveEntityReason::Unspecified as i32,
+                            entity: Some(pb::EntityState {
+                                id: 502,
+                                definition_id: 303245,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                // Open nested Summon `onDispose` -> selfDispose (caller_id == 502) MUST NOT apply ext yet!
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        caller_id: 502,
+                        skill_definition_id: 3032451,
+                        skill_type: pb::SkillType::Triggered as i32,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().disposed_support_count[0], 0);
+    assert_eq!(session.extensions().disposed_support_and_summons[0], (0, 0));
+
+    // Another board entity (caller_id == 999) triggers `on entityDispose` at the nested Summon frame:
+    // ext MUST apply right NOW before `onDispose` closes!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    caller_id: 999,
+                    skill_definition_id: 3220221,
+                    skill_type: pb::SkillType::Triggered as i32,
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().disposed_support_count[0], 0);
+    assert_eq!(session.extensions().disposed_support_and_summons[0], (0, 1));
+
+    // Close nested Summon + EventCard, then open+close outer Support 501.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().disposed_support_count[0], 1);
+    assert_eq!(session.extensions().disposed_support_and_summons[0], (1, 1));
+
+    // 2. Support-play Overflow (no MoveEntity/CreateEntity to Hand in batch) MUST increment!
+    //    Hand-draw Overflow (preceded by MoveEntity to Hand) MUST NOT increment!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 0,
+                            to_who: 0,
+                            from_where: pb::EntityArea::Pile as i32,
+                            to_where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 600,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::Overflow as i32,
+                            entity: Some(pb::EntityState {
+                                id: 600,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::Overflow as i32,
+                            entity: Some(pb::EntityState {
+                                id: 601,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onDispose".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().disposed_support_count[0], 2);
+    assert_eq!(session.extensions().disposed_support_and_summons[0], (2, 1));
+}
+
+#[test]
+fn shadow_session_multihit_aoe_fifo_safe_before_defeated_damage_types() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let st = sample_pb_state();
+    let c0 = st.player[1].character[0].id;
+    let c1 = st.player[1].character[1].id;
+    let c2 = st.player[1].character[2].id;
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Batch hits: c0 (defeated, Cryo 1 x2 multi-hit), c1 (safe, Hydro 2), c2 (safe, Pyro 3).
+    // Expected `onDamageOrHeal` order (matching `event_batch.ts:225-229`):
+    //   safe FIFO (c1=Hydro 2, c2=Pyro 3), then defeated FIFO (c0=Cryo 1), with NO orphan entry!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                        pb::ModifyEntityVarEm {
+                            entity_id: c0,
+                            entity_definition_id: 1401,
+                            variable_name: "alive".into(),
+                            variable_value: 0,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Cryo as i32,
+                        value: 2,
+                        target_id: c0,
+                        target_definition_id: 1401,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Cryo as i32,
+                        value: 3,
+                        target_id: c0,
+                        target_definition_id: 1401,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Hydro as i32,
+                        value: 1,
+                        target_id: c1,
+                        target_definition_id: 1403,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Pyro as i32,
+                        value: 1,
+                        target_id: c2,
+                        target_definition_id: 1203,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+
+    // Flush 3 `onDamageOrHeal` events: must record [2, 3, 1] (safe Hydro, safe Pyro, defeated Cryo).
+    let mut three_events = Vec::new();
+    for _ in 0..3 {
+        three_events.push(pb::ExposedMutation {
+            mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                pb::HandleEventEm {
+                    is_close: false,
+                    event_name: "onDamageOrHeal".into(),
+                },
+            )),
+        });
+        three_events.push(pb::ExposedMutation {
+            mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                pb::HandleEventEm {
+                    is_close: true,
+                    event_name: "onDamageOrHeal".into(),
+                },
+            )),
+        });
+    }
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: three_events,
+        },
+        0,
+    );
+    assert_eq!(session.extensions().damage_types[1].as_slice(), &[2, 3, 1]);
+
+    // A 4th stray `onDamageOrHeal` must NOT drain any phantom orphan from the merged Cryo multi-hit.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                        damage_type: pb::DamageType::Anemo as i32,
+                        value: 1,
+                        target_id: c1,
+                        target_definition_id: 1403,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onDamageOrHeal".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onDamageOrHeal".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.extensions().damage_types[1].as_slice(),
+        &[2, 3, 1, 5]
+    );
+}
+
+#[test]
+fn shadow_session_skip_next_turn_survives_end_and_step_round() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Fresh Wind of Freedom (300002 onDamageOrHeal) sets skip_next_turn[1] = true during End phase
+    // (or late Action after End). It MUST survive ChangePhase(End) -> StepRound -> Roll -> Action!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            has_change: true,
+                            new_phase: pb::PhaseType::End as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        caller_definition_id: 300002,
+                        skill_definition_id: 300002,
+                        skill_type: pb::SkillType::Triggered as i32,
+                        triggered_on: Some("onDamageOrHeal".into()),
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                        pb::StepRoundEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            has_change: true,
+                            new_phase: pb::PhaseType::Roll as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            has_change: true,
+                            new_phase: pb::PhaseType::Action as i32,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(session.skip_next_turn(1));
+
+    // When `p1` has declaredEnd=true, SwitchTurn past `p1` does NOT clear skip_next_turn[1] (`game.ts:682-686`).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SetPlayerFlag(
+                        pb::SetPlayerFlagEm {
+                            who: 1,
+                            flag_name: pb::PlayerFlag::DeclaredEnd as i32,
+                            flag_value: true,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(session.skip_next_turn(1));
+
+    // Once `p1` is NOT declaredEnd, `p1`'s skipped turn in Action clears `skip_next_turn[1]`.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SetPlayerFlag(
+                        pb::SetPlayerFlagEm {
+                            who: 1,
+                            flag_name: pb::PlayerFlag::DeclaredEnd as i32,
+                            flag_value: false,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(!session.skip_next_turn(1));
+}
+
+#[test]
+fn shadow_session_self_apply_aura_uses_batch_skill_owner_and_lunar_waits_for_on_reaction() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::End as i32;
+    st.player[0].character[0].definition_id = 1302; // Sucrose (stale p0 last skill caller)
+    st.player[1].character[1].definition_id = 1202; // Xingqiu
+    let p0_char0 = st.player[0].character[0].id;
+    let xingqiu_id = st.player[1].character[1].id;
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Seed stale `last_skill_caller_def[0] = 1302` (Sucrose).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    caller_id: p0_char0,
+                    caller_definition_id: 1302,
+                    skill_definition_id: 13022,
+                    skill_type: pb::SkillType::Elemental as i32,
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+
+    // Xingqiu (p1, 1202) self-applies Hydro onto Pyro-aura self -> ElectroCharged/reaction 105
+    // with `via_who = 1`, `caller_def_id = 1202` (NOT stale p0 Sucrose 1302!).
+    // Also include a `LunarBloom` (3002) self-reaction to verify `lunar_reaction_count` waits
+    // for `HandleEvent("onReaction", open)`.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ApplyAura(pb::ApplyAuraEm {
+                        element_type: pb::DamageType::Hydro as i32,
+                        target_id: xingqiu_id,
+                        target_definition_id: 1202,
+                        reaction_type: pb::ReactionType::ElectroCharged as i32,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ApplyAura(pb::ApplyAuraEm {
+                        element_type: pb::DamageType::Hydro as i32,
+                        target_id: xingqiu_id,
+                        target_definition_id: 1202,
+                        reaction_type: pb::ReactionType::LunarBloom as i32,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        caller_id: xingqiu_id,
+                        caller_definition_id: 1202,
+                        skill_definition_id: 12022,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![p0_char0],
+            },
+        )),
+    };
+    let shadow = session
+        .build_shadow_game(&st, 0, Some(&req), None, false)
+        .expect("shadow");
+    assert!(shadow.state.players[0].phase_reaction_log.is_empty());
+    let p1_rx = shadow.state.players[1].phase_reaction_log.as_slice();
+    assert_eq!(p1_rx.len(), 2);
+    assert_eq!(p1_rx[0].via_who, 1);
+    assert_eq!(p1_rx[0].target_who, 1);
+    assert_eq!(p1_rx[0].target_slot, 1);
+    assert!(!p1_rx[0].from_damage);
+    assert_eq!(p1_rx[0].caller_def_id, 1202);
+    assert_eq!(p1_rx[0].reaction, pb::ReactionType::ElectroCharged as u16);
+
+    // Lunar reaction count MUST stay 0 until `onReaction` opens!
+    assert_eq!(session.extensions().lunar_reaction_count, [0, 0]);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                // Pop ElectroCharged (non-lunar) -> still [0, 0]
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onReaction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onReaction".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().lunar_reaction_count, [0, 0]);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                // Pop LunarBloom -> [0, 1]
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onReaction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onReaction".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.extensions().lunar_reaction_count, [0, 1]);
+}
+
+#[test]
+fn shadow_session_tracks_kusava_hidden_card_played_across_play_and_action_phase() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[0].support.push(pb::EntityState {
+        id: 8801,
+        definition_id: 323008, // Kusava
+        ..Default::default()
+    });
+    let vid = REGISTRY_V2.find_var_id("cardPlayed").expect("cardPlayed");
+    let k_idx = REGISTRY_V2.find_entity(323008).expect("323008");
+    let k_slot = REGISTRY_V2.entities[k_idx as usize]
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == vid)
+        .expect("Kusava cardPlayed slot");
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Playing an event card opens `onPlayCard`, flipping Kusava's hidden `cardPlayed` 0 -> 1.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 8802,
+                                definition_id: 332004,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onPlayCard".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onPlayCard".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![],
+        })),
+    };
+    let s1 = session
+        .build_shadow_game(&st, 0, Some(&req), None, false)
+        .expect("shadow");
+    assert_eq!(s1.state.players[0].supports.as_slice()[0].vars[k_slot], 1);
+
+    // Next round's `onActionPhase` resets Kusava's hidden `cardPlayed` 1 -> 0.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onActionPhase".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onActionPhase".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let s2 = session
+        .build_shadow_game(&st, 0, Some(&req), None, false)
+        .expect("shadow");
+    assert_eq!(s2.state.players[0].supports.as_slice()[0].vars[k_slot], 0);
 }

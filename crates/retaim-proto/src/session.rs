@@ -28,7 +28,7 @@ use retaim_core::v2::state::{
     PhaseReactionRecord, PlayerStateV2, RngV2, RoundSkillEntry, SummonInst, SupportInst, WaitingV2,
 };
 use retaim_core::v2::types::{
-    AuraKind, DefIdx, DiceKind, EntryStatusKind, INVALID_DEF, INVALID_SKILL, PhaseKind,
+    AuraKind, DefIdx, DiceKind, EntityKind, EntryStatusKind, INVALID_DEF, INVALID_SKILL, PhaseKind,
     PlungingKind, TriggerOn, Uid, common_id, tag_bit,
 };
 
@@ -138,11 +138,136 @@ impl OwnDeckTracker {
 #[derive(Clone, Debug)]
 struct TrackedDamageRecord {
     target_pb_id: i32,
+    target_def_id: u32,
     target_who: u8,
     flags: u8,
     dmg_types_mask: u16,
     total_value: i16,
     hits: FixedVec<PhaseDamageHit, 4>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DisposeInfo {
+    entity_id: i32,
+    who: usize,
+    kind: EntityKind,
+    is_discard_or_tuning: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveDispose {
+    entity_id: i32,
+    who: usize,
+    kind: EntityKind,
+    is_discard_or_tuning: bool,
+    ext_applied: bool,
+}
+
+impl ActiveDispose {
+    #[inline]
+    fn apply_ext(&mut self, exts: &mut ExtensionsState) {
+        if self.ext_applied || self.is_discard_or_tuning {
+            self.ext_applied = true;
+            return;
+        }
+        match self.kind {
+            EntityKind::Support => {
+                exts.disposed_support_count[self.who] =
+                    exts.disposed_support_count[self.who].saturating_add(1);
+                exts.disposed_support_and_summons[self.who].0 = exts.disposed_support_and_summons
+                    [self.who]
+                    .0
+                    .saturating_add(1);
+            }
+            EntityKind::Summon => {
+                exts.disposed_support_and_summons[self.who].1 = exts.disposed_support_and_summons
+                    [self.who]
+                    .1
+                    .saturating_add(1);
+            }
+            _ => {}
+        }
+        self.ext_applied = true;
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DamageHealInfo {
+    target_owner: usize,
+    /// Elemental damage types (`1..=7`) in hit order, deduplicated. Empty for Physical/Piercing/Heal.
+    elem_types: FixedVec<u8, 4>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlayCardInfo {
+    who: usize,
+    ent_id: i32,
+    def_id: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct EventFrame {
+    event_name: String,
+    queued_disposes: VecDeque<DisposeInfo>,
+    queued_dmg_heal: VecDeque<DamageHealInfo>,
+    queued_play_cards: VecDeque<PlayCardInfo>,
+    queued_use_skills: VecDeque<(usize, u32)>,
+    queued_reactions: VecDeque<(usize, i32)>,
+    active_dispose: Option<ActiveDispose>,
+}
+
+#[derive(Default)]
+struct SegmentBatches {
+    heals: Vec<DamageHealInfo>,
+    damages: Vec<(i32, usize, FixedVec<u8, 4>)>,
+}
+
+impl SegmentBatches {
+    fn record_heal(&mut self, target_owner: usize) {
+        self.heals.push(DamageHealInfo {
+            target_owner,
+            elem_types: FixedVec::new(),
+        });
+    }
+
+    fn record_damage(&mut self, target_id: i32, target_owner: usize, dt: u8) {
+        let is_elem = (1..=7).contains(&dt);
+        if let Some(entry) = self.damages.iter_mut().find(|(id, _, _)| *id == target_id) {
+            if is_elem && !entry.2.as_slice().contains(&dt) && entry.2.len() < 4 {
+                entry.2.push(dt);
+            }
+            return;
+        }
+        let mut elem_types = FixedVec::<u8, 4>::new();
+        if is_elem {
+            elem_types.push(dt);
+        }
+        self.damages.push((target_id, target_owner, elem_types));
+    }
+
+    fn flush_into(&mut self, defeated_in_notif: &HashSet<i32>, frame: &mut EventFrame) {
+        for h in self.heals.drain(..) {
+            frame.queued_dmg_heal.push_back(h);
+        }
+        if self.damages.is_empty() {
+            return;
+        }
+        let mut defeated: Vec<DamageHealInfo> = Vec::new();
+        for (tid, target_owner, elem_types) in self.damages.drain(..) {
+            let info = DamageHealInfo {
+                target_owner,
+                elem_types,
+            };
+            if defeated_in_notif.contains(&tid) {
+                defeated.push(info);
+            } else {
+                frame.queued_dmg_heal.push_back(info);
+            }
+        }
+        for d in defeated {
+            frame.queued_dmg_heal.push_back(d);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -196,18 +321,15 @@ pub struct ShadowSession {
     tracked_turn: u8,
     last_round: i32,
     last_phase: i32,
-    handle_event_depth: usize,
+    event_stack: Vec<EventFrame>,
     pending_dice_spent: [u8; 2],
     tracked_dice_len: [usize; 2],
     last_skill_caller_def: [u32; 2],
     active_gen_skill: [(u32, u32); 2],
-    pending_play_for_on_play: Option<(usize, i32, u32)>,
-    pending_play_for_on_action: Option<(usize, i32, u32)>,
+    pending_play_for_on_action: Option<PlayCardInfo>,
     pending_skill_plunging: Option<usize>,
     pending_action_is_fast: bool,
-    pending_on_dispose: VecDeque<Option<(usize, i32)>>,
-    active_on_dispose: Vec<Option<(usize, i32)>>,
-    pending_damage_types: Vec<Option<(usize, u8)>>,
+    own_pending_action_is_fast: Option<bool>,
     pending_own_play_target: VecDeque<(i32, u8)>,
     entities: HashMap<i32, EntityRecord>,
     own_deck: OwnDeckTracker,
@@ -248,18 +370,15 @@ impl ShadowSession {
             tracked_turn: 0,
             last_round: 0,
             last_phase: pb::PhaseType::InitHands as i32,
-            handle_event_depth: 0,
+            event_stack: vec![EventFrame::default()],
             pending_dice_spent: [0; 2],
             tracked_dice_len: [0; 2],
             last_skill_caller_def: [0; 2],
             active_gen_skill: [(0, 0); 2],
-            pending_play_for_on_play: None,
             pending_play_for_on_action: None,
             pending_skill_plunging: None,
             pending_action_is_fast: false,
-            pending_on_dispose: VecDeque::new(),
-            active_on_dispose: Vec::new(),
-            pending_damage_types: Vec::new(),
+            own_pending_action_is_fast: None,
             pending_own_play_target: VecDeque::new(),
             entities: HashMap::new(),
             own_deck: OwnDeckTracker::new(own_deck),
@@ -453,6 +572,38 @@ impl ShadowSession {
         }
     }
 
+    fn set_support_hidden_var(
+        &mut self,
+        st_ref: Option<&pb::State>,
+        who_filter: Option<usize>,
+        def_id: u32,
+        var_name: &str,
+        value: i32,
+    ) {
+        let Some(vid) = REGISTRY_V2.find_var_id(var_name) else {
+            return;
+        };
+        let Some(st) = st_ref else {
+            return;
+        };
+        let mut ids: Vec<i32> = Vec::new();
+        for (pi, p) in st.player.iter().take(2).enumerate() {
+            if who_filter.is_some_and(|w| w != (pi & 1)) {
+                continue;
+            }
+            for sp in &p.support {
+                if sp.id != 0 && sp.definition_id as u32 == def_id {
+                    ids.push(sp.id);
+                }
+            }
+        }
+        for id in ids {
+            let rec = self.entities.entry(id).or_default();
+            rec.def_id = def_id;
+            rec.set_var(vid, value);
+        }
+    }
+
     fn record_on_play_card_exts(&mut self, who: usize, pb_id: i32, def_id: u32) {
         let reg = &REGISTRY_V2;
         let w = who & 1;
@@ -501,7 +652,32 @@ impl ShadowSession {
         }
     }
 
-    fn record_damage_log(&mut self, target_who: usize, dmg: &pb::DamageEm, merge_in_batch: bool) {
+    #[inline]
+    fn event_depth(&self) -> usize {
+        self.event_stack.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn top_frame_mut(&mut self) -> &mut EventFrame {
+        if self.event_stack.is_empty() {
+            self.event_stack.push(EventFrame::default());
+        }
+        self.event_stack.last_mut().expect("root frame exists")
+    }
+
+    #[inline]
+    fn reset_event_stack(&mut self) {
+        self.event_stack.clear();
+        self.event_stack.push(EventFrame::default());
+    }
+
+    fn record_damage_log(
+        &mut self,
+        target_who: usize,
+        dmg: &pb::DamageEm,
+        merge_in_batch: bool,
+        actually_defeated: bool,
+    ) {
         let dt = dmg.damage_type as u8;
         if dmg.damage_type == pb::DamageType::Heal as i32 || dmg.damage_type < 0 || dt > 8 {
             return;
@@ -524,7 +700,7 @@ impl ShadowSession {
                 .rev()
                 .find(|r| r.target_pb_id == dmg.target_id)
         {
-            last.flags |= u8::from(dmg.cause_defeated) | (u8::from(rx_u16 != 0) << 1);
+            last.flags |= u8::from(actually_defeated) | (u8::from(rx_u16 != 0) << 1);
             last.dmg_types_mask |= 1u16 << dt;
             last.total_value = last.total_value.saturating_add(hit.value);
             if last.hits.len() < 4 {
@@ -537,8 +713,9 @@ impl ShadowSession {
         if log.len() < MAX_PHASE_DAMAGE_LOG {
             log.push(TrackedDamageRecord {
                 target_pb_id: dmg.target_id,
+                target_def_id: dmg.target_definition_id.max(0) as u32,
                 target_who: target_who as u8,
-                flags: u8::from(dmg.cause_defeated) | (u8::from(rx_u16 != 0) << 1),
+                flags: u8::from(actually_defeated) | (u8::from(rx_u16 != 0) << 1),
                 dmg_types_mask: 1u16 << dt,
                 total_value: hit.value,
                 hits,
@@ -696,18 +873,103 @@ impl ShadowSession {
 
         let mut damaged_in_notif: HashSet<i32> = HashSet::new();
 
+        // Pass 1: Pre-scan batch-wide facts because upstream emits ALL `stateMutations`
+        // (`CreateEntity`, `ModifyEntityVar`, `RemoveEntity`, ...) BEFORE ALL `exposedMutations`
+        // (`SkillUsed`, `Damage`, `ApplyAura`, `SwitchActive`) inside the same `Notification`
+        // (`game.ts:374-379`).
+        let mut defeated_in_notif: HashSet<i32> = HashSet::new();
+        let mut inserted_to_hand_in_notif: HashSet<i32> = HashSet::new();
+        let mut batch_gen_skill: [Option<(u32, u32)>; 2] = [None; 2];
+        let mut batch_event_card_fallback: [Option<(u32, u32)>; 2] = [None; 2];
+        let mut batch_skill_who_and_caller: Option<(usize, u32)> = None;
+        let mut batch_event_card_who_and_caller: Option<(usize, u32)> = None;
+        for em in &notif.mutation {
+            let Some(m) = em.mutation.as_ref() else {
+                continue;
+            };
+            match m {
+                pb::exposed_mutation::Mutation::ModifyEntityVar(mv) => {
+                    if mv.variable_name == "alive" && mv.variable_value == 0 {
+                        defeated_in_notif.insert(mv.entity_id);
+                    }
+                }
+                pb::exposed_mutation::Mutation::SkillUsed(sk) => {
+                    let w = (sk.who as usize) & 1;
+                    let sid = sk.skill_definition_id as u32;
+                    let cid = sk.caller_definition_id as u32;
+                    if sid != 0 || cid != 0 {
+                        batch_gen_skill[w] = Some((sid, cid));
+                    }
+                    if cid != 0 || batch_skill_who_and_caller.is_none() {
+                        batch_skill_who_and_caller = Some((w, cid));
+                    }
+                }
+                pb::exposed_mutation::Mutation::RemoveEntity(rem) => {
+                    if rem.reason == pb::RemoveEntityReason::EventCardPlayed as i32
+                        && let Some(ref e) = rem.entity
+                        && e.definition_id != 0
+                    {
+                        let w = (rem.who as usize) & 1;
+                        let did = e.definition_id as u32;
+                        batch_event_card_fallback[w] = Some((0, did));
+                        if batch_event_card_who_and_caller.is_none() {
+                            batch_event_card_who_and_caller = Some((w, did));
+                        }
+                    }
+                }
+                pb::exposed_mutation::Mutation::CreateEntity(ce) => {
+                    if ce.r#where == pb::EntityArea::Hand as i32
+                        && let Some(ref e) = ce.entity
+                    {
+                        inserted_to_hand_in_notif.insert(e.id);
+                    }
+                }
+                pb::exposed_mutation::Mutation::MoveEntity(mv) => {
+                    if mv.to_where == pb::EntityArea::Hand as i32
+                        && let Some(ref e) = mv.entity
+                    {
+                        inserted_to_hand_in_notif.insert(e.id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for w in 0..2 {
+            if batch_gen_skill[w].is_none() {
+                batch_gen_skill[w] = batch_event_card_fallback[w];
+            }
+        }
+        if batch_skill_who_and_caller.is_none() {
+            batch_skill_who_and_caller = batch_event_card_who_and_caller;
+        }
+
+        let mut seg_batches = SegmentBatches::default();
+
         for em in &notif.mutation {
             let Some(m) = em.mutation.as_ref() else {
                 continue;
             };
             match m {
                 pb::exposed_mutation::Mutation::HandleEvent(he) => {
+                    // Flush any buffered heals/damages from the preceding segment onto the
+                    // current top frame BEFORE opening/closing this event frame.
+                    seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
                     if he.is_close {
-                        self.handle_event_depth = self.handle_event_depth.saturating_sub(1);
+                        let popped = if self.event_stack.len() > 1 {
+                            self.event_stack.pop()
+                        } else {
+                            None
+                        };
                         if he.event_name == "onBeforeAction" {
                             // Clear on close so a later `replaceAction` or `DeclareEnd` defeat
                             // never inherits a stale `true` from `onBeforeAction`.
                             self.pending_action_is_fast = false;
+                            self.own_pending_action_is_fast = None;
+                            if self.event_depth() == 0 {
+                                // Upstream `game.ts:713` calls `clearPhaseLogs()` right after
+                                // `onBeforeAction` completes (even before `replaceAction` RPCs).
+                                self.clear_phase_logs();
+                            }
                             let cur =
                                 notif.state.as_ref().map_or(self.tracked_turn, |st| {
                                     st.current_turn.clamp(0, 1) as u8
@@ -732,27 +994,33 @@ impl ShadowSession {
                             self.plunging = [PlungingKind::None; 2];
                         } else if matches!(he.event_name.as_str(), "onActionPhase" | "onAction") {
                             self.pending_action_is_fast = false;
+                            self.own_pending_action_is_fast = None;
                         } else if he.event_name == "onDispose"
-                            && let Some(Some((w, area))) = self.active_on_dispose.pop()
+                            && let Some(mut frame) = popped
+                            && let Some(mut act) = frame.active_dispose.take()
                         {
-                            if area == pb::EntityArea::Support as i32 {
-                                self.extensions.disposed_support_count[w] =
-                                    self.extensions.disposed_support_count[w].saturating_add(1);
-                                self.extensions.disposed_support_and_summons[w].0 =
-                                    self.extensions.disposed_support_and_summons[w]
-                                        .0
-                                        .saturating_add(1);
-                            } else if area == pb::EntityArea::Summon as i32 {
-                                self.extensions.disposed_support_and_summons[w].1 =
-                                    self.extensions.disposed_support_and_summons[w]
-                                        .1
-                                        .saturating_add(1);
-                            }
+                            act.apply_ext(&mut self.extensions);
                         }
                     } else {
+                        let mut active_dispose: Option<ActiveDispose> = None;
                         match he.event_name.as_str() {
-                            "onActionPhase" | "onBeforeAction" => {
+                            "onActionPhase" => {
                                 self.pending_action_is_fast = true;
+                                self.own_pending_action_is_fast = None;
+                                // Kusava (`323008`, `item.gts:267`): hidden `cardPlayed` resets to 0 on `onActionPhase`.
+                                let st_snap =
+                                    notif.state.clone().or_else(|| self.prev_state.clone());
+                                self.set_support_hidden_var(
+                                    st_snap.as_ref(),
+                                    None,
+                                    323008,
+                                    "cardPlayed",
+                                    0,
+                                );
+                            }
+                            "onBeforeAction" => {
+                                self.pending_action_is_fast = true;
+                                self.own_pending_action_is_fast = None;
                             }
                             "onUseSkill" => {
                                 if let Some(pw) = self.pending_skill_plunging.take() {
@@ -763,34 +1031,74 @@ impl ShadowSession {
                                             PlungingKind::None
                                         };
                                 }
+                                if let Some((w, sid)) =
+                                    self.top_frame_mut().queued_use_skills.pop_front()
+                                    && sid == 21052
+                                {
+                                    self.extensions.radiance_in_flux_count[w] =
+                                        self.extensions.radiance_in_flux_count[w].saturating_add(1);
+                                }
                             }
                             "onPlayCard" => {
-                                if let Some((w, ent_id, did)) = self.pending_play_for_on_play.take()
+                                if let Some(pc) = self.top_frame_mut().queued_play_cards.pop_front()
                                 {
-                                    self.record_on_play_card_exts(w, ent_id, did);
+                                    self.record_on_play_card_exts(pc.who, pc.ent_id, pc.def_id);
+                                    // Kusava (`323008`, `item.gts:270`): hidden `cardPlayed` becomes 1 on `onPlayCard`.
+                                    let st_snap =
+                                        notif.state.clone().or_else(|| self.prev_state.clone());
+                                    self.set_support_hidden_var(
+                                        st_snap.as_ref(),
+                                        Some(pc.who & 1),
+                                        323008,
+                                        "cardPlayed",
+                                        1,
+                                    );
                                 }
                             }
                             "onAction" => {
                                 if let Some(pw) = self.pending_skill_plunging.take() {
                                     self.plunging[pw] = PlungingKind::None;
                                 }
-                                if let Some((w, _ent_id, did)) =
-                                    self.pending_play_for_on_action.take()
-                                {
-                                    self.record_on_action_play_card_ext(w, did);
+                                if let Some(pc) = self.pending_play_for_on_action.take() {
+                                    self.record_on_action_play_card_ext(pc.who, pc.def_id);
                                 }
                             }
                             "onDispose" => {
-                                let item = self.pending_on_dispose.pop_front().flatten();
-                                self.active_on_dispose.push(item);
+                                active_dispose =
+                                    self.top_frame_mut().queued_disposes.pop_front().map(|d| {
+                                        ActiveDispose {
+                                            entity_id: d.entity_id,
+                                            who: d.who,
+                                            kind: d.kind,
+                                            is_discard_or_tuning: d.is_discard_or_tuning,
+                                            ext_applied: false,
+                                        }
+                                    });
                             }
                             "onDamageOrHeal" => {
-                                // LIFO pop matches nested `onReaction -> Damage -> onDamageOrHeal`
-                                // before the outer damage's `onDamageOrHeal` fires.
-                                if let Some(Some((owner, dt))) = self.pending_damage_types.pop()
-                                    && !self.extensions.damage_types[owner].as_slice().contains(&dt)
+                                // Exact `EventBatch` FIFO order (safe targets first, then defeated targets)
+                                // within the current event frame — nested events push child frames so
+                                // inner `onDamageOrHeal` resolves before outer without LIFO inversion.
+                                if let Some(info) = self.top_frame_mut().queued_dmg_heal.pop_front()
                                 {
-                                    self.extensions.damage_types[owner].push(dt);
+                                    for &dt in info.elem_types.as_slice() {
+                                        if !self.extensions.damage_types[info.target_owner]
+                                            .as_slice()
+                                            .contains(&dt)
+                                        {
+                                            self.extensions.damage_types[info.target_owner]
+                                                .push(dt);
+                                        }
+                                    }
+                                }
+                            }
+                            "onReaction" => {
+                                // Extension 50012176 (`columbina.gts:246-258`) mutates on `onReaction`:
+                                // `st.reactionCount[e.who]++` where `e.who` is victim (`target_owner`).
+                                if let Some((target_owner, rx_type)) =
+                                    self.top_frame_mut().queued_reactions.pop_front()
+                                {
+                                    self.record_lunar_reaction(rx_type, target_owner);
                                 }
                             }
                             "onRoundEnd" => {
@@ -798,20 +1106,21 @@ impl ShadowSession {
                             }
                             _ => {}
                         }
-                        self.handle_event_depth = self.handle_event_depth.saturating_add(1);
+                        self.event_stack.push(EventFrame {
+                            event_name: he.event_name.clone(),
+                            active_dispose,
+                            ..EventFrame::default()
+                        });
                     }
                 }
                 pb::exposed_mutation::Mutation::ChangePhase(cp) => {
                     // Upstream `game.ts:465` clears phase logs on EVERY `changePhase` (even `hasChange: false`).
                     self.clear_phase_logs();
-                    self.handle_event_depth = 0;
-                    self.pending_play_for_on_play = None;
+                    self.reset_event_stack();
                     self.pending_play_for_on_action = None;
                     self.pending_skill_plunging = None;
                     self.pending_action_is_fast = false;
-                    self.pending_on_dispose.clear();
-                    self.active_on_dispose.clear();
-                    self.pending_damage_types.clear();
+                    self.own_pending_action_is_fast = None;
                     self.pending_own_play_target.clear();
                     self.active_gen_skill = [(0, 0); 2];
                     for pl in &mut self.plunging {
@@ -819,30 +1128,35 @@ impl ShadowSession {
                             *pl = PlungingKind::None;
                         }
                     }
-                    if cp.has_change && cp.new_phase == pb::PhaseType::End as i32 {
-                        self.skip_next_turn = [false, false];
-                    }
+                    // Note: `skip_next_turn` MUST survive `End -> StepRound -> Roll -> Action`
+                    // (upstream `game.ts:951`, `fresh_wind_of_freedom.test.tsx:142`).
                     self.last_phase = cp.new_phase;
                 }
                 pb::exposed_mutation::Mutation::SwitchTurn(_) => {
-                    self.handle_event_depth = 0;
+                    let prev_turn = (self.tracked_turn as usize) & 1;
+                    self.reset_event_stack();
                     self.pending_action_is_fast = false;
+                    self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
                     if let Some(pw) = self.pending_skill_plunging.take() {
                         self.plunging[pw] = PlungingKind::None;
                     }
-                    self.tracked_turn ^= 1;
-                    let w = (self.tracked_turn as usize) & 1;
-                    if self.skip_next_turn[w] {
-                        self.skip_next_turn[w] = false;
+                    // Upstream `game.ts:682-695` clears `skipNextTurn` when that player's turn
+                    // is skipped in `actionPhase` (only when `!declaredEnd`).
+                    if self.last_phase == pb::PhaseType::Action as i32
+                        && !self.declared_end[prev_turn]
+                        && self.skip_next_turn[prev_turn]
+                    {
+                        self.skip_next_turn[prev_turn] = false;
                     }
+                    self.tracked_turn ^= 1;
                 }
                 pb::exposed_mutation::Mutation::StepRound(_) => {
                     self.pending_dice_spent = [0; 2];
                     self.pending_action_is_fast = false;
+                    self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
                     self.clear_phase_logs();
-                    self.skip_next_turn = [false, false];
                     if self.last_round >= 1 {
                         if self.first_end_player <= 1 {
                             self.tracked_turn = self.first_end_player;
@@ -898,7 +1212,8 @@ impl ShadowSession {
                         let w = (ce.who as usize) & 1;
                         if w != self.my_who && ce.r#where == pb::EntityArea::Hand as i32 {
                             if ent.definition_id == 0 {
-                                let (sid, cid) = self.active_gen_skill[w];
+                                let (sid, cid) =
+                                    batch_gen_skill[w].unwrap_or(self.active_gen_skill[w]);
                                 let cands = reg.generated_hand_cards_for(sid, cid);
                                 if !cands.is_empty() {
                                     self.opp_hand_candidates.insert(
@@ -1019,6 +1334,18 @@ impl ShadowSession {
                     let w = (sk.who as usize) & 1;
                     let sid = sk.skill_definition_id as u32;
                     let cid = sk.caller_definition_id as u32;
+                    // Exact `onDispose` extension timing (`skill_resolver.ts:255-271`):
+                    // (a) disposed entity's own `selfDispose` skills -> (b) Extensions -> (c) other
+                    // board entities' `on entityDispose`. Apply extension as soon as another entity
+                    // begins its `on entityDispose` skill at this exact `onDispose` frame depth.
+                    if let Some(top) = self.event_stack.last_mut()
+                        && top.event_name == "onDispose"
+                        && let Some(ref mut act) = top.active_dispose
+                        && !act.ext_applied
+                        && sk.caller_id != act.entity_id
+                    {
+                        act.apply_ext(&mut self.extensions);
+                    }
                     if cid != 0 {
                         self.last_skill_caller_def[w] = cid;
                     }
@@ -1027,9 +1354,6 @@ impl ShadowSession {
                     // Exact extension updates triggered by SkillUsedEM
                     if sid == 11013 {
                         self.extensions.frostflake_used[w] = true;
-                    } else if sid == 21052 {
-                        self.extensions.radiance_in_flux_count[w] =
-                            self.extensions.radiance_in_flux_count[w].saturating_add(1);
                     } else if sid == 11083 {
                         let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
                         let has_talent = st_ref
@@ -1060,14 +1384,24 @@ impl ShadowSession {
                                 || x == pb::SkillType::Burst as i32
                                 || x == pb::SkillType::Technique as i32
                         );
+                    if is_active_cast || sid == 21052 {
+                        self.top_frame_mut().queued_use_skills.push_back((w, sid));
+                    }
                     if is_active_cast {
                         let sidx_opt = reg.find_skill(sid, 0);
                         let def_idx = sidx_opt.unwrap_or(INVALID_DEF);
                         let is_tech = sk.skill_type == pb::SkillType::Technique as i32;
-                        if self.handle_event_depth == 0 {
-                            self.pending_action_is_fast = sidx_opt
-                                .and_then(|si| reg.skills[si as usize].init_cfg)
-                                .is_some_and(|ic| ic.should_fast);
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or_else(|| {
+                                sidx_opt
+                                    .and_then(|si| reg.skills[si as usize].init_cfg)
+                                    .is_some_and(|ic| ic.should_fast)
+                            });
                         }
                         if !is_tech {
                             // Upstream `skill_resolver.ts:115-124` updates `plungingStatus` AFTER
@@ -1096,7 +1430,7 @@ impl ShadowSession {
                         let is_visible = sidx_opt.is_none_or(|si| {
                             reg.skills[si as usize].init_cfg.is_none_or(|ic| !ic.hidden)
                         });
-                        if self.handle_event_depth == 0 && is_visible {
+                        if self.event_depth() == 0 && is_visible {
                             let param = if is_tech {
                                 4u8
                             } else {
@@ -1133,9 +1467,15 @@ impl ShadowSession {
                     let w = (sw.who as usize) & 1;
                     self.plunging[w] = PlungingKind::Eligible;
                     if sw.from_action != pb::SwitchActiveFromAction::None as i32 {
-                        if self.handle_event_depth == 0 {
-                            self.pending_action_is_fast =
-                                sw.from_action == pb::SwitchActiveFromAction::Fast as i32;
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or(
+                                sw.from_action == pb::SwitchActiveFromAction::Fast as i32,
+                            );
                         }
                         let def_idx = reg
                             .find_char(sw.character_definition_id as u32)
@@ -1191,29 +1531,59 @@ impl ShadowSession {
                             | CardOrigin::StolenFromOther
                             | CardOrigin::ReturnedGeneratedToInitial
                     );
-                    if (rem.r#where == pb::EntityArea::Support as i32
-                        || rem.r#where == pb::EntityArea::Summon as i32)
-                        && matches!(
-                            rem.reason,
-                            x if x == pb::RemoveEntityReason::Unspecified as i32
-                                || x == pb::RemoveEntityReason::TargetOfSupportPlayed as i32
-                        )
-                    {
-                        self.pending_on_dispose.push_back(Some((w, rem.r#where)));
-                    } else if matches!(
+                    let eff_def_id = if did != 0 {
+                        did
+                    } else {
+                        self.entities.get(&ent_id).map_or(0, |r| r.def_id)
+                    };
+                    let ent_kind_opt = reg
+                        .find_entity(eff_def_id)
+                        .map(|di| reg.entities[di as usize].kind);
+                    let is_support_play_overflow = rem.reason
+                        == pb::RemoveEntityReason::Overflow as i32
+                        && rem.r#where == pb::EntityArea::Hand as i32
+                        && !inserted_to_hand_in_notif.contains(&ent_id)
+                        && (ent_kind_opt.is_none() || ent_kind_opt == Some(EntityKind::Support));
+                    let enqueues_on_dispose = matches!(
                         rem.reason,
-                        x if x == pb::RemoveEntityReason::Discarded as i32
+                        x if x == pb::RemoveEntityReason::Unspecified as i32
+                            || x == pb::RemoveEntityReason::TargetOfSupportPlayed as i32
+                            || x == pb::RemoveEntityReason::Discarded as i32
                             || x == pb::RemoveEntityReason::ElementalTuning as i32
                             || x == pb::RemoveEntityReason::EquipmentReplaced as i32
-                    ) || (rem.reason == pb::RemoveEntityReason::Unspecified as i32
-                        && (rem.r#where == pb::EntityArea::Character as i32
-                            || rem.r#where == pb::EntityArea::CombatStatus as i32))
-                    {
-                        self.pending_on_dispose.push_back(None);
+                            || x == pb::RemoveEntityReason::EventCardPlayed as i32
+                            || x == pb::RemoveEntityReason::EventCardDrawn as i32
+                    ) || is_support_play_overflow;
+                    if enqueues_on_dispose {
+                        let kind = ent_kind_opt.unwrap_or(
+                            if is_support_play_overflow
+                                || rem.r#where == pb::EntityArea::Support as i32
+                            {
+                                EntityKind::Support
+                            } else if rem.r#where == pb::EntityArea::Summon as i32 {
+                                EntityKind::Summon
+                            } else {
+                                EntityKind::EventCard
+                            },
+                        );
+                        let is_discard_or_tuning = rem.reason
+                            == pb::RemoveEntityReason::Discarded as i32
+                            || rem.reason == pb::RemoveEntityReason::ElementalTuning as i32;
+                        self.top_frame_mut().queued_disposes.push_back(DisposeInfo {
+                            entity_id: ent_id,
+                            who: w,
+                            kind,
+                            is_discard_or_tuning,
+                        });
                     }
                     if rem.reason == pb::RemoveEntityReason::ElementalTuning as i32 {
-                        if self.handle_event_depth == 0 {
-                            self.pending_action_is_fast = true;
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or(true);
                         }
                         let def_idx = if w == me {
                             if did != 0 && !is_non_initial {
@@ -1251,15 +1621,26 @@ impl ShadowSession {
                             }
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
-                        if self.handle_event_depth == 0 {
-                            self.pending_action_is_fast = reg
-                                .find_entity(did)
-                                .map(|di| reg.entities[di as usize].play_skill)
-                                .filter(|&si| si != INVALID_SKILL)
-                                .and_then(|si| reg.skills[si as usize].init_cfg)
-                                .is_some_and(|ic| ic.should_fast);
-                            self.pending_play_for_on_play = Some((w, ent_id, did));
-                            self.pending_play_for_on_action = Some((w, ent_id, did));
+                        let pc_info = PlayCardInfo {
+                            who: w,
+                            ent_id,
+                            def_id: did,
+                        };
+                        self.top_frame_mut().queued_play_cards.push_back(pc_info);
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or_else(|| {
+                                reg.find_entity(did)
+                                    .map(|di| reg.entities[di as usize].play_skill)
+                                    .filter(|&si| si != INVALID_SKILL)
+                                    .and_then(|si| reg.skills[si as usize].init_cfg)
+                                    .is_some_and(|ic| ic.should_fast)
+                            });
+                            self.pending_play_for_on_action = Some(pc_info);
                             let param = if w == me {
                                 self.take_pending_own_play_target(ent_id).unwrap_or(0)
                             } else {
@@ -1291,8 +1672,6 @@ impl ShadowSession {
                                     || x == pb::RemoveEntityReason::Overflow as i32
                                     || x == pb::RemoveEntityReason::EventCardDrawn as i32
                             ))
-                        && (rem.r#where != pb::EntityArea::Pile as i32
-                            || rem.reason == pb::RemoveEntityReason::Discarded as i32)
                     {
                         self.legacy_my_spent_cards.push(did);
                         self.own_deck.record_initial_seen(ent_id, did, prev_origin);
@@ -1442,15 +1821,26 @@ impl ShadowSession {
                             self.record_opp_initial_seen(ent_id, did);
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
-                        if self.handle_event_depth == 0 {
-                            self.pending_action_is_fast = reg
-                                .find_entity(did)
-                                .map(|di| reg.entities[di as usize].play_skill)
-                                .filter(|&si| si != INVALID_SKILL)
-                                .and_then(|si| reg.skills[si as usize].init_cfg)
-                                .is_some_and(|ic| ic.should_fast);
-                            self.pending_play_for_on_play = Some((from_w, ent_id, did));
-                            self.pending_play_for_on_action = Some((from_w, ent_id, did));
+                        let pc_info = PlayCardInfo {
+                            who: from_w,
+                            ent_id,
+                            def_id: did,
+                        };
+                        self.top_frame_mut().queued_play_cards.push_back(pc_info);
+                        if self.event_depth() == 0 {
+                            let own_fast = if from_w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or_else(|| {
+                                reg.find_entity(did)
+                                    .map(|di| reg.entities[di as usize].play_skill)
+                                    .filter(|&si| si != INVALID_SKILL)
+                                    .and_then(|si| reg.skills[si as usize].init_cfg)
+                                    .is_some_and(|ic| ic.should_fast)
+                            });
+                            self.pending_play_for_on_action = Some(pc_info);
                             let queued = if from_w == me {
                                 self.take_pending_own_play_target(ent_id)
                             } else {
@@ -1479,6 +1869,7 @@ impl ShadowSession {
                         self.declared_end[w] = pf.flag_value;
                         if pf.flag_value {
                             self.pending_action_is_fast = false;
+                            self.own_pending_action_is_fast = None;
                             if self.first_end_player > 1 {
                                 self.first_end_player = w as u8;
                             }
@@ -1494,7 +1885,8 @@ impl ShadowSession {
                     }
                 }
                 pb::exposed_mutation::Mutation::Damage(dmg) => {
-                    if dmg.cause_defeated {
+                    let actually_defeated = defeated_in_notif.contains(&dmg.target_id);
+                    if actually_defeated {
                         let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
                         if let Some((to_w, _)) = Self::find_char_owner(st_ref, dmg.target_id) {
                             if dmg.target_definition_id == 1101 {
@@ -1508,17 +1900,20 @@ impl ShadowSession {
                     if let Some((target_owner, _)) = Self::find_char_owner(st_ref, dmg.target_id) {
                         let tslot = Self::find_char_slot(st_ref, target_owner, dmg.target_id)
                             .saturating_sub(1);
+                        let src_owner =
+                            Self::find_char_owner(st_ref, dmg.source_id).map(|(w, _)| w);
                         let dt = dmg.damage_type as u8;
-                        // Extension 50322023 counts ONLY elemental damage types 1..=7, fired on `onDamageOrHeal`!
-                        if (1..=7).contains(&dt) {
-                            self.pending_damage_types.push(Some((target_owner, dt)));
+                        if dmg.damage_type == pb::DamageType::Heal as i32 {
+                            seg_batches.record_heal(target_owner);
                         } else {
-                            self.pending_damage_types.push(None);
+                            seg_batches.record_damage(dmg.target_id, target_owner, dt);
                         }
                         let merge = !damaged_in_notif.insert(dmg.target_id);
-                        self.record_damage_log(target_owner, dmg, merge);
+                        self.record_damage_log(target_owner, dmg, merge, actually_defeated);
                         if dmg.reaction_type != 0 {
-                            let via_who = target_owner ^ 1;
+                            let via_who = src_owner
+                                .or_else(|| batch_skill_who_and_caller.map(|(w, _)| w))
+                                .unwrap_or(target_owner ^ 1);
                             let caller_def = dmg.source_definition_id.max(0) as u32;
                             self.record_reaction_log(
                                 via_who,
@@ -1528,47 +1923,60 @@ impl ShadowSession {
                                 true,
                                 caller_def,
                             );
+                            self.top_frame_mut()
+                                .queued_reactions
+                                .push_back((target_owner, dmg.reaction_type));
                         }
-                        // Extension 50012176 (`columbina.gts:257`): `st.reactionCount[e.who]++` where `e.who` is victim (`target_owner`)!
-                        self.record_lunar_reaction(dmg.reaction_type, target_owner);
                     }
                 }
                 pb::exposed_mutation::Mutation::ApplyAura(aa) => {
                     let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
-                    if let Some((target_owner, _)) = Self::find_char_owner(st_ref, aa.target_id) {
-                        if aa.reaction_type != 0 {
-                            let via_who = target_owner ^ 1;
-                            let tslot = Self::find_char_slot(st_ref, target_owner, aa.target_id)
-                                .saturating_sub(1);
-                            let caller_def = self.last_skill_caller_def[via_who];
-                            self.record_reaction_log(
-                                via_who,
-                                target_owner,
-                                tslot,
-                                aa.reaction_type,
-                                false,
-                                caller_def,
-                            );
-                        }
-                        self.record_lunar_reaction(aa.reaction_type, target_owner);
+                    if let Some((target_owner, _)) = Self::find_char_owner(st_ref, aa.target_id)
+                        && aa.reaction_type != 0
+                    {
+                        // Self-applied auras (e.g., Xingqiu `1202` Hydro onto Pyro-aura self,
+                        // Kokomi `1205` Hydro onto Dendro-aura self) have `via_who == target_owner`!
+                        // `ApplyAuraEM` omits `source_id`, so read the executing skill from Pass 1.
+                        let (via_who, caller_def) =
+                            batch_skill_who_and_caller.unwrap_or_else(|| {
+                                let vw = target_owner ^ 1;
+                                (vw, self.last_skill_caller_def[vw])
+                            });
+                        let tslot = Self::find_char_slot(st_ref, target_owner, aa.target_id)
+                            .saturating_sub(1);
+                        self.record_reaction_log(
+                            via_who,
+                            target_owner,
+                            tslot,
+                            aa.reaction_type,
+                            false,
+                            caller_def,
+                        );
+                        self.top_frame_mut()
+                            .queued_reactions
+                            .push_back((target_owner, aa.reaction_type));
                     }
                 }
                 _ => {}
             }
         }
 
+        // Flush any remaining heals/damages from the final segment onto the current top frame.
+        seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
+
         if let Some(st) = notif.state.as_ref() {
             self.sync_state_tail(st);
         }
     }
 
-    /// Queue our own outgoing `PlayCard` target slot so the subsequent server `PlayCard`
-    /// mutation records the exact `HistoryEntry.param` without prematurely mutating history.
+    /// Record exact `pb::Action.is_fast` for our own outgoing action and (for `PlayCard`)
+    /// queue its target slot so the subsequent server mutation records the exact `HistoryEntry.param`
+    /// without prematurely mutating history.
     pub fn observe_own_response(&mut self, state: &pb::State, req: &pb::Request, rl_idx: usize) {
         let Some(pb::request::Request::Action(act_req)) = req.request.as_ref() else {
             return;
         };
-        if !(IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx) || state.player.len() < 2 {
+        if state.player.len() < 2 {
             return;
         }
         let p_me = &state.player[self.my_who & 1];
@@ -1579,7 +1987,11 @@ impl ShadowSession {
         }) else {
             return;
         };
-        if let Some(pb::action::Action::PlayCard(pc)) = a.action.as_ref() {
+        self.pending_action_is_fast = a.is_fast;
+        self.own_pending_action_is_fast = Some(a.is_fast);
+        if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx)
+            && let Some(pb::action::Action::PlayCard(pc)) = a.action.as_ref()
+        {
             // Untargeted cards encode `param = 0`; targeted cards (own or opponent zones)
             // share the exact `pb_target_slot` bijection with `GameV2::target_uid_to_rl_slot`.
             let target_slot = pc
@@ -2108,7 +2520,6 @@ impl ShadowSession {
             {
                 // First resolve every pile card whose `pb_id` is already known in `EntityLedger`
                 // (e.g., generated cards created in pile, or undrawn/switched-back initial cards).
-                let mut known_in_pile_ids: HashSet<i32> = HashSet::new();
                 let mut resolved_slots: Vec<Option<CardInst>> = Vec::with_capacity(target_pile_len);
                 let mut unknown_count = 0usize;
                 for pb_c in pb_p.pile_card.iter().take(target_pile_len) {
@@ -2123,10 +2534,7 @@ impl ShadowSession {
                                     && !ps.initial_pile_defs.as_slice().contains(&def_idx),
                                 false,
                             ),
-                            _ => {
-                                known_in_pile_ids.insert(pb_c.id);
-                                (false, false)
-                            }
+                            _ => (false, false),
                         };
                         let vars = if uninit_vars {
                             [0; 3]
@@ -2242,11 +2650,16 @@ impl ShadowSession {
                     if let Some(&uid) = pb_char_to_uid.get(&rec.target_pb_id)
                         && players[p_idx].phase_damage_log.len() < MAX_PHASE_DAMAGE_LOG
                     {
-                        let target_def_idx = players[(rec.target_who & 1) as usize]
-                            .characters
-                            .iter()
-                            .find(|c| c.uid == uid)
-                            .map_or(0, |c| c.def_idx);
+                        let target_def_idx = reg
+                            .find_char(rec.target_def_id)
+                            .or_else(|| {
+                                players[(rec.target_who & 1) as usize]
+                                    .characters
+                                    .iter()
+                                    .find(|c| c.uid == uid)
+                                    .map(|c| c.def_idx)
+                            })
+                            .unwrap_or(0);
                         players[p_idx].phase_damage_log.push(PhaseDamageRecord {
                             target_uid: uid,
                             target_def_idx,

@@ -26,6 +26,8 @@ jobs:
 
       - name: Install toolchain from mise.toml (rust, node, pnpm)
         uses: jdx/mise-action@v5
+        with:
+          install_args: rust node pnpm
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -40,14 +42,14 @@ jobs:
       - name: Typecheck TS verification & compiler harness
         run: npm --prefix ts run typecheck
 
-      - name: Run v2 zero-ignored-fields upstream Vitest (188/188) & live-oracle fuzz parity
+      - name: Run v2 zero-ignored-fields upstream Vitest (190/190) & live-oracle fuzz parity
         run: |
           cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
 
-      - name: Run Layer 4 live @gi-tcg/core protobuf wire E2E (0 GiTcgIoError)
+      - name: Run Layer 4.5 live @gi-tcg/core protobuf wire E2E & ShadowSession parity (28/28 decks)
         run: |
           cargo build --release -p retaim-proto --example proto_stdio_bot
-          node ts/src/e2e_proto/run_e2e.ts --games 10 --bot target/release/examples/proto_stdio_bot
+          node ts/src/e2e_proto/run_e2e.ts --games 28 --verify-parity --bot target/release/examples/proto_stdio_bot
 
       - name: Run workflow_dispatch custom-length real-dice fuzz gate (if requested)
         if: github.event_name == 'workflow_dispatch'

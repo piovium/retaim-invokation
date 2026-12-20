@@ -6,7 +6,8 @@
 // Backends selected via Cargo feature (or `BURN_DEVICE` env var):
 //   - default (`flex`):   Burn Flex pure-Rust SIMD CPU backend
 //   - `--features metal`: Apple Silicon (M4 Mac) native Metal GPU + CubeCL Fusion
-//   - `--features cuda`:  GCP NVIDIA L4 / A100 CUDA + CubeCL Fusion
+//   - `--features amx`:   Apple Silicon AMX/SME matrix coprocessor (low-latency bot/search)
+//   - `--features cuda`:  GCP NVIDIA Blackwell / L4 / A100 / H100 CUDA + CubeCL Fusion
 //   - `--features wgpu`:  Cross-platform WebGPU / Vulkan / Metal
 
 mod model;
@@ -568,6 +569,27 @@ fn compute_adaptive_move_cap(
         .min(Duration::from_secs_f64(cap_secs))
 }
 
+fn warmup_inference_net(net: &RetaimNet, device: &Device) {
+    use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+
+    let t0 = Instant::now();
+    for bsz in [1usize, 16, 32] {
+        let obs = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
+        let tok = Tensor::<2, Int>::zeros([bsz, NUM_ENTITY_TOKENS], device);
+        let eq = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
+        let mask = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
+        let (lp, val, _bel) = net.forward_search_with_belief(obs, tok, eq, mask);
+        // Materialize outputs so lazy GPU/CubeCL kernels compile before RPC #1.
+        let _ = lp.slice([0..1, 0..1]).into_data();
+        let _ = val.slice([0..1, 0..1]).into_data();
+    }
+    println!(
+        "[RetaimAI] Inference warmup complete (B=1,16,32) in {}ms.",
+        t0.elapsed().as_millis()
+    );
+    let _ = std::io::stdout().flush();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_neural_server_bot(
     net: &RetaimNet,
@@ -583,6 +605,7 @@ fn run_neural_server_bot(
     duration_mins: Option<u64>,
     log_dir: Option<&Path>,
 ) {
+    warmup_inference_net(net, device);
     let in_match = Arc::new(AtomicBool::new(false));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
@@ -1210,7 +1233,7 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
         ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
     };
 
-    let cpu_device = Device::flex();
+    let cpu_device = init_optimal_device();
     let ckpt_p = Path::new(ckpt_path);
     let golden_p = Path::new(golden_path);
     let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
@@ -1505,7 +1528,9 @@ fn main() {
                 .with_n_heads(n_heads)
                 .with_n_layers(n_layers)
                 .with_use_relu_sq(use_relu_sq);
-            let net = load_checkpoint_for_inference(&net_cfg, &ckpt, &device);
+            let precision_arg = arg_val(&args, "--precision");
+            let net =
+                load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
             let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
             let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
             if search_sims > 0 {
@@ -1640,8 +1665,14 @@ fn main() {
                     .with_n_heads(n_heads)
                     .with_n_layers(n_layers)
                     .with_use_relu_sq(use_relu_sq);
+                let precision_arg = arg_val(&args, "--precision");
                 let net = match ckpt_arg.as_deref() {
-                    Some(ckpt) => load_checkpoint_for_inference(&net_cfg, ckpt, &device),
+                    Some(ckpt) => load_checkpoint_for_inference(
+                        &net_cfg,
+                        ckpt,
+                        &device,
+                        precision_arg.as_deref(),
+                    ),
                     None => net_cfg.init(&device),
                 };
                 let search_sims = arg_val(&args, "--search-sims")

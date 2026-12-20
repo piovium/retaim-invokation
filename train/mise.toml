@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[tools]
+python = "3.12"
+uv = "0.11"
+
+[tasks.sync]
+description = "Install isolated PyTorch trainer env and build zero-copy retaim-py extension"
+run = "uv sync"
+
+[tasks.verify-parity]
+description = "Run golden-vector PyTorch <-> Rust safetensors parity verification"
+run = "uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai"

@@ -49,7 +49,7 @@ fn run_v2_diff(args: &[&str]) {
 
 #[test]
 #[ignore = "requires built vendor/genius-invokation submodule with vitest; run with --ignored"]
-fn v2_parity_all_188_upstream_vitest_traces_zero_diff() {
+fn v2_parity_all_190_upstream_vitest_traces_zero_diff() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let gi_repo = resolve_gi_repo();
     let trace_path = std::env::temp_dir().join(format!(

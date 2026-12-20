@@ -1,13 +1,13 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.3 (2026-12-20)**
-> Updated after **Wave 4 PyTorch Blackwell (`sm_120`) validation & A/B** (`f34860d`, `torch=2.11.0+cu128`, CUTLASS `EFFICIENT_ATTENTION` + full BF16 `autocast` + compiled rollout + zero-copy GIL-free `PyO3`): **`49,340 sps`** @ `d=256` (**`2.18×` Burn `7a3410a`, `8.20×` `d2ab75b`, `-19.0 GiB` VRAM**), **`33,999 sps`** @ `d=384 h=6 L=4`, **`18,526 sps`** @ `d=512 h=8 L=6` (`5.4×` FLOPs), **`10⁻⁷` `verify-parity`** on both `ReLU²` & `SwiGLU`, and end-to-end pure-Rust `retaim-ai eval` load verified.
+> **Living Document — v2.4 (2026-12-21)**
+> Updated after **Universal Foundation launch (`blackwell-384-l6`, `decks/universal.toml` 11,260 decks, `b3642ba` / `0f059c6`)**: synced upstream `6f792049` (`190/190` Vitest traces), hardened `ShadowSession` (`EventFrame` stack + two-pass parser + AOT opp generated-hand pinning + `InitActives` `0.010` prior floor), fixed GPU/CI `Device::flex()` build break, aligned `mise.toml` + `train/mise.toml`, and launched **`pt_bw_d384_l6_univ`** (`9.32M` params, **`25,862 sps`** steady, `upd=200` `vsSearch(d=2)`: `meta=85.9% pool=89.8% unseen=89.1%`).
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
-**North Star**: Build the strongest open-source, patch-resilient Genius Invokation TCG AI ecosystem — defeating top human tournament players **short-term in 1vN** (e.g., `莉邪-5` vs meta/off-meta) and **long-term as a universal generalist** across 157+ characters / 339+ decks — while keeping **0.0 ULP train-serve parity** with `genius-invokation` `packages/server` and strict single-GPU cost discipline (**3-layer hard cost cutoff**: `--updates` + `timeout --signal=SIGTERM` + post-run `sudo poweroff` & OS `shutdown -P` failsafe).
+**North Star**: Build the strongest open-source, patch-resilient Genius Invokation TCG AI ecosystem — defeating top human tournament players **short-term in 1vN** (e.g., `莉邪-5` vs meta/off-meta) and **long-term as a universal generalist** across 157+ characters / 11,599 decks — while keeping **0.0 ULP train-serve parity** with `genius-invokation` `packages/server` and strict single-GPU cost discipline (**3-layer hard cost cutoff**: `--updates` + `timeout --signal=SIGTERM` + post-run `sudo poweroff` & OS `shutdown -P` failsafe).
 
-**Status Legend**: `[x]` Done · `[~]` In Progress (Wave 1 verifying) · `[ ]` Planned · `[-]` Explicitly Rejected
+**Status Legend**: `[x]` Done · `[~]` In Progress · `[ ]` Planned · `[-]` Explicitly Rejected
 
 > [!IMPORTANT]
 > **Working Hypotheses — Verify Against Reality, Not Authority**
@@ -18,11 +18,11 @@
 
 ---
 
-## 1. Current Baseline & Hardware Snapshot (`v5.0 / Wave 2` — 2026-12-20)
+## 1. Current Baseline & Hardware Snapshot (`v5.0` Universal Foundation — 2026-12-21)
 
 ### Verified Infrastructure & Compute Throughput
 - **Primary Cloud Training GPU**: GCP Spot **`g4-standard-48`** (`asia-southeast1-c`, 1× **NVIDIA RTX PRO 6000 Blackwell Server Edition** 96 GB GDDR7 `sm_120` 600W + 48 AMD EPYC 9B45 Zen 5 vCPUs + 176 GiB RAM + 60 GB `hyperdisk-balanced`). Additional approved Spot quotas in `us-central1`: `H100`, `A100-80GB`, `A100-40GB`; `asia-southeast1`: `A100-40GB`.
-- **Empirical `d=256, h=8, L=5, BF16` Throughput Progression**:
+- **Empirical BF16 Throughput Progression**:
   | Milestone | Config | Measured Throughput | Speedup vs L4 |
   | --- | --- | --- | --- |
   | L4 baseline | `1024×128, mb=4096` | `4,497 sps` | `1.00×` |
@@ -34,27 +34,26 @@
   | Blackwell `7a3410a` (Burn v5.0 `--relu-sq`, 2-hop) | `4096×64, mb=16384, 256 MiB Split-K, BF16` | `22,620 sps` (`6.7% MFU`, `44.5 GiB`) | `5.03×` |
   | **Blackwell `f34860d` (PyTorch `d=256 h=8 L=4 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, BF16` | **`49,340 sps`** (`25.5 GiB`, `97.2%` GPU eff.) | **`10.97×`** |
   | **Blackwell `f34860d` (PyTorch `d=384 h=6 L=4 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, Muon` | **`33,999 sps`** (`35.4 GiB`, `2.2×` FLOPs) | **`7.56×`** |
+  | **Blackwell `b3642ba` (PyTorch `d=384 h=6 L=6 ReLU²`, `universal.toml`)** | `4096×64, mb=16384, SDPA, Muon, 9.32M params` | **`25,862 sps`** (`46.5 GiB`, `87.2%` util) | **`5.75×`** |
   | **Blackwell `f34860d` (PyTorch `d=512 h=8 L=6 ReLU²`)** | `4096×64, mb=16384, EFFICIENT_ATTENTION, Muon` | **`18,526 sps`** (`61.1 GiB`, `5.4×` FLOPs) | **`4.12×`** |
 - **Local Apple Silicon**: M4 Mac (`metal` for local training, `amx` for low-latency bot/search). M4 Mac mini `d=128` 1vN run (`m4_v4_linnea_1vn`) serves as the Phase 1/2 baseline.
 
 ### Verified Strengths
-- `[x]` **100.000% zero-diff GI v7.3.0 parity** (`UPSTREAM.toml` @ `bdaeec63`): 189/189 official Vitest traces, zero-sync live oracle fuzzing (`--real-dice` & `--always-omni`), zero ignored fields, zero per-card runtime hacks.
-- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks; Layer 4.5 live Protobuf `ShadowSession` parity (`28/28` meta & classic decks, `3,614` RPCs, `210,122` notifications, `0 parity_errors`).
+- `[x]` **100.000% zero-diff GI v7.3.0 parity** (`UPSTREAM.toml` @ `6f792049`): 190/190 official Vitest traces, zero-sync live oracle fuzzing (`--real-dice` & `--always-omni`), zero ignored fields, zero per-card runtime hacks.
+- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks, **11,599 verified TOML decks**; Layer 4.5 deterministic live Protobuf `ShadowSession` parity (`28/28` decks across `greedy` `3,562` RPCs, `random` `4,671` RPCs, `reverse-concurrent` `4,594` RPCs, `0 parity_errors`), `105/105` workspace tests.
 - `[x]` **Atomic sync & compile-time headroom**: `SKILL_PACKED_LUT` shrunk to `u16` (`<= 21 KiB` CPU L1d guard on `v5.0`, `0 B` CPU L1d for `STATIC_SEM`), atomic `xtask sync --apply` + `vocab_registry.json` / `vocab.rs` / `generated_share_ids.rs` regen & CI check, `wgpu` + TS `typecheck` in CI.
 - `[x]` **Spot-safe atomic checkpoints & CUDA Split-K foundation (`bc80b1f`, `57365c6`)**: `SIGTERM` graceful checkpoint handler, `ckpt_stem` strips both `.bpk` and `.mpk`, zero-cat 2-phase Ping-Pong, CUDA inference Split-K (`RETAIM_CUDA_INFER_SPLIT_K`), `RETAIM_CUDA_TARGET_M`, 2-stage parallel `bias` + `latent_queries` backward.
 - `[x]` **Phase 1A live-play search fixes**: bounded-prior Gumbel halving + finalist empirical Q-pick, inner-wave deadline checks, `all_placeholder` attachment preservation, `RerollDice` deduplication, adaptive time budget (`[0.4s, 9.0s]`) + early stopping, `rayon` parallel wave descent, GPU-only `F16` inference cast.
 
-### Active Root-Cause Gaps (Motivating Wave 1 + `v5.0`)
-1. **Live human gap masked by saturated evals**: `focus_vs_search_d2_wr` saturates at `100%` (16-game noise) while 24 completed live human games stand at **14W–10L** (**11W–10L / 52.4%** excluding instant forfeits).
-2. **`V_pub` OOD overconfidence & Huber/KL distortion**: `V_pub` distills mixed discounted `ret_t` (outcomes + `hp_shaping` + `-eta·k_t`) under 1vN's `~91.2%` focus base rate, causing `|best_q - v_pub| > 0.6` cliffs. In addition, the old `sp_denom` denominator inflated direct R-NaD KL by `~1.93×` when PFSP occupied 25% of envs.
-3. **Encoder & action-space blind spots**: `SelectCard`/`SelectOption` candidates are unencoded; `my_summons` (`332012` Quick Knit, `332054` Blessing from "M") lacks a pointer target bank; `MAX_LEGAL_ACTIONS = 64` can overflow under 50 PlayCard slots; `MAX_COMBAT_STATUSES = 5` truncates busy boards; `def_idx` shifts silently scramble `id_emb` rows on 6-week GI patches.
-4. **Blackwell `dW` reduction tail**: Remaining `G=32/64/6` reduction kernels (`~1,339 ms`) inside `57365c6` limit backward throughput; addressed by Wave 1's 2-stage hierarchical Split-K (64 MiB L2 cap) and BF16 H2D packing.
+### Remaining Evaluation Gap (Historical Wave 1 Root Causes Resolved)
+1. **Live human gap masked by saturated evals**: `focus_vs_search_d2_wr` saturates quickly (16-game noise) while early live human games stood at **14W–10L** (**11W–10L / 52.4%** excluding instant forfeits). Needs offline `retaim-ai arena` Elo ladder & replay calibration tooling.
+2. *(Resolved in Waves 1–4)*: `V_pub` dropped + `lm_denom` KL fix + `SelectCard`/5-bank/`MAX_LEGAL_ACTIONS=80`/`MAX_COMBAT_STATUSES=8`/`vocab_registry.json` landed + PyTorch Blackwell `49.3k sps` (`d=256`) / `25.9k sps` (`d=384 L=6`) landed.
 
 ---
 
-## 2. Phase 1 — `v4.1` (Wave 1): Kernel, RL Calculus, `ShadowSession` & Search Hardening
+## 2. Phase 1 — `v4.1` (Wave 1, Completed): Kernel, RL Calculus, `ShadowSession` & Search Hardening
 
-> **Target**: Current Wave 1 · **Zero checkpoint format break & zero `actor_obs` schema break**
+> **Status**: `1A`–`1D` completed; only `1E` offline Elo/replay tooling remains open.
 
 ### 1A. GPU Throughput & Zero-Sync Data Pipeline
 - `[x]` **2-stage hierarchical Split-K (`g_outer × g_inner`, `64 MiB` L2 cap)** + pure low-precision inference `float_select` embedding + pre-swap `fast_rms_norm_swap12` QK-Norm (`crates/retaim-ai/src/model.rs`).
@@ -74,7 +73,7 @@
 
 ### 1D. SO-ISMCTS, Blind Bayesian Determinization & 6-Ply Lethal DFS
 - `[x]` **`SemanticMoveKey(u32)` + duplicate-card prior summing + 4-bucket inline outcome routing** in `SoTree` (`search_nn.rs`): eliminates fragile shifting hand-slot keys without `90%+` exact-chance tree fragmentation.
-- `[x]` **Universal rules-legal blind Bayesian determinization** (`blind_opp_deck: true`, `OppDeckEvidence`): zero peeking at opp hidden hand/pile; infers legal card pool dynamically from `REGISTRY_V2` (Resonances, Weapons, Talents, regional/faction `>= 2` chars); enforces max 2 copies, `<= 1` Arcane Legend (`0` if `opp.legend_used` or seen), unseen budget `30 - seen - hidden`, calibrated `0.02` floor (removing flat `0.25` noise).
+- `[x]` **Universal rules-legal blind Bayesian determinization** (`blind_opp_deck: true`, `OppDeckEvidence` + AOT `generated_hand_cards_by_{skill,caller}` / `opp_known_hand_slots` pinning + `InitActives` `0.010` prior floor): zero peeking at opp hidden hand/pile; infers legal card pool dynamically from `REGISTRY_V2` (Resonances, Weapons, Talents, regional/faction `>= 2` chars); enforces max 2 copies, `<= 1` Arcane Legend (`0` if `opp.legend_used` or seen), unseen budget `30 - seen - hidden`, calibrated `0.02` floor (removing flat `0.25` noise).
 - `[x]` **Iterative-deepening lethal DFS (`depth 1..=6`)**: FNV-1a TT, `512` nodes, `10 ms` hard cap, `Tune`/`Switch` reachability, `DeclareEnd` end-phase summon kills when `opp.declared_end`, and `∀` universal quantification over alive opponent standbys on `ChooseActive`.
 
 ### 1E. Honest Evaluation & Post-Mortem Tooling
@@ -120,12 +119,12 @@
 - `[x]` **`Compact Core 32 + Context 64 (L=4, d=256, h=8)` Hybrid Transformer** (replaces `PerceiverIO` & rejects `48+64 L=5`; `ACTOR_OBS_DIM = 2368`):
   - **Core `32` (`2×16` MMA-aligned)**: `my_chars[3] (0..3) + opp_chars[3] (3..6) + my_hands[10] (6..16) + my_skills[5] (16..21, incl. Technique) + my_supports[4] (21..25) + opp_summons[4] (25..29) + global_cls[1] (29) + my_deck[1] (30) + register_scratch[1] (31)`.
   - **Context `64` (`4×16` MMA-aligned)**: `select_cands[5] (0..5)` (scored via `global_cls @ ctx_tok[0..5]^T`) + `my_summons[4] (5..9)` (5th pointer key bank `q_h @ k_my_summon^T`) + `opp_supports[4] (9..13) + opp_active_skills[4] (13..17) + my_combat_statuses[8] (17..25) + opp_combat_statuses[8] (25..33) + my_char_entities[11] (33..44) + opp_char_entities[11] (44..55) + history[8] (55..63) + opp_deck_summary[1] (63)`.
-  - **Target budget**: `-44%` FLOPs/VRAM vs `48+64 L=5` (peak **`~26.1 GiB @ B=8192`**, **`~28.7k sps` (`ep=2`)** projected on Blackwell; to be measured empirically in Wave 3).
+  - **Measured Blackwell throughput**: `22,620 sps` (Burn `v5.0` `d=256 L=4`), **`49,340 sps`** (PyTorch `d=256 L=4`), **`33,999 sps`** (`d=384 L=4`), **`25,862 sps`** (`d=384 L=6`, `universal.toml`), **`18,526 sps`** (`d=512 L=6`).
 - `[x]` **2 Value Heads Only (dropped dead `V_pub`) + 32 Threat-Bucket Belief Head**:
   1. **FP32 HL-Gauss 31-bin `V_oracle`** (`[-1.5, 1.5]`, `σ=0.75·Δ`, **`vf_coef = 0.18`** to prevent CE gradient domination) + 1-logit `oracle_win_logit` off `critic_fc1`.
   2. **FP32 `p_win(ctx)` BCE** (wired to `forward_search` as `2·p_win - 1`), trained 50/50 against `γ=1.0` exact backward-propagated `z_target` + `sg(σ(oracle_win_logit))` (zero ring buffer, zero survivorship bias).
   3. **32 universal functional threat-bucket belief head** (`threat_bucket_for_def`, replacing removed `TOP_32_STAPLE_IDS`).
-- `[x]` **Moonshot Wave 2 Additions** *(implemented & unit-tested; Blackwell A/B pending in Wave 3)*:
+- `[x]` **Moonshot Wave 2 Additions** *(verified in Waves 3–4: `--relu-sq` won Wave 3B, `Muon` vs `AdamW` ran in Wave 4D)*:
   - **Zero-inference-cost KataGo-style auxiliary heads** (`forward_all` only, `Σw = 0.20`): (a) EOR HP delta Huber (`w=0.10`), (b) 6-char EOR survival/ownership BCE on decoded char tokens (`w=0.05`), (c) 2-bit EOR KO flags BCE (`w=0.05`).
   - **Ungated `ReLU²` FFN (`d_ff=2d`) toggle (`--relu-sq`)** vs SwiGLU — **WON Wave 3B 50-update A/B** (`598s` vs `652s`, `-4.64 GiB` VRAM, `meta/mut/unseen | vsSearch d=2`: **`87.5%/93.8%/100.0% | 25.0%`** vs `81.2%/93.8%/68.8% | 6.2%`); now default ON in `train/`.
   - **Burn 0.22.1 `BalancedCheckpointing` toggle (`--grad-checkpoint`)** (`Device::autodiff(...).gradient_checkpointing()`, never recomputes `float_matmul`/`linear`/`embedding`) — OFF by default for `d=256, L=4`.
@@ -133,7 +132,7 @@
   - **Lightweight 1vN Exploiter slot (`--exploiter-ratio 0.20`)** targeting the lowest `ema_focus_wr` PFSP snapshot in 1vN mode.
 
 ### 3C. 3-Stage Blackwell Cloud Training Pipeline (3-Layer Hard Cost Cutoff)
-1. **Stage 1 — Generalist Foundation** (`500M–1B` steps on Spot Blackwell @ `~28.7k sps` ≈ `5–10h`, stratified meta + mutated `0.15` + synergy-random curriculum).
+1. **Stage 1 — Generalist Foundation** (`[~]` **RUNNING** on `retaim-g4-sg`: `blackwell-384-l6` `d=384 h=6 L=6`, `decks/universal.toml` 11,260 decks, `5725` upd ≈ **`1.5B` steps** @ **`25,862 sps`** ≈ `~16h`, `Muon`, `SDPA`, `compile=default`).
    - **Hard Branching Gate**: `≥ +150 Elo` (95% CI lower `> +100`, 400 paired games) over `m4_v4_linnea_1vn`, Linnea H2H parity/win, `≥ 50%` WR both seats on top 5 archetypes, positive Brier skill score & `ECE ≤ 0.06` (`n ≥ 100` matches).
 2. **Stage 2 — 3-Lane 1vN Spoke + Exploiter League**: warm-start focus-deck specialists (`莉邪-5`, etc.) from Foundation with R-NaD KL anchor + cross-specialist PFSP + lightweight Exploiter slot + 25% mirror self-play.
 3. **Stage 3 — Offline Batched Reanalyze-ExIt**: generate batched `64`-sim Gumbel SO-ISMCTS targets on high-entropy/tactical states (`V_pub`/`p_win` calibrated) + short KL+BCE distillation cycle.
@@ -143,10 +142,10 @@
 
 ## 5. Phase 4 — `v5.5 / v6.0` (Wave 3): Long-Term Horizons
 
-- `[ ]` **Built-in `burn_optim::Muon` + AdamW hybrid**: `burn-optim 0.22.1` already ships quintic Newton-Schulz Muon (`ns_steps=5`, `AdjustLrFn::MatchRmsAdamW`) + `ModuleOptimizer::with_group` (2D hidden weights → Muon; 1D/embeddings/biases/heads → AdamW). Hold for Wave 3 so Wave 2 ablations stay clean.
+- `[~]` **Native `Muon` + AdamW hybrid**: already implemented & running in PyTorch `train/` (`torch.optim.Muon` + `AdamW`); only legacy Burn `burn_optim::Muon` remains optional/unimplemented.
 - `[ ]` **Opponent next-action-type auxiliary CE head** (7-class, `w=0.05`) for hidden-hand reads & generalist transfer.
 - `[ ]` **Offline lethal-solver BC buffer**: async CPU `search.rs` on `1–2%` of states caching missed forced 1-turn lethals (`p < 0.5`) with small BC loss (`w=0.05–0.1`).
-- `[ ]` **Full payoff-matrix LP-PSRO** for generalist 339-deck / 3-deck competitive ban/pick tournament equilibrium.
+- `[ ]` **Full payoff-matrix LP-PSRO** for generalist `universal` (11,599-deck) / 3-deck competitive ban/pick tournament equilibrium.
 - `[ ]` **Burn 0.23+ / CubeCL hardware rides**: Metal 4 NAX (`matmul2d` on M5/M6), working CUDA Graph capture, and profile-gated custom `#[cube]` FlashAttention if scaling `S >= 64–128`.
 
 ---
@@ -183,3 +182,4 @@
 | **v2.1** | **2026-12-20** | **Wave 2 (`v5.0`) implemented & verified locally**: `vocab_registry.json` (`8192`, `VOCAB_HASH=0x78f5556c2678aa70`) + GPU-only `STATIC_SEM`, `122`-action 5-bank pointer (`MAX_LEGAL_ACTIONS=80`), `Compact Core 32 + Context 64 (L=4)` (`ACTOR_OBS_DIM=2368`), HL-Gauss 31-bin `V_oracle` + `oracle_win_logit` + `p_win_logit` (`vf_coef=0.18`), 3 KataGo EOR aux heads, `--relu-sq`, `--grad-checkpoint`, FP32 EMA (`.ema.bpk`), 1vN Exploiter slot (`--exploiter-ratio`), and `load_meta_arch_cfg`. Verified: `85/85` tests, `typecheck`, `bridge-parity` `28/28` (`3,614` RPCs, `210,122` notifs, `0` errors). |
 | **v2.2** | **2026-12-20** | **Wave 3A/3B + Split PyTorch Blackwell Stack**: `f715cfc`+`7a3410a` jumped Burn `v5.0` from `6,015 → 22,620 sps`; `--relu-sq` swept SwiGLU in 50-upd A/B. Extracted zero-`burn` `crates/retaim-env`, added excluded `crates/retaim-py` (PyO3 zero-copy pinned buffers + GIL-free Rayon + Rust GAE/EOR/HL-Gauss), built `train/` (PyTorch 2.9+ `cu128`, `torch.compile`, SDPA/`FlexAttention`, native `Muon`, optional `SimBaV2`/`torchao` FP8), and added `burn::store::SafetensorsStore` + fail-closed `vocab_hash` + `verify-parity` in `retaim-ai`. |
 | **v2.3** | **2026-12-20** | **Wave 4 PyTorch Blackwell Validation (`aa5a0dd`→`f34860d`)**: `verify-parity` passed at **`10⁻⁷`** (`argmax=100%`, both `ReLU²` & `SwiGLU`). Empirical SDPA showdown showed CUTLASS `EFFICIENT_ATTENTION` beats `FLASH` (`2.18×`) & `CUDNN` (`1.17–1.52×`) at `S=32/64`. Steady throughput: **`49,340 sps`** (`d=256`, `25.5 GiB`), **`33,999 sps`** (`d=384`, `35.4 GiB`), **`18,526 sps`** (`d=512 L=6`, `61.1 GiB`; FP8 `16,903 sps` / `48.9 GiB`). 50-upd A/B (`wave4_pytorch_blackwell.log`): `AdamW` `300s` (`87.5%/93.8%/81.2% \| 25.0%`), `Muon` `283s` (`93.8%/93.8%/81.2% \| 18.8%`, lower `bel=0.298` vs `0.307` / Burn `0.308`), pure-Rust `retaim-ai eval` loaded `w4d_muon.ema.safetensors` cleanly (`100%/100%/75% \| 25.0%`). |
+| **v2.4** | **2026-12-21** | **Universal Foundation Launch, Upstream Sync & Systematic Hardening (`f9bdef7`→`0f059c6`+)**: Landed 10 pre-training audit fixes (`f9bdef7`), `decks/universal.toml` (`11,260` decks, total `11,599`) & `blackwell-384-l6` (`40c6469`, **`25,862 sps`**), synced upstream `6f792049` (`b3642ba`, `190/190` Vitest), added `InitActives` `0.010` prior floor + AOT opp generated-hand pinning (`0f059c6`), fixed GPU/CI `Device::flex()` break, aligned root `mise.toml` (`node 26.15.1`, `pnpm 12.30.1`) + `train/mise.toml` (`python 3.12`, `uv 0.11`), overhauled `ShadowSession` (two-pass + `EventFrame` stack + self-apply aura + `onReaction` timing + Kusava `323008` hidden `cardPlayed` fix) & deterministic Layer 4.5 harness (`100%` bit-identical across runs; `greedy`/`random`/`reverse-concurrent` all `0` errors), and shipped quick inference/SO-ISMCTS wins (`burn/simd`+`burn/rayon`, fused infer, warmup, A3/A4/A6/A7). Launched `pt_bw_d384_l6_univ` (`upd=200`: `meta=85.9% pool=89.8% unseen=89.1%` vs `Search(d=2)`). |

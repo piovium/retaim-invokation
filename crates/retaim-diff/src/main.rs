@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Zero-ignored-fields Differential Parity Verifier for the v2 GTS-compiled engine:
-// - `v2-upstream`: replay all 188/188 official GI v7.3.0 Vitest full-state traces
+// - `v2-upstream`: replay all 190/190 official GI v7.3.0 Vitest full-state traces
 // - `v2-fuzz`:     strict zero-sync real-RNG lockstep fuzzer against live `@gi-tcg/core`
 
 mod v2_diff;

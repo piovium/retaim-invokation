@@ -1314,20 +1314,20 @@ pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> Re
     cfg.init(device).load_file(path)
 }
 
-/// Load a checkpoint for live inference (`eval` / `bot`), casting to `BF16` on `cuda`, `F16` on
-/// `metal`/`wgpu`, and defensively keeping `F32` on `flex`/`amx` (preventing scalar half-float
-/// loops if a low-precision checkpoint such as `.rnad.mpk` is ever passed).
+/// Load a checkpoint for live inference (`eval` / `bot`), casting to `precision_override`
+/// (`"f16" | "bf16" | "f32"` via [`parse_precision_dtype`]) or the backend default (`BF16` on
+/// `cuda`, `F16` on `metal`/`wgpu`, and `F32` on `flex`/`amx` to avoid scalar half-float loops).
 pub fn load_checkpoint_for_inference(
     cfg: &RetaimNetConfig,
     path: &str,
     device: &Device,
+    precision_override: Option<&str>,
 ) -> RetaimNet {
-    let target_dtype = if cfg!(feature = "cuda") {
-        FloatDType::BF16
-    } else if cfg!(any(feature = "metal", feature = "wgpu")) {
-        FloatDType::F16
-    } else {
-        FloatDType::F32
+    let target_dtype = match precision_override {
+        Some(spec) => parse_precision_dtype(spec),
+        None if cfg!(feature = "cuda") => FloatDType::BF16,
+        None if cfg!(any(feature = "metal", feature = "wgpu")) => FloatDType::F16,
+        None => FloatDType::F32,
     };
     let st_path = if path.ends_with(".safetensors") {
         Some(path.to_string())

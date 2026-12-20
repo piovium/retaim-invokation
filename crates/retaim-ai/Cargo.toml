@@ -9,8 +9,8 @@ workspace = true
 
 [features]
 default = ["flex"]
-flex = ["burn/flex"]
-amx = ["burn/flex", "burn/apple-amx"]
+flex = ["burn/flex", "burn/simd", "burn/rayon"]
+amx = ["burn/flex", "burn/simd", "burn/rayon", "burn/apple-amx"]
 metal = ["burn/metal", "burn/fusion", "burn/persistence"]
 cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
 wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
