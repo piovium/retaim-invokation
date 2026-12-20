@@ -20,6 +20,8 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use burn::module::{Module, ModuleVisitor, Param};
@@ -897,7 +899,9 @@ pub fn evaluate_generalization_suite(
 // ============================================================================
 
 fn ckpt_stem(path: &str) -> &str {
-    path.strip_suffix(".mpk").unwrap_or(path)
+    path.strip_suffix(".bpk")
+        .or_else(|| path.strip_suffix(".mpk"))
+        .unwrap_or(path)
 }
 
 pub fn save_checkpoint(net: &RetaimNet, path: &str) {
@@ -1298,7 +1302,11 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     );
     env.set_gamma(cfg.gamma);
 
-    let use_ping_pong = n >= 512 && n.is_multiple_of(2) && cfg!(feature = "cuda");
+    let use_ping_pong = match std::env::var("RETAIM_PINGPONG").as_deref() {
+        Ok("0") | Ok("false") => false,
+        Ok("1") | Ok("true") => n >= 2 && n.is_multiple_of(2),
+        _ => cfg!(feature = "cuda") && n >= 512 && n.is_multiple_of(2),
+    };
     let profile = std::env::var_os("RETAIM_PROFILE").is_some();
     let half = n / 2;
 
@@ -1331,12 +1339,13 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
     };
 
     // GPU-resident rollout step tensors (obs/priv stored in `infer_dtype` -> halves VRAM!)
-    let mut gpu_obs_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
-    let mut gpu_tok_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(t_steps);
-    let mut gpu_eq_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(t_steps);
-    let mut gpu_priv_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
-    let mut gpu_mask_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
-    let mut gpu_old_lp_steps: Vec<Tensor<2>> = Vec::with_capacity(t_steps);
+    let step_vec_cap = if use_ping_pong { t_steps * 2 } else { t_steps };
+    let mut gpu_obs_steps: Vec<Tensor<2>> = Vec::with_capacity(step_vec_cap);
+    let mut gpu_tok_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(step_vec_cap);
+    let mut gpu_eq_steps: Vec<Tensor<2, Int>> = Vec::with_capacity(step_vec_cap);
+    let mut gpu_priv_steps: Vec<Tensor<2>> = Vec::with_capacity(step_vec_cap);
+    let mut gpu_mask_steps: Vec<Tensor<2>> = Vec::with_capacity(step_vec_cap);
+    let mut gpu_old_lp_steps: Vec<Tensor<2>> = Vec::with_capacity(step_vec_cap);
 
     let mut act_buf = vec![0i32; batch_total];
     let mut logp_buf = vec![0.0f32; batch_total];
@@ -1455,8 +1464,18 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         Vec::new()
     };
 
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&stop_requested);
+        let _ = ctrlc::set_handler(move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+    }
+    let mut last_update = start_update;
+
     for local_upd in 1..=cfg.total_updates {
         let update = start_update + local_upd;
+        last_update = update;
         let should_log =
             cfg.log_every > 0 && (local_upd == 1 || update.is_multiple_of(cfg.log_every));
 
@@ -1509,32 +1528,93 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         if use_ping_pong {
             let mut acts_a = vec![57usize; half];
             let mut acts_b = vec![57usize; half];
+            let mut record_half = |row_off: usize, env_off: usize, out: &StepBatchOut| {
+                rew_buf[row_off..row_off + half].copy_from_slice(&out.rewards);
+                done_buf[row_off..row_off + half].copy_from_slice(&out.dones);
+                for (local_i, (((&done, &winner), &fin_round), &fin_focus)) in out
+                    .dones
+                    .iter()
+                    .zip(out.winners.iter())
+                    .zip(out.finished_rounds.iter())
+                    .zip(out.finished_focus_seat.iter())
+                    .enumerate()
+                {
+                    if done {
+                        games_done += 1;
+                        rounds_sum += usize::from(fin_round);
+                        if fin_focus == 0 {
+                            focus_games_first += 1;
+                            if winner == 0 {
+                                focus_wins_first += 1;
+                            }
+                        } else if fin_focus == 1 {
+                            focus_games_second += 1;
+                            if winner == 1 {
+                                focus_wins_second += 1;
+                            }
+                        }
+                        let i = env_off + local_i;
+                        if has_pfsp && i < pfsp_envs {
+                            let slot = i % active_opps.len();
+                            pfsp_opp_games[slot] += 1.0;
+                            if winner == (i % 2) as u8 {
+                                pfsp_opp_wins[slot] += 1.0;
+                            }
+                        }
+                    }
+                }
+            };
+
             for t in 0..t_steps {
                 let row = t * n;
-                // Record pre-step actors & masks for half A and half B
+                // Record pre-step actors & masks for half A
                 actor_id_buf[row..row + half].copy_from_slice(&step_out_a.next_actors);
-                actor_id_buf[row + half..row + n].copy_from_slice(&step_out_b.next_actors);
-                for i in 0..n {
+                for i in 0..half {
                     let is_pfsp_env = has_pfsp && i < pfsp_envs;
                     let is_pfsp_opp = is_pfsp_env && actor_id_buf[row + i] != (i % 2) as u8;
                     learner_mask_buf[row + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
                     sp_mask_buf[row + i] = if is_pfsp_env { 0.0 } else { 1.0 };
                 }
 
-                // Infer half A on GPU
-                let res_a = infer_rollout_chunk(
-                    &step_out_a,
-                    0,
-                    half,
-                    pfsp_envs,
-                    &active_opps,
-                    &pool,
-                    &infer_net,
-                    infer_device,
-                    cfg.infer_dtype,
-                    use_rnad,
-                    &mut rollout_scratch,
-                );
+                // Overlap CPU step of (t - 1)'s half B with GPU inference of t's half A!
+                let res_a = if t > 0 {
+                    let ra = std::thread::scope(|s| {
+                        let cpu_h = s.spawn(|| {
+                            env.step_range_into(half..n, &acts_b, &mut step_out_b);
+                        });
+                        let ra = infer_rollout_chunk(
+                            &step_out_a,
+                            0,
+                            half,
+                            pfsp_envs,
+                            &active_opps,
+                            &pool,
+                            &infer_net,
+                            infer_device,
+                            cfg.infer_dtype,
+                            use_rnad,
+                            &mut rollout_scratch,
+                        );
+                        cpu_h.join().expect("half-B CPU step thread panicked");
+                        ra
+                    });
+                    record_half((t - 1) * n + half, half, &step_out_b);
+                    ra
+                } else {
+                    infer_rollout_chunk(
+                        &step_out_a,
+                        0,
+                        half,
+                        pfsp_envs,
+                        &active_opps,
+                        &pool,
+                        &infer_net,
+                        infer_device,
+                        cfg.infer_dtype,
+                        use_rnad,
+                        &mut rollout_scratch,
+                    )
+                };
                 for (i, slot) in acts_a.iter_mut().enumerate() {
                     let a = (res_a.packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
                     *slot = a;
@@ -1543,7 +1623,17 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     val_buf[row + i] = res_a.packed_vec[i * 3 + 2];
                 }
 
-                // Overlap CPU step of half A with GPU inference of half B!
+                // Record pre-step actors & masks for half B (now updated from t - 1's step)
+                actor_id_buf[row + half..row + n].copy_from_slice(&step_out_b.next_actors);
+                for local_i in 0..half {
+                    let i = half + local_i;
+                    let is_pfsp_env = has_pfsp && i < pfsp_envs;
+                    let is_pfsp_opp = is_pfsp_env && actor_id_buf[row + i] != (i % 2) as u8;
+                    learner_mask_buf[row + i] = if is_pfsp_opp { 0.0 } else { 1.0 };
+                    sp_mask_buf[row + i] = if is_pfsp_env { 0.0 } else { 1.0 };
+                }
+
+                // Overlap CPU step of t's half A with GPU inference of t's half B!
                 let res_b = std::thread::scope(|s| {
                     let cpu_h = s.spawn(|| {
                         env.step_range_into(0..half, &acts_a, &mut step_out_a);
@@ -1564,6 +1654,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     cpu_h.join().expect("half-A CPU step thread panicked");
                     rb
                 });
+                record_half(row, 0, &step_out_a);
 
                 for (i, slot) in acts_b.iter_mut().enumerate() {
                     let a = (res_b.packed_vec[i * 3].round() as usize).min(ACTION_SPACE_SIZE - 1);
@@ -1572,63 +1663,26 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     logp_buf[row + half + i] = res_b.packed_vec[i * 3 + 1];
                     val_buf[row + half + i] = res_b.packed_vec[i * 3 + 2];
                 }
-                env.step_range_into(half..n, &acts_b, &mut step_out_b);
 
-                gpu_obs_steps.push(Tensor::cat(vec![res_a.obs_t, res_b.obs_t], 0));
-                gpu_tok_steps.push(Tensor::cat(vec![res_a.tok_t, res_b.tok_t], 0));
-                gpu_eq_steps.push(Tensor::cat(vec![res_a.eq_t, res_b.eq_t], 0));
-                gpu_priv_steps.push(Tensor::cat(vec![res_a.priv_t, res_b.priv_t], 0));
-                gpu_mask_steps.push(Tensor::cat(vec![res_a.mask_t, res_b.mask_t], 0));
+                // Push half A then half B directly (single final Tensor::cat avoids 768 rollout cats/upd!)
+                gpu_obs_steps.push(res_a.obs_t);
+                gpu_obs_steps.push(res_b.obs_t);
+                gpu_tok_steps.push(res_a.tok_t);
+                gpu_tok_steps.push(res_b.tok_t);
+                gpu_eq_steps.push(res_a.eq_t);
+                gpu_eq_steps.push(res_b.eq_t);
+                gpu_priv_steps.push(res_a.priv_t);
+                gpu_priv_steps.push(res_b.priv_t);
+                gpu_mask_steps.push(res_a.mask_t);
+                gpu_mask_steps.push(res_b.mask_t);
                 if let (Some(la), Some(lb)) = (res_a.old_lp_t, res_b.old_lp_t) {
-                    gpu_old_lp_steps.push(Tensor::cat(vec![la, lb], 0));
+                    gpu_old_lp_steps.push(la);
+                    gpu_old_lp_steps.push(lb);
                 }
-
-                rew_buf[row..row + half].copy_from_slice(&step_out_a.rewards);
-                rew_buf[row + half..row + n].copy_from_slice(&step_out_b.rewards);
-                done_buf[row..row + half].copy_from_slice(&step_out_a.dones);
-                done_buf[row + half..row + n].copy_from_slice(&step_out_b.dones);
-                for (i, (((&done, &winner), &fin_round), &fin_focus)) in step_out_a
-                    .dones
-                    .iter()
-                    .chain(step_out_b.dones.iter())
-                    .zip(step_out_a.winners.iter().chain(step_out_b.winners.iter()))
-                    .zip(
-                        step_out_a
-                            .finished_rounds
-                            .iter()
-                            .chain(step_out_b.finished_rounds.iter()),
-                    )
-                    .zip(
-                        step_out_a
-                            .finished_focus_seat
-                            .iter()
-                            .chain(step_out_b.finished_focus_seat.iter()),
-                    )
-                    .enumerate()
-                {
-                    if done {
-                        games_done += 1;
-                        rounds_sum += usize::from(fin_round);
-                        if fin_focus == 0 {
-                            focus_games_first += 1;
-                            if winner == 0 {
-                                focus_wins_first += 1;
-                            }
-                        } else if fin_focus == 1 {
-                            focus_games_second += 1;
-                            if winner == 1 {
-                                focus_wins_second += 1;
-                            }
-                        }
-                        if has_pfsp && i < pfsp_envs {
-                            let slot = i % active_opps.len();
-                            pfsp_opp_games[slot] += 1.0;
-                            if winner == (i % 2) as u8 {
-                                pfsp_opp_wins[slot] += 1.0;
-                            }
-                        }
-                    }
-                }
+            }
+            if t_steps > 0 {
+                env.step_range_into(half..n, &acts_b, &mut step_out_b);
+                record_half((t_steps - 1) * n + half, half, &step_out_b);
             }
         } else {
             for t in 0..t_steps {
@@ -1795,7 +1849,17 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                     )
                 };
 
-                let chunk_sz = 2048usize.min(sp_total);
+                let rnad_chunk_cfg = {
+                    static RNAD_CHUNK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                    *RNAD_CHUNK.get_or_init(|| {
+                        std::env::var("RETAIM_RNAD_CHUNK")
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(2048)
+                            .max(256)
+                    })
+                };
+                let chunk_sz = rnad_chunk_cfg.min(sp_total);
                 let mut reg_chunks = Vec::with_capacity(sp_total.div_ceil(chunk_sz));
                 let mut kl_chunks = Vec::with_capacity(sp_total.div_ceil(chunk_sz));
                 let mut start = 0usize;
@@ -2492,6 +2556,13 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                 global_steps,
             );
         }
+
+        if stop_requested.load(Ordering::Relaxed) {
+            println!(
+                "[Retaim SOTA-v4.0 Burn-RL] Termination signal received at update {update}; saving checkpoint and exiting cleanly."
+            );
+            break;
+        }
     }
 
     save_full_training_checkpoint(
@@ -2501,7 +2572,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         cfg,
         &deck_pool,
         &pool.meta(),
-        total_target_updates,
+        last_update,
         global_steps,
     );
     println!(
