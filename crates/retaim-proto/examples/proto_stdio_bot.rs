@@ -11,7 +11,11 @@
 use std::io::{self, BufRead, Write};
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::action::ACTION_SPACE_SIZE;
+use retaim_core::action::{
+    ACTION_SPACE_SIZE, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
+    IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+    NUM_REROLL_PRESETS,
+};
 use retaim_core::v2::canonical::serialize_canonical_json;
 use retaim_proto::bridge::{
     ShadowSession, decode_notification_b64, decode_request_b64, encode_response_b64,
@@ -22,15 +26,16 @@ use retaim_proto::pb;
 use serde_json::{Value, json};
 
 fn pick_legal_rl_index(mask: &[bool; ACTION_SPACE_SIZE]) -> Option<usize> {
-    // Prefer skills -> play cards -> select choices -> switch -> tuning -> reroll -> mulligan -> declare end
-    (3..7)
-        .chain(7..47)
-        .chain(104..109)
-        .chain(0..3)
-        .chain(47..57)
-        .chain(90..104)
-        .chain(58..90)
-        .chain(std::iter::once(57))
+    // Prefer skills (incl. Technique) -> play cards -> select choices -> switch -> tuning -> reroll -> mulligan -> declare end
+    (IDX_SKILL_BASE..IDX_PLAY_BASE)
+        .chain(std::iter::once(IDX_TECHNIQUE))
+        .chain(IDX_PLAY_BASE..IDX_TUNE_BASE)
+        .chain(IDX_SELECT_BASE..IDX_TECHNIQUE)
+        .chain(IDX_SWITCH_BASE..IDX_SKILL_BASE)
+        .chain(IDX_TUNE_BASE..IDX_DECLARE_END)
+        .chain(IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS)
+        .chain(IDX_MULLIGAN_BASE..IDX_REROLL_BASE)
+        .chain(std::iter::once(IDX_DECLARE_END))
         .find(|&idx| mask[idx])
 }
 
@@ -463,7 +468,7 @@ fn main() {
                     }
                 }
 
-                let chosen_idx = pick_legal_rl_index(&view.mask_bool).unwrap_or(57);
+                let chosen_idx = pick_legal_rl_index(&view.mask_bool).unwrap_or(IDX_DECLARE_END);
                 session.observe_own_response(st, &req, chosen_idx);
                 let resp = rl_index_to_pb_response(st, my_who, &req, chosen_idx);
                 let resp_b64 = encode_response_b64(&resp);

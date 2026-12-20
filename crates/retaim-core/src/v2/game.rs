@@ -1076,7 +1076,7 @@ impl GameV2 {
         }
 
         // 4. DeclareEnd (`game.ts:1179-1188`).
-        if out.len() < 64 {
+        if out.len() < 128 {
             out.push(LegalActionV2::DeclareEnd {
                 cost: ExactCost::ZERO,
                 is_fast: false,

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
-use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::DeckPool;
 use retaim_core::search::search_best_action;
 use retaim_core::share_code::decode_share_code;
@@ -41,7 +41,8 @@ use serde_json::json;
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::ppo::{
     PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool,
-    load_checkpoint_for_inference, parse_precision_dtype, resolve_deck_pool, run_ppo_training,
+    load_checkpoint_for_inference, load_meta_arch_cfg, parse_precision_dtype, resolve_deck_pool,
+    run_ppo_training,
 };
 use crate::search_nn::{
     BeliefSearchConfig, OppDeckEvidence, belief_puct_search,
@@ -490,7 +491,7 @@ impl MatchThoughtLogger {
             "my_who": my_who,
             "name": name,
             "server": server,
-            "arch": "v4.0-perceiverio-unified-entities",
+            "arch": "v5.0-compact-core32-ctx64",
             "checkpoint": checkpoint,
             "upstream_commit": retaim_core::v2::generated::meta::UPSTREAM_COMMIT,
             "deck": deck,
@@ -1122,7 +1123,7 @@ fn evaluate_belief_puct_vs_search(
                 let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
                     idx
                 } else {
-                    mask.iter().position(|&m| m).unwrap_or(57)
+                    mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END)
                 };
                 Action::from_index(safe_idx, game.state.waiting.is_choose_active())
                     .unwrap_or(Action::DeclareEnd)
@@ -1163,6 +1164,7 @@ fn main() {
     let d_model_arg: Option<usize> = parse_arg(&args, "--d-model");
     let n_heads_arg: Option<usize> = parse_arg(&args, "--heads");
     let n_layers_arg: Option<usize> = parse_arg(&args, "--layers");
+    let relu_sq_flag = args.iter().any(|a| a == "--relu-sq");
 
     match cmd {
         "train" => {
@@ -1237,6 +1239,18 @@ fn main() {
             if let Some(v) = arg_val(&args, "--mutate-ratio").and_then(|s| s.parse().ok()) {
                 cfg.mutate_ratio = v;
             }
+            if relu_sq_flag {
+                cfg.use_relu_sq = true;
+            }
+            if args.iter().any(|a| a == "--grad-checkpoint") {
+                cfg.grad_checkpoint = true;
+            }
+            if let Some(v) = arg_val(&args, "--ema-decay").and_then(|s| s.parse().ok()) {
+                cfg.ema_decay = v;
+            }
+            if let Some(v) = arg_val(&args, "--exploiter-ratio").and_then(|s| s.parse().ok()) {
+                cfg.exploiter_ratio = v;
+            }
             if let Some(v) = arg_val(&args, "--precision") {
                 cfg.infer_dtype = parse_precision_dtype(&v);
             }
@@ -1248,11 +1262,24 @@ fn main() {
                 None => PpoConfig::default(),
             };
             let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
-            let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
-            let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
-            let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
             let ckpt =
                 arg_val(&args, "--checkpoint").unwrap_or_else(|| preset_cfg.save_path.clone());
+            let saved_arch = load_meta_arch_cfg(&ckpt);
+            let d_model = d_model_arg
+                .or(saved_arch.map(|a| a.0))
+                .unwrap_or(preset_cfg.d_model);
+            let n_heads = n_heads_arg
+                .or(saved_arch.map(|a| a.1))
+                .unwrap_or(preset_cfg.n_heads);
+            let n_layers = n_layers_arg
+                .or(saved_arch.map(|a| a.2))
+                .unwrap_or(preset_cfg.n_layers);
+            let use_relu_sq = if relu_sq_flag {
+                true
+            } else {
+                saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
+            };
+            validate_model_dims(d_model, n_heads, n_layers);
             let games = arg_val(&args, "--games")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(32usize);
@@ -1268,7 +1295,8 @@ fn main() {
             let net_cfg = RetaimNetConfig::new()
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
-                .with_n_layers(n_layers);
+                .with_n_layers(n_layers)
+                .with_use_relu_sq(use_relu_sq);
             let net = load_checkpoint_for_inference(&net_cfg, &ckpt, &device);
             let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
             let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
@@ -1314,9 +1342,23 @@ fn main() {
                 Some(p) => PpoConfig::from_preset(p),
                 None => PpoConfig::default(),
             };
-            let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
-            let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
-            let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
+            let ckpt_arg = arg_val(&args, "--checkpoint");
+            let saved_arch = ckpt_arg.as_deref().and_then(load_meta_arch_cfg);
+            let d_model = d_model_arg
+                .or(saved_arch.map(|a| a.0))
+                .unwrap_or(preset_cfg.d_model);
+            let n_heads = n_heads_arg
+                .or(saved_arch.map(|a| a.1))
+                .unwrap_or(preset_cfg.n_heads);
+            let n_layers = n_layers_arg
+                .or(saved_arch.map(|a| a.2))
+                .unwrap_or(preset_cfg.n_layers);
+            let use_relu_sq = if relu_sq_flag {
+                true
+            } else {
+                saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
+            };
+            validate_model_dims(d_model, n_heads, n_layers);
             let server =
                 arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
             let room_id = arg_val(&args, "--room").and_then(|s| s.parse::<i64>().ok());
@@ -1388,8 +1430,8 @@ fn main() {
                 let net_cfg = RetaimNetConfig::new()
                     .with_d_model(d_model)
                     .with_n_heads(n_heads)
-                    .with_n_layers(n_layers);
-                let ckpt_arg = arg_val(&args, "--checkpoint");
+                    .with_n_layers(n_layers)
+                    .with_use_relu_sq(use_relu_sq);
                 let net = match ckpt_arg.as_deref() {
                     Some(ckpt) => load_checkpoint_for_inference(&net_cfg, ckpt, &device),
                     None => net_cfg.init(&device),
@@ -1439,13 +1481,13 @@ fn main() {
 mod tests {
     use burn::optim::{AdamWConfig, GradientsParams};
     use burn::prelude::*;
-    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::action::{ACTION_SPACE_SIZE, IDX_DECLARE_END, IDX_MULLIGAN_BASE};
     use retaim_core::encoder::{
         ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
     };
     use retaim_core::v2::state::WaitingV2;
 
-    use crate::model::RetaimNetConfig;
+    use crate::model::{HL_NUM_BINS, RetaimNetConfig};
     use crate::ppo::{
         clip_global_grad_norm, clip_global_grad_norm_unscaled, load_checkpoint, save_checkpoint,
     };
@@ -1505,41 +1547,57 @@ mod tests {
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp_t, v_oracle_t, v_pub_t, belief_t) = net.forward_all(
+        let out_all = net.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        assert_eq!(lp_t.dims(), [n, ACTION_SPACE_SIZE]);
-        assert_eq!(v_oracle_t.dims(), [n]);
-        assert_eq!(v_pub_t.dims(), [n]);
-        assert_eq!(belief_t.dims(), [n, PRIVILEGED_DIM]);
+        assert_eq!(out_all.log_probs.dims(), [n, ACTION_SPACE_SIZE]);
+        assert_eq!(out_all.v_oracle_logits.dims(), [n, HL_NUM_BINS]);
+        assert_eq!(out_all.oracle_win_logit.dims(), [n]);
+        assert_eq!(out_all.p_win_logit.dims(), [n]);
+        assert_eq!(out_all.belief_pred.dims(), [n, PRIVILEGED_DIM]);
+        assert_eq!(out_all.aux_eor_hp.dims(), [n]);
+        assert_eq!(out_all.aux_eor_ko.dims(), [n, 2]);
+        assert_eq!(out_all.aux_char_surv.dims(), [n, 6]);
 
-        // Verify `forward_search` uses decoupled `V_pub` directly (matches `v_pub_t` from `forward_all`)
+        // Verify `forward_search` returns `2 * sigmoid(p_win_logit) - 1` directly
         let (_, v_search_t) =
             net.forward_search(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
-        let vp_a: Vec<f32> = v_pub_t.into_data().try_to_vec().unwrap();
+        let vp_a: Vec<f32> = burn::tensor::activation::sigmoid(out_all.p_win_logit)
+            .mul_scalar(2.0)
+            .sub_scalar(1.0)
+            .into_data()
+            .try_to_vec()
+            .unwrap();
         let vp_b: Vec<f32> = v_search_t.into_data().try_to_vec().unwrap();
         for (a, b) in vp_a.iter().zip(vp_b.iter()) {
             assert!(
                 (a - b).abs() < 1e-5,
-                "forward_search must use V_pub directly without belief-head covariate shift"
+                "forward_search must match 2*sigmoid(p_win_logit)-1: {a} vs {b}"
             );
         }
 
         // Verify FP16 cast + rollout-only path stays finite (FP32-safe attention softmax)
         let net_f16 = net.cast_float_dtype(burn::tensor::FloatDType::F16);
-        let (lp_f16, val_f16) = net_f16.forward_rollout(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let (lp_f16, val_f16, pwin_f16) =
+            net_f16.forward_rollout(obs_t, tok_t, eq_t, priv_t, msk_t);
         let lp_f16_vec: Vec<f32> = lp_f16.into_data().try_to_vec().unwrap();
         let val_f16_vec: Vec<f32> = val_f16.into_data().try_to_vec().unwrap();
+        let pwin_f16_vec: Vec<f32> = pwin_f16.into_data().try_to_vec().unwrap();
         assert!(lp_f16_vec.iter().all(|v| v.is_finite()));
         assert!(val_f16_vec.iter().all(|v| v.is_finite()));
+        assert!(
+            pwin_f16_vec
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        );
 
-        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-        let val_vec: Vec<f32> = v_oracle_t.into_data().try_to_vec().unwrap();
-        let belief_vec: Vec<f32> = belief_t.into_data().try_to_vec().unwrap();
+        let lp_vec: Vec<f32> = out_all.log_probs.into_data().try_to_vec().unwrap();
+        let val_vec: Vec<f32> = out_all.v_oracle_logits.into_data().try_to_vec().unwrap();
+        let belief_vec: Vec<f32> = out_all.belief_pred.into_data().try_to_vec().unwrap();
         assert!(lp_vec.iter().all(|v| v.is_finite()));
         assert!(val_vec.iter().all(|v| v.is_finite()));
         assert!(belief_vec.iter().all(|v| v.is_finite()));
@@ -1590,17 +1648,23 @@ mod tests {
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp0, v0, vp0, b0) = model.forward_all(
+        let f0 = model.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        let before_vals: Vec<f32> = v0.clone().into_data().try_to_vec().unwrap();
+        let before_vals: Vec<f32> = f0.v_oracle_logits.clone().into_data().try_to_vec().unwrap();
 
-        let loss = (v0.clone() * v0).mean() + (vp0.clone() * vp0).mean() + (b0.clone() * b0).mean()
-            - (lp0 * msk_t.clone()).mean();
+        let loss = (f0.v_oracle_logits.clone() * f0.v_oracle_logits).mean()
+            + (f0.oracle_win_logit.clone() * f0.oracle_win_logit).mean()
+            + (f0.p_win_logit.clone() * f0.p_win_logit).mean()
+            + (f0.belief_pred.clone() * f0.belief_pred).mean()
+            + (f0.aux_eor_hp.clone() * f0.aux_eor_hp).mean()
+            + (f0.aux_eor_ko.clone() * f0.aux_eor_ko).mean()
+            + (f0.aux_char_surv.clone() * f0.aux_char_surv).mean()
+            - (f0.log_probs * msk_t.clone()).mean();
         let loss_val: f32 = loss.clone().into_scalar::<f32>();
         assert!(loss_val.is_finite());
         let mut grads = GradientsParams::from_grads(loss.backward(), &model);
@@ -1619,14 +1683,15 @@ mod tests {
         let msk_i = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &infer_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp_saved, v_after, _, _) = infer_net.forward_all(
+        let fa = infer_net.forward_all(
             obs_i.clone(),
             tok_i.clone(),
             eq_i.clone(),
             priv_i.clone(),
             msk_i.clone(),
         );
-        let after_vals: Vec<f32> = v_after.into_data().try_to_vec().unwrap();
+        let lp_saved = fa.log_probs;
+        let after_vals: Vec<f32> = fa.v_oracle_logits.into_data().try_to_vec().unwrap();
         assert!(after_vals.iter().all(|v| v.is_finite()));
         assert_ne!(
             before_vals, after_vals,
@@ -1776,12 +1841,17 @@ mod tests {
         };
         run_ppo_training(&cfg, &device);
 
+        let ema_path = format!("{stem_str}.ema.bpk");
         let optim_path = format!("{stem_str}.optim.mpk");
         let rnad_path = format!("{stem_str}.rnad.mpk");
         let state_path = format!("{stem_str}.state.json");
         let meta_path = format!("{stem_str}.meta.json");
 
         assert!(ckpt_path.exists(), "must write model checkpoint .mpk");
+        assert!(
+            std::path::Path::new(&ema_path).exists(),
+            "must write EMA policy weights .ema.bpk"
+        );
         assert!(
             std::path::Path::new(&optim_path).exists(),
             "must write optimizer .optim.mpk"
@@ -1818,6 +1888,7 @@ mod tests {
 
         for p in [
             ckpt_path.to_str().unwrap(),
+            &ema_path,
             &optim_path,
             &rnad_path,
             &state_path,
@@ -1896,7 +1967,7 @@ mod tests {
             .collect();
         assert!(lines.len() >= 3, "expected config + 2 train lines");
         assert_eq!(lines[0]["type"], "config");
-        assert_eq!(lines[0]["arch"], "v4.0-perceiverio-unified-entities");
+        assert_eq!(lines[0]["arch"], "v5.0-compact-core32-ctx64");
         let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
         for key in [
             "loss",
@@ -1904,6 +1975,7 @@ mod tests {
             "v_oracle_loss",
             "v_pub_loss",
             "belief_loss",
+            "aux_eor_loss",
             "entropy",
             "approx_kl",
             "clip_frac",
@@ -1911,6 +1983,7 @@ mod tests {
             "grad_norm",
             "v_oracle_ev",
             "v_pub_ev",
+            "pwin_brier",
             "avg_rounds",
         ] {
             let v = tr[key]
@@ -1927,6 +2000,7 @@ mod tests {
         let stem_str = stem.to_str().unwrap();
         for p in [
             ckpt.to_str().unwrap(),
+            &format!("{stem_str}.ema.bpk"),
             &format!("{stem_str}.optim.mpk"),
             &format!("{stem_str}.rnad.mpk"),
             &format!("{stem_str}.state.json"),
@@ -1946,15 +2020,16 @@ mod tests {
         };
         use burn::tensor::FloatDType;
 
-        for (name, exp_envs, exp_d) in [
-            ("m4", 128, 128),
-            ("m4-pro", 256, 192),
-            ("l4", 2048, 256),
-            ("cpu", 32, 64),
+        for (name, exp_envs, exp_d, exp_l) in [
+            ("m4", 128, 128, 3),
+            ("m4-pro", 256, 192, 4),
+            ("l4", 2048, 256, 4),
+            ("cpu", 32, 64, 2),
         ] {
             let c = PpoConfig::from_preset(name);
             assert_eq!(c.num_envs, exp_envs);
             assert_eq!(c.d_model, exp_d);
+            assert_eq!(c.n_layers, exp_l);
             assert!(c.num_envs >= 2 && c.num_envs.is_multiple_of(2));
             assert!(c.rollout_steps >= 16);
             assert!(c.d_model > 0 && c.d_model.is_multiple_of(c.n_heads));
@@ -1999,9 +2074,9 @@ mod tests {
         let mut mask = vec![0.0f32; ACTION_SPACE_SIZE];
         lp[3] = 10.0;
         lp[4] = -1.2;
-        lp[57] = -2.5;
+        lp[IDX_DECLARE_END] = -2.5;
         mask[4] = 1.0;
-        mask[57] = 1.0;
+        mask[IDX_DECLARE_END] = 1.0;
         assert_eq!(argmax_masked(&lp, &mask), 4);
 
         let mut env_full = RustBatchEnv::new(4, 2026, 0.01);
@@ -2025,7 +2100,12 @@ mod tests {
             out0.char_equip_ids.as_slice()
         );
 
-        let acts = vec![58usize, 59, 60, 61];
+        let acts = vec![
+            IDX_MULLIGAN_BASE,
+            IDX_MULLIGAN_BASE + 1,
+            IDX_MULLIGAN_BASE + 2,
+            IDX_MULLIGAN_BASE + 3,
+        ];
         env_full.step_batch_into(&acts, &mut full_out);
         env_split.step_range_into(0..2, &acts[0..2], &mut out0);
         env_split.step_range_into(2..4, &acts[2..4], &mut out1);
@@ -2095,6 +2175,7 @@ mod tests {
         let stem_str = stem.to_str().unwrap();
         for p in [
             ckpt.to_str().unwrap(),
+            &format!("{stem_str}.ema.bpk"),
             &format!("{stem_str}.optim.mpk"),
             &format!("{stem_str}.rnad.mpk"),
             &format!("{stem_str}.state.json"),
@@ -2141,7 +2222,7 @@ mod tests {
             },
             1,
         );
-        assert_eq!(act, 57);
+        assert_eq!(act, IDX_DECLARE_END);
     }
 
     #[test]
@@ -2172,29 +2253,32 @@ mod tests {
         let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let (lp, vo, vp, bf) = model.forward_all(
+        let f1 = model.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        let loss = (vo.clone() * vo).mean() + (vp.clone() * vp).mean() + (bf.clone() * bf).mean()
-            - (lp * msk_t.clone()).mean();
+        let loss = (f1.v_oracle_logits.clone() * f1.v_oracle_logits).mean()
+            + (f1.p_win_logit.clone() * f1.p_win_logit).mean()
+            + (f1.belief_pred.clone() * f1.belief_pred).mean()
+            - (f1.log_probs * msk_t.clone()).mean();
 
         let mut g_ref = GradientsParams::from_grads(loss.backward(), &model);
         clip_global_grad_norm(&model, &mut g_ref, 0.5);
 
-        let (lp2, vo2, vp2, bf2) = model.forward_all(
+        let f2 = model.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        let loss2 =
-            (vo2.clone() * vo2).mean() + (vp2.clone() * vp2).mean() + (bf2.clone() * bf2).mean()
-                - (lp2 * msk_t.clone()).mean();
+        let loss2 = (f2.v_oracle_logits.clone() * f2.v_oracle_logits).mean()
+            + (f2.p_win_logit.clone() * f2.p_win_logit).mean()
+            + (f2.belief_pred.clone() * f2.belief_pred).mean()
+            - (f2.log_probs * msk_t.clone()).mean();
         let scale = 128.0f32;
         let mut g_scaled = GradientsParams::from_grads(loss2.mul_scalar(scale).backward(), &model);
         clip_global_grad_norm_unscaled(&model, &mut g_scaled, 0.5, 1.0 / scale);
@@ -2204,22 +2288,22 @@ mod tests {
         let m1 = optim1.step(1e-2, model.clone(), g_ref);
         let m2 = optim2.step(1e-2, model.clone(), g_scaled);
 
-        let (_, v1, _, _) = m1.forward_all(
+        let o1 = m1.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        let (_, v2, _, _) = m2.forward_all(
+        let o2 = m2.forward_all(
             obs_t.clone(),
             tok_t.clone(),
             eq_t.clone(),
             priv_t.clone(),
             msk_t.clone(),
         );
-        let a: Vec<f32> = v1.into_data().try_to_vec().unwrap();
-        let b: Vec<f32> = v2.into_data().try_to_vec().unwrap();
+        let a: Vec<f32> = o1.v_oracle_logits.into_data().try_to_vec().unwrap();
+        let b: Vec<f32> = o2.v_oracle_logits.into_data().try_to_vec().unwrap();
         for (x, y) in a.iter().zip(b.iter()) {
             assert!((x - y).abs() < 1e-4, "unscaled clip mismatch: {x} vs {y}");
         }
@@ -2228,24 +2312,24 @@ mod tests {
         {
             use burn::tensor::FloatDType;
             let amp_model = model.cast_amp_compute(FloatDType::F16);
-            let (lp_a, vo_a, vp_a, bf_a) = amp_model.forward_all(
+            let fa = amp_model.forward_all(
                 obs_t.clone().cast(FloatDType::F16),
                 tok_t.clone(),
                 eq_t.clone(),
                 priv_t.clone().cast(FloatDType::F16),
                 msk_t.clone(),
             );
-            let loss_a = (vo_a.clone() * vo_a).mean()
-                + (vp_a.clone() * vp_a).mean()
-                + (bf_a.clone() * bf_a).mean()
-                - (lp_a * msk_t.clone()).mean();
+            let loss_a = (fa.v_oracle_logits.clone() * fa.v_oracle_logits).mean()
+                + (fa.p_win_logit.clone() * fa.p_win_logit).mean()
+                + (fa.belief_pred.clone() * fa.belief_pred).mean()
+                - (fa.log_probs * msk_t.clone()).mean();
             let mut g_amp =
                 GradientsParams::from_grads(loss_a.mul_scalar(scale).backward(), &model);
             clip_global_grad_norm_unscaled(&model, &mut g_amp, 0.5, 1.0 / scale);
             let mut optim3 = AdamWConfig::new().init();
             let m3 = optim3.step(1e-2, model, g_amp);
-            let (_, v3, _, _) = m3.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
-            let c: Vec<f32> = v3.into_data().try_to_vec().unwrap();
+            let o3 = m3.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
+            let c: Vec<f32> = o3.v_oracle_logits.into_data().try_to_vec().unwrap();
             assert!(c.iter().all(|v| v.is_finite()));
         }
     }

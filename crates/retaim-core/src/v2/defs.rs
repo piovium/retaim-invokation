@@ -182,6 +182,7 @@ pub struct EntityDefV2 {
     pub hand_listen_mask: u64,
     pub pile_listen_mask: u64,
     pub flags: u8, // bit0=obtainable, bit1=disable_tuning, bit2=dispose_usage_zero, bit3=dispose_master_defeated, bit4=only_self_hci
+    pub target_bank: u8,
     pub visible_var: VarId,
     pub associated_ext_idx: u8,
     pub conflict_with: &'static [DefIdx],
@@ -192,6 +193,16 @@ pub struct EntityDefV2 {
     pub play_skill: SkillIdx,
     /// Technique skill index (`INVALID_SKILL` for non-techniques).
     pub technique_skill: SkillIdx,
+}
+
+/// Static target-zone bank for play-card pointer routing.
+pub mod target_bank {
+    pub const NONE: u8 = 0; // untargeted / self
+    pub const MY_CHARS: u8 = 1; // own characters [0..3]
+    pub const OPP_CHARS: u8 = 2; // opponent characters [0..3]
+    pub const MY_SUPPORTS: u8 = 3; // own supports [0..4] (incl. Support replacement & 332029/332053)
+    pub const MY_SUMMONS: u8 = 4; // own summons [0..4] (incl. 332012 Quick Knit, 332054 Blessing from "M")
+    pub const OPP_SUMMONS: u8 = 5; // opponent summons [0..4] (incl. 332013 Send Off)
 }
 
 pub mod ent_flag {

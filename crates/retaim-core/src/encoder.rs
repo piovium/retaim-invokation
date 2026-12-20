@@ -1,22 +1,34 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v3.5 Zero-Allocation L1d-Resident Packed-u8 LUT Observation Encoder (~26.6 KiB total LUTs)
-// over `v2::RegistryV2` + `v2::GameStateV2` for PerceiverIO Entity-Pointer Actor-Critic,
-// Decoupled Public Value, and Asymmetric Oracle Critic.
+// SOTA v5.0 Zero-Allocation L1d-Resident Packed LUT Observation Encoder (~20.3 KiB CPU LUTs)
+// over `v2::RegistryV2` + `v2::GameStateV2` for the `Compact Core 32 + Context 64` Hybrid
+// Transformer, 5-bank Card x Target Pointer (`target_bank 0..=5`), HL-Gauss Oracle Critic,
+// and 32 universal functional threat buckets.
 //
 // Outputs:
-// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (1328 = 48 globals + 80 x 16 entity tokens)
-// - `token_ids`:      [i32; NUM_ENTITY_TOKENS]  (80 embedding IDs in 0..VOCAB_SIZE)
+// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (2368 = 64 globals + 96 x 24 entity tokens)
+// - `token_ids`:      [i32; NUM_ENTITY_TOKENS]  (96 dense engine IDs in 0..DENSE_VOCAB_SIZE; remapped on GPU to 0..8192)
 // - `char_equip_ids`: [i32; CHAR_EQUIP_SLOTS]   (24 = 6 chars x [weapon, artifact, talent, technique])
 // - `critic_priv`:    [f32; PRIVILEGED_DIM]     (64 permutation-invariant opponent belief targets)
-// - `action_mask`:    [bool; ACTION_SPACE_SIZE] or [f32; ACTION_SPACE_SIZE]
+// - `action_mask`:    [bool; ACTION_SPACE_SIZE] or [f32; ACTION_SPACE_SIZE] (122 actions)
+//
+// Hard-Reject Parity Guardrails (0.0 ULP wire parity vs `genius-invokation` `io.ts` & `proto/*.proto`):
+// - NEVER encodes `ExtensionsState::non_initial_played[opp]` (`50311308[opp]`).
+// - NEVER encodes raw non-visible `vars[1..2]` on non-character board entities.
+// - NEVER encodes hand `vars`.
+// - NEVER encodes `WaitingV2::SelectCard.kind`.
+// - NEVER encodes `RerollDice.remaining`.
 
-use crate::action::ACTION_SPACE_SIZE;
-use crate::types::OfficialId;
-use crate::v2::defs::{BuiltinSkill, EntityDefV2, RegistryV2, SkillDefV2, ent_flag};
+use crate::action::{ACTION_SPACE_SIZE, IDX_PLAY_BASE, IDX_TUNE_BASE, PLAY_TARGETS_PER_CARD};
+use crate::v2::defs::{BuiltinSkill, EntityDefV2, RegistryV2, SkillDefV2, ent_flag, target_bank};
 use crate::v2::game::GameV2;
-use crate::v2::generated::meta::{VAR_DURATION, VAR_NIGHTSOUL, VAR_SHIELD, VAR_USAGE};
+use crate::v2::generated::meta::{
+    VAR_ATK, VAR_COUNT, VAR_DAMAGEVALUE, VAR_DRAWNCARD, VAR_DURATION, VAR_EFFECT,
+    VAR_EXTRAMAXHEALTH, VAR_FEROCITY, VAR_HEALEDPTS, VAR_HINTICON, VAR_NIGHTSOUL, VAR_PLAYEDCARD,
+    VAR_SHIELD, VAR_SUMMONS, VAR_SUPPORTS, VAR_USAGE, VAR_USAGEPERROUND, VAR_USAGEPERROUND1,
+    VAR_USAGEPERROUND2,
+};
 use crate::v2::generated::registry::REGISTRY_V2;
 use crate::v2::primitives::{effective_card_cost, is_core_char_var_id};
 use crate::v2::rl::{HistoryEntry, MAX_HISTORY};
@@ -28,6 +40,10 @@ use crate::v2::types::{
     TriggerOn, common_id, lunar_bit, tag_bit,
 };
 
+pub use crate::v2::generated::vocab::{
+    STATIC_SEM_DIM, VOCAB_HASH, VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
+};
+
 const MODIFY_DAMAGE_BITS: u64 = TriggerOn::ModifyDamage0.bit()
     | TriggerOn::ModifyDamage1.bit()
     | TriggerOn::ModifyDamage2.bit()
@@ -37,46 +53,88 @@ const NUM_V2_CHARS: usize = REGISTRY_V2.characters.len();
 const NUM_V2_ENTITIES: usize = REGISTRY_V2.entities.len();
 const NUM_V2_SKILLS: usize = REGISTRY_V2.skills.len();
 
-/// Global scalar features (phase, round, turn, dice pools, plunging, lunar flags, shields, flags).
-pub const GLOBAL_FEAT_DIM: usize = 48;
-/// Number of entity tokens for PerceiverIO encoder:
-/// - `[0..3]`   My 3 chars
-/// - `[3..6]`   Opp 3 chars
-/// - `[6..16]`  My 10 hand cards
-/// - `[16..20]` My active character's 4 innate visible skills (Technique has dedicated action index 109)
-/// - `[20..28]` My 4 + Opp 4 summons
-/// - `[28..36]` My 4 + Opp 4 supports
-/// - `[36..46]` My 5 + Opp 5 combat statuses
-/// - `[46..59]` My 13 unified character entities (statuses + equipment in trigger order)
-/// - `[59..72]` Opp 13 unified character entities (statuses + equipment in trigger order)
-/// - `[72..80]` Recent 8 observable action history tokens
-pub const NUM_ENTITY_TOKENS: usize = 80;
+/// Global scalar features (phase, round, turn, dice pools, plunging, lunar flags, shields, safe ExtensionsState).
+pub const GLOBAL_FEAT_DIM: usize = 64;
+/// Number of Core tokens (`2 x 16` MMA-aligned) attending densely each Transformer layer.
+pub const CORE_TOKENS: usize = 32;
+/// Number of Context tokens (`4 x 16` MMA-aligned) cross-attended by Core tokens.
+pub const CONTEXT_TOKENS: usize = 64;
+/// Total entity tokens (`CORE_TOKENS + CONTEXT_TOKENS = 96`).
+pub const NUM_ENTITY_TOKENS: usize = CORE_TOKENS + CONTEXT_TOKENS;
 /// Per-token numeric feature dimension (excluding entity embedding ID).
-pub const TOKEN_FEAT_DIM: usize = 16;
+pub const TOKEN_FEAT_DIM: usize = 24;
 /// Number of character equipment sidecar embedding slots: 6 chars x 4 slots [weapon, artifact, talent, technique].
 pub const CHAR_EQUIP_SLOTS: usize = 24;
-/// Unified entity embedding vocabulary size (`0` pad, `1..200` chars, `200..1600` entities, `1600..5400` skills).
-pub const VOCAB_SIZE: usize = 5400;
+/// Dense CPU token-ID vocabulary size (`0` pad, `1..200` chars, `200..1600` entities, `1600..5400` skills).
+/// Remapped on GPU to append-only `VOCAB_SIZE = 8192` via `build_dense_to_vocab_lut()`.
+pub const DENSE_VOCAB_SIZE: usize = 5400;
 
-/// Token layout offsets shared across encoder, neural architecture, and tests.
-pub const MY_CHARS_TOK_START: usize = 0;
-pub const OPP_CHARS_TOK_START: usize = 3;
-pub const MY_HANDS_TOK_START: usize = 6;
-pub const ACTIVE_SKILLS_TOK_START: usize = 16;
-pub const MY_SUMMONS_TOK_START: usize = 20;
-pub const OPP_SUMMONS_TOK_START: usize = 24;
-pub const MY_SUPPORTS_TOK_START: usize = 28;
-pub const OPP_SUPPORTS_TOK_START: usize = 32;
-pub const MY_COMBAT_STATUS_TOK_START: usize = 36;
-pub const OPP_COMBAT_STATUS_TOK_START: usize = 41;
-pub const MY_CHAR_STATUS_TOK_START: usize = 46;
-pub const OPP_CHAR_STATUS_TOK_START: usize = 59;
-pub const HISTORY_TOK_START: usize = 72;
-pub const MAX_ENCODED_STATUSES_PER_SIDE: usize = 5;
-pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize = 13;
+/// Core 32 token layout (`0..32`).
+pub const MY_CHARS_TOK_START: usize = 0; // 0..3
+pub const OPP_CHARS_TOK_START: usize = 3; // 3..6
+pub const MY_HANDS_TOK_START: usize = 6; // 6..16
+pub const ACTIVE_SKILLS_TOK_START: usize = 16; // 16..21 (4 innate visible + slot 4 Technique)
+pub const MY_SUPPORTS_TOK_START: usize = 21; // 21..25
+pub const OPP_SUMMONS_TOK_START: usize = 25; // 25..29
+pub const GLOBAL_CLS_TOK_IDX: usize = 29; // 29
+pub const MY_DECK_TOK_IDX: usize = 30; // 30
+pub const REGISTER_TOK_IDX: usize = 31; // 31
+
+/// Context 64 token layout (`32..96`).
+pub const SELECT_CANDS_TOK_START: usize = 32; // 32..37
+pub const MY_SUMMONS_TOK_START: usize = 37; // 37..41 (5th pointer bank!)
+pub const OPP_SUPPORTS_TOK_START: usize = 41; // 41..45
+pub const OPP_ACTIVE_SKILLS_TOK_START: usize = 45; // 45..49
+pub const MY_COMBAT_STATUS_TOK_START: usize = 49; // 49..57
+pub const OPP_COMBAT_STATUS_TOK_START: usize = 57; // 57..65
+pub const MY_CHAR_STATUS_TOK_START: usize = 65; // 65..76
+pub const OPP_CHAR_STATUS_TOK_START: usize = 76; // 76..87
+pub const HISTORY_TOK_START: usize = 87; // 87..95
+pub const OPP_DECK_TOK_IDX: usize = 95; // 95
+
 pub const MAX_ENCODED_HANDS: usize = 10;
+pub const MAX_ACTIVE_SKILLS: usize = 5;
+pub const MAX_OPP_ACTIVE_SKILLS: usize = 4;
+pub const MAX_SELECT_CANDS: usize = 5;
+pub const MAX_ENCODED_STATUSES_PER_SIDE: usize = 8;
+pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize = 11;
+pub const NUM_THREAT_BUCKETS: usize = 32;
 
-/// Embedding namespace bases.
+/// Hand token feature indices for branchless 5-bank pointer routing (`target_bank 0..=5`).
+pub const HAND_BANK_FEAT_START: usize = 14;
+pub const HAND_BANK_FEAT_END: usize = 19; // [14]=MY_CHARS, [15]=OPP_CHARS, [16]=MY_SUPPORTS, [17]=MY_SUMMONS, [18]=OPP_SUMMONS
+
+/// Compile-time layout assertions (exact zero-overlap Core 32 + Context 64 partition).
+const _: () = assert!(MY_CHARS_TOK_START + MAX_CHARS == OPP_CHARS_TOK_START);
+const _: () = assert!(OPP_CHARS_TOK_START + MAX_CHARS == MY_HANDS_TOK_START);
+const _: () = assert!(MY_HANDS_TOK_START + MAX_ENCODED_HANDS == ACTIVE_SKILLS_TOK_START);
+const _: () = assert!(ACTIVE_SKILLS_TOK_START + MAX_ACTIVE_SKILLS == MY_SUPPORTS_TOK_START);
+const _: () = assert!(MY_SUPPORTS_TOK_START + MAX_SUPPORTS == OPP_SUMMONS_TOK_START);
+const _: () = assert!(OPP_SUMMONS_TOK_START + MAX_SUMMONS == GLOBAL_CLS_TOK_IDX);
+const _: () = assert!(GLOBAL_CLS_TOK_IDX + 1 == MY_DECK_TOK_IDX);
+const _: () = assert!(MY_DECK_TOK_IDX + 1 == REGISTER_TOK_IDX);
+const _: () = assert!(REGISTER_TOK_IDX + 1 == CORE_TOKENS);
+const _: () = assert!(CORE_TOKENS == SELECT_CANDS_TOK_START);
+const _: () = assert!(SELECT_CANDS_TOK_START + MAX_SELECT_CANDS == MY_SUMMONS_TOK_START);
+const _: () = assert!(MY_SUMMONS_TOK_START + MAX_SUMMONS == OPP_SUPPORTS_TOK_START);
+const _: () = assert!(OPP_SUPPORTS_TOK_START + MAX_SUPPORTS == OPP_ACTIVE_SKILLS_TOK_START);
+const _: () =
+    assert!(OPP_ACTIVE_SKILLS_TOK_START + MAX_OPP_ACTIVE_SKILLS == MY_COMBAT_STATUS_TOK_START);
+const _: () = assert!(
+    MY_COMBAT_STATUS_TOK_START + MAX_ENCODED_STATUSES_PER_SIDE == OPP_COMBAT_STATUS_TOK_START
+);
+const _: () = assert!(
+    OPP_COMBAT_STATUS_TOK_START + MAX_ENCODED_STATUSES_PER_SIDE == MY_CHAR_STATUS_TOK_START
+);
+const _: () = assert!(
+    MY_CHAR_STATUS_TOK_START + MAX_ENCODED_CHAR_ENTITIES_PER_SIDE == OPP_CHAR_STATUS_TOK_START
+);
+const _: () =
+    assert!(OPP_CHAR_STATUS_TOK_START + MAX_ENCODED_CHAR_ENTITIES_PER_SIDE == HISTORY_TOK_START);
+const _: () = assert!(HISTORY_TOK_START + MAX_HISTORY == OPP_DECK_TOK_IDX);
+const _: () = assert!(OPP_DECK_TOK_IDX + 1 == NUM_ENTITY_TOKENS);
+
+/// Dense CPU embedding namespace bases.
 pub const CHAR_ID_BASE: i32 = 1;
 pub const ENTITY_ID_BASE: i32 = 200;
 pub const CARD_ID_BASE: i32 = ENTITY_ID_BASE;
@@ -84,61 +142,27 @@ pub const SUMMON_ID_BASE: i32 = ENTITY_ID_BASE;
 pub const STATUS_ID_BASE: i32 = ENTITY_ID_BASE;
 pub const SKILL_ID_BASE: i32 = 1600;
 
-/// Compile-time namespace guardrails: prevent silent embedding ID collisions as GI adds entities.
+/// Compile-time namespace guardrails: prevent silent dense ID collisions as GI adds entities.
 const _: () = assert!(CHAR_ID_BASE as usize + NUM_V2_CHARS < ENTITY_ID_BASE as usize);
 const _: () = assert!(ENTITY_ID_BASE as usize + NUM_V2_ENTITIES < SKILL_ID_BASE as usize);
-const _: () = assert!(SKILL_ID_BASE as usize + NUM_V2_SKILLS < VOCAB_SIZE);
+const _: () = assert!(SKILL_ID_BASE as usize + NUM_V2_SKILLS < DENSE_VOCAB_SIZE);
+const _: () = assert!(DENSE_VOCAB_SIZE <= VOCAB_SIZE);
 
-/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM` = `1328`.
+/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM` = `2368`.
 pub const ACTOR_OBS_DIM: usize = GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM;
 
 /// Permutation-invariant privileged opponent features for Asymmetric Oracle Critic & Belief Head:
 /// `[0..8]` opp dice counts (*0.25), `[8..24]` opp hand bag-of-cards summary,
-/// `[24..32]` opp remaining pile summary, `[32..64]` top-32 high-impact staple card presence (0/1).
+/// `[24..32]` opp remaining pile summary, `[32..64]` 32 universal functional threat buckets.
 pub const PRIVILEGED_DIM: usize = 64;
 pub const CRITIC_OBS_DIM: usize = ACTOR_OBS_DIM + PRIVILEGED_DIM;
-
-/// Top-32 high-impact competitive GI TCG staple cards tracked in `critic_priv[32..64]`.
-pub const TOP_32_STAPLE_IDS: [OfficialId; 32] = [
-    332001, // The Bestest Travel Companion!
-    332002, // Changing Shifts
-    332003, // Toss-Up
-    332004, // Strategize
-    332005, // I Haven't Lost Yet!
-    332006, // Leave It to Me!
-    332007, // When the Crane Returned
-    332008, // Starsigns
-    332009, // Calx's Arts
-    332013, // Send Off
-    332023, // Pankration!
-    332024, // Lyresong
-    333002, // Adeptus' Temptation
-    333003, // Lotus Flower Crisp
-    333004, // Northern Smoked Chicken
-    333006, // Mondstadt Hash Brown
-    333007, // Mushroom Pizza
-    333018, // Puff Pops
-    322001, // Paimon
-    322002, // Katheryne
-    322008, // Liben
-    322009, // Chang the Ninth
-    322016, // Dunyarzad
-    321001, // Liyue Harbor Wharf
-    321011, // Vanarana
-    321019, // Seirai Island
-    312004, // Gambler's Earrings
-    312026, // Golden Troupe
-    330001, // Ancient Courtyard
-    330004, // Fresh Wind of Freedom
-    330005, // In Every House a Stove
-    330006, // Passing of Judgment
-];
 
 // Reciprocal constants to avoid IEEE-754 non-power-of-two `divss` instructions in hot encoding loops.
 const INV_3: f32 = 1.0 / 3.0;
 const INV_5: f32 = 1.0 / 5.0;
 const INV_6: f32 = 1.0 / 6.0;
 const INV_10: f32 = 1.0 / 10.0;
+const INV_11: f32 = 1.0 / 11.0;
 const INV_12: f32 = 1.0 / 12.0;
 const INV_15: f32 = 1.0 / 15.0;
 const INV_30: f32 = 1.0 / 30.0;
@@ -163,6 +187,10 @@ const LF_IS_PLACE: u8 = 1 << 5;
 const LF_HAS_USAGE: u8 = 1 << 6;
 const LF_HAS_DURATION: u8 = 1 << 7;
 
+// Packed byte `[4]`: low nibble = kind_bucket (0..=9), upper nibble = target_bank (0..=5)
+const KIND_MASK: u8 = 0x0F;
+const BANK_SHIFT: u8 = 4;
+
 // Extra packed bits in upper nibble of `ENTITY_PACKED_LUT[i][5]` (low nibble = elem 0..=8)
 const EF2_ELEM_MASK: u8 = 0x0F;
 const EF2_OPP_TARGET: u8 = 1 << 4;
@@ -176,26 +204,132 @@ const SKF_FAST: u8 = 1 << 3;
 const SKF_ALWAYS_CHARGED: u8 = 1 << 4;
 const SKF_ALWAYS_PLUNGING: u8 = 1 << 5;
 
-const fn staple_index_const(oid: OfficialId) -> u8 {
-    let mut i = 0;
-    while i < TOP_32_STAPLE_IDS.len() {
-        if TOP_32_STAPLE_IDS[i] == oid {
-            return i as u8;
-        }
-        i += 1;
+/// Deterministic universal functional threat bucket (`0..32`) derived strictly from `EntityDefV2`
+/// metadata/tags (zero hardcoded per-card IDs).
+const fn functional_threat_bucket_const(
+    ed: &EntityDefV2,
+    dice_total: u8,
+    flags: u8,
+    lf: u8,
+    bank: u8,
+) -> u8 {
+    if (ed.flags & ent_flag::OBTAINABLE) == 0 {
+        return 255;
     }
-    255
+    match ed.kind {
+        EntityKind::EventCard => {
+            if (flags & EF_LEGEND) != 0 {
+                return if dice_total == 0 { 5 } else { 6 };
+            }
+            if (ed.tags & tag_bit::RESONANCE) != 0 {
+                return if dice_total == 0 { 7 } else { 8 };
+            }
+            if (flags & EF_FOOD) != 0 {
+                return if (flags & EF_SHIELD) != 0 {
+                    2
+                } else if (flags & (EF_DMG_MOD | EF_COST_MOD)) != 0 {
+                    3
+                } else {
+                    4
+                };
+            }
+            if bank == target_bank::OPP_CHARS || bank == target_bank::OPP_SUMMONS {
+                return 9;
+            }
+            if bank == target_bank::MY_SUMMONS || bank == target_bank::MY_SUPPORTS {
+                return 10;
+            }
+            if (lf & LF_SWITCH_MOD) != 0 {
+                return 11;
+            }
+            if (flags & EF_SHIELD) != 0 {
+                return 12;
+            }
+            if (flags & EF_DMG_MOD) != 0 {
+                return 13;
+            }
+            if (flags & EF_COST_MOD) != 0 {
+                return 14;
+            }
+            if (lf & LF_ONGOING) != 0 {
+                return 15;
+            }
+            if dice_total == 0 {
+                return 0;
+            }
+            if (flags & EF_FAST) != 0 {
+                return 1;
+            }
+            if dice_total <= 1 { 16 } else { 17 }
+        }
+        EntityKind::Equipment => {
+            if (ed.tags & tag_bit::WEAPON) != 0 {
+                return if dice_total <= 2 { 18 } else { 19 };
+            }
+            if (ed.tags & tag_bit::ARTIFACT) != 0 {
+                return if dice_total <= 1 {
+                    20
+                } else if dice_total == 2 {
+                    21
+                } else {
+                    22
+                };
+            }
+            if (ed.tags & tag_bit::TECHNIQUE) != 0 {
+                return 25;
+            }
+            if (flags & EF_FAST) != 0 || dice_total <= 1 {
+                23
+            } else {
+                24
+            }
+        }
+        EntityKind::Support => {
+            if (lf & LF_IS_PLACE) != 0 {
+                return if dice_total <= 1 { 26 } else { 27 };
+            }
+            if (flags & EF_COST_MOD) != 0 || (lf & LF_SWITCH_MOD) != 0 {
+                return 28;
+            }
+            if (flags & EF_END_PHASE) != 0 || (lf & LF_ONGOING) != 0 {
+                return 29;
+            }
+            30
+        }
+        _ => 31,
+    }
 }
 
-/// Return index `0..32` if `def_idx` is one of `TOP_32_STAPLE_IDS`, else `None`.
+/// Return universal functional threat bucket `0..32` for obtainable card `def_idx`, else `None`.
 #[inline]
-pub fn staple_index_for_def(reg: &RegistryV2, def_idx: u16) -> Option<usize> {
+pub fn threat_bucket_for_def(reg: &RegistryV2, def_idx: u16) -> Option<usize> {
     let idx = if core::ptr::eq(reg.entities, REGISTRY_V2.entities) {
         ENTITY_PACKED_LUT.get(def_idx as usize)?[7]
     } else {
-        staple_index_const(reg.entities.get(def_idx as usize)?.official_id)
+        let ed = reg.entities.get(def_idx as usize)?;
+        pack_entity_const(reg, ed)[7]
     };
-    (idx < 32).then_some(idx as usize)
+    (idx < NUM_THREAT_BUCKETS as u8).then_some(idx as usize)
+}
+
+/// Backwards-compatible alias returning universal functional threat bucket `0..32`.
+#[inline]
+pub fn staple_index_for_def(reg: &RegistryV2, def_idx: u16) -> Option<usize> {
+    threat_bucket_for_def(reg, def_idx)
+}
+
+/// Return compiled 5-bank `target_bank` (`0..=5`) for entity `def_idx`.
+#[inline]
+pub fn entity_target_bank(reg: &RegistryV2, def_idx: u16) -> u8 {
+    if core::ptr::eq(reg.entities, REGISTRY_V2.entities) {
+        ENTITY_PACKED_LUT
+            .get(def_idx as usize)
+            .map_or(target_bank::NONE, |pk| pk[4] >> BANK_SHIFT)
+    } else {
+        reg.entities
+            .get(def_idx as usize)
+            .map_or(target_bank::NONE, |ed| ed.target_bank)
+    }
 }
 
 const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
@@ -242,7 +376,6 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
         flags |= EF_NIGHTSOUL;
     }
 
-    // Also inspect attached skills for Shield builtin
     let mut si_i = 0;
     let mut lf = 0u8;
     while si_i < ed.skills.len() {
@@ -345,6 +478,9 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
         _ => 0,
     };
 
+    let bank = ed.target_bank & 0x07;
+    let kind_and_bank = (kind_bucket & KIND_MASK) | (bank << BANK_SHIFT);
+
     let mut elem_and_ext = (tag_bit::element_from_tags(ed.tags) as u8) & EF2_ELEM_MASK;
     if (ed.flags & ent_flag::OPP_TARGET) != 0 {
         elem_and_ext |= EF2_OPP_TARGET;
@@ -352,31 +488,32 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
     if (ed.flags & ent_flag::DISABLE_TUNING) != 0 {
         elem_and_ext |= EF2_DISABLE_TUNING;
     }
-    let staple_idx = staple_index_const(ed.official_id);
+    let threat_bucket = functional_threat_bucket_const(ed, dice_total, flags, lf, bank);
 
     [
         dice_total,
         elem_cost,
         void_or_aligned,
         flags,
-        kind_bucket,
+        kind_and_bank,
         elem_and_ext,
         lf,
-        staple_idx,
+        threat_bucket,
         init_val,
         vis_slot,
     ]
 }
 
-/// Pack a skill definition into 15 bits of a `u16`:
-/// - bits `0..3`: `dice_total` (0..=7)
-/// - bits `3..6`: `energy_cost` (0..=7)
-/// - bits `6..9`: `skill_kind` (0..=7)
-/// - bits `9..15`: `flags` (6 bits)
+/// Bit-packed `u16` per skill (halves L1d LUT footprint vs `[u8; 4]`: `14,080 -> 7,040 B`):
+/// - bits `0..3`:  `dice_total` (clamped `0..=7`)
+/// - bits `3..6`:  `energy_cost` (clamped `0..=7`)
+/// - bits `6..9`:  `skill_kind` (`0..=7`)
+/// - bits `9..15`: `flags` (`SKF_SPECIAL_ENERGY..=SKF_ALWAYS_PLUNGING`)
 const fn pack_skill_const(sk: &SkillDefV2) -> u16 {
     let mut dice_total = 0u8;
     let mut energy_cost = 0u8;
     let mut flags = 0u8;
+
     if let Some(ic) = sk.init_cfg {
         dice_total = ic.required_cost.dice_total();
         energy_cost = ic.required_cost.counts[DiceKind::Energy as usize];
@@ -402,18 +539,19 @@ const fn pack_skill_const(sk: &SkillDefV2) -> u16 {
     if sk.usage_per_round_var != u8::MAX {
         flags |= SKF_ONCE_PER_ROUND;
     }
+
+    let dice_clamped = if dice_total > 7 { 7 } else { dice_total };
+    let energy_clamped = if energy_cost > 7 { 7 } else { energy_cost };
     let skind = sk.skill_kind as u8;
-    assert!(dice_total < 8, "SKILL_PACKED_LUT dice_total overflow");
-    assert!(energy_cost < 8, "SKILL_PACKED_LUT energy_cost overflow");
-    assert!(skind < 8, "SKILL_PACKED_LUT skill_kind overflow");
-    assert!((flags & !0x3F) == 0, "SKILL_PACKED_LUT flags overflow");
-    (dice_total as u16)
-        | ((energy_cost as u16) << 3)
+    debug_assert!(skind < 8);
+    debug_assert!(flags < 64);
+
+    (dice_clamped as u16)
+        | ((energy_clamped as u16) << 3)
         | ((skind as u16) << 6)
         | ((flags as u16) << 9)
 }
 
-/// Packed 10-byte entity LUT (`1220 x 10 = 12,200 B`, 11.9 KiB in L1d).
 static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
     let mut table = [[0u8; 10]; NUM_V2_ENTITIES];
     let mut i = 0;
@@ -424,7 +562,6 @@ static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
     table
 };
 
-/// Packed 2-byte skill LUT (`3520 x 2 = 7,040 B`, 6.9 KiB in L1d).
 static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
     let mut table = [0u16; NUM_V2_SKILLS];
     let mut i = 0;
@@ -435,14 +572,14 @@ static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
     table
 };
 
-/// Compact 157-byte character LUT in L1d: low nibble = element (0..=8), high nibble = enabled_lunar_mask.
 static CHAR_ELEM_LUT: [u8; NUM_V2_CHARS] = {
     let mut table = [0u8; NUM_V2_CHARS];
     let mut i = 0;
     while i < NUM_V2_CHARS {
-        let elem = (tag_bit::element_from_tags(REGISTRY_V2.characters[i].tags) as u8) & 0x0F;
-        let lunar = REGISTRY_V2.characters[i].enabled_lunar_mask & 0x0F;
-        table[i] = elem | (lunar << 4);
+        let ch = &REGISTRY_V2.characters[i];
+        let elem = (tag_bit::element_from_tags(ch.tags) as u8) & EF2_ELEM_MASK;
+        let lunar = ch.enabled_lunar_mask << 4;
+        table[i] = elem | lunar;
         i += 1;
     }
     table
@@ -464,7 +601,7 @@ static NIBBLE_F32_LUT: [[f32; 4]; 16] = {
     table
 };
 
-/// Precomputed history token templates indexed by `[usize::from(is_me)][kind.min(5)]` (768 B in L1d).
+/// Precomputed history token templates indexed by `[usize::from(is_me)][kind.min(5)]`.
 static HISTORY_ROW_LUT: [[[f32; TOKEN_FEAT_DIM]; 6]; 2] = {
     let mut table = [[[0.0f32; TOKEN_FEAT_DIM]; 6]; 2];
     let mut side_i = 0;
@@ -487,7 +624,7 @@ static HISTORY_ROW_LUT: [[[f32; TOKEN_FEAT_DIM]; 6]; 2] = {
     table
 };
 
-/// Total L1d-resident LUT footprint in bytes (compile-time guarded <= 28 KiB).
+/// Total L1d-resident LUT footprint in bytes (compile-time guarded <= 21 KiB, well under 28 KiB budget).
 pub const TOTAL_LUT_BYTES: usize = core::mem::size_of_val(&ENTITY_PACKED_LUT)
     + core::mem::size_of_val(&SKILL_PACKED_LUT)
     + core::mem::size_of_val(&CHAR_ELEM_LUT)
@@ -668,6 +805,41 @@ fn read_visible_var(vars: &[i32], vis_slot: u8) -> i32 {
     }
 }
 
+/// Extract ONLY wire-observable fields from a non-character board entity
+/// (`visible_var`, boolean `has_usage_per_round`, `hintIcon`, and reconciled `description_dictionary` counters).
+/// Never exposes raw non-visible `vars[1..2]`.
+#[inline(always)]
+fn wire_safe_entity_vars(ed: &EntityDefV2, vars: &[i32], vis_slot: u8) -> (f32, f32, f32, f32) {
+    let vis = norm_var(read_visible_var(vars, vis_slot));
+    let mut has_upr = 0.0f32;
+    let mut hint_icon = 0.0f32;
+    let mut desc_counter = 0.0f32;
+    for (slot, vc) in ed.var_configs.iter().enumerate() {
+        let Some(&val) = vars.get(slot) else {
+            break;
+        };
+        match vc.var_id {
+            VAR_USAGEPERROUND | VAR_USAGEPERROUND1 | VAR_USAGEPERROUND2 => {
+                if val > 0 {
+                    has_upr = 1.0;
+                }
+            }
+            VAR_HINTICON => {
+                hint_icon = norm_var(val);
+            }
+            VAR_EFFECT | VAR_FEROCITY | VAR_DAMAGEVALUE | VAR_ATK | VAR_SUPPORTS
+            | VAR_PLAYEDCARD | VAR_DRAWNCARD | VAR_COUNT | VAR_SUMMONS | VAR_EXTRAMAXHEALTH
+            | VAR_HEALEDPTS | VAR_SHIELD
+                if usize::from(vis_slot) != slot =>
+            {
+                desc_counter = norm_var(val);
+            }
+            _ => {}
+        }
+    }
+    (vis, has_upr, hint_icon, desc_counter)
+}
+
 #[inline(always)]
 fn player_total_shield(reg: &RegistryV2, p: &PlayerStateV2, is_v2_reg: bool) -> i32 {
     let mut total = 0i32;
@@ -691,6 +863,14 @@ fn player_total_shield(reg: &RegistryV2, p: &PlayerStateV2, is_v2_reg: bool) -> 
     total
 }
 
+#[inline(always)]
+fn has_combat_event_effectless(reg: &RegistryV2, p: &PlayerStateV2) -> bool {
+    p.combat_statuses
+        .as_slice()
+        .iter()
+        .any(|cs| (reg.entities[cs.def_idx as usize].tags & tag_bit::EVENT_EFFECTLESS) != 0)
+}
+
 /// Single-source-of-truth public actor feature encoder shared directly by both training (`retaim-ai`)
 /// and live server inference (`retaim-proto`) for 0.0 ULP bit-exact train-serve parity.
 #[inline]
@@ -708,8 +888,9 @@ pub fn encode_actor_features(
     let p_me = &state.players[me];
     let p_opp = &state.players[opp];
     let is_v2_reg = core::ptr::eq(reg.entities, REGISTRY_V2.entities);
+    let ext = &state.extensions;
 
-    // ---- 1. Global features [0..48] (all 48 floats written directly, zero memset) ----
+    // ---- 1. Global features [0..64] (all 64 floats written directly, zero memset) ----
     actor_out[0] = state.round as f32 * INV_15;
     actor_out[1] = (state.phase as u8) as f32 * INV_5;
     let w_idx: usize = match state.waiting {
@@ -792,7 +973,28 @@ pub fn encode_actor_features(
     actor_out[46] = f32::from(u8::from(p_me.has_defeated));
     actor_out[47] = f32::from(u8::from(p_opp.has_defeated));
 
-    // ---- 2. Entity Tokens (64 x 16) + 24 Character Equipment Sidecar IDs ----
+    // Safe v5.0 globals [48..64]: Round 1 turn order + wire-safe ExtensionsState
+    // NOTE: NEVER read `ext.non_initial_played[opp]` (leaks secret opp.initialPile)!
+    actor_out[48] = f32::from(u8::from(state.current_turn == me as u8));
+    actor_out[49] = (ext.non_initial_played[me].len().min(32) as f32) * INV_10;
+    actor_out[50] = (ext.lunar_reaction_count[me].min(16) as f32) * 0.25;
+    actor_out[51] = (ext.lunar_reaction_count[opp].min(16) as f32) * 0.25;
+    actor_out[52] = (ext.absorbed[me].len().min(8) as f32) * 0.125;
+    actor_out[53] = (ext.absorbed[opp].len().min(8) as f32) * 0.125;
+    actor_out[54] = (ext.card_played[me].len().min(32) as f32) * INV_10;
+    actor_out[55] = (ext.card_played[opp].len().min(32) as f32) * INV_10;
+    actor_out[56] = (ext.techniques_played_count[me].min(16) as f32) * 0.25;
+    actor_out[57] = (ext.techniques_played_count[opp].min(16) as f32) * 0.25;
+    actor_out[58] = (ext.disposed_support_count[me].min(16) as f32) * 0.25;
+    actor_out[59] = (ext.disposed_support_count[opp].min(16) as f32) * 0.25;
+    actor_out[60] = (ext.damage_types[me].len().min(10) as f32) * INV_10;
+    actor_out[61] = (ext.damage_types[opp].len().min(10) as f32) * INV_10;
+    let me_dss = ext.disposed_support_and_summons[me];
+    let opp_dss = ext.disposed_support_and_summons[opp];
+    actor_out[62] = ((me_dss.0.saturating_add(me_dss.1)).min(32) as f32) * 0.125;
+    actor_out[63] = ((opp_dss.0.saturating_add(opp_dss.1)).min(32) as f32) * 0.125;
+
+    // ---- 2. Core 32 Tokens [0..32] ----
     encode_characters(
         reg,
         p_me,
@@ -814,21 +1016,26 @@ pub fn encode_actor_features(
         OPP_CHARS_TOK_START,
     );
 
-    // 2b. My 10 hand cards [6..16]
+    // 2b. My 10 hand cards [6..16] (with exact 5-bank target_bank one-hot in [14..19])
     let my_hands = p_me.hands.as_slice();
     let n_hands = my_hands.len().min(MAX_ENCODED_HANDS);
     let has_attachments = !p_me.attachments.is_empty();
+    let me_combat_event_effectless = has_combat_event_effectless(reg, p_me);
+    let opp_combat_event_effectless = has_combat_event_effectless(reg, p_opp);
     let conductive_def = reg.common_defs.conductive;
     for (h, hc) in my_hands[..n_hands].iter().enumerate() {
         let tok = MY_HANDS_TOK_START + h;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         token_ids_out[tok] = ENTITY_ID_BASE + i32::from(hc.def_idx);
+        let ed = &reg.entities[hc.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, hc.def_idx);
         let flags = pk[3];
-        let (cost_delta, no_tune, conductive) = if !has_attachments {
-            (0i32, (pk[5] & EF2_DISABLE_TUNING) != 0, 0i32)
+        let kind_bucket = pk[4] & KIND_MASK;
+        let bank = pk[4] >> BANK_SHIFT;
+        let (cost_delta, no_tune, conductive, att_effectless, is_empowered) = if !has_attachments {
+            (0i32, (pk[5] & EF2_DISABLE_TUNING) != 0, 0i32, false, false)
         } else {
-            let (eff_cost, _, nt, _) =
+            let (eff_cost, tuning_override, nt, eff_less) =
                 effective_card_cost(reg, state, me as u8, hc.uid, hc.def_idx);
             let mut cond = 0i32;
             for att in p_me.attachments.as_slice() {
@@ -840,8 +1047,16 @@ pub fn encode_actor_features(
                 i32::from(eff_cost.dice_total()) - i32::from(pk[0]),
                 nt,
                 cond,
+                eff_less,
+                tuning_override == DiceKind::OmniOrAligned,
             )
         };
+        let will_be_effectless =
+            att_effectless || (me_combat_event_effectless && ed.kind == EntityKind::EventCard);
+        let play_shift = IDX_PLAY_BASE + h * PLAY_TARGETS_PER_CARD;
+        let any_play_legal = ((legal_bits >> play_shift) & 0x1F) != 0;
+        let tune_legal = ((legal_bits >> (IDX_TUNE_BASE + h)) & 1) != 0;
+
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             pk[0] as f32 * INV_5,
@@ -849,16 +1064,24 @@ pub fn encode_actor_features(
             pk[2] as f32 * INV_3,
             bit_f32(flags, EF_FAST),
             bit_f32(flags, EF_FOOD),
-            pk[4] as f32 * INV_6,
+            kind_bucket as f32 * INV_6,
             cost_delta as f32 * INV_3,
             HAND_SLOT_LUT[h],
             (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
             bit_f32(flags, EF_LEGEND),
             bit_f32(flags, EF_COST_MOD),
-            bit_f32(flags, EF_DMG_MOD),
+            f32::from(u8::from(hc.not_initial)),
             conductive as f32 * 0.25,
-            bit_f32(pk[5], EF2_OPP_TARGET),
+            f32::from(u8::from(bank == target_bank::MY_CHARS)),
+            f32::from(u8::from(bank == target_bank::OPP_CHARS)),
+            f32::from(u8::from(bank == target_bank::MY_SUPPORTS)),
+            f32::from(u8::from(bank == target_bank::MY_SUMMONS)),
+            f32::from(u8::from(bank == target_bank::OPP_SUMMONS)),
             f32::from(u8::from(no_tune)),
+            f32::from(u8::from(will_be_effectless)),
+            f32::from(u8::from(is_empowered)),
+            f32::from(u8::from(any_play_legal)),
+            f32::from(u8::from(tune_legal)),
         ];
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
     }
@@ -869,8 +1092,8 @@ pub fn encode_actor_features(
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
     }
 
-    // 2c. My active character's 4 skills [16..20]
-    encode_active_skills(
+    // 2c. My active character's 4 innate skills + slot 4 Technique [16..21]
+    encode_my_active_skills(
         reg,
         p_me,
         legal_bits,
@@ -880,16 +1103,18 @@ pub fn encode_actor_features(
         ACTIVE_SKILLS_TOK_START,
     );
 
-    // 2d. My 4 + Opp 4 summons [20..28]
-    encode_summons(
+    // 2d. My 4 supports [21..25]
+    encode_supports(
         reg,
         p_me,
         true,
         is_v2_reg,
         actor_out,
         token_ids_out,
-        MY_SUMMONS_TOK_START,
+        MY_SUPPORTS_TOK_START,
     );
+
+    // 2e. Opp 4 summons [25..29]
     encode_summons(
         reg,
         p_opp,
@@ -900,16 +1125,82 @@ pub fn encode_actor_features(
         OPP_SUMMONS_TOK_START,
     );
 
-    // 2e. My 4 + Opp 4 supports [28..36]
-    encode_supports(
+    // 2f. GLOBAL_CLS [29], MY_DECK [30], REGISTER [31]
+    {
+        let base = GLOBAL_FEAT_DIM + GLOBAL_CLS_TOK_IDX * TOKEN_FEAT_DIM;
+        token_ids_out[GLOBAL_CLS_TOK_IDX] = 0;
+        let row: [f32; TOKEN_FEAT_DIM] = [
+            1.0,
+            actor_out[48],
+            actor_out[0],
+            actor_out[1],
+            f32::from(u8::from(ext.frostflake_used[me])),
+            f32::from(u8::from(ext.frostflake_used[opp])),
+            f32::from(u8::from(ext.lyresong_is_first[me])),
+            f32::from(u8::from(ext.lyresong_is_first[opp])),
+            f32::from(u8::from(ext.rite_of_resurrection_count[me] > 0)),
+            f32::from(u8::from(ext.rite_of_resurrection_count[opp] > 0)),
+            (ext.radiance_in_flux_count[me].min(16) as f32) * 0.25,
+            (ext.radiance_in_flux_count[opp].min(16) as f32) * 0.25,
+            (me_dss.0.min(16) as f32) * 0.125,
+            (me_dss.1.min(16) as f32) * 0.125,
+            (opp_dss.0.min(16) as f32) * 0.125,
+            (opp_dss.1.min(16) as f32) * 0.125,
+            f32::from(u8::from(matches!(
+                state.waiting,
+                WaitingV2::SelectCard { .. }
+            ))),
+            f32::from(u8::from(matches!(
+                state.waiting,
+                WaitingV2::SelectOption { .. }
+            ))),
+            f32::from(u8::from(me_combat_event_effectless)),
+            f32::from(u8::from(opp_combat_event_effectless)),
+            (p_me.summons.len() as f32) * 0.25,
+            (p_opp.summons.len() as f32) * 0.25,
+            (p_me.supports.len() as f32) * 0.25,
+            (p_opp.supports.len() as f32) * 0.25,
+        ];
+        actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
+    }
+
+    encode_deck_summary(
         reg,
         p_me,
         true,
         is_v2_reg,
         actor_out,
         token_ids_out,
-        MY_SUPPORTS_TOK_START,
+        MY_DECK_TOK_IDX,
     );
+
+    token_ids_out[REGISTER_TOK_IDX] = 0;
+    let reg_base = GLOBAL_FEAT_DIM + REGISTER_TOK_IDX * TOKEN_FEAT_DIM;
+    actor_out[reg_base..reg_base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
+
+    // ---- 3. Context 64 Tokens [32..96] ----
+    // 3a. SelectCard candidates [32..37] (NEVER encodes SelectCard.kind!)
+    encode_select_candidates(
+        reg,
+        state,
+        is_v2_reg,
+        actor_out,
+        token_ids_out,
+        SELECT_CANDS_TOK_START,
+    );
+
+    // 3b. My 4 summons [37..41] (5th pointer bank!)
+    encode_summons(
+        reg,
+        p_me,
+        true,
+        is_v2_reg,
+        actor_out,
+        token_ids_out,
+        MY_SUMMONS_TOK_START,
+    );
+
+    // 3c. Opp 4 supports [41..45]
     encode_supports(
         reg,
         p_opp,
@@ -920,7 +1211,17 @@ pub fn encode_actor_features(
         OPP_SUPPORTS_TOK_START,
     );
 
-    // 2f. My 5 + Opp 5 combat statuses [36..46]
+    // 3d. Opp active character's 4 innate skills [45..49] (REGISTRY_V2 only, NO opp-dice check!)
+    encode_opp_active_skills(
+        reg,
+        p_opp,
+        is_v2_reg,
+        actor_out,
+        token_ids_out,
+        OPP_ACTIVE_SKILLS_TOK_START,
+    );
+
+    // 3e. My 8 + Opp 8 combat statuses [49..65]
     encode_combat_statuses(
         reg,
         p_me,
@@ -940,7 +1241,7 @@ pub fn encode_actor_features(
         OPP_COMBAT_STATUS_TOK_START,
     );
 
-    // 2g. My 13 + Opp 13 unified character entities (statuses + equipment in trigger order) [46..72]
+    // 3f. My 11 + Opp 11 unified character entities [65..87]
     encode_char_statuses(
         reg,
         p_me,
@@ -960,7 +1261,7 @@ pub fn encode_actor_features(
         OPP_CHAR_STATUS_TOK_START,
     );
 
-    // 2h. Recent 8 observable action history tokens [72..80]
+    // 3g. Recent 8 observable action history tokens [87..95]
     encode_history(
         history,
         me as u8,
@@ -968,9 +1269,22 @@ pub fn encode_actor_features(
         token_ids_out,
         HISTORY_TOK_START,
     );
+
+    // 3h. Opp deck summary [95] (strictly public: pile len, legend_used, removed_entities — NO hidden pile peek!)
+    encode_deck_summary(
+        reg,
+        p_opp,
+        false,
+        is_v2_reg,
+        actor_out,
+        token_ids_out,
+        OPP_DECK_TOK_IDX,
+    );
 }
 
 /// Encode permutation-invariant opponent privileged vector (`PRIVILEGED_DIM = 64`).
+/// `[0..8]` opp dice counts (*0.25), `[8..24]` opp hand bag summary, `[24..32]` opp pile summary,
+/// `[32..64]` 32 universal functional threat buckets present in opp hand or pile.
 #[inline]
 pub fn encode_critic_priv(
     reg: &RegistryV2,
@@ -982,13 +1296,11 @@ pub fn encode_critic_priv(
     let p_opp = &state.players[opp];
     let is_v2_reg = core::ptr::eq(reg.entities, REGISTRY_V2.entities);
 
-    // [0..8]: Opponent's 8 dice counts (* 0.25): [0..7] Cryo..Dendro, [7] Omni
     for (i, slot) in critic_priv_out.iter_mut().enumerate().take(7) {
         *slot = p_opp.dice.count_lane(i + 1) as f32 * 0.25;
     }
     critic_priv_out[7] = p_opp.dice.count_lane(0) as f32 * 0.25;
 
-    // [8..24] + [32..64]: Order-invariant opponent hand bag + top-32 staple presence
     let mut cost_hist = [0u8; 4];
     let mut type_cnt = [0u8; 6];
     let mut mech_cnt = [0u8; 6];
@@ -997,10 +1309,10 @@ pub fn encode_critic_priv(
         let eff_cost = usize::from(pk[0].min(3));
         cost_hist[eff_cost] += 1;
 
-        match pk[4] {
-            1 => type_cnt[0] += 1, // Event
-            5 => type_cnt[1] += 1, // Support
-            _ => type_cnt[2] += 1, // Equipment
+        match pk[4] & KIND_MASK {
+            1 => type_cnt[0] += 1,
+            5 => type_cnt[1] += 1,
+            _ => type_cnt[2] += 1,
         }
         let flags = pk[3];
         if (flags & EF_FOOD) != 0 {
@@ -1031,9 +1343,9 @@ pub fn encode_critic_priv(
             mech_cnt[5] += 1;
         }
 
-        let staple_idx = pk[7] as usize;
-        if staple_idx < 32 {
-            critic_priv_out[32 + staple_idx] = 1.0;
+        let bucket = pk[7] as usize;
+        if bucket < NUM_THREAT_BUCKETS {
+            critic_priv_out[32 + bucket] = 1.0;
         }
     }
 
@@ -1047,7 +1359,6 @@ pub fn encode_critic_priv(
         critic_priv_out[18 + i] = mech_cnt[i] as f32 * 0.25;
     }
 
-    // [24..32]: Order-invariant opponent remaining pile summary (8 floats)
     let pile = p_opp.pile.as_slice();
     let plen = pile.len();
     if plen > 0 {
@@ -1061,7 +1372,7 @@ pub fn encode_critic_priv(
         for pc in pile {
             let pk = entity_packed(reg, is_v2_reg, pc.def_idx);
             sum_cost += u32::from(pk[0]);
-            match pk[4] {
+            match pk[4] & KIND_MASK {
                 1 => p_event += 1,
                 5 => p_supp += 1,
                 _ => p_equip += 1,
@@ -1074,6 +1385,11 @@ pub fn encode_critic_priv(
             }
             if (pk[6] & LF_ONGOING) != 0 {
                 p_ongoing += 1;
+            }
+            let bucket = pk[7] as usize;
+            if bucket < NUM_THREAT_BUCKETS && critic_priv_out[32 + bucket] < 0.5 {
+                // Distinguish in-pile (0.5) vs in-hand (1.0) threat presence cleanly in [0, 1]
+                critic_priv_out[32 + bucket] = 0.5;
             }
         }
         let inv_n = 1.0 / (plen as f32);
@@ -1143,7 +1459,8 @@ fn encode_characters(
                     is_frozen = true;
                 }
                 if ed.official_id == common_id::BOND_OF_LIFE {
-                    bond = ce.vars[0].max(0);
+                    let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
+                    bond = read_visible_var(&ce.vars, pk[9]).max(0);
                 }
                 if (ed.tags & tag_bit::NIGHTSOULS_BLESSING) != 0 {
                     let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
@@ -1186,8 +1503,20 @@ fn encode_characters(
             } else {
                 (ch.energy, ch.max_energy)
             };
+
+        // Multi-hot Aura (`CryoDendro = 113 / 0x71` sets BOTH Cryo and Dendro!)
         let aura = ch.aura as u8;
-        let aura_norm = if aura == 113 { 8.0 } else { aura as f32 } * 0.125;
+        let aura_cryo = f32::from(u8::from(aura == 1 || aura == 113));
+        let aura_hydro = f32::from(u8::from(aura == 2));
+        let aura_pyro = f32::from(u8::from(aura == 3));
+        let aura_electro = f32::from(u8::from(aura == 4));
+        let aura_dendro = f32::from(u8::from(aura == 7 || aura == 113));
+
+        // Character `extra_vars` (wire-exact across all 49 chars with extra vars!)
+        let ex0 = ch.extra_vars.first().copied().map_or(0.0, norm_var);
+        let ex1 = ch.extra_vars.get(1).copied().map_or(0.0, norm_var);
+        let ex2 = ch.extra_vars.get(2).copied().map_or(0.0, norm_var);
+        let ex3 = ch.extra_vars.get(3).copied().map_or(0.0, norm_var);
 
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
@@ -1198,7 +1527,11 @@ fn encode_characters(
             ch.max_hp as f32 * INV_12,
             disp_energy as f32 * INV_3,
             disp_max_energy as f32 * INV_3,
-            aura_norm,
+            aura_cryo,
+            aura_hydro,
+            aura_pyro,
+            aura_electro,
+            aura_dendro,
             f32::from(u8::from(is_satiated)),
             f32::from(u8::from(is_frozen)),
             elem as f32 * 0.125,
@@ -1210,13 +1543,71 @@ fn encode_characters(
             status_cnt as f32 * 0.25,
             norm_var(nightsoul),
             norm_var(bond),
+            ex0,
+            ex1,
+            ex2,
+            ex3,
         ];
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
     }
 }
 
 #[inline]
-fn encode_active_skills(
+fn write_skill_token(
+    reg: &RegistryV2,
+    sidx: u16,
+    slot_idx: usize,
+    is_me: bool,
+    is_legal: bool,
+    is_alive: bool,
+    is_v2_reg: bool,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    tok: usize,
+) {
+    let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+    if sidx == INVALID_SKILL {
+        token_ids_out[tok] = 0;
+        actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
+        return;
+    }
+    token_ids_out[tok] = SKILL_ID_BASE + i32::from(sidx);
+    let pk = skill_packed(reg, is_v2_reg, sidx);
+    let dice_total = (pk & 0x7) as u8;
+    let energy_cost = ((pk >> 3) & 0x7) as u8;
+    let skind = ((pk >> 6) & 0x7) as u8;
+    let flags = ((pk >> 9) & 0x3F) as u8;
+    let row: [f32; TOKEN_FEAT_DIM] = [
+        1.0,
+        if is_me { 1.0 } else { -1.0 },
+        dice_total as f32 * INV_5,
+        energy_cost as f32 * INV_3,
+        f32::from(u8::from(is_legal)),
+        f32::from(u8::from(skind == SkillKind::Normal as u8)),
+        f32::from(u8::from(skind == SkillKind::Elemental as u8)),
+        f32::from(u8::from(skind == SkillKind::Burst as u8)),
+        f32::from(u8::from(skind == SkillKind::Technique as u8)),
+        bit_f32(flags, SKF_GAIN_ENERGY),
+        bit_f32(flags, SKF_FAST),
+        bit_f32(flags, SKF_SPECIAL_ENERGY),
+        bit_f32(flags, SKF_ONCE_PER_ROUND),
+        bit_f32(flags, SKF_ALWAYS_CHARGED),
+        bit_f32(flags, SKF_ALWAYS_PLUNGING),
+        (slot_idx as f32) * 0.25,
+        f32::from(u8::from(is_alive)),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
+}
+
+#[inline]
+fn encode_my_active_skills(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     legal_bits: u128,
@@ -1226,7 +1617,7 @@ fn encode_active_skills(
     tok_start: usize,
 ) {
     let Some(act_slot) = p.active_slot() else {
-        for s in 0..4usize {
+        for s in 0..MAX_ACTIVE_SKILLS {
             let tok = tok_start + s;
             token_ids_out[tok] = 0;
             let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
@@ -1236,7 +1627,7 @@ fn encode_active_skills(
     };
     let act = &p.characters[act_slot];
     let cdef = &reg.characters[act.def_idx as usize];
-    let mut skill_slots = [INVALID_SKILL; 4];
+    let mut skill_slots = [INVALID_SKILL; MAX_ACTIVE_SKILLS];
     let mut n_innate = 0usize;
     for &si in cdef.declared_skills {
         let sk = &reg.skills[si as usize];
@@ -1248,40 +1639,159 @@ fn encode_active_skills(
             n_innate += 1;
         }
     }
+    for ce in act.entities.as_slice() {
+        let ts = reg.entities[ce.def_idx as usize].technique_skill;
+        if ts != INVALID_SKILL {
+            skill_slots[4] = ts;
+            break;
+        }
+    }
 
     for (s, &sidx) in skill_slots.iter().enumerate() {
-        let tok = tok_start + s;
+        let legal_bit_idx = if s < 4 {
+            crate::action::IDX_SKILL_BASE + s
+        } else {
+            crate::action::IDX_TECHNIQUE
+        };
+        let is_legal = ((legal_bits >> legal_bit_idx) & 1) != 0;
+        write_skill_token(
+            reg,
+            sidx,
+            s,
+            true,
+            is_legal,
+            act.alive,
+            is_v2_reg,
+            actor_out,
+            token_ids_out,
+            tok_start + s,
+        );
+    }
+}
+
+/// Encode opponent active character's 4 innate visible skills strictly from `REGISTRY_V2`
+/// (zero opponent-dice check -> 0.0 ULP zero-leak parity!).
+#[inline]
+fn encode_opp_active_skills(
+    reg: &RegistryV2,
+    p_opp: &PlayerStateV2,
+    is_v2_reg: bool,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    tok_start: usize,
+) {
+    let Some(act_slot) = p_opp.active_slot() else {
+        for s in 0..MAX_OPP_ACTIVE_SKILLS {
+            let tok = tok_start + s;
+            token_ids_out[tok] = 0;
+            let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+            actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
+        }
+        return;
+    };
+    let act = &p_opp.characters[act_slot];
+    let cdef = &reg.characters[act.def_idx as usize];
+    let mut skill_slots = [INVALID_SKILL; MAX_OPP_ACTIVE_SKILLS];
+    let mut n_innate = 0usize;
+    for &si in cdef.declared_skills {
+        let sk = &reg.skills[si as usize];
+        if sk.trigger_on == TriggerOn::Initiative
+            && sk.init_cfg.is_some_and(|ic| !ic.hidden)
+            && n_innate < MAX_OPP_ACTIVE_SKILLS
+        {
+            skill_slots[n_innate] = si;
+            n_innate += 1;
+        }
+    }
+
+    for (s, &sidx) in skill_slots.iter().enumerate() {
+        write_skill_token(
+            reg,
+            sidx,
+            s,
+            false,
+            false, // NEVER leak opp dice affordability
+            act.alive,
+            is_v2_reg,
+            actor_out,
+            token_ids_out,
+            tok_start + s,
+        );
+    }
+}
+
+/// Encode up to 5 `WaitingV2::SelectCard` candidates (`candidates[0..5]`).
+/// NEVER encodes `SelectCard.kind` (hardcoded `0` on wire).
+#[inline]
+fn encode_select_candidates(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    is_v2_reg: bool,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    tok_start: usize,
+) {
+    let cands_opt = match state.waiting {
+        WaitingV2::SelectCard {
+            count, candidates, ..
+        } => Some((usize::from(count).min(MAX_SELECT_CANDS), candidates)),
+        _ => None,
+    };
+    let Some((cnt, candidates)) = cands_opt else {
+        for i in 0..MAX_SELECT_CANDS {
+            let tok = tok_start + i;
+            token_ids_out[tok] = 0;
+            let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+            actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
+        }
+        return;
+    };
+    for (i, &def_idx) in candidates.iter().take(cnt).enumerate() {
+        let tok = tok_start + i;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
-        if sidx == INVALID_SKILL {
+        if def_idx == INVALID_DEF || usize::from(def_idx) >= reg.entities.len() {
             token_ids_out[tok] = 0;
             actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
             continue;
         }
-        token_ids_out[tok] = SKILL_ID_BASE + i32::from(sidx);
-        let pk = skill_packed(reg, is_v2_reg, sidx);
-        let dice_total = (pk & 0x7) as u8;
-        let energy_cost = ((pk >> 3) & 0x7) as u8;
-        let skind = ((pk >> 6) & 0x7) as u8;
-        let flags = ((pk >> 9) & 0x3F) as u8;
+        token_ids_out[tok] = ENTITY_ID_BASE + i32::from(def_idx);
+        let pk = entity_packed(reg, is_v2_reg, def_idx);
+        let flags = pk[3];
+        let kind_bucket = pk[4] & KIND_MASK;
+        let bank = pk[4] >> BANK_SHIFT;
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
-            dice_total as f32 * INV_5,
-            energy_cost as f32 * INV_3,
-            f32::from(u8::from(((legal_bits >> (3 + s)) & 1) != 0)),
-            f32::from(u8::from(skind == SkillKind::Normal as u8)),
-            f32::from(u8::from(skind == SkillKind::Elemental as u8)),
-            f32::from(u8::from(skind == SkillKind::Burst as u8)),
-            f32::from(u8::from(skind == SkillKind::Technique as u8)),
-            bit_f32(flags, SKF_GAIN_ENERGY),
-            bit_f32(flags, SKF_FAST),
-            bit_f32(flags, SKF_SPECIAL_ENERGY),
-            bit_f32(flags, SKF_ONCE_PER_ROUND),
-            bit_f32(flags, SKF_ALWAYS_CHARGED),
-            bit_f32(flags, SKF_ALWAYS_PLUNGING),
-            (s as f32) * 0.25,
-            f32::from(u8::from(act.alive)),
+            pk[0] as f32 * INV_5,
+            pk[1] as f32 * INV_3,
+            pk[2] as f32 * INV_3,
+            bit_f32(flags, EF_FAST),
+            bit_f32(flags, EF_FOOD),
+            kind_bucket as f32 * INV_6,
+            (i as f32) * INV_5,
+            (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
+            bit_f32(flags, EF_LEGEND),
+            bit_f32(flags, EF_COST_MOD),
+            bit_f32(flags, EF_DMG_MOD),
+            bit_f32(flags, EF_SHIELD),
+            bit_f32(flags, EF_END_PHASE),
+            f32::from(u8::from(bank == target_bank::MY_CHARS)),
+            f32::from(u8::from(bank == target_bank::OPP_CHARS)),
+            f32::from(u8::from(bank == target_bank::MY_SUPPORTS)),
+            f32::from(u8::from(bank == target_bank::MY_SUMMONS)),
+            f32::from(u8::from(bank == target_bank::OPP_SUMMONS)),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ];
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
+    }
+    for i in cnt..MAX_SELECT_CANDS {
+        let tok = tok_start + i;
+        token_ids_out[tok] = 0;
+        let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+        actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
     }
 }
 
@@ -1301,12 +1811,13 @@ fn encode_summons(
         let tok = tok_start + i;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         token_ids_out[tok] = ENTITY_ID_BASE + i32::from(sm.def_idx);
+        let ed = &reg.entities[sm.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, sm.def_idx);
-        let vis = read_visible_var(&sm.vars, pk[9]);
+        let (vis, has_upr, hint_icon, desc_counter) = wire_safe_entity_vars(ed, &sm.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            norm_var(vis),
+            vis,
             (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
             bit_f32(pk[3], EF_END_PHASE),
             bit_f32(pk[3], EF_SHIELD),
@@ -1314,9 +1825,17 @@ fn encode_summons(
             bit_f32(pk[6], LF_AFTER_SKILL),
             bit_f32(pk[3], EF_COST_MOD),
             bit_f32(pk[6], LF_SWITCH_MOD),
-            norm_var(sm.vars[0]),
-            norm_var(sm.vars[1]),
+            has_upr,
+            hint_icon,
+            desc_counter,
             (i as f32) * 0.25,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -1347,21 +1866,30 @@ fn encode_supports(
         let tok = tok_start + i;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         token_ids_out[tok] = ENTITY_ID_BASE + i32::from(sp.def_idx);
+        let ed = &reg.entities[sp.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, sp.def_idx);
-        let vis = read_visible_var(&sp.vars, pk[9]);
+        let (vis, has_upr, hint_icon, desc_counter) = wire_safe_entity_vars(ed, &sp.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            norm_var(vis),
+            vis,
             bit_f32(pk[6], LF_IS_PLACE),
             bit_f32(pk[3], EF_END_PHASE),
             bit_f32(pk[3], EF_COST_MOD),
             bit_f32(pk[3], EF_DMG_MOD),
             bit_f32(pk[6], LF_AFTER_SKILL),
             bit_f32(pk[6], LF_SWITCH_MOD),
-            norm_var(sp.vars[0]),
-            norm_var(sp.vars[1]),
+            has_upr,
+            hint_icon,
+            desc_counter,
             (i as f32) * 0.25,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -1394,12 +1922,13 @@ fn encode_combat_statuses(
         let tok = tok_start + i;
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         token_ids_out[tok] = ENTITY_ID_BASE + i32::from(cs.def_idx);
+        let ed = &reg.entities[cs.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, cs.def_idx);
-        let vis = read_visible_var(&cs.vars, pk[9]);
+        let (vis, has_upr, hint_icon, desc_counter) = wire_safe_entity_vars(ed, &cs.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
-            norm_var(vis),
+            vis,
             bit_f32(pk[3], EF_SHIELD),
             bit_f32(pk[3], EF_DMG_MOD),
             bit_f32(pk[3], EF_COST_MOD),
@@ -1408,9 +1937,17 @@ fn encode_combat_statuses(
             bit_f32(pk[6], LF_SWITCH_MOD),
             bit_f32(pk[6], LF_HAS_DURATION),
             (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
-            norm_var(cs.vars[0]),
-            norm_var(cs.vars[1]),
-            (i as f32) * INV_5,
+            has_upr,
+            hint_icon,
+            desc_counter,
+            (i as f32) * 0.125,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
         ];
@@ -1454,12 +1991,13 @@ fn encode_char_statuses(
             let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
             token_ids_out[tok] = ENTITY_ID_BASE + i32::from(ce.def_idx);
             let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
-            let vis = read_visible_var(&ce.vars, pk[9]);
+            let (vis, has_upr, hint_icon, desc_counter) =
+                wire_safe_entity_vars(ed, &ce.vars, pk[9]);
             let is_equip = f32::from(u8::from(ed.kind == EntityKind::Equipment));
             let row: [f32; TOKEN_FEAT_DIM] = [
                 1.0,
                 side,
-                norm_var(vis),
+                vis,
                 bit_f32(pk[3], EF_SHIELD),
                 bit_f32(pk[3], EF_DMG_MOD),
                 bit_f32(pk[3], EF_COST_MOD),
@@ -1470,9 +2008,17 @@ fn encode_char_statuses(
                 bit_f32(pk[6], LF_AFTER_SKILL),
                 (s as f32) * INV_3,
                 is_act,
-                norm_var(ce.vars[0]),
-                (ent_idx as f32) * INV_12,
+                has_upr,
+                (ent_idx as f32) * INV_11,
                 is_equip,
+                hint_icon,
+                desc_counter,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
             ];
             actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
             written += 1;
@@ -1484,6 +2030,113 @@ fn encode_char_statuses(
         let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&ZERO_ROW);
     }
+}
+
+/// Encode deck summary token (`MY_DECK_TOK_IDX` or `OPP_DECK_TOK_IDX`).
+/// Zero hidden-info leak: for `is_me == false`, NEVER inspects `p.pile` card identities or
+/// `p.initial_pile_defs` — only pile length, `legend_used`, and publicly removed entities!
+#[inline]
+fn encode_deck_summary(
+    reg: &RegistryV2,
+    p: &PlayerStateV2,
+    is_me: bool,
+    is_v2_reg: bool,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    tok: usize,
+) {
+    token_ids_out[tok] = 0;
+    let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
+    let mut row = ZERO_ROW;
+    row[0] = 1.0;
+    row[1] = if is_me { 1.0 } else { -1.0 };
+    row[2] = p.pile.len() as f32 * INV_30;
+    row[3] = f32::from(u8::from(p.legend_used));
+    row[4] = p.hands.len() as f32 * INV_10;
+
+    if is_me {
+        // Publicly known own remaining pile composition by coarse category
+        let mut p_event = 0u32;
+        let mut p_equip = 0u32;
+        let mut p_supp = 0u32;
+        let mut p_food = 0u32;
+        let mut p_fast = 0u32;
+        let mut p_legend = 0u32;
+        let mut p_res = 0u32;
+        let mut p_opp_tgt = 0u32;
+        let mut sum_cost = 0u32;
+        for pc in p.pile.as_slice() {
+            let pk = entity_packed(reg, is_v2_reg, pc.def_idx);
+            sum_cost += u32::from(pk[0]);
+            match pk[4] & KIND_MASK {
+                1 => p_event += 1,
+                5 => p_supp += 1,
+                _ => p_equip += 1,
+            }
+            if (pk[3] & EF_FOOD) != 0 {
+                p_food += 1;
+            }
+            if (pk[3] & EF_FAST) != 0 {
+                p_fast += 1;
+            }
+            if (pk[3] & EF_LEGEND) != 0 {
+                p_legend += 1;
+            }
+            if (reg.entities[pc.def_idx as usize].tags & tag_bit::RESONANCE) != 0 {
+                p_res += 1;
+            }
+            let bank = pk[4] >> BANK_SHIFT;
+            if bank == target_bank::OPP_CHARS || bank == target_bank::OPP_SUMMONS {
+                p_opp_tgt += 1;
+            }
+        }
+        row[5] = p_event as f32 * INV_30;
+        row[6] = p_equip as f32 * INV_30;
+        row[7] = p_supp as f32 * INV_30;
+        row[8] = p_food as f32 * INV_10;
+        row[9] = p_fast as f32 * INV_10;
+        row[10] = p_legend as f32;
+        row[11] = p_res as f32 * 0.25;
+        row[12] = p_opp_tgt as f32 * 0.25;
+        row[13] = if !p.pile.is_empty() {
+            (sum_cost as f32) / (p.pile.len() as f32) * INV_3
+        } else {
+            0.0
+        };
+    }
+
+    // Both sides: public removed-entity counts (exclude non-zero secret cards)
+    let mut rem_total = 0u32;
+    let mut rem_event = 0u32;
+    let mut rem_equip = 0u32;
+    let mut rem_supp = 0u32;
+    let mut rem_food = 0u32;
+    let mut rem_legend = 0u32;
+    for rem in p.removed_entities.as_slice() {
+        rem_total += 1;
+        if rem.def_idx == INVALID_DEF || usize::from(rem.def_idx) >= reg.entities.len() {
+            continue;
+        }
+        let pk = entity_packed(reg, is_v2_reg, rem.def_idx);
+        match pk[4] & KIND_MASK {
+            1 => rem_event += 1,
+            5 => rem_supp += 1,
+            _ => rem_equip += 1,
+        }
+        if (pk[3] & EF_FOOD) != 0 {
+            rem_food += 1;
+        }
+        if (pk[3] & EF_LEGEND) != 0 {
+            rem_legend += 1;
+        }
+    }
+    row[14] = rem_total.min(40) as f32 * INV_30;
+    row[15] = rem_event.min(30) as f32 * INV_30;
+    row[16] = rem_equip.min(30) as f32 * INV_30;
+    row[17] = rem_supp.min(30) as f32 * INV_30;
+    row[18] = rem_food.min(12) as f32 * INV_10;
+    row[19] = rem_legend.min(2) as f32;
+    actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
 }
 
 #[inline]
@@ -1530,7 +2183,7 @@ mod tests {
 
     #[test]
     fn lut_footprint_and_token_ids_stay_strictly_within_vocab_and_l1d() {
-        const { assert!(TOTAL_LUT_BYTES <= 28 * 1024) };
+        const { assert!(TOTAL_LUT_BYTES <= 21 * 1024) };
         let pool = DeckPool::builtin_meta();
         let d0 = &pool.decks[0];
         let d1 = &pool.decks[1];
@@ -1562,31 +2215,190 @@ mod tests {
         assert_ne!(bits, 0);
         assert!(actor.iter().all(|x| x.is_finite()));
         assert!(priv_buf.iter().all(|x| x.is_finite()));
-        assert!(tids.iter().all(|&id| (0..VOCAB_SIZE as i32).contains(&id)));
-        assert!(eq.iter().all(|&id| (0..VOCAB_SIZE as i32).contains(&id)));
+        assert!(
+            tids.iter()
+                .all(|&id| (0..DENSE_VOCAB_SIZE as i32).contains(&id))
+        );
+        assert!(
+            eq.iter()
+                .all(|&id| (0..DENSE_VOCAB_SIZE as i32).contains(&id))
+        );
+
+        let remap = build_dense_to_vocab_lut();
+        assert_eq!(remap.len(), DENSE_VOCAB_SIZE);
+        assert!(remap.iter().all(|&id| (0..VOCAB_SIZE as i32).contains(&id)));
+        let sem = build_static_sem_table();
+        assert_eq!(sem.len(), VOCAB_SIZE * STATIC_SEM_DIM);
+        assert!(sem.iter().all(|x| x.is_finite()));
     }
 
     #[test]
-    fn hand_opp_target_flag_routes_dual_bank_pointer_accurately() {
-        // Send Off (332013) & Aedon (116121) target opponent zones; food/weapons/supports target own side.
-        for oid in [332013u32, 116121u32] {
-            let didx = REGISTRY_V2
-                .find_entity(oid)
-                .expect("opp-target card exists");
-            assert_ne!(
-                ENTITY_PACKED_LUT[didx as usize][5] & EF2_OPP_TARGET,
-                0,
-                "card {oid} must set EF2_OPP_TARGET"
-            );
-        }
-        for oid in [311101u32, 322001u32, 333006u32, 332004u32] {
-            let didx = REGISTRY_V2.find_entity(oid).expect("self-side card exists");
+    fn five_bank_target_routing_covers_all_banks_accurately() {
+        let cases = [
+            (332006u32, target_bank::NONE),
+            (332004u32, target_bank::NONE),
+            (311101u32, target_bank::MY_CHARS),
+            (333006u32, target_bank::MY_CHARS),
+            (116121u32, target_bank::OPP_CHARS),
+            (322001u32, target_bank::MY_SUPPORTS),
+            (332029u32, target_bank::MY_SUPPORTS),
+            (332053u32, target_bank::MY_SUPPORTS),
+            (332012u32, target_bank::MY_SUMMONS),
+            (332054u32, target_bank::MY_SUMMONS),
+            (332013u32, target_bank::OPP_SUMMONS),
+        ];
+        for (oid, expected_bank) in cases {
+            let didx = REGISTRY_V2.find_entity(oid).expect("card exists");
             assert_eq!(
-                ENTITY_PACKED_LUT[didx as usize][5] & EF2_OPP_TARGET,
-                0,
-                "card {oid} must NOT set EF2_OPP_TARGET"
+                entity_target_bank(&REGISTRY_V2, didx),
+                expected_bank,
+                "card {oid} target_bank mismatch"
             );
         }
+        // Verify hand token one-hot routing slots [14..19]
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            [1101, 1103, 1501],
+            &cards,
+            [1201, 1401, 1601],
+            &cards,
+            GameConfigV2::default(),
+            5,
+        )
+        .unwrap();
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].hands.clear();
+        for (i, &(oid, _)) in [
+            (311101u32, target_bank::MY_CHARS),
+            (116121u32, target_bank::OPP_CHARS),
+            (332029u32, target_bank::MY_SUPPORTS),
+            (332012u32, target_bank::MY_SUMMONS),
+            (332013u32, target_bank::OPP_SUMMONS),
+        ]
+        .iter()
+        .enumerate()
+        {
+            game.state.players[0]
+                .hands
+                .push(crate::v2::state::CardInst {
+                    uid: crate::v2::types::Uid(500 + i as u16),
+                    def_idx: REGISTRY_V2.find_entity(oid).unwrap(),
+                    entry_status: crate::v2::types::EntryStatusKind::Settled,
+                    vars: [0; 3],
+                    not_initial: false,
+                    uninit_vars: false,
+                });
+        }
+        let mut actor = [0.0f32; ACTOR_OBS_DIM];
+        let mut tids = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            &[],
+            0,
+            &mut actor,
+            &mut tids,
+            &mut eq,
+        );
+        for h in 0..5usize {
+            let base = GLOBAL_FEAT_DIM + (MY_HANDS_TOK_START + h) * TOKEN_FEAT_DIM;
+            for b in 0..5usize {
+                assert_eq!(
+                    actor[base + HAND_BANK_FEAT_START + b],
+                    if b == h { 1.0 } else { 0.0 },
+                    "hand {h} bank bit {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn select_candidates_multihot_aura_and_zero_opp_leak_invariants() {
+        use crate::v2::types::AuraKind;
+
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            [1101, 1103, 1501],
+            &cards,
+            [1201, 1401, 1601],
+            &cards,
+            GameConfigV2::default(),
+            17,
+        )
+        .unwrap();
+        let d_a = REGISTRY_V2.find_entity(332012).unwrap();
+        let d_b = REGISTRY_V2.find_entity(332013).unwrap();
+        game.state.waiting = WaitingV2::SelectCard {
+            who: 0,
+            count: 2,
+            candidates: [d_a, d_b, INVALID_DEF, INVALID_DEF, INVALID_DEF],
+            kind: 3,
+        };
+        game.state.players[0].characters[0].aura = AuraKind::CryoDendro;
+        game.state.extensions.non_initial_played[1].push(d_a);
+        game.state.extensions.non_initial_played[1].push(d_b);
+
+        let mut actor_a = [0.0f32; ACTOR_OBS_DIM];
+        let mut tids_a = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq_a = [0i32; CHAR_EQUIP_SLOTS];
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            &[],
+            0,
+            &mut actor_a,
+            &mut tids_a,
+            &mut eq_a,
+        );
+
+        // SelectCard candidates encoded accurately
+        assert_eq!(
+            tids_a[SELECT_CANDS_TOK_START],
+            ENTITY_ID_BASE + i32::from(d_a)
+        );
+        assert_eq!(
+            tids_a[SELECT_CANDS_TOK_START + 1],
+            ENTITY_ID_BASE + i32::from(d_b)
+        );
+        assert_eq!(tids_a[SELECT_CANDS_TOK_START + 2], 0);
+
+        // CryoDendro (0x71 = 113) sets both Cryo [8] and Dendro [12]
+        let c0_base = GLOBAL_FEAT_DIM + MY_CHARS_TOK_START * TOKEN_FEAT_DIM;
+        assert_eq!(actor_a[c0_base + 8], 1.0);
+        assert_eq!(actor_a[c0_base + 9], 0.0);
+        assert_eq!(actor_a[c0_base + 12], 1.0);
+
+        // Mutating SelectCard.kind, opp non_initial_played, and opp pile contents must NOT change actor_obs!
+        game.state.waiting = WaitingV2::SelectCard {
+            who: 0,
+            count: 2,
+            candidates: [d_a, d_b, INVALID_DEF, INVALID_DEF, INVALID_DEF],
+            kind: 0,
+        };
+        game.state.extensions.non_initial_played[1].clear();
+        for c in game.state.players[1].pile.as_mut_slice() {
+            c.def_idx = d_b;
+        }
+        let mut actor_b = [0.0f32; ACTOR_OBS_DIM];
+        let mut tids_b = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq_b = [0i32; CHAR_EQUIP_SLOTS];
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            &[],
+            0,
+            &mut actor_b,
+            &mut tids_b,
+            &mut eq_b,
+        );
+        assert_eq!(
+            actor_a, actor_b,
+            "secret opp/kind fields leaked into actor_obs"
+        );
+        assert_eq!(tids_a, tids_b);
     }
 
     #[test]
@@ -1595,7 +2407,6 @@ mod tests {
         use crate::v2::state::{CharEntityInst, DicePoolV2};
         use crate::v2::types::{EntryStatusKind, PhaseKind, Uid};
 
-        // Ganyu (1101) has 4 visible innate skills + equipped Technique (e.g. 313001 Koholasaurus)
         let cards = [332004u32; 30];
         let mut game = GameV2::new_game(
             &REGISTRY_V2,
@@ -1634,7 +2445,6 @@ mod tests {
             });
 
         let bits = game.legal_action_bits(&REGISTRY_V2);
-        // All 4 innate Ganyu skills (indices 3..=6) AND Technique (index 109) must be simultaneously legal!
         for s in 0..4 {
             assert_ne!(
                 (bits >> (IDX_SKILL_BASE + s)) & 1,
@@ -1645,7 +2455,7 @@ mod tests {
         assert_ne!(
             (bits >> IDX_TECHNIQUE) & 1,
             0,
-            "Technique must map to dedicated IDX_TECHNIQUE (109)"
+            "Technique must map to dedicated IDX_TECHNIQUE (121)"
         );
 
         let mut actor = [0.0f32; ACTOR_OBS_DIM];
@@ -1660,7 +2470,6 @@ mod tests {
             &mut tids,
             &mut eq,
         );
-        // Active skill token slot 3 must stay Ganyu's Burst, NOT overwritten by Technique!
         let ganyu_def = REGISTRY_V2.find_char(1101).unwrap();
         let visible_skills: Vec<u16> = REGISTRY_V2.characters[ganyu_def as usize]
             .declared_skills
@@ -1675,6 +2484,10 @@ mod tests {
         assert_eq!(
             tids[ACTIVE_SKILLS_TOK_START + 3],
             SKILL_ID_BASE + i32::from(visible_skills[3])
+        );
+        assert_eq!(
+            tids[ACTIVE_SKILLS_TOK_START + 4],
+            SKILL_ID_BASE + i32::from(REGISTRY_V2.entities[tech_def as usize].technique_skill)
         );
         assert_eq!(eq[3], ENTITY_ID_BASE + i32::from(tech_def));
     }
@@ -1729,7 +2542,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_char_entities_preserve_trigger_order_equipment_vars_and_capacity() {
+    fn unified_char_entities_preserve_trigger_order_and_capacity() {
         use crate::v2::state::CharEntityInst;
         use crate::v2::types::{EntryStatusKind, Uid};
 
@@ -1824,13 +2637,9 @@ mod tests {
             let expected_is_eq = if i % 2 == 1 { 1.0 } else { 0.0 };
             assert_eq!(actor[base + 15], expected_is_eq, "is_equipment at slot {i}");
             assert!(
-                (actor[base + 14] - (i as f32) * INV_12).abs() < 1e-6,
+                (actor[base + 14] - (i as f32) * INV_11).abs() < 1e-6,
                 "trigger order at slot {i}"
             );
-            assert!(actor[base + 13] > 0.0, "vars[0] preserved at slot {i}");
         }
-        let eq1_base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + 1) * TOKEN_FEAT_DIM;
-        let eq2_base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + 3) * TOKEN_FEAT_DIM;
-        assert!(actor[eq2_base + 13] > actor[eq1_base + 13]);
     }
 }

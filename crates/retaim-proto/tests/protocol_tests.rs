@@ -13,7 +13,11 @@ use std::thread;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use prost::Message as _;
-use retaim_core::action::ACTION_SPACE_SIZE;
+use retaim_core::action::{
+    ACTION_SPACE_SIZE, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
+    IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE, NUM_REROLL_PRESETS,
+    PLAY_TARGETS_PER_CARD,
+};
 use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, HISTORY_TOK_START, NUM_ENTITY_TOKENS};
 use retaim_proto::bridge::{
     choose_heuristic_response, decode_notification_b64, decode_request_b64, encode_pb_state,
@@ -222,10 +226,10 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         &mut equip,
         &mut mask,
     );
-    assert!(mask[0] && mask[1] && !mask[2]);
+    assert!(mask[IDX_SWITCH_BASE] && mask[IDX_SWITCH_BASE + 1] && !mask[IDX_SWITCH_BASE + 2]);
 
     // Valid choice slot 1 -> id 102
-    let r = rl_index_to_pb_response(&st, 0, &ca_req, 1);
+    let r = rl_index_to_pb_response(&st, 0, &ca_req, IDX_SWITCH_BASE + 1);
     assert_eq!(
         r.response,
         Some(pb::response::Response::ChooseActive(
@@ -235,7 +239,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         ))
     );
     // Invalid / defeated slot 2 or out-of-range 999 -> safe fallback to valid candidate
-    for bad in [2usize, 57, 999] {
+    for bad in [IDX_SWITCH_BASE + 2, IDX_DECLARE_END, 999] {
         let r_bad = rl_index_to_pb_response(&st, 0, &ca_req, bad);
         let Some(pb::response::Response::ChooseActive(ca)) = r_bad.response else {
             panic!("expected ChooseActive response");
@@ -259,9 +263,13 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         &mut equip,
         &mut mask,
     );
-    assert!(mask[58..90].iter().all(|&m| m));
+    assert!(
+        mask[IDX_MULLIGAN_BASE..IDX_MULLIGAN_BASE + 32]
+            .iter()
+            .all(|&m| m)
+    );
     // Mask 0b10101 = 21 -> hand indices 0, 2, 4 -> IDs 201, 203, 205
-    let r_sh = rl_index_to_pb_response(&st, 0, &sh_req, 58 + 0b10101);
+    let r_sh = rl_index_to_pb_response(&st, 0, &sh_req, IDX_MULLIGAN_BASE + 0b10101);
     assert_eq!(
         r_sh.response,
         Some(pb::response::Response::SwitchHands(
@@ -271,7 +279,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         ))
     );
 
-    // 3. RerollDice: EVERY preset 90..104 must return a multiset subset of owned dice and NEVER Omni
+    // 3. RerollDice: EVERY preset IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS must return a multiset subset of owned dice and NEVER Omni
     let rr_req = pb::Request {
         request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
     };
@@ -279,7 +287,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
     for &d in &st.player[0].dice {
         *owned_counts.entry(d).or_insert(0) += 1;
     }
-    for preset_idx in 90..104usize {
+    for preset_idx in IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS {
         let r_rr = rl_index_to_pb_response(&st, 0, &rr_req, preset_idx);
         let Some(pb::response::Response::RerollDice(rr)) = r_rr.response else {
             panic!("expected RerollDice response");
@@ -296,9 +304,9 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
             );
         }
     }
-    // Preset 90 (keep all) rerolls 0 dice
+    // Preset 0 (keep all) rerolls 0 dice
     let Some(pb::response::Response::RerollDice(rr0)) =
-        rl_index_to_pb_response(&st, 0, &rr_req, 90).response
+        rl_index_to_pb_response(&st, 0, &rr_req, IDX_REROLL_BASE).response
     else {
         panic!("expected RerollDice");
     };
@@ -318,7 +326,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
                     auto_selected_dice: vec![],
                     ..Default::default()
                 },
-                // idx 1: VALID Elemental Skill (slot 1 -> RL index 4)
+                // idx 1: VALID Elemental Skill (slot 1 -> IDX_SKILL_BASE + 1)
                 pb::Action {
                     action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
                         skill_definition_id: 13012,
@@ -332,7 +340,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
                     ],
                     ..Default::default()
                 },
-                // idx 2: VALID PlayCard Strategize (hand 0, no target -> RL index 7)
+                // idx 2: VALID PlayCard Strategize (hand 0, no target -> IDX_PLAY_BASE)
                 pb::Action {
                     action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
                         card_id: 201,
@@ -343,7 +351,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
                     auto_selected_dice: vec![pb::DiceType::Geo as i32],
                     ..Default::default()
                 },
-                // idx 3: VALID PlayCard Lotus Flower Crisp targeting char 102 (hand 1, target_slot 2 -> RL index 7 + 4 + 2 = 13)
+                // idx 3: VALID PlayCard Lotus Flower Crisp targeting char 102 (hand 1, target_slot 2)
                 pb::Action {
                     action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
                         card_id: 202,
@@ -354,7 +362,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
                     auto_selected_dice: vec![pb::DiceType::Anemo as i32],
                     ..Default::default()
                 },
-                // idx 4: VALID ElementalTuning on card 203 (hand 2 -> RL index 49)
+                // idx 4: VALID ElementalTuning on card 203 (hand 2 -> IDX_TUNE_BASE + 2)
                 pb::Action {
                     action: Some(pb::action::Action::ElementalTuning(
                         pb::ElementalTuningAction {
@@ -366,7 +374,7 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
                     auto_selected_dice: vec![pb::DiceType::Cryo as i32],
                     ..Default::default()
                 },
-                // idx 5: VALID DeclareEnd (RL index 57)
+                // idx 5: VALID DeclareEnd (IDX_DECLARE_END)
                 pb::Action {
                     action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
                     validity: pb::ActionValidity::Valid as i32,
@@ -386,19 +394,35 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
         &mut equip,
         &mut mask,
     );
-    assert!(!mask[5], "NO_ENERGY burst must NOT be masked legal");
-    assert!(mask[4], "Valid Elemental Skill must be masked legal");
-    assert!(mask[7], "Valid PlayCard Strategize must be masked legal");
+    let lotus_idx = IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD + 2;
     assert!(
-        mask[13],
+        !mask[IDX_SKILL_BASE + 2],
+        "NO_ENERGY burst must NOT be masked legal"
+    );
+    assert!(
+        mask[IDX_SKILL_BASE + 1],
+        "Valid Elemental Skill must be masked legal"
+    );
+    assert!(
+        mask[IDX_PLAY_BASE],
+        "Valid PlayCard Strategize must be masked legal"
+    );
+    assert!(
+        mask[lotus_idx],
         "Valid PlayCard targeted Lotus must be masked legal"
     );
-    assert!(mask[49], "Valid ElementalTuning must be masked legal");
-    assert!(mask[57], "Valid DeclareEnd must be masked legal");
+    assert!(
+        mask[IDX_TUNE_BASE + 2],
+        "Valid ElementalTuning must be masked legal"
+    );
+    assert!(
+        mask[IDX_DECLARE_END],
+        "Valid DeclareEnd must be masked legal"
+    );
 
     // Verify exact mapping + auto_selected_dice preservation
     let Some(pb::response::Response::Action(a_skill)) =
-        rl_index_to_pb_response(&st, 0, &act_req, 4).response
+        rl_index_to_pb_response(&st, 0, &act_req, IDX_SKILL_BASE + 1).response
     else {
         panic!("expected Action response");
     };
@@ -413,15 +437,15 @@ fn all_six_rpc_types_guarantee_legal_responses_and_safe_fallback() {
     );
 
     let Some(pb::response::Response::Action(a_card)) =
-        rl_index_to_pb_response(&st, 0, &act_req, 13).response
+        rl_index_to_pb_response(&st, 0, &act_req, lotus_idx).response
     else {
         panic!("expected Action response");
     };
     assert_eq!(a_card.chosen_action_index, 3);
     assert_eq!(a_card.used_dice, vec![pb::DiceType::Anemo as i32]);
 
-    // Passing illegal RL index (5 = NO_ENERGY burst, or 999) MUST fall back to a VALID action (never idx 0!)
-    for illegal in [5usize, 0, 999] {
+    // Passing illegal RL index (NO_ENERGY burst, switch, or 999) MUST fall back to a VALID action (never idx 0!)
+    for illegal in [IDX_SKILL_BASE + 2, IDX_SWITCH_BASE, 999] {
         let Some(pb::response::Response::Action(a_fb)) =
             rl_index_to_pb_response(&st, 0, &act_req, illegal).response
         else {
@@ -825,7 +849,7 @@ fn live_history_tracker_and_shadow_game_state_reconstruction() {
 
 #[test]
 fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
-    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::action::{ACTION_SPACE_SIZE, IDX_SELECT_BASE};
     use retaim_core::encoder::{ACTOR_OBS_DIM, NUM_ENTITY_TOKENS};
     use retaim_core::v2::rl::{HistoryEntry, history_kind};
     use retaim_proto::bridge::{
@@ -874,7 +898,7 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
         "heuristic must never reroll Omni dice"
     );
 
-    // 4. SelectCard & SelectOption (RL indices 104..109)
+    // 4. SelectCard & SelectOption (RL indices IDX_SELECT_BASE..IDX_SELECT_BASE + 5)
     let sc_req = pb::Request {
         request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
             candidate_definition_ids: vec![332001, 332004, 332005],
@@ -882,9 +906,14 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
     };
     let mut sc_mask = [false; ACTION_SPACE_SIZE];
     fill_mask_from_pb_request(&st, 0, Some(&sc_req), &mut sc_mask);
-    assert!(sc_mask[104] && sc_mask[105] && sc_mask[106] && !sc_mask[107]);
+    assert!(
+        sc_mask[IDX_SELECT_BASE]
+            && sc_mask[IDX_SELECT_BASE + 1]
+            && sc_mask[IDX_SELECT_BASE + 2]
+            && !sc_mask[IDX_SELECT_BASE + 3]
+    );
     let Some(pb::response::Response::SelectCard(sc_resp)) =
-        rl_index_to_pb_response(&st, 0, &sc_req, 105).response
+        rl_index_to_pb_response(&st, 0, &sc_req, IDX_SELECT_BASE + 1).response
     else {
         panic!("expected SelectCard response");
     };
@@ -900,9 +929,11 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
     };
     let mut so_mask = [false; ACTION_SPACE_SIZE];
     fill_mask_from_pb_request(&st, 0, Some(&so_req), &mut so_mask);
-    assert!(so_mask[104] && so_mask[105] && !so_mask[106]);
+    assert!(
+        so_mask[IDX_SELECT_BASE] && so_mask[IDX_SELECT_BASE + 1] && !so_mask[IDX_SELECT_BASE + 2]
+    );
     let Some(pb::response::Response::SelectOption(so_resp)) =
-        rl_index_to_pb_response(&st, 0, &so_req, 105).response
+        rl_index_to_pb_response(&st, 0, &so_req, IDX_SELECT_BASE + 1).response
     else {
         panic!("expected SelectOption response");
     };
@@ -1031,7 +1062,7 @@ fn edge_cases_empty_rpcs_and_shadow_state_special_flags_recovery() {
 #[test]
 fn train_serve_feature_parity_and_reroll_presets_match_core() {
     use retaim_core::REGISTRY_V2;
-    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::action::{ACTION_SPACE_SIZE, IDX_REROLL_BASE, NUM_REROLL_PRESETS};
     use retaim_core::encoder::{
         ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_actor_features,
         encode_observation,
@@ -1133,14 +1164,14 @@ fn train_serve_feature_parity_and_reroll_presets_match_core() {
         &mut full_mask,
     );
 
-    // Reroll presets 0..14 must reroll the exact same dice set as v2::rl::reroll_preset_to_keep_mask_v2
+    // Reroll presets 0..NUM_REROLL_PRESETS must reroll the exact same dice set as v2::rl::reroll_preset_to_keep_mask_v2
     let reroll_req = pb::Request {
         request: Some(pb::request::Request::RerollDice(
             pb::RerollDiceRequest::default(),
         )),
     };
-    for preset in 0..14u8 {
-        let resp = rl_index_to_pb_response(&st, 0, &reroll_req, 90 + preset as usize);
+    for preset in 0..NUM_REROLL_PRESETS as u8 {
+        let resp = rl_index_to_pb_response(&st, 0, &reroll_req, IDX_REROLL_BASE + preset as usize);
         let pb::response::Response::RerollDice(rr) = resp.response.unwrap() else {
             panic!("expected RerollDice response for preset {preset}");
         };
@@ -1289,7 +1320,7 @@ fn mutation_tracker_shadow_fixes_and_technique_skill_slot_ordering() {
     };
     assert_eq!(
         pb_action_to_rl_index(&st.player[0], &st.player[1], &innate_e),
-        Some(4),
+        Some(IDX_SKILL_BASE + 1),
         "prepended Technique at initiative_skill[0] must NOT shift innate skill slots"
     );
     let tech_act = pb::Action {
@@ -1302,8 +1333,8 @@ fn mutation_tracker_shadow_fixes_and_technique_skill_slot_ordering() {
     };
     assert_eq!(
         pb_action_to_rl_index(&st.player[0], &st.player[1], &tech_act),
-        Some(retaim_core::action::IDX_TECHNIQUE),
-        "equipped Technique must map to dedicated IDX_TECHNIQUE (RL index 109)"
+        Some(IDX_TECHNIQUE),
+        "equipped Technique must map to dedicated IDX_TECHNIQUE (RL index 121)"
     );
 
     // 5. ExposedMutation stream with HandleEventEM nesting guard, SwitchActive plunging, Tuning zero-leak, and first_end_player
@@ -3022,7 +3053,6 @@ fn shadow_stolen_origin_double_play_hidden_removal_and_unequip_parity() {
 
 #[test]
 fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
-    use retaim_core::action::IDX_PLAY_BASE;
     use retaim_core::v2::rl::history_kind;
     use retaim_proto::bridge::ShadowSession;
 
@@ -3071,7 +3101,7 @@ fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
     assert_eq!(session.newest_first()[0].kind, history_kind::PLAY_CARD);
     assert_eq!(session.newest_first()[0].param, 0);
 
-    // Outgoing targeted Lotus Flower Crisp (hand idx 1 = id 202, target char 102 = slot 2 -> rl_idx 7+4+2 = 13).
+    // Outgoing targeted Lotus Flower Crisp (hand idx 1 = id 202, target char 102 = slot 2 -> IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD + 2).
     let act_req = pb::Request {
         request: Some(pb::request::Request::Action(pb::ActionRequest {
             action: vec![
@@ -3096,7 +3126,7 @@ fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
             ],
         })),
     };
-    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE + 4 + 2);
+    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD + 2);
     // MUST NOT prematurely mutate the prior PLAY_CARD entry!
     assert_eq!(session.newest_first().len(), 1);
     assert_eq!(
@@ -3144,7 +3174,11 @@ fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
             ..Default::default()
         });
     }
-    session.observe_own_response(&st, &act_req_with_untargeted, IDX_PLAY_BASE + 5 * 4 + 2);
+    session.observe_own_response(
+        &st,
+        &act_req_with_untargeted,
+        IDX_PLAY_BASE + 5 * PLAY_TARGETS_PER_CARD + 2,
+    );
     assert_eq!(session.newest_first()[0].param, 2);
     session.observe_notification(
         &pb::Notification {
@@ -3192,4 +3226,298 @@ fn shadow_queues_pending_own_play_target_without_mutating_prior_history() {
     );
     assert_eq!(session.newest_first().len(), 4);
     assert_eq!(session.newest_first()[0].param, 0);
+}
+
+#[test]
+fn five_bank_target_slot_4_reroll_presets_14_15_and_all_122_indices_legal() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::game::LegalActionV2;
+    use retaim_core::v2::rl::{legal_action_v2_to_rl_index, reroll_preset_to_keep_mask_v2};
+    use retaim_core::v2::types::{ExactCost, INVALID_SKILL, Uid};
+    use retaim_proto::action_map::{pb_action_to_rl_index, pb_reroll_preset_to_keep_mask};
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    // 1. 4th support/summon slot (`target_slot = 4`) maps identically across all 4 zones
+    //    between `pb_action_to_rl_index` / `rl_index_to_pb_response` and `GameV2`.
+    let mut st = sample_pb_state();
+    st.player[0].support = (0..4)
+        .map(|i| pb::EntityState {
+            id: 501 + i,
+            definition_id: 322001, // Paimon
+            ..Default::default()
+        })
+        .collect();
+    st.player[0].summon = (0..4)
+        .map(|i| pb::EntityState {
+            id: 511 + i,
+            definition_id: 114011, // Oz
+            ..Default::default()
+        })
+        .collect();
+    st.player[1].support = (0..4)
+        .map(|i| pb::EntityState {
+            id: 601 + i,
+            definition_id: 322001,
+            ..Default::default()
+        })
+        .collect();
+    st.player[1].summon = (0..4)
+        .map(|i| pb::EntityState {
+            id: 611 + i,
+            definition_id: 114011,
+            ..Default::default()
+        })
+        .collect();
+    st.player[0].hand_card.push(pb::EntityState {
+        id: 206,
+        definition_id: 332013, // Send Off (hand idx 5)
+        ..Default::default()
+    });
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 7001,
+        definition_id: 313001, // Technique
+        equipment: Some(pb::EquipmentType::Technique as i32),
+        variable_value: Some(2),
+        ..Default::default()
+    });
+
+    let tracker = LiveHistoryTracker::new();
+    let base_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let shadow = reconstruct_shadow_game_state(&st, 0, &base_req, &tracker).expect("shadow state");
+    let zone_cases = [
+        (
+            504i32,
+            shadow.state.players[0].supports.as_slice()[3].uid,
+            "own support slot 4",
+        ),
+        (
+            614i32,
+            shadow.state.players[1].summons.as_slice()[3].uid,
+            "opp summon slot 4",
+        ),
+        (
+            514i32,
+            shadow.state.players[0].summons.as_slice()[3].uid,
+            "own summon slot 4",
+        ),
+        (
+            604i32,
+            shadow.state.players[1].supports.as_slice()[3].uid,
+            "opp support slot 4",
+        ),
+    ];
+    let send_off_def = REGISTRY_V2.find_entity(332013).expect("332013");
+    let expected_slot4_idx = IDX_PLAY_BASE + 5 * PLAY_TARGETS_PER_CARD + 4;
+    for (pb_tid, core_uid, label) in zone_cases {
+        let pb_act = pb::Action {
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 206,
+                target_ids: vec![pb_tid],
+                ..Default::default()
+            })),
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        };
+        let core_la = LegalActionV2::PlayCard {
+            hand_idx: 5,
+            card_uid: Uid::NONE,
+            card_def_idx: send_off_def,
+            play_skill: INVALID_SKILL,
+            targets: [core_uid, Uid::NONE],
+            target_len: 1,
+            will_be_effectless: false,
+            cost: ExactCost::ZERO,
+            is_fast: false,
+        };
+        let pb_idx = pb_action_to_rl_index(&st.player[0], &st.player[1], &pb_act);
+        let core_idx = legal_action_v2_to_rl_index(&shadow.state, 0, &core_la);
+        assert_eq!(pb_idx, Some(expected_slot4_idx), "{label} pb index");
+        assert_eq!(core_idx, Some(expected_slot4_idx), "{label} core index");
+    }
+
+    // 2. Reroll presets 14 (0x00) and 15 (alive standby characters' elements) match core bit-for-bit.
+    //    sample_pb_state p0: slot0 Diluc (Pyro, active, alive), slot1 Xingqiu (Hydro, standby, alive),
+    //    slot2 Bennett (Pyro, standby, defeated).
+    //    dice: [Omni, Omni, Pyro, Pyro, Hydro, Geo, Anemo, Cryo]
+    let m14_core = reroll_preset_to_keep_mask_v2(&REGISTRY_V2, &shadow.state, 0, 14);
+    let m14_pb = pb_reroll_preset_to_keep_mask(&st.player[0], 14);
+    assert_eq!(m14_core, 0x00);
+    assert_eq!(m14_pb, 0x00);
+    let m15_core = reroll_preset_to_keep_mask_v2(&REGISTRY_V2, &shadow.state, 0, 15);
+    let m15_pb = pb_reroll_preset_to_keep_mask(&st.player[0], 15);
+    let hydro_bit = 1u8 << ((pb::DiceType::Hydro as u8) - 1);
+    assert_eq!(m15_core, hydro_bit);
+    assert_eq!(m15_pb, hydro_bit);
+
+    let rr_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    let Some(pb::response::Response::RerollDice(rr14)) =
+        rl_index_to_pb_response(&st, 0, &rr_req, IDX_REROLL_BASE + 14).response
+    else {
+        panic!("expected RerollDice for preset 14");
+    };
+    assert_eq!(
+        rr14.dice_to_reroll,
+        vec![
+            pb::DiceType::Pyro as i32,
+            pb::DiceType::Pyro as i32,
+            pb::DiceType::Hydro as i32,
+            pb::DiceType::Geo as i32,
+            pb::DiceType::Anemo as i32,
+            pb::DiceType::Cryo as i32,
+        ]
+    );
+    let Some(pb::response::Response::RerollDice(rr15)) =
+        rl_index_to_pb_response(&st, 0, &rr_req, IDX_REROLL_BASE + 15).response
+    else {
+        panic!("expected RerollDice for preset 15");
+    };
+    assert_eq!(
+        rr15.dice_to_reroll,
+        vec![
+            pb::DiceType::Pyro as i32,
+            pb::DiceType::Pyro as i32,
+            pb::DiceType::Geo as i32,
+            pb::DiceType::Anemo as i32,
+            pb::DiceType::Cryo as i32,
+        ]
+    );
+
+    // 3. Every RL index 0..ACTION_SPACE_SIZE (122) guarantees a legal pb::Response across all 6 RPCs.
+    let ca_req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![101, 102],
+            },
+        )),
+    };
+    let sh_req = pb::Request {
+        request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
+    };
+    let sc_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![332001, 332004, 332005],
+        })),
+    };
+    let so_req = pb::Request {
+        request: Some(pb::request::Request::SelectOption(
+            pb::SelectOptionRequest {
+                prompt: "pick".into(),
+                options: vec![pb::SelectOption::default(), pb::SelectOption::default()],
+            },
+        )),
+    };
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                // idx 0: INVALID
+                pb::Action {
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 13013,
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::NoEnergy as i32,
+                    ..Default::default()
+                },
+                // idx 1: VALID PlayCard targeting 4th opp summon (slot 4)
+                pb::Action {
+                    action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                        card_id: 206,
+                        target_ids: vec![614],
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::Valid as i32,
+                    auto_selected_dice: vec![pb::DiceType::Geo as i32],
+                    ..Default::default()
+                },
+                // idx 2: VALID Technique (IDX_TECHNIQUE = 121)
+                pb::Action {
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 3130011,
+                        ..Default::default()
+                    })),
+                    validity: pb::ActionValidity::Valid as i32,
+                    auto_selected_dice: vec![pb::DiceType::Anemo as i32],
+                    ..Default::default()
+                },
+                // idx 3: VALID DeclareEnd
+                pb::Action {
+                    action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                    validity: pb::ActionValidity::Valid as i32,
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    let mut owned_dice: HashMap<i32, usize> = HashMap::new();
+    for &d in &st.player[0].dice {
+        *owned_dice.entry(d).or_insert(0) += 1;
+    }
+    let hand_ids: Vec<i32> = st.player[0].hand_card.iter().map(|c| c.id).collect();
+    for rl_idx in 0..ACTION_SPACE_SIZE {
+        let Some(pb::response::Response::ChooseActive(ca)) =
+            rl_index_to_pb_response(&st, 0, &ca_req, rl_idx).response
+        else {
+            panic!("expected ChooseActive for idx {rl_idx}");
+        };
+        assert!([101, 102].contains(&ca.active_character_id));
+
+        let Some(pb::response::Response::SwitchHands(sh)) =
+            rl_index_to_pb_response(&st, 0, &sh_req, rl_idx).response
+        else {
+            panic!("expected SwitchHands for idx {rl_idx}");
+        };
+        assert!(sh.removed_hand_ids.iter().all(|id| hand_ids.contains(id)));
+
+        let Some(pb::response::Response::RerollDice(rr)) =
+            rl_index_to_pb_response(&st, 0, &rr_req, rl_idx).response
+        else {
+            panic!("expected RerollDice for idx {rl_idx}");
+        };
+        let mut req_counts: HashMap<i32, usize> = HashMap::new();
+        for &d in &rr.dice_to_reroll {
+            assert_ne!(d, pb::DiceType::Omni as i32);
+            *req_counts.entry(d).or_insert(0) += 1;
+        }
+        for (d, c) in req_counts {
+            assert!(c <= owned_dice.get(&d).copied().unwrap_or(0));
+        }
+
+        let Some(pb::response::Response::SelectCard(sc)) =
+            rl_index_to_pb_response(&st, 0, &sc_req, rl_idx).response
+        else {
+            panic!("expected SelectCard for idx {rl_idx}");
+        };
+        assert!([332001, 332004, 332005].contains(&sc.selected_definition_id));
+
+        let Some(pb::response::Response::SelectOption(so)) =
+            rl_index_to_pb_response(&st, 0, &so_req, rl_idx).response
+        else {
+            panic!("expected SelectOption for idx {rl_idx}");
+        };
+        assert!((0..2).contains(&so.selected_index));
+
+        let Some(pb::response::Response::Action(a)) =
+            rl_index_to_pb_response(&st, 0, &act_req, rl_idx).response
+        else {
+            panic!("expected Action for idx {rl_idx}");
+        };
+        assert!((1..=3).contains(&a.chosen_action_index));
+        if rl_idx == expected_slot4_idx {
+            assert_eq!(a.chosen_action_index, 1);
+        } else if rl_idx == IDX_TECHNIQUE {
+            assert_eq!(a.chosen_action_index, 2);
+        } else if rl_idx == IDX_DECLARE_END {
+            assert_eq!(a.chosen_action_index, 3);
+        }
+    }
 }

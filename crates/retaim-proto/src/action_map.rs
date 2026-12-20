@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Bidirectional mapping between `genius-invokation` Protobuf actions/requests/responses
-// and Retaim's unified 110-action RL index space (`0..ACTION_SPACE_SIZE`).
+// and Retaim's unified 122-action RL index space (`0..ACTION_SPACE_SIZE`).
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{
     ACTION_SPACE_SIZE, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
     IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+    NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD,
 };
 use retaim_core::v2::types::{INVALID_SKILL, SkillKind, TriggerOn, tag_bit};
 
@@ -55,7 +56,7 @@ pub fn fill_mask_from_pb_request(
                 mask_out[IDX_MULLIGAN_BASE..IDX_MULLIGAN_BASE + (1usize << n)].fill(true);
             }
             Some(pb::request::Request::RerollDice(_)) => {
-                mask_out[IDX_REROLL_BASE..IDX_REROLL_BASE + 14].fill(true);
+                mask_out[IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS].fill(true);
             }
             Some(pb::request::Request::SelectCard(sc)) => {
                 let n = sc.candidate_definition_ids.len().clamp(1, 5);
@@ -79,9 +80,10 @@ pub fn fill_mask_from_pb_request(
 }
 
 /// Compute the 7-bit element keep mask directly from live `pb::PlayerState` characters for
-/// reroll preset `0..14` (matches `retaim_core::v2::rl::reroll_preset_to_keep_mask_v2`).
+/// reroll preset `0..16` (matches `retaim_core::v2::rl::reroll_preset_to_keep_mask_v2`).
 pub fn pb_reroll_preset_to_keep_mask(pm: &pb::PlayerState, preset: u8) -> u8 {
     let mut team_mask = 0u8;
+    let mut standby_mask = 0u8;
     let mut active_bit = 0u8;
     let mut slot_bits = [0u8; 3];
     for (ci, ch) in pm.character.iter().take(3).enumerate() {
@@ -94,6 +96,9 @@ pub fn pb_reroll_preset_to_keep_mask(pm: &pb::PlayerState, preset: u8) -> u8 {
             slot_bits[ci] = bit;
             if !ch.defeated && ch.health > 0 {
                 team_mask |= bit;
+                if pm.active_character_id != Some(ch.id) {
+                    standby_mask |= bit;
+                }
             }
             if pm.active_character_id == Some(ch.id) {
                 active_bit = bit;
@@ -123,6 +128,8 @@ pub fn pb_reroll_preset_to_keep_mask(pm: &pb::PlayerState, preset: u8) -> u8 {
         5 => active_bit | slot_bits[1],
         6 => active_bit | slot_bits[2],
         7..=13 => 1u8 << (preset - 7),
+        14 => 0x00,
+        15 => standby_mask,
         _ => team_mask,
     }
 }
@@ -181,8 +188,8 @@ pub fn rl_index_to_pb_response(
             }
         }
         (Some(pb::request::Request::ChooseActive(ca)), Some(pm)) => {
-            if chosen_rl_idx < 3
-                && let Some(ch) = pm.character.get(chosen_rl_idx)
+            if (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&chosen_rl_idx)
+                && let Some(ch) = pm.character.get(chosen_rl_idx - IDX_SWITCH_BASE)
                 && ca.candidate_ids.contains(&ch.id)
             {
                 return pb::Response {
@@ -214,7 +221,7 @@ pub fn rl_index_to_pb_response(
             }
         }
         (Some(pb::request::Request::RerollDice(_)), Some(pm))
-            if (IDX_REROLL_BASE..IDX_REROLL_BASE + 14).contains(&chosen_rl_idx) =>
+            if (IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS).contains(&chosen_rl_idx) =>
         {
             let preset = (chosen_rl_idx - IDX_REROLL_BASE) as u8;
             let keep_mask = pb_reroll_preset_to_keep_mask(pm, preset);
@@ -271,7 +278,7 @@ pub fn rl_index_to_pb_response(
 /// Map a live `pb::Action` from server to our unified RL index `0..ACTION_SPACE_SIZE`.
 ///
 /// Preserves canonical skill slot layout: visible innate skills map to `3..3+n` (`0..4`) and
-/// equipped Technique maps strictly to dedicated `IDX_TECHNIQUE` (`109`), preventing both
+/// equipped Technique maps strictly to dedicated `IDX_TECHNIQUE` (`121`), preventing both
 /// upstream's prepended Technique from shifting innate skills and any collision on 4-skill chars.
 pub fn pb_action_to_rl_index(
     p_me: &pb::PlayerState,
@@ -356,7 +363,7 @@ pub fn pb_action_to_rl_index(
             } else {
                 0
             };
-            Some(IDX_PLAY_BASE + hand_idx * 4 + target_slot)
+            Some(IDX_PLAY_BASE + hand_idx * PLAY_TARGETS_PER_CARD + target_slot)
         }
         pb::action::Action::ElementalTuning(et) => {
             let hand_idx = p_me
@@ -369,19 +376,29 @@ pub fn pb_action_to_rl_index(
     }
 }
 
-/// Map a live target entity ID to its compact RL target slot `1..=3` (or `0` if unmatched).
+/// Map a live target entity ID to its compact RL target slot (`1..=3` for characters,
+/// `1..=4` for supports/summons, or `0` if unmatched).
 #[inline]
 pub(crate) fn pb_target_slot(p_me: &pb::PlayerState, p_opp: &pb::PlayerState, tid: i32) -> usize {
-    p_me.character
-        .iter()
-        .position(|c| c.id == tid)
-        .or_else(|| p_opp.character.iter().position(|c| c.id == tid))
-        .or_else(|| p_me.support.iter().position(|s| s.id == tid))
-        .or_else(|| p_opp.summon.iter().position(|s| s.id == tid))
-        .or_else(|| p_me.summon.iter().position(|s| s.id == tid))
-        .or_else(|| p_opp.support.iter().position(|s| s.id == tid))
-        .map(|i| (i + 1).min(3))
-        .unwrap_or(0)
+    if let Some(i) = p_me.character.iter().position(|c| c.id == tid) {
+        return (i + 1).min(3);
+    }
+    if let Some(i) = p_opp.character.iter().position(|c| c.id == tid) {
+        return (i + 1).min(3);
+    }
+    if let Some(i) = p_me.support.iter().position(|s| s.id == tid) {
+        return (i + 1).min(4);
+    }
+    if let Some(i) = p_opp.summon.iter().position(|s| s.id == tid) {
+        return (i + 1).min(4);
+    }
+    if let Some(i) = p_me.summon.iter().position(|s| s.id == tid) {
+        return (i + 1).min(4);
+    }
+    if let Some(i) = p_opp.support.iter().position(|s| s.id == tid) {
+        return (i + 1).min(4);
+    }
+    0
 }
 
 /// Fast built-in heuristic responder for any live server `pb::Request`.

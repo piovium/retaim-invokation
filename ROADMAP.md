@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.0 (2026-12-20)**
-> Rewritten after: (1) empirical CUDA kernel profiling on GCP Spot **NVIDIA L4 → A100 → RTX PRO 6000 Blackwell** (`4,497 → 30,236 sps`, **`6.72×`** L4 baseline @ `57365c6`), (2) 7 specialist & ruthless red-team audits (architecture/Burn 0.22.1, RL/R-NaD/search, and upstream `0.0 ULP` wire parity against `genius-invokation` `io.ts` & `proto/*.proto`), and (3) a Burn 0.22.1 / 2025–2026 literature Moonshot review.
+> **Living Document — v2.1 (2026-12-20)**
+> Rewritten after: (1) empirical CUDA kernel profiling on GCP Spot **NVIDIA L4 → A100 → RTX PRO 6000 Blackwell** (`4,497 → 30,236 sps`, **`6.72×`** L4 baseline @ `57365c6`), (2) 7 specialist & ruthless red-team audits (architecture/Burn 0.22.1, RL/R-NaD/search, and upstream `0.0 ULP` wire parity against `genius-invokation` `io.ts` & `proto/*.proto`), (3) a Burn 0.22.1 / 2025–2026 literature Moonshot review, and (4) full implementation & local verification of **Wave 2 (`v5.0`)**.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 1. Current Baseline & Hardware Snapshot (`v4.1 / Wave 1` — 2026-12-20)
+## 1. Current Baseline & Hardware Snapshot (`v5.0 / Wave 2` — 2026-12-20)
 
 ### Verified Infrastructure & Compute Throughput
 - **Primary Cloud Training GPU**: GCP Spot **`g4-standard-48`** (`asia-southeast1-c`, 1× **NVIDIA RTX PRO 6000 Blackwell Server Edition** 96 GB GDDR7 `sm_120` 600W + 48 AMD EPYC 9B45 Zen 5 vCPUs + 176 GiB RAM + 60 GB `hyperdisk-balanced`). Additional approved Spot quotas in `us-central1`: `H100`, `A100-80GB`, `A100-40GB`; `asia-southeast1`: `A100-40GB`.
@@ -34,8 +34,8 @@
 
 ### Verified Strengths
 - `[x]` **100.000% zero-diff GI v7.3.0 parity** (`UPSTREAM.toml` @ `bdaeec63`): 189/189 official Vitest traces, zero-sync live oracle fuzzing (`--real-dice` & `--always-omni`), zero ignored fields, zero per-card runtime hacks.
-- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks; Layer 4.5 live Protobuf `ShadowSession` parity (`28/28` meta & classic decks, `3,655` RPCs, `0 parity_errors`).
-- `[x]` **Atomic sync & compile-time headroom**: `SKILL_PACKED_LUT` shrunk to `u16` (`27,461 → 20,421 B`, `<= 28 KiB` CPU L1d guard), atomic `xtask sync --apply` + `generated_share_ids.rs` regen & CI check, `wgpu` + TS `typecheck` in CI.
+- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks; Layer 4.5 live Protobuf `ShadowSession` parity (`28/28` meta & classic decks, `3,614` RPCs, `210,122` notifications, `0 parity_errors`).
+- `[x]` **Atomic sync & compile-time headroom**: `SKILL_PACKED_LUT` shrunk to `u16` (`<= 21 KiB` CPU L1d guard on `v5.0`, `0 B` CPU L1d for `STATIC_SEM`), atomic `xtask sync --apply` + `vocab_registry.json` / `vocab.rs` / `generated_share_ids.rs` regen & CI check, `wgpu` + TS `typecheck` in CI.
 - `[x]` **Spot-safe atomic checkpoints & CUDA Split-K foundation (`bc80b1f`, `57365c6`)**: `SIGTERM` graceful checkpoint handler, `ckpt_stem` strips both `.bpk` and `.mpk`, zero-cat 2-phase Ping-Pong, CUDA inference Split-K (`RETAIM_CUDA_INFER_SPLIT_K`), `RETAIM_CUDA_TARGET_M`, 2-stage parallel `bias` + `latent_queries` backward.
 - `[x]` **Phase 1A live-play search fixes**: bounded-prior Gumbel halving + finalist empirical Q-pick, inner-wave deadline checks, `all_placeholder` attachment preservation, `RerollDice` deduplication, adaptive time budget (`[0.4s, 9.0s]`) + early stopping, `rayon` parallel wave descent, GPU-only `F16` inference cast.
 
@@ -108,24 +108,24 @@
   - Hand `vars` (active skew bug on `332051`), `WaitingV2::SelectCard.kind` (hardcoded `0` on wire), and `RerollDice.remaining` (proto `RerollDiceRequest {}` is empty).
 
 ### 3B. Bundled `v5.0` Architecture & Schema
-- `[ ]` **Append-only GPU-remapped `vocab_registry.json` (`VOCAB_SIZE = 8192`) + GPU-only `STATIC_SEM [8192, 32]`** (`512 KiB` deterministic `defs.rs` metadata + AST call-name presence flags + literal numeric args). **0 B CPU L1d** — strictly preserves `TOTAL_LUT_BYTES <= 28 KiB`! Store `vocab_hash` + `arch_cfg` in `.meta.json`.
-- `[ ]` **`110 → 122` 5-Bank Action Space**:
+- `[x]` **Append-only GPU-remapped `vocab_registry.json` (`VOCAB_SIZE = 8192`, `VOCAB_HASH = 0x78f5556c2678aa70`) + GPU-only `STATIC_SEM [8192, 32]`** (`512 KiB` deterministic `defs.rs` metadata + AST call-name presence flags + literal numeric args). **0 B CPU L1d** — strictly preserves `TOTAL_LUT_BYTES <= 21 KiB`! Stores `vocab_hash` + `arch_cfg` (incl. `use_relu_sq`) in `.state.json`/`.meta.json` with auto-loading in `eval`/`bot`.
+- `[x]` **`110 → 122` 5-Bank Action Space**:
   - Exact bijection: `0..3` Switch/ChooseActive (3), `3..7` Innate Skills (4), `7..57` PlayCard (`10 × 5 = 50`, `target_slot 0..5` covering 5 pointer banks: `my_chars`, `opp_chars`, `my_supports`, **`my_summons`** for `332012` Quick Knit / `332054` Blessing from "M", `opp_summons`), `57..67` ElementalTuning (10), `67` DeclareEnd (1), `68..100` SwitchHands (32), `100..116` RerollPreset (`16`: `0..14` existing + `14` `keep_mask = 0x00` reroll all non-Omni + `15` **alive standby characters' elements**), `116..121` SelectChoice (5), `121` Technique (1) → total **`122`**.
-  - Routed by compiled 3-bit `target_bank` (`emit_registry.ts`). Bump **`MAX_LEGAL_ACTIONS: 64 → 80`** and `game.rs:1079` `< 128`. Update all `* 4` / `% 4` / literal ranges across `action.rs`, `rl.rs`, `action_map.rs`, `session.rs`, `proto_stdio_bot.rs`, `protocol_tests.rs`.
-- `[ ]` **`Compact Core 32 + Context 64 (L=4, d=256, h=8)` Hybrid Transformer** (replaces `PerceiverIO` & rejects `48+64 L=5`):
+  - Routed by compiled 3-bit `target_bank` (`emit_registry.ts`). Bumped **`MAX_LEGAL_ACTIONS: 64 → 80`** and `game.rs:1079` `< 128`. Updated all `* 4` / `% 4` / literal ranges across `action.rs`, `rl.rs`, `action_map.rs`, `session.rs`, `proto_stdio_bot.rs`, `protocol_tests.rs`, `search_nn.rs`, `ppo.rs`, `main.rs`.
+- `[x]` **`Compact Core 32 + Context 64 (L=4, d=256, h=8)` Hybrid Transformer** (replaces `PerceiverIO` & rejects `48+64 L=5`; `ACTOR_OBS_DIM = 2368`):
   - **Core `32` (`2×16` MMA-aligned)**: `my_chars[3] (0..3) + opp_chars[3] (3..6) + my_hands[10] (6..16) + my_skills[5] (16..21, incl. Technique) + my_supports[4] (21..25) + opp_summons[4] (25..29) + global_cls[1] (29) + my_deck[1] (30) + register_scratch[1] (31)`.
   - **Context `64` (`4×16` MMA-aligned)**: `select_cands[5] (0..5)` (scored via `global_cls @ ctx_tok[0..5]^T`) + `my_summons[4] (5..9)` (5th pointer key bank `q_h @ k_my_summon^T`) + `opp_supports[4] (9..13) + opp_active_skills[4] (13..17) + my_combat_statuses[8] (17..25) + opp_combat_statuses[8] (25..33) + my_char_entities[11] (33..44) + opp_char_entities[11] (44..55) + history[8] (55..63) + opp_deck_summary[1] (63)`.
-  - **`-44%` FLOPs/VRAM** vs `48+64 L=5`: peak **`~26.1 GiB @ B=8192`**, **`~28.7k sps` (`ep=2`)** on Blackwell, **`~4.6 ms` (`B=32`)** on M4 AMX.
-- `[ ]` **2 Value Heads Only (drop dead `V_pub`) + 24–32 Threat-Bucket Belief Head**:
-  1. **FP32 HL-Gauss 31-bin `V_oracle`** (`[-1.5, 1.5]`, `σ=0.75·Δ`, **`vf_coef = 0.15–0.20`** to prevent 10× CE gradient domination) + 1-logit `oracle_win_logit` off `critic_fc1`.
-  2. **FP32 `p_win(ctx)` BCE** (wired to `forward_search` as `2·p_win - 1`), trained 50/50 against `γ=1.0` bootstrapped `z_target` + `sg(σ(oracle_win_logit))` (zero ring buffer, zero survivorship bias).
-  3. **24–32 functional threat-bucket belief head** (replaces legacy static top-32/64 staple list).
-- `[ ]` **Moonshot Wave 2 Additions** *(from Burn 0.22.1 & literature audit; ablate empirically)*:
-  - **Zero-inference-cost KataGo-style auxiliary heads** (`forward_all` only, `Σw ≤ 0.25`, `<0.5%` FLOPs, `<10 MiB` VRAM): (a) EOR HP delta Huber (`w=0.10`), (b) 6-char EOR survival/ownership BCE on decoded char tokens (`w=0.05`), (c) 2-bit EOR KO flags BCE (`w=0.05`).
-  - **Ungated `ReLU²` FFN (`d_ff=2d`) A/B** vs SwiGLU (`-33%` FFN FLOPs, `-36%` FFN act VRAM, removes `sigmoid` + `split2`); adopt if 50-update iso-wallclock A/B matches or beats SwiGLU.
-  - **Burn 0.22.1 `BalancedCheckpointing`** (`infer_device.autodiff().gradient_checkpointing()`, never recomputes `float_matmul`/`linear`/`embedding`) — keep OFF for `d=256, L=4` (`~26 GiB @ 8192`), enable if scaling to **`d=320, L=5 @ mb=16384`** (`~81 GiB` peak).
-  - **FP32 EMA / SWA policy weights** (`θ_ema = 0.995 θ_ema + 0.005 θ`, `~14 MiB`, 0 fwd cost) for eval/bot checkpoints and optional R-NaD anchor ablation.
-  - **Lightweight 1vN Exploiter slot** (`15–25%` of `pfsp_envs` targeting the current focus-deck policy, periodically reset).
+  - **Target budget**: `-44%` FLOPs/VRAM vs `48+64 L=5` (peak **`~26.1 GiB @ B=8192`**, **`~28.7k sps` (`ep=2`)** projected on Blackwell; to be measured empirically in Wave 3).
+- `[x]` **2 Value Heads Only (dropped dead `V_pub`) + 32 Threat-Bucket Belief Head**:
+  1. **FP32 HL-Gauss 31-bin `V_oracle`** (`[-1.5, 1.5]`, `σ=0.75·Δ`, **`vf_coef = 0.18`** to prevent CE gradient domination) + 1-logit `oracle_win_logit` off `critic_fc1`.
+  2. **FP32 `p_win(ctx)` BCE** (wired to `forward_search` as `2·p_win - 1`), trained 50/50 against `γ=1.0` exact backward-propagated `z_target` + `sg(σ(oracle_win_logit))` (zero ring buffer, zero survivorship bias).
+  3. **32 universal functional threat-bucket belief head** (`threat_bucket_for_def`, replacing removed `TOP_32_STAPLE_IDS`).
+- `[x]` **Moonshot Wave 2 Additions** *(implemented & unit-tested; Blackwell A/B pending in Wave 3)*:
+  - **Zero-inference-cost KataGo-style auxiliary heads** (`forward_all` only, `Σw = 0.20`): (a) EOR HP delta Huber (`w=0.10`), (b) 6-char EOR survival/ownership BCE on decoded char tokens (`w=0.05`), (c) 2-bit EOR KO flags BCE (`w=0.05`).
+  - **Ungated `ReLU²` FFN (`d_ff=2d`) toggle (`--relu-sq`)** vs SwiGLU; run 50-update iso-wallclock A/B on Blackwell before committing default.
+  - **Burn 0.22.1 `BalancedCheckpointing` toggle (`--grad-checkpoint`)** (`Device::autodiff(...).gradient_checkpointing()`, never recomputes `float_matmul`/`linear`/`embedding`) — OFF by default for `d=256, L=4`.
+  - **FP32 EMA / SWA policy weights (`--ema-decay 0.995`)** saved to `<stem>.ema.bpk` and used for periodic eval.
+  - **Lightweight 1vN Exploiter slot (`--exploiter-ratio 0.20`)** targeting the lowest `ema_focus_wr` PFSP snapshot in 1vN mode.
 
 ### 3C. 3-Stage Blackwell Cloud Training Pipeline (3-Layer Hard Cost Cutoff)
 1. **Stage 1 — Generalist Foundation** (`500M–1B` steps on Spot Blackwell @ `~28.7k sps` ≈ `5–10h`, stratified meta + mutated `0.15` + synergy-random curriculum).
@@ -174,4 +174,5 @@
 | --- | --- | --- |
 | v1.0–v1.3 | 2026-12-20 | Initial 3-pass audit roadmap (`v4.0`), Helium fact-check, `inherit` source audit, and working-hypothesis disclaimer. |
 | v1.4 | 2026-12-20 | Landed Phase 1A search fixes, `SKILL_PACKED_LUT` `u16`, atomic checkpoints, atomic `xtask sync`, `ci.yml` hardening, and `bc80b1f` (`SIGTERM`, `ckpt_stem` `.bpk`, zero-cat Ping-Pong). |
-| **v2.0** | **2026-12-20** | Full rewrite grounded in Blackwell `sm_120` empirical profiling (`4,497 → 30,236 sps`, `6.72×`), 3 ruthless red-team audits, and Burn 0.22.1 Moonshot memo: updated baseline to Wave 1 (`2-stage Split-K`, BF16 H2D, `MAX_ACTIVE_PFSP_OPPS=1`, exact R-NaD `ema_adv_std` + `lm_denom` fix, `ShadowSession` parity fixes, `SemanticMoveKey`, universal blind determinization, 6-ply lethal DFS); replaced `v5.0` design with **`Compact Core 32 + Context 64 (L=4)`**, **`110 → 122` 5-bank pointer**, **GPU-only `vocab_registry`/`STATIC_SEM`**, **HL-Gauss `V_oracle` + `p_win` BCE**, **hard-reject wire parity guardrails**, Wave 2 Moonshot additions (EOR aux heads, `ReLU²` A/B, `BalancedCheckpointing`, EMA/SWA, 1vN Exploiter), Wave 3 built-in `burn_optim::Muon` + AdamW hybrid, and expanded Section 6 rejected traps. |
+| v2.0 | 2026-12-20 | Full rewrite grounded in Blackwell `sm_120` empirical profiling (`4,497 → 30,236 sps`, `6.72×`), 3 ruthless red-team audits, and Burn 0.22.1 Moonshot memo: Wave 1 landed, `v5.0` design finalized. |
+| **v2.1** | **2026-12-20** | **Wave 2 (`v5.0`) implemented & verified locally**: `vocab_registry.json` (`8192`, `VOCAB_HASH=0x78f5556c2678aa70`) + GPU-only `STATIC_SEM`, `122`-action 5-bank pointer (`MAX_LEGAL_ACTIONS=80`), `Compact Core 32 + Context 64 (L=4)` (`ACTOR_OBS_DIM=2368`), HL-Gauss 31-bin `V_oracle` + `oracle_win_logit` + `p_win_logit` (`vf_coef=0.18`), 3 KataGo EOR aux heads, `--relu-sq`, `--grad-checkpoint`, FP32 EMA (`.ema.bpk`), 1vN Exploiter slot (`--exploiter-ratio`), and `load_meta_arch_cfg`. Verified: `85/85` tests, `typecheck`, `bridge-parity` `28/28` (`3,614` RPCs, `210,122` notifs, `0` errors). |

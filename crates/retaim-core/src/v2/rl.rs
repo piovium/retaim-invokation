@@ -6,7 +6,7 @@
 use crate::action::{
     ACTION_SPACE_SIZE, Action, ActionBuf, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE,
     IDX_REROLL_BASE, IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE,
-    IDX_TUNE_BASE,
+    IDX_TUNE_BASE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD,
 };
 use crate::fixed_vec::FixedVec;
 use crate::rng::MinStdRng;
@@ -89,7 +89,7 @@ pub struct StepOutcome {
     pub winner: u8,
 }
 
-/// Convert an RL reroll preset (`0..14`) into a 7-bit element keep mask (`bit i = keep DiceKind(i+1)`).
+/// Convert an RL reroll preset (`0..16`) into a 7-bit element keep mask (`bit i = keep DiceKind(i+1)`).
 /// Shared identically by `GameV2::step_rl` and `retaim-proto::bridge::rl_index_to_pb_response`
 /// to guarantee 0.0 ULP train-serve parity!
 #[inline]
@@ -101,6 +101,7 @@ pub fn reroll_preset_to_keep_mask_v2(
 ) -> u8 {
     let p = &state.players[(who & 1) as usize];
     let mut team_mask = 0u8;
+    let mut standby_mask = 0u8;
     let mut active_bit = 0u8;
     let mut slot_bits = [0u8; 3];
     for (ci, ch) in p.characters.iter().enumerate() {
@@ -110,6 +111,9 @@ pub fn reroll_preset_to_keep_mask_v2(
             slot_bits[ci] = bit;
             if ch.alive {
                 team_mask |= bit;
+                if ch.uid != p.active_char_uid {
+                    standby_mask |= bit;
+                }
             }
             if ch.uid == p.active_char_uid {
                 active_bit = bit;
@@ -133,6 +137,8 @@ pub fn reroll_preset_to_keep_mask_v2(
         5 => active_bit | slot_bits[1],
         6 => active_bit | slot_bits[2],
         7..=13 => 1u8 << (preset - 7),
+        14 => 0x00,
+        15 => standby_mask,
         _ => team_mask,
     }
 }
@@ -152,7 +158,7 @@ pub fn reroll_keep_mask_to_pool(dice: DicePoolV2, keep_mask: u8) -> DicePoolV2 {
     reroll
 }
 
-/// Map a `LegalActionV2` target UID into RL `target_slot` (`0` = none/self/fallback, `1..=3` = slot `0..=2`).
+/// Map a `LegalActionV2` target UID into RL `target_slot` (`0` = none/self/fallback, `1..=3` = char slot `0..=2`, `1..=4` = support/summon slot `0..=3`).
 #[inline]
 fn target_uid_to_rl_slot(state: &GameStateV2, who: u8, targets: [Uid; 2], target_len: u8) -> u8 {
     if target_len == 0 || targets[0].is_none() {
@@ -168,16 +174,16 @@ fn target_uid_to_rl_slot(state: &GameStateV2, who: u8, targets: [Uid; 2], target
         return (pos + 1).min(3) as u8;
     }
     if let Some(pos) = p_me.supports.iter().position(|s| s.uid == tid) {
-        return (pos + 1).min(3) as u8;
+        return (pos + 1).min(4) as u8;
     }
     if let Some(pos) = p_opp.summons.iter().position(|s| s.uid == tid) {
-        return (pos + 1).min(3) as u8;
+        return (pos + 1).min(4) as u8;
     }
     if let Some(pos) = p_me.summons.iter().position(|s| s.uid == tid) {
-        return (pos + 1).min(3) as u8;
+        return (pos + 1).min(4) as u8;
     }
     if let Some(pos) = p_opp.supports.iter().position(|s| s.uid == tid) {
-        return (pos + 1).min(3) as u8;
+        return (pos + 1).min(4) as u8;
     }
     0
 }
@@ -211,7 +217,7 @@ pub fn legal_action_v2_to_rl_index(
             ..
         } if hand_idx < 10 => {
             let tslot = target_uid_to_rl_slot(state, who, targets, target_len);
-            Some(IDX_PLAY_BASE + (hand_idx as usize) * 4 + (tslot as usize))
+            Some(IDX_PLAY_BASE + (hand_idx as usize) * PLAY_TARGETS_PER_CARD + (tslot as usize))
         }
         LegalActionV2::ElementalTuning { hand_idx, .. } if hand_idx < 10 => {
             Some(IDX_TUNE_BASE + hand_idx as usize)
@@ -240,7 +246,7 @@ impl GameV2 {
                 }
                 bits
             }
-            WaitingV2::RerollDice { .. } => ((1u128 << 14) - 1) << IDX_REROLL_BASE,
+            WaitingV2::RerollDice { .. } => ((1u128 << NUM_REROLL_PRESETS) - 1) << IDX_REROLL_BASE,
             WaitingV2::SelectCard { count, .. } | WaitingV2::SelectOption { count, .. } => {
                 let n = usize::from(count).clamp(1, 5);
                 ((1u128 << n) - 1) << IDX_SELECT_BASE

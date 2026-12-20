@@ -19,3 +19,4 @@ pub mod hooks_7;
 pub mod meta;
 pub mod queries;
 pub mod registry;
+pub mod vocab;

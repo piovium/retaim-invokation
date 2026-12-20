@@ -471,7 +471,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
-             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation crates/retaim-core/src/v2/generated\n\
+             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation crates/retaim-core/src/v2/generated vocab_registry.json\n\
              cargo xtask check-upstream\n\
              cargo xtask check-decks"
         );
@@ -557,7 +557,23 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     }
     fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("failed to create {}: {e}", staging_dir.display()))?;
+    let vocab_path = root.join("vocab_registry.json");
+    let vocab_staging_path = root.join("target/vocab_registry.json.staging");
+    if vocab_staging_path.exists() {
+        fs::remove_file(&vocab_staging_path)
+            .map_err(|e| format!("failed to clear {}: {e}", vocab_staging_path.display()))?;
+    }
+    if vocab_path.exists() {
+        fs::copy(&vocab_path, &vocab_staging_path).map_err(|e| {
+            format!(
+                "failed to stage {} -> {}: {e}",
+                vocab_path.display(),
+                vocab_staging_path.display()
+            )
+        })?;
+    }
     let staging_str = staging_dir.to_string_lossy().to_string();
+    let vocab_staging_str = vocab_staging_path.to_string_lossy().to_string();
     run_step(
         root,
         "node",
@@ -566,17 +582,19 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             &ir_str,
             &sub_str,
             &staging_str,
+            &vocab_staging_str,
         ],
     )?;
-    let staged_registry = staging_dir.join("registry.rs");
-    let staged_meta = fs::metadata(&staged_registry).map_err(|e| {
-        format!(
-            "staged registry.rs missing at {}: {e}",
-            staged_registry.display()
-        )
-    })?;
-    if staged_meta.len() == 0 {
-        return Err("staged registry.rs is empty; aborting swap".to_string());
+    for (label, path) in [
+        ("registry.rs", staging_dir.join("registry.rs")),
+        ("vocab.rs", staging_dir.join("vocab.rs")),
+        ("vocab_registry.json", vocab_staging_path.clone()),
+    ] {
+        let meta = fs::metadata(&path)
+            .map_err(|e| format!("staged {label} missing at {}: {e}", path.display()))?;
+        if meta.len() == 0 {
+            return Err(format!("staged {label} is empty; aborting swap"));
+        }
     }
     let generated_dir = root.join("crates/retaim-core/src/v2/generated");
     let backup_dir = root.join("target/v2_generated_backup");
@@ -595,6 +613,13 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
         let _ = fs::rename(&backup_dir, &generated_dir);
         return Err(format!(
             "failed to swap staged generated dir into place: {e}"
+        ));
+    }
+    if let Err(e) = fs::rename(&vocab_staging_path, &vocab_path) {
+        let _ = fs::remove_dir_all(&generated_dir);
+        let _ = fs::rename(&backup_dir, &generated_dir);
+        return Err(format!(
+            "failed to swap staged vocab_registry.json into place: {e}"
         ));
     }
     let _ = fs::remove_dir_all(&backup_dir);

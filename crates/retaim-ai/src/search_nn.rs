@@ -19,14 +19,15 @@ use rayon::prelude::*;
 use retaim_core::action::{
     ACTION_SPACE_SIZE, Action, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
     IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+    NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD,
 };
 use retaim_core::deck_pool::{
     card_max_copies, card_required_char_tag, card_required_element, is_obtainable_action_card,
     talent_required_char_id,
 };
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_actor_f32_mask,
-    staple_index_for_def,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, NUM_THREAT_BUCKETS, PRIVILEGED_DIM,
+    encode_actor_f32_mask, threat_bucket_for_def,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
@@ -51,10 +52,12 @@ const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
 const OUTCOME_BUCKETS: usize = 4;
 const EMPTY_OUTCOME_KEY: u16 = u16::MAX;
 
-// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx field capacity at compile time.
+// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx, 3-bit target_slot, and threat-bucket bounds at compile time.
 const _: () = assert!(REGISTRY_V2.entities.len() < 4096);
 const _: () = assert!(REGISTRY_V2.skills.len() < 4096);
 const _: () = assert!(REGISTRY_V2.characters.len() < 4096);
+const _: () = assert!(PLAY_TARGETS_PER_CARD <= 8);
+const _: () = assert!(32 + NUM_THREAT_BUCKETS == PRIVILEGED_DIM);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BeliefSearchConfig {
@@ -176,8 +179,8 @@ impl SemanticMoveKey {
             IDX_TECHNIQUE => Self::pack(2, 0, 0, 0),
             IDX_PLAY_BASE..IDX_TUNE_BASE => {
                 let rel = action_idx - IDX_PLAY_BASE;
-                let hand_idx = rel / 4;
-                let target_slot = (rel % 4) as u8;
+                let hand_idx = rel / PLAY_TARGETS_PER_CARD;
+                let target_slot = (rel % PLAY_TARGETS_PER_CARD) as u8;
                 if let Some(hc) = p.hands.as_slice().get(hand_idx) {
                     let att_sig = Self::hand_card_att_sig(p, hc.uid);
                     Self::pack(3, hc.def_idx, target_slot, att_sig)
@@ -722,8 +725,8 @@ fn hash_public_obs(
 struct OppCandidate {
     def_idx: DefIdx,
     is_legend: bool,
-    staple_idx: Option<u8>,
-    base_prior: f32,
+    threat_bucket: Option<u8>,
+    synergy_mult: f32,
 }
 
 /// Rules-legal universal Bayesian opponent deck completion pool built strictly from public info.
@@ -881,26 +884,24 @@ impl OppLegalCardPool {
             if rem_c == 0 {
                 continue;
             }
-            let staple_idx = staple_index_for_def(reg, di as u16).map(|s| s as u8);
-            let base_prior = if staple_idx.is_some() {
-                BELIEF_EPS
-            } else if req_elem.is_some() {
-                0.45
+            let threat_bucket = threat_bucket_for_def(reg, di as u16).map(|b| b as u8);
+            let synergy_mult = if req_elem.is_some() {
+                1.45
             } else if is_talent.is_some() {
-                0.35
+                1.35
             } else if req_tag.is_some() {
-                0.30
+                1.30
             } else if is_legend {
-                0.25
+                1.25
             } else {
-                BELIEF_EPS
+                1.0
             };
             for _ in 0..rem_c {
                 candidates.push(OppCandidate {
                     def_idx: di as DefIdx,
                     is_legend,
-                    staple_idx,
-                    base_prior,
+                    threat_bucket,
+                    synergy_mult,
                 });
             }
         }
@@ -1015,10 +1016,10 @@ fn sample_belief_determinization_with_pool(
             }
         }
 
-        // Precompute staple weights once per world.
-        let mut staple_w = [BELIEF_EPS; 32];
-        for (si, dst) in staple_w.iter_mut().enumerate() {
-            let raw = root_belief[32 + si];
+        // Precompute universal functional threat-bucket weights once per world.
+        let mut bucket_w = [BELIEF_EPS; NUM_THREAT_BUCKETS];
+        for (bi, dst) in bucket_w.iter_mut().enumerate() {
+            let raw = root_belief[32 + bi];
             let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
             *dst = BELIEF_EPS + 3.0 * sig;
         }
@@ -1027,10 +1028,10 @@ fn sample_belief_determinization_with_pool(
         if unattached_slots > 0 && !pool.candidates.is_empty() {
             let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
             for (ci, cand) in pool.candidates.iter().enumerate() {
-                let w = cand
-                    .staple_idx
-                    .map_or(cand.base_prior, |si| staple_w[usize::from(si)])
-                    .max(1e-4);
+                let base_w = cand
+                    .threat_bucket
+                    .map_or(BELIEF_EPS, |bi| bucket_w[usize::from(bi)]);
+                let w = (base_w * cand.synergy_mult).max(1e-4);
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                 keyed.push((-u.ln() / w, ci));
             }
@@ -1118,8 +1119,8 @@ fn sample_belief_determinization_with_pool(
             let has_att = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
             hand_attached[i] = has_att;
             if !has_att {
-                let w = staple_index_for_def(reg, hc.def_idx)
-                    .map_or(1.0, |si| 1.0 + 3.0 * sigmoid(root_belief[32 + si]));
+                let w = threat_bucket_for_def(reg, hc.def_idx)
+                    .map_or(1.0, |bi| 1.0 + 3.0 * sigmoid(root_belief[32 + bi]));
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                 keyed[idx] = (-u.ln() / w, hc);
                 idx += 1;
@@ -1129,8 +1130,8 @@ fn sample_belief_determinization_with_pool(
             let has_att = p_opp.attachments.iter().any(|a| a.host_uid == pc.uid);
             pile_attached[i] = has_att;
             if !has_att {
-                let w = staple_index_for_def(reg, pc.def_idx)
-                    .map_or(1.0, |si| 1.0 + 3.0 * sigmoid(root_belief[32 + si]));
+                let w = threat_bucket_for_def(reg, pc.def_idx)
+                    .map_or(1.0, |bi| 1.0 + 3.0 * sigmoid(root_belief[32 + bi]));
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                 keyed[idx] = (-u.ln() / w, pc);
                 idx += 1;
@@ -1227,8 +1228,9 @@ fn log_sum_exp(lps: &[f32]) -> f32 {
     }
 }
 
-/// Collapse equivalent `RerollDice` presets (`90..104`) that reroll the exact same `DicePoolV2`,
-/// retaining the highest-logit representative and aggregating log-prob (LSE) and edge prior mass.
+/// Collapse equivalent `RerollDice` presets (`IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS`)
+/// that reroll the exact same `DicePoolV2`, retaining the highest-logit representative and
+/// aggregating log-prob (LSE) and edge prior mass.
 fn dedup_reroll_candidates(
     reg: &RegistryV2,
     game: &GameV2,
@@ -1242,9 +1244,13 @@ fn dedup_reroll_candidates(
     let mut kept: Vec<(usize, usize)> = Vec::with_capacity(candidates.len());
 
     for &(a, ei) in candidates.iter() {
-        if (90..104).contains(&a) {
-            let keep_mask =
-                reroll_preset_to_keep_mask_v2(reg, &game.state, observer, (a - 90) as u8);
+        if (IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS).contains(&a) {
+            let keep_mask = reroll_preset_to_keep_mask_v2(
+                reg,
+                &game.state,
+                observer,
+                (a - IDX_REROLL_BASE) as u8,
+            );
             let key = reroll_pool_key(reroll_keep_mask_to_pool(obs_dice, keep_mask));
             groups.entry(key).or_default().push((a, ei));
         } else {
@@ -1291,10 +1297,10 @@ fn dedup_reroll_candidates(
 #[inline]
 fn lethal_dfs_priority(action_idx: usize) -> u8 {
     match action_idx {
-        3..=6 | 109 => 0,
-        7..=46 => 1,
-        47..=56 => 2,
-        0..=2 => 3,
+        IDX_SKILL_BASE..IDX_PLAY_BASE | IDX_TECHNIQUE => 0,
+        IDX_PLAY_BASE..IDX_TUNE_BASE => 1,
+        IDX_TUNE_BASE..IDX_DECLARE_END => 2,
+        IDX_SWITCH_BASE..IDX_SKILL_BASE => 3,
         IDX_DECLARE_END => 4,
         _ => 5,
     }
@@ -1840,7 +1846,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     let legal_count = root_bits.count_ones() as usize;
     if legal_count == 0 {
         return SearchDecision {
-            action_idx: 57,
+            action_idx: IDX_DECLARE_END,
             root_v_pub: 0.0,
             best_q: 0.0,
             sims_used: 0,
@@ -2900,27 +2906,38 @@ mod tests {
         game.state.players[0].dice.add(DiceKind::OmniOrAligned, 2);
 
         let mut root_lp = [-10.0f32; ACTION_SPACE_SIZE];
-        root_lp[90] = -1.0; // keep all
-        root_lp[91] = -2.0; // keep active (Geo) -> identical keep pool (none rerolled)
-        root_lp[92] = -3.0; // keep team (Geo) -> identical keep pool
+        root_lp[IDX_REROLL_BASE] = -1.0; // keep all
+        root_lp[IDX_REROLL_BASE + 1] = -2.0; // keep active (Geo) -> identical keep pool (none rerolled)
+        root_lp[IDX_REROLL_BASE + 2] = -3.0; // keep team (Geo) -> identical keep pool
         let mut bits = 0u128;
-        bits |= (1u128 << 90) | (1u128 << 91) | (1u128 << 92);
+        bits |= (1u128 << IDX_REROLL_BASE)
+            | (1u128 << (IDX_REROLL_BASE + 1))
+            | (1u128 << (IDX_REROLL_BASE + 2));
 
         let mut tree = SoTree::new(0, 4);
         tree.expand_node(0, 0, reg, &game.state, &root_lp, bits, 0.0);
-        let p_before: f32 = (90..=92)
+        let p_before: f32 = (IDX_REROLL_BASE..=IDX_REROLL_BASE + 2)
             .map(|a| tree.edges[tree.find_root_edge(a).unwrap()].prior)
             .sum();
 
         let mut candidates = vec![
-            (90, tree.find_root_edge(90).unwrap()),
-            (91, tree.find_root_edge(91).unwrap()),
-            (92, tree.find_root_edge(92).unwrap()),
+            (
+                IDX_REROLL_BASE,
+                tree.find_root_edge(IDX_REROLL_BASE).unwrap(),
+            ),
+            (
+                IDX_REROLL_BASE + 1,
+                tree.find_root_edge(IDX_REROLL_BASE + 1).unwrap(),
+            ),
+            (
+                IDX_REROLL_BASE + 2,
+                tree.find_root_edge(IDX_REROLL_BASE + 2).unwrap(),
+            ),
         ];
         dedup_reroll_candidates(reg, &game, 0, &mut root_lp, &mut tree, &mut candidates);
         assert_eq!(candidates.len(), 1);
         let (kept_a, kept_ei) = candidates[0];
-        assert_eq!(kept_a, 90);
+        assert_eq!(kept_a, IDX_REROLL_BASE);
         assert!((tree.edges[kept_ei].prior - p_before).abs() < 1e-5);
         assert!(root_lp[kept_a] > -1.0);
     }
@@ -2960,9 +2977,13 @@ mod tests {
 
         // Make sure no 1-ply direct lethal skill is legal right now.
         let bits = game.legal_action_bits(reg);
-        assert_eq!((bits >> 3) & 1, 0, "Normal attack should need 1 Cryo die");
+        assert_eq!(
+            (bits >> IDX_SKILL_BASE) & 1,
+            0,
+            "Normal attack should need 1 Cryo die"
+        );
         assert_ne!(
-            (bits >> 47) & 1,
+            (bits >> IDX_TUNE_BASE) & 1,
             0,
             "Elemental tuning hand card 0 should be legal"
         );
@@ -2982,8 +3003,8 @@ mod tests {
         let dec = belief_puct_search_detailed(&REGISTRY_V2, &game, &net, &device, cfg, 11, None);
         assert!(dec.used_lethal, "expected DFS to find tune -> kill lethal");
         assert!(
-            (47..57).contains(&dec.action_idx),
-            "expected tuning action (47..57), got {}",
+            (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&dec.action_idx),
+            "expected tuning action ({IDX_TUNE_BASE}..{IDX_DECLARE_END}), got {}",
             dec.action_idx
         );
     }
@@ -3027,7 +3048,11 @@ mod tests {
         });
 
         let k0 = SemanticMoveKey::from_state_action(reg, &game.state, IDX_PLAY_BASE);
-        let k2 = SemanticMoveKey::from_state_action(reg, &game.state, IDX_PLAY_BASE + 8);
+        let k2 = SemanticMoveKey::from_state_action(
+            reg,
+            &game.state,
+            IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD,
+        );
         assert_eq!(
             k0, k2,
             "identical unattached hand cards must share SemanticMoveKey"
@@ -3035,11 +3060,11 @@ mod tests {
 
         let mut lp = [-10.0f32; ACTION_SPACE_SIZE];
         lp[IDX_PLAY_BASE] = -1.0;
-        lp[IDX_PLAY_BASE + 4] = -2.0;
-        lp[IDX_PLAY_BASE + 8] = -1.0;
+        lp[IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD] = -2.0;
+        lp[IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD] = -1.0;
         let bits = (1u128 << IDX_PLAY_BASE)
-            | (1u128 << (IDX_PLAY_BASE + 4))
-            | (1u128 << (IDX_PLAY_BASE + 8));
+            | (1u128 << (IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD))
+            | (1u128 << (IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD));
         let mut tree = SoTree::new(0, 4);
         tree.expand_node(0, 0, reg, &game.state, &lp, bits, 0.0);
 
@@ -3047,11 +3072,12 @@ mod tests {
             .find_root_edge(IDX_PLAY_BASE)
             .expect("collapsed edge keeps lowest legal action_idx");
         assert!(
-            tree.find_root_edge(IDX_PLAY_BASE + 8).is_none(),
+            tree.find_root_edge(IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD)
+                .is_none(),
             "duplicate unattached copy must merge into one semantic edge"
         );
         let e_paimon = tree
-            .find_root_edge(IDX_PLAY_BASE + 4)
+            .find_root_edge(IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD)
             .expect("distinct card keeps its own edge");
         assert!(
             (tree.edges[e_strat].prior + tree.edges[e_paimon].prior - 1.0).abs() < 1e-5,
@@ -3076,7 +3102,11 @@ mod tests {
             def_idx: strategize,
             ..CardInst::default()
         });
-        let k_shifted = SemanticMoveKey::from_state_action(reg, &shifted.state, IDX_PLAY_BASE + 4);
+        let k_shifted = SemanticMoveKey::from_state_action(
+            reg,
+            &shifted.state,
+            IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD,
+        );
         assert_eq!(k_shifted, k0);
 
         // Attaching CostReduction to slot 0 copy separates its SemanticMoveKey from unattached slot 2.
@@ -3407,7 +3437,7 @@ mod tests {
             None,
         );
         assert!(
-            forall_kill.is_some_and(|a| (3..=6).contains(&a)),
+            forall_kill.is_some_and(|a| (IDX_SKILL_BASE..IDX_PLAY_BASE).contains(&a)),
             "expected ∀ ChooseActive forced lethal skill across 3 1-HP chars, got {forall_kill:?}"
         );
     }

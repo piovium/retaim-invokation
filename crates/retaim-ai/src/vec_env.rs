@@ -10,7 +10,7 @@
 
 use rayon::prelude::*;
 use retaim_core::REGISTRY_V2;
-use retaim_core::action::{ACTION_SPACE_SIZE, Action};
+use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
@@ -55,6 +55,11 @@ pub struct StepBatchOut {
     pub winners: Vec<u8>,
     pub finished_rounds: Vec<u16>,
     pub finished_focus_seat: Vec<u8>,
+    pub cur_rounds: Vec<u16>,
+    pub cur_hp_diff_p0: Vec<i16>,
+    pub cur_char_alive_bits: Vec<u8>,
+    pub finished_hp_diff_p0: Vec<i16>,
+    pub finished_char_alive_bits: Vec<u8>,
 }
 
 impl StepBatchOut {
@@ -85,6 +90,11 @@ impl StepBatchOut {
             winners: vec![255; num_envs],
             finished_rounds: vec![0; num_envs],
             finished_focus_seat: vec![255; num_envs],
+            cur_rounds: vec![0; num_envs],
+            cur_hp_diff_p0: vec![0; num_envs],
+            cur_char_alive_bits: vec![0x3F; num_envs],
+            finished_hp_diff_p0: vec![0; num_envs],
+            finished_char_alive_bits: vec![0; num_envs],
         }
     }
 
@@ -281,6 +291,22 @@ fn calc_hp_diff(state: &GameStateV2) -> [i16; 2] {
     [hp0 - hp1, hp1 - hp0]
 }
 
+#[inline]
+fn calc_char_alive_bits(state: &GameStateV2) -> u8 {
+    let mut bits = 0u8;
+    for (ci, ch) in state.players[0].characters.iter().enumerate() {
+        if ch.alive {
+            bits |= 1u8 << ci;
+        }
+    }
+    for (ci, ch) in state.players[1].characters.iter().enumerate() {
+        if ch.alive {
+            bits |= 1u8 << (ci + 3);
+        }
+    }
+    bits
+}
+
 pub struct RustBatchEnv {
     envs: Vec<EnvSlot>,
     hp_shaping: f32,
@@ -463,6 +489,8 @@ impl RustBatchEnv {
         out.winners.fill(255);
         out.finished_rounds.fill(0);
         out.finished_focus_seat.fill(255);
+        out.finished_hp_diff_p0.fill(0);
+        out.finished_char_alive_bits.fill(0);
         self.envs
             .par_iter_mut()
             .zip(out.actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
@@ -471,9 +499,18 @@ impl RustBatchEnv {
             .zip(out.critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
             .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
             .zip(out.next_actors.par_iter_mut())
+            .zip(out.cur_rounds.par_iter_mut())
+            .zip(out.cur_hp_diff_p0.par_iter_mut())
+            .zip(out.cur_char_alive_bits.par_iter_mut())
             .for_each(
-                |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
+                |(
+                    ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
+                    cal,
+                )| {
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                    *cr = slot.game.state.round;
+                    *chp = calc_hp_diff(&slot.game.state)[0];
+                    *cal = calc_char_alive_bits(&slot.game.state);
                     slot.legal_bits = encode_observation_f32_mask(
                         &REGISTRY_V2,
                         &slot.game,
@@ -496,6 +533,8 @@ impl RustBatchEnv {
         out.winners.fill(255);
         out.finished_rounds.fill(0);
         out.finished_focus_seat.fill(255);
+        out.finished_hp_diff_p0.fill(0);
+        out.finished_char_alive_bits.fill(0);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
         let mutate = self.mutate_ratio;
@@ -510,10 +549,19 @@ impl RustBatchEnv {
             .zip(out.critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
             .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
             .zip(out.next_actors.par_iter_mut())
+            .zip(out.cur_rounds.par_iter_mut())
+            .zip(out.cur_hp_diff_p0.par_iter_mut())
+            .zip(out.cur_char_alive_bits.par_iter_mut())
             .for_each(
-                |((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out)| {
+                |(
+                    ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
+                    cal,
+                )| {
                     slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
+                    *cr = slot.game.state.round;
+                    *chp = calc_hp_diff(&slot.game.state)[0];
+                    *cal = calc_char_alive_bits(&slot.game.state);
                     slot.legal_bits = encode_observation_f32_mask(
                         &REGISTRY_V2,
                         &slot.game,
@@ -565,6 +613,11 @@ impl RustBatchEnv {
             .zip(out.winners.par_iter_mut())
             .zip(out.finished_rounds.par_iter_mut())
             .zip(out.finished_focus_seat.par_iter_mut())
+            .zip(out.cur_rounds.par_iter_mut())
+            .zip(out.cur_hp_diff_p0.par_iter_mut())
+            .zip(out.cur_char_alive_bits.par_iter_mut())
+            .zip(out.finished_hp_diff_p0.par_iter_mut())
+            .zip(out.finished_char_alive_bits.par_iter_mut())
             .for_each(
                 |(
                     (
@@ -573,20 +626,47 @@ impl RustBatchEnv {
                                 (
                                     (
                                         (
-                                            (((((slot, &act_idx), a_out), t_out), eq_out), c_out),
-                                            m_out,
+                                            (
+                                                (
+                                                    (
+                                                        (
+                                                            (
+                                                                (
+                                                                    (
+                                                                        (
+                                                                            (
+                                                                                (slot, &act_idx),
+                                                                                a_out,
+                                                                            ),
+                                                                            t_out,
+                                                                        ),
+                                                                        eq_out,
+                                                                    ),
+                                                                    c_out,
+                                                                ),
+                                                                m_out,
+                                                            ),
+                                                            n_act,
+                                                        ),
+                                                        rew,
+                                                    ),
+                                                    done,
+                                                ),
+                                                win_out,
+                                            ),
+                                            fin_round,
                                         ),
-                                        n_act,
+                                        fin_focus,
                                     ),
-                                    rew,
+                                    cr,
                                 ),
-                                done,
+                                chp,
                             ),
-                            win_out,
+                            cal,
                         ),
-                        fin_round,
+                        fhp,
                     ),
-                    fin_focus,
+                    fal,
                 )| {
                     let actor = slot.game.state.current_actor().unwrap_or(0);
                     let phi_t = if shaping != 0.0 {
@@ -602,7 +682,7 @@ impl RustBatchEnv {
                         } else if slot.legal_bits != 0 {
                             slot.legal_bits.trailing_zeros() as usize
                         } else {
-                            57
+                            IDX_DECLARE_END
                         };
                     let action =
                         Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
@@ -621,6 +701,8 @@ impl RustBatchEnv {
                         *win_out = outcome.winner;
                         *fin_round = slot.game.state.round;
                         *fin_focus = slot.focus_seat;
+                        *fhp = calc_hp_diff(&slot.game.state)[0];
+                        *fal = calc_char_alive_bits(&slot.game.state);
                         let term_r = if outcome.winner == actor {
                             1.0
                         } else if outcome.winner == (actor ^ 1) {
@@ -645,10 +727,15 @@ impl RustBatchEnv {
                         *win_out = 255;
                         *fin_round = 0;
                         *fin_focus = 255;
+                        *fhp = 0;
+                        *fal = 0;
                         *rew = f_t;
                     }
 
                     *n_act = slot.game.state.current_actor().unwrap_or(0);
+                    *cr = slot.game.state.round;
+                    *chp = calc_hp_diff(&slot.game.state)[0];
+                    *cal = calc_char_alive_bits(&slot.game.state);
                     slot.legal_bits = encode_observation_f32_mask(
                         &REGISTRY_V2,
                         &slot.game,
@@ -675,10 +762,10 @@ impl RustBatchEnv {
             .zip(run_mask.par_iter())
             .map(|(slot, &active)| {
                 if !active {
-                    return 57;
+                    return IDX_DECLARE_END;
                 }
                 let (act, _) = search_best_action(&REGISTRY_V2, &slot.game, depth);
-                act.to_index().unwrap_or(57)
+                act.to_index().unwrap_or(IDX_DECLARE_END)
             })
             .collect()
     }
