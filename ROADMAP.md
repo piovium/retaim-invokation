@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.4 (2026-12-21)**
-> Updated after **Universal Foundation launch (`blackwell-384-l6`, `decks/universal.toml` 11,260 decks, `b3642ba` / `0f059c6`)**: synced upstream `6f792049` (`190/190` Vitest traces), hardened `ShadowSession` (`EventFrame` stack + two-pass parser + AOT opp generated-hand pinning + `InitActives` `0.010` prior floor), fixed GPU/CI `Device::flex()` build break, aligned `mise.toml` + `train/mise.toml`, and launched **`pt_bw_d384_l6_univ`** (`9.32M` params, **`25,862 sps`** steady, `upd=200` `vsSearch(d=2)`: `meta=85.9% pool=89.8% unseen=89.1%`).
+> **Living Document — v2.5 (2026-12-21)**
+> Updated after **`474921e` live serving/search/protocol hardening** (`-38%` avg / `-42%` max Metal latency on 6 concurrent rooms), **`pt_bw_d384_l6_univ` progress** (`upd=4970/5725`, `u4900` `vsSearch(d=2)`: `meta=95.3% pool=96.9% unseen=100.0%`, PFSP anchors `u385=82.5% / u1155=73.1% / u2695=60.0%`, `108/108` workspace tests), and the **8-subagent (4 Wave-1 + 4 Red-Team) live-match architecture audit** (`122` non-forfeit human games, `4,395` RPCs) defining the `v5.1` zero-retrain fixes, **Observability v2** plan, and minimal verified **`v6.0` blueprint (`~$53–$71` Blackwell Spot)**.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -40,14 +40,23 @@
 
 ### Verified Strengths
 - `[x]` **100.000% zero-diff GI v7.3.0 parity** (`UPSTREAM.toml` @ `6f792049`): 190/190 official Vitest traces, zero-sync live oracle fuzzing (`--real-dice` & `--always-omni`), zero ignored fields, zero per-card runtime hacks.
-- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks, **11,599 verified TOML decks**; Layer 4.5 deterministic live Protobuf `ShadowSession` parity (`28/28` decks across `greedy` `3,562` RPCs, `random` `4,671` RPCs, `reverse-concurrent` `4,594` RPCs, `0 parity_errors`), `105/105` workspace tests.
+- `[x]` **Zero-alloc `Copy` micro-kernel (`GameV2`)**: 157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks, **11,599 verified TOML decks**; Layer 4.5 deterministic live Protobuf `ShadowSession` parity (`28/28` decks across `greedy` `3,562` RPCs, `random` `4,671` RPCs, `reverse-concurrent` `4,594` RPCs, `0 parity_errors`), **`108/108`** workspace tests.
 - `[x]` **Atomic sync & compile-time headroom**: `SKILL_PACKED_LUT` shrunk to `u16` (`<= 21 KiB` CPU L1d guard on `v5.0`, `0 B` CPU L1d for `STATIC_SEM`), atomic `xtask sync --apply` + `vocab_registry.json` / `vocab.rs` / `generated_share_ids.rs` regen & CI check, `wgpu` + TS `typecheck` in CI.
 - `[x]` **Spot-safe atomic checkpoints & CUDA Split-K foundation (`bc80b1f`, `57365c6`)**: `SIGTERM` graceful checkpoint handler, `ckpt_stem` strips both `.bpk` and `.mpk`, zero-cat 2-phase Ping-Pong, CUDA inference Split-K (`RETAIM_CUDA_INFER_SPLIT_K`), `RETAIM_CUDA_TARGET_M`, 2-stage parallel `bias` + `latent_queries` backward.
 - `[x]` **Phase 1A live-play search fixes**: bounded-prior Gumbel halving + finalist empirical Q-pick, inner-wave deadline checks, `all_placeholder` attachment preservation, `RerollDice` deduplication, adaptive time budget (`[0.4s, 9.0s]`) + early stopping, `rayon` parallel wave descent, GPU-only `F16` inference cast.
 
-### Remaining Evaluation Gap (Historical Wave 1 Root Causes Resolved)
-1. **Live human gap masked by saturated evals**: `focus_vs_search_d2_wr` saturates quickly (16-game noise) while early live human games stood at **14W–10L** (**11W–10L / 52.4%** excluding instant forfeits). Needs offline `retaim-ai arena` Elo ladder & replay calibration tooling.
-2. *(Resolved in Waves 1–4)*: `V_pub` dropped + `lm_denom` KL fix + `SelectCard`/5-bank/`MAX_LEGAL_ACTIONS=80`/`MAX_COMBAT_STATUSES=8`/`vocab_registry.json` landed + PyTorch Blackwell `49.3k sps` (`d=256`) / `25.9k sps` (`d=384 L=6`) landed.
+### Live Human Audit & Red-Team Empirical Reality Check (`122` Non-Forfeit Games, `u400..u4700`, `4,395` RPCs)
+Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-Team subagents:
+1. **Verified Real Ceilings & Code Bugs**:
+   - **#1 Search optimism (`best_q - v_pub`)**: `u>=2900` R0 `InitActives` averages **`+0.4705`** (**`+0.538`** on Seat 1; still `+0.502` med post-`474921e` `n=5`), accounting for **`74%–95%`** of surprise drops (`prevQ - V_pub > 0.35`). Root causes: `opp_card_prior.rs:514` `0.15 * MEAN` floor inflating `0.0012` rare cards **39–45×**, unimodal dice sampling missing `31.2%` R1 / `40.7%` rainbow standby-keep modes, `search_nn.rs:462-468, 643-689` **World-0 opponent-node lock** (`<= 0.015` forever), and **`3.5%` p50 `eval_cache` hit rate** (fresh `wave_seeds`).
+   - **#2 Seat-1 WR gap (`u>=2900`: `74.2%` vs `37.0%`, `-37.2 pp`, Fisher `p=0.0075`, survives all MH/logistic checks)** + **missing seat/initiative bits**: `encoder.rs:963,1124` `actor_out[48]` (and `GLOBAL_CLS[29]`) is **constant `1.0`** during Action phase, with no `is_seat_0` or `round_first_player` on `GameStateV2`. Must measure self-play Seat-0/1 baseline first to separate game-inherent edge vs bot weakness.
+   - **#3 `STATIC_SEM` semantic collapse**: `vocab.rs` has only **`1,155 / 4,897` unique vectors (`76.4%` collided)** — **skills `87.9%` collided (`1,044` skills share 1 vector!)**, entities `52.5%` collided — and `char_equip_ids` completely omit `static_sem` (`model.py:380-390`, `model.rs:1486-1506`).
+   - **#4 Pointer-key depth-0 bug, `EquipOverridden` history bug & R5+ truncation**: `my_summons` / `select_cands` pointer keys slice raw depth-0 `ctx_tok` (`model.py:432-433`, `model.rs:1659-1668`); `session.rs:1607-1612` lumps **`EquipOverridden` (replaced old equipment)** into `PLAY_CARD` history; `char_entities > 11` overflows in `28.6%` of R5+ matches (`57.4%` of slots consumed by equipment already in `char_equip_ids[24]`).
+   - **#5 RL pipeline blind spots**: `rl_targets.rs:206-222` self-bootstraps `z_targets` onto `next_pwins` (fake **`brier=0.035` at `upd=1`**, `55%–70%` bootstrap rate at `T=64`); `pfsp.py:223` `exploiter_ratio=0.20` is **dead code** (`focus_games=0.0` for all entries); `decks/universal.toml` carries **`55%–63%` non-meta matchup noise** (`0%` mass for `1417-1611-1612` & `1503-1516-1712`); `lambda_kl / ent_coef = 29.7×` at `u4900` (`0.0858 / 0.00289`).
+2. **Debunked Confounds (Do NOT Chase)**:
+   - *"Flat R5+ 17.9% architectural ceiling"*: `u>=2900` R5+ is only `n=10` (Fisher **`p=1.000`**, 95% CI `[5.7%, 51.0%]`); **10/10 involve `希夏心`** symmetrically (`50.0%` all-round WR both piloted and faced), and `0/8` losses entered R5 ahead.
+   - *"`V_pub [90–100%]` 63.6% overconfidence"*: Simpson's paradox from pooling `u<1500` (`47.8%`). At `u>=2900`, **`V_pub` `ECE=0.055`** (`u4000+` `82/82 = 100.0%`, excl. `希夏心` `168/168 = 100.0%`). True miscalibration lives in **`best_q` (`ECE=0.095`)**.
+   - *"R1 First-End (`抢先手`) failure"* (`S0=51.7% vs S1=46.8%`, `p=0.717`; predicting WR `p=0.858`) and *"copycat counter-pick / `slot5` farming"* (deck-switch `p=1.000`, `slot5` `绮妮莫` went `8W-3L = 72.7%` at `u>=2900`).
 
 ---
 
@@ -88,13 +97,24 @@
 
 ---
 
-## 3. Phase 2 — `v4.5`: Non-Breaking Serving & Search Efficiency
+## 3. Phase 2 — `v5.1`: Zero-Retrain Search, Belief, Protocol & Observability
 
-> **Target**: Interleaved before/with Wave 3 live serving · **Zero retraining**
+> **Target**: Immediately post-`u5725` · **Zero retraining** (pure Rust + training/audit telemetry)
 
-- `[ ]` **Same-turn deterministic fast-action subtree reuse**: re-root `SoTree` across consecutive own deterministic fast actions (fast `Switch`, `Food`, `Weapon`/`Artifact`, `Tuning`, non-draw events — zero opponent move, dice roll, or draw).
+- `[x]` **Commit `474921e` live serving/search/protocol hardening**: curbed `is_opp_node` 675× PUCT blowup, added initial `opp_card_prior.rs`, smooth `final_prior_w`, Wave CRN, `m=2` batching (**`-38%` avg / `-42%` max Metal latency** across 6 concurrent rooms: `5.28s→3.25s`, `8.42s→4.88s`), bounded HTTP retries + hardened SSE backoff, `DeleteRoomOutcome` fixing SIGINT/duration `409` TOCTOU, and in-process idle room recreation.
+- `[ ]` **`v5.1` Search, Belief & Protocol Fixes (Red-Team Verified)**:
+  - Remove `opp_card_prior.rs:514` `0.15 * MEAN` 45× rare-card floor; upgrade to smoothed team-marginal `team_U 0.85 + 0.15 glob` (**`PPL 155.0 → 55.4`, `Top-20 36.3% → 71.3%`** on 69 strictly unique human decks; non-exact subset `48.4 / 77.3%`; avoid sharp single-template collapse).
+  - Multimodal post-reroll opponent dice sampler (mixture target over active + alive standby elements + rainbow R2+ Omni concentration; human R1 `31.2%` / rainbow `40.7%` standby-keep).
+  - Fix `search_nn.rs:462-468, 643-689` World-0 opponent-node lock via conditional `E[p | key legal]` running prior average (+ update stale test `search_nn.rs:3714-3725`).
+  - Fix `session.rs:1607-1612` `EquipOverridden` (replaced old equipment) polluting `PLAY_CARD` history.
+  - Strictly gated same-turn deterministic fast-action subtree reuse (`47.2%` of consecutive Action RPCs; strict no-draw / no-opp-change gate) + A/B test `W=32` persistent worlds (vs current `3.5%` p50 `eval_cache` hit rate).
+  - Keep `find_defensive_opp_lethal_candidates` public-board deterministic (optional bump `depth=3, 96 nodes, 4ms`; no imaginary hand cards).
+- `[ ]` **Observability v2 (Training, Live Serving & Audit)**:
+  - **Training/Eval (`rl_targets.rs`, `train.py`, `eval.py`)**: terminal-only MC Brier (`pwin_brier_mc`, `pwin_brier_boot`, `mc_grounded_frac`, `r0_2` vs `r3p`, `log_loss`); per-seat `sp_s0_wr` / `adv_mean_s0/s1` / `pwin_bias_s0/s1` / `mc_brier_s0/s1`; round-length histogram (`r<=3, r=4, r=5, r>=6, draws`); `kl_to_ent_ratio`, `hp_shaping_eff`, `rnad_eta_eff`, loud startup warning when `exploiter_ratio` is inactive; structured `eval.py` (`s0/s1`, `r5p`, `pwin_mc_brier`, `pwin_ece`, paired-seat splits); PFSP pick/entropy/`focus_games` audit; startup decoded deck-pool noise audit.
+  - **Live Serving (`SearchStats` + `MatchThoughtLogger`)**: `match_start` provenance (`retaim_commit`, `checkpoint_update`, `vocab_hash`, search flags); `match_end` exact `end_reason`, `opp_id/name`, `r1_first_end_who`, `max_true_v_drop`, `v_pub_r4_end/r5_start`, and rollup stats (`deadline_hits`, `total_sims`, `total_cache_hits`, `total_gpu_evals`, `total_gpu_ms`, `mean_leaf_depth`, `opp_unseen_appended`, `mean_q_minus_v`, `def_vetoed_total`, `subtree_reuse_hits/visits`); per-RPC `ts_start_ms/ts_end_ms/gpu_ms/cap_ms/stop_reason`, `cache_hits/batch_dedup_hits/gpu_evals/padded_evals`, `max_depth/leaf_depth_sum`, `opp_unseen_{appended,visits,picks}`, `root_top1_p/root_entropy/chosen_prior_rank/chosen_rel_lp/def_vetoed_cnt/world_q_std/world_v_mean`, `bel_*` & `opp_post_*` deck-posterior stats, `opp_newly_revealed_oids`, `reuse_status/reuse_visits/transition_flags`.
+  - **Audit Pipeline (`publish_audit_batch.ts`)**: mandatory Wilson 95% CIs + Fisher `p`, era/SHA split (`u<2900`, `u2900–3999`, `u4000+`, post-SHA), game-level deduplicated calibration, Top-5 opponent Pareto + single-deck share + seat-stratified MH OR, and `n_post_deploy >= 20` gate.
 - `[ ]` **Live-only Post-Search Dice-Payment Optimizer**: score legal non-default `used_dice` subsets via 1-step lookahead of remaining playable lines while keeping the RL action space compact.
-- `[ ]` **Multi-Deck Bot Router & Reproducible Model Cards**: manifest mapping deck triple/archetype → specialist or generalist `.bpk` + search budget; versioned lobby names; git-tracked `arena` Elo tables per `model/*` release.
+- `[ ]` **Multi-Deck Bot Router & Reproducible Model Cards**: manifest mapping deck triple/archetype → specialist or generalist `.safetensors`/`.bpk` + search budget; versioned lobby names; git-tracked `arena` Elo tables per `model/*` release.
 
 ---
 
@@ -132,7 +152,7 @@
   - **Lightweight 1vN Exploiter slot (`--exploiter-ratio 0.20`)** targeting the lowest `ema_focus_wr` PFSP snapshot in 1vN mode.
 
 ### 3C. 3-Stage Blackwell Cloud Training Pipeline (3-Layer Hard Cost Cutoff)
-1. **Stage 1 — Generalist Foundation** (`[~]` **RUNNING** on `retaim-g4-sg`: `blackwell-384-l6` `d=384 h=6 L=6`, `decks/universal.toml` 11,260 decks, `5725` upd ≈ **`1.5B` steps** @ **`25,862 sps`** ≈ `~16h`, `Muon`, `SDPA`, `compile=default`).
+1. **Stage 1 — Generalist Foundation** (`[~]` **RUNNING** on `retaim-g4-sg`: `blackwell-384-l6` `d=384 h=6 L=6`, `decks/universal.toml` 11,260 decks, **`upd=4970/5725`** (`1.30B / 1.50B` steps, ~86.8%) @ **`25,733–25,862 sps`**; `u4900` `vsSearch(d=2, n=64)`: **`meta=95.3% pool=96.9% unseen=100.0%`**, PFSP anchors `u385=82.5% / u1155=73.1% / u2695=60.0%`, `Muon`, `SDPA`, `compile=default`).
    - **Hard Branching Gate**: `≥ +150 Elo` (95% CI lower `> +100`, 400 paired games) over `m4_v4_linnea_1vn`, Linnea H2H parity/win, `≥ 50%` WR both seats on top 5 archetypes, positive Brier skill score & `ECE ≤ 0.06` (`n ≥ 100` matches).
 2. **Stage 2 — 3-Lane 1vN Spoke + Exploiter League**: warm-start focus-deck specialists (`莉邪-5`, etc.) from Foundation with R-NaD KL anchor + cross-specialist PFSP + lightweight Exploiter slot + 25% mirror self-play.
 3. **Stage 3 — Offline Batched Reanalyze-ExIt**: generate batched `64`-sim Gumbel SO-ISMCTS targets on high-entropy/tactical states (`V_pub`/`p_win` calibrated) + short KL+BCE distillation cycle.
@@ -140,8 +160,23 @@
 
 ---
 
-## 5. Phase 4 — `v5.5 / v6.0` (Wave 3): Long-Term Horizons
+## 5. Phase 4 — `v6.0` (Red-Team Verified Minimal Architecture & Training Upgrade)
 
+> **Estimated Blackwell Spot Cost**: **`~$53–$71`** for `1.5B` steps (`1.5×–2.0×` slower than v5.0 baseline `$32.39` @ `$2/hr` Spot).
+
+### 4A. Minimal Encoder & Backbone Upgrade (`~1.22×` FLOPs)
+- `[ ]` **`.gts` IR `STATIC_SEM_V2` + `static_sem` on `char_equip_ids`**: eliminate the `87.9%` skill / `52.5%` entity collision (`1,155/4,897` unique; `1,044` skills sharing 1 bucket) purely from `.gts` IR (`emit_registry.ts`), and wire `static_sem` into `char_equip_ids` (`model.py`, `model.rs`).
+- `[ ]` **`[9]×32` pointer-key cross-attn (`~5 MFLOPs = 0.01×`)**: fix depth-0 `my_summons` / `select_cands` pointer keys (`model.py:432-433`, `model.rs:1659-1668`) without blowing up attention matrices.
+- `[ ]` **Status-first `encode_char_statuses` + `GLOBAL_FEAT_DIM: 64 → 112`**: prioritize non-Equipment statuses (fixing `28.6%` R5+ overflow; update `encoder.rs:2638-2655` test); add `is_seat_0`, `round_first_player`, round tempo, and public opp played threat-bucket summary (`SAFETENSORS_DIMS_STR` lockstep bump).
+- `[ ]` **`Context 64 → 96` (`128` tokens) + `6C all-cross` (`1.22×` FLOPs)**: drop-free 32-bucket remaining `my_pile` vector (`threat_bucket_for_def`), dedicated `PlayCard`-commit `opp_public_played` (incl. `EventCardPlayNoEffect`, **excl.** `EquipOverridden`), and singleton-gated `opp_known_hand` (`CardInst.is_revealed` + `generated_hand_cards_for`), parity-verified by `v2-fuzz` + `bridge-parity`.
+- `[ ]` **Benchmark before committing**: `SimBaV2` hyperspherical normalization, `sigma_v` value-uncertainty head, and actual Metal wall-clock speedup of distilled `d=192 L=4` Fast Leaf (`~1.5–2.2×` dispatch-bound, not `4.5×`).
+
+### 4B. RL Training Upgrade (Zero Staleness, Calibrated Horizon)
+- `[ ]` **`N=2048, T=128, gamma=1.0, lambda_critic=0.98–0.99`**: same `262,144` batch, cuts self-bootstrap from `55.0% → 27.7%` (mean `L=70`) and `70.3% → 41.8%` (p90 `L=106`) with zero queue complexity or asymmetric staleness.
+- `[ ]` **`0.75 z_t + 0.25 sg(oracle)`** (paired with `T=128`, cutting `p_win -> oracle -> p_win` loop in half) + terminal-only MC Brier logging.
+- `[ ]` **Activate `focus_decks` + `exploiter_ratio` from R0** (fix dead `pfsp.py:223` gate; include stall/anti-aggro + missing trios `1417-1611-1612`, `1503-1516-1712`), rebalance `universal.toml` down from `55%–63%` non-meta matchup noise, and gently decay `rnad_eta` late-run (`lambda_kl / ent_coef` currently `29.7×` at `u4900`).
+
+### 4C. Long-Term Horizons
 - `[~]` **Native `Muon` + AdamW hybrid**: already implemented & running in PyTorch `train/` (`torch.optim.Muon` + `AdamW`); only legacy Burn `burn_optim::Muon` remains optional/unimplemented.
 - `[ ]` **Opponent next-action-type auxiliary CE head** (7-class, `w=0.05`) for hidden-hand reads & generalist transfer.
 - `[ ]` **Offline lethal-solver BC buffer**: async CPU `search.rs` on `1–2%` of states caching missed forced 1-turn lethals (`p < 0.5`) with small BC loss (`w=0.05–0.1`).
@@ -169,6 +204,17 @@
 | Exploding action space for exact dice subsets / 256 reroll bitmasks | `[-]` | Destroys PPO sample efficiency. Solve dice payment as a live post-search optimizer. |
 | FP16 on `flex`/`apple-amx`, MuZero latent world model, GPU port of `GameV2`, multi-GPU DDP | `[-]` | Scalar `f16` loops on CPU/AMX; compounding error vs exact `GameV2`; GTS hook warp divergence; staleness breaks exact R-NaD KL. |
 | Custom standalone Web replay frontend or hosted leaderboard server | `[-]` | Maintenance sink; reuse `retaim-ai analyze` + `genius-invokation` viewer + git-tracked Elo tables. |
+| `2-Full (128×128) + 6-Core` combined backbone | `[-]` | `2.23×` FLOPs (`1,229 MFLOPs`) + `16×` larger attn matrix (`3.0 GiB/layer` @ `B=16384`, `6.0 MiB/layer` Metal FP16). Use `6C all-cross + [9]×32 ptr cross-attn` (`1.22×`). |
+| `CVaR_0.25` finalist scoring in `SoTree` | `[-]` | MC noise biases `CVaR̂_0.25` downward `-0.06..-0.22` across `2/6/14/30` sims/world and forfeits EV vs normal humans. |
+| Full-Episode Completion Buffer (`λ_critic=1.0`) | `[-]` | Asymmetric off-policy staleness on slow stall games + high MC variance. Use `N=2048, T=128, λ_critic=0.98–0.99`. |
+| Playout-Cap Gumbel SO-ISMCTS ExIt in main loop | `[-]` | True Blackwell Spot cost is **`$349–$616`** for `1.5B` policy-supervised moves (only 25% full-cap turns get policy targets). |
+| Offline BC fine-tuning on 129 human replays | `[-]` | `337,000×` smaller than `1.5B` RL steps; 61% from 5 players → severe overfitting. Keep strictly for offline eval. |
+| 25% R3–R6 midgame state resets | `[-]` | Distorts `d(s)`, corrupts R0–R3 `V_pub` calibration, over-indexes 2–3 stall decks. Use R0 `focus_decks` instead. |
+| `Label Smoothing ε=0.02` on `p_win` | `[-]` | Shifts Bayes optimum to `0.98p+0.01`, degrading lethal/endgame tail calibration. |
+| `Looped Transformer (k∈{1..4})` & external LLM embeddings | `[-]` | Dynamic `k` breaks static CUDA Graphs / Metal dispatch; external LLM embeddings break pure-Rust self-contained AOT builds before fixing `.gts` IR `STATIC_SEM_V2`. |
+| Always-on 6-room M1 Pro Pondering | `[-]` | Jumps concurrent Metal load `~0.6 → 6.0` bots (10× tonight's avg), hurting active-turn depth; only viable with cross-process `<=2` GPU semaphore. |
+| `SelectCard` search before `PendingRequestCtx` | `[-]` | Hard blocker: `session.rs` lacks `pending_request` (hardcodes `kind: 0`), causing `step_rl` `debug_assert` panic / 48-iter release spin. |
+| `MY_PILE_CARDS` top-10 sorted truncation | `[-]` | Drops arbitrary high-ID cards or introduces ID bias; use drop-free 32-bucket remaining-pile vector. |
 
 ---
 
@@ -183,3 +229,4 @@
 | **v2.2** | **2026-12-20** | **Wave 3A/3B + Split PyTorch Blackwell Stack**: `f715cfc`+`7a3410a` jumped Burn `v5.0` from `6,015 → 22,620 sps`; `--relu-sq` swept SwiGLU in 50-upd A/B. Extracted zero-`burn` `crates/retaim-env`, added excluded `crates/retaim-py` (PyO3 zero-copy pinned buffers + GIL-free Rayon + Rust GAE/EOR/HL-Gauss), built `train/` (PyTorch 2.9+ `cu128`, `torch.compile`, SDPA/`FlexAttention`, native `Muon`, optional `SimBaV2`/`torchao` FP8), and added `burn::store::SafetensorsStore` + fail-closed `vocab_hash` + `verify-parity` in `retaim-ai`. |
 | **v2.3** | **2026-12-20** | **Wave 4 PyTorch Blackwell Validation (`aa5a0dd`→`f34860d`)**: `verify-parity` passed at **`10⁻⁷`** (`argmax=100%`, both `ReLU²` & `SwiGLU`). Empirical SDPA showdown showed CUTLASS `EFFICIENT_ATTENTION` beats `FLASH` (`2.18×`) & `CUDNN` (`1.17–1.52×`) at `S=32/64`. Steady throughput: **`49,340 sps`** (`d=256`, `25.5 GiB`), **`33,999 sps`** (`d=384`, `35.4 GiB`), **`18,526 sps`** (`d=512 L=6`, `61.1 GiB`; FP8 `16,903 sps` / `48.9 GiB`). 50-upd A/B (`wave4_pytorch_blackwell.log`): `AdamW` `300s` (`87.5%/93.8%/81.2% \| 25.0%`), `Muon` `283s` (`93.8%/93.8%/81.2% \| 18.8%`, lower `bel=0.298` vs `0.307` / Burn `0.308`), pure-Rust `retaim-ai eval` loaded `w4d_muon.ema.safetensors` cleanly (`100%/100%/75% \| 25.0%`). |
 | **v2.4** | **2026-12-21** | **Universal Foundation Launch, Upstream Sync & Systematic Hardening (`f9bdef7`→`0f059c6`+)**: Landed 10 pre-training audit fixes (`f9bdef7`), `decks/universal.toml` (`11,260` decks, total `11,599`) & `blackwell-384-l6` (`40c6469`, **`25,862 sps`**), synced upstream `6f792049` (`b3642ba`, `190/190` Vitest), added `InitActives` `0.010` prior floor + AOT opp generated-hand pinning (`0f059c6`), fixed GPU/CI `Device::flex()` break, aligned root `mise.toml` (`node 26.15.1`, `pnpm 12.30.1`) + `train/mise.toml` (`python 3.12`, `uv 0.11`), overhauled `ShadowSession` (two-pass + `EventFrame` stack + self-apply aura + `onReaction` timing + Kusava `323008` hidden `cardPlayed` fix) & deterministic Layer 4.5 harness (`100%` bit-identical across runs; `greedy`/`random`/`reverse-concurrent` all `0` errors), and shipped quick inference/SO-ISMCTS wins (`burn/simd`+`burn/rayon`, fused infer, warmup, A3/A4/A6/A7). Launched `pt_bw_d384_l6_univ` (`upd=200`: `meta=85.9% pool=89.8% unseen=89.1%` vs `Search(d=2)`). |
+| **v2.5** | **2026-12-21** | **`474921e` Hardening, `u4900` Milestone, 8-Subagent Red-Team Audit & Observability v2**: Shipped `474921e` (`-38%` avg / `-42%` max Metal latency on 6 rooms, `108/108` tests). Cloud `pt_bw_d384_l6_univ` reached `upd=4970/5725` (`u4900` `vsSearch(d=2)`: `meta=95.3% pool=96.9% unseen=100.0%`). Completed 4 Wave-1 + 4 Red-Team audits over `122` non-forfeit human games (`4,395` RPCs): debunked R5+ flat-ceiling (`p=1.0`, 10/10 `希夏心`), `V_pub` Simpson's-paradox overconfidence (`u>=2900` `ECE=0.055`), R1 First-End (`p=0.858`), and copycat counter-picking (`p=1.0`); isolated real bugs (`opp_card_prior.rs:514` 45× floor, World-0 opp-node lock, `EquipOverridden` history bug, `STATIC_SEM` 87.9% skill collision, depth-0 `my_summons`/`select_cands`, missing Action-phase seat bit, fake self-bootstrapped `brier=0.035`, dead `exploiter_ratio`, `55–63%` `universal.toml` noise, `29.7×` `lambda_kl/ent_coef`); added **Observability v2** + minimal **`v6.0` (`~$53–$71` Spot)** plan and updated Section 6 rejected traps. |

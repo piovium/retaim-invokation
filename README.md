@@ -4,7 +4,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 - **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
 - **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for the complete operational handbook covering CLI flags, backends, `xtask` sync/verify workflows, and invariants.
-- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.4** roadmap grounded in Blackwell `sm_120` profiling, 5-agent 2025–2026 framework evaluation, Wave 3A/3B & Wave 4 A/B results, the split PyTorch Blackwell training stack (`train/` + `crates/retaim-py` + pure-Rust `SafetensorsStore` serving), and the `blackwell-384-l6` Universal Foundation run (`decks/universal.toml`, 11,260 decks).
+- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.5** roadmap grounded in Blackwell `sm_120` profiling, 8-subagent Red-Team live-match audit (`122` non-forfeit games, `4,395` RPCs), `474921e` serving/search/protocol hardening (`-38%` avg / `-42%` max Metal latency on 6 rooms), the split PyTorch Blackwell training stack (`train/` + `crates/retaim-py` + pure-Rust `SafetensorsStore` serving), and the `blackwell-384-l6` Universal Foundation run (`u4900` `vsSearch(d=2)`: `meta=95.3% pool=96.9% unseen=100.0%`).
 
 ---
 
@@ -44,7 +44,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
 | `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python) exposing GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, and static LUTs to `train/` |
 | `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, native `torch.optim.Muon`, optional `SimBaV2`/`torchao` FP8), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
-| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v5.0 `RetaimNet`** serving/inference (`SafetensorsStore` + `PyTorchToBurnAdapter` auto-transposing PyTorch `.safetensors`, `verify-parity` CLI, `--precision` override, startup warmup, legacy Burn trainer), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + universal blind Bayesian determinization (`OppDeckEvidence` + AOT generated-hand pinning) + 6-ply lethal DFS**, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
+| `crates/retaim-ai` | Burn 0.22 + CubeCL **SOTA v5.0 `RetaimNet`** serving/inference (`SafetensorsStore` + `PyTorchToBurnAdapter` auto-transposing PyTorch `.safetensors`, `verify-parity` CLI, `--precision` override, startup warmup, legacy Burn trainer), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + universal blind Bayesian determinization (`OppDeckEvidence` + AOT generated-hand pinning) + 6-ply lethal DFS**, hardened HTTP/SIGINT/idle-room lifecycle (`474921e`), and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
 | `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 190 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
@@ -58,7 +58,7 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `6f7920
 
 1. **Layer 1 — Pure-Rust Workspace & Invariant Suite (`cargo xtask verify`)**:
    - `cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings)
-   - **105/105 workspace tests** across all 7 workspace crates (`retaim-core` 25, `retaim-env` 0, `retaim-proto` 34, `retaim-ai` 41, `retaim-bench` 2, `retaim-diff` 0+3 ignored, `xtask` 3), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 122-action 5-bank bijection, Core-32+Context-64 hybrid fwd/bwd (`SwiGLU` & `ReLU²`), HL-Gauss targets, EMA blend, 4-skill + Technique separation (Ganyu), 2-stage Split-K fwd/bwd parity, IEEE RNE BF16 packing, PFSP EMA + `.pfsp/` `--resume` persistence, `ShadowSession` stolen/Lyresong/hidden-removal/queued-target/fast-action-kill/Roll-dice/`onDispose`/generated-hand/self-apply-aura/Kusava-hidden-var parity, `InitActives` prior floor, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS (`∀` `ChooseActive`), 1vN focus-deck metrics, hidden-info invariance, and train-serve feature parity
+   - **108/108 workspace tests** across all 7 workspace crates (`retaim-core` 25, `retaim-env` 0, `retaim-proto` 35, `retaim-ai` 43, `retaim-bench` 2, `retaim-diff` 0+3 ignored, `xtask` 3), including all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 122-action 5-bank bijection, Core-32+Context-64 hybrid fwd/bwd (`SwiGLU` & `ReLU²`), HL-Gauss targets, EMA blend, 4-skill + Technique separation (Ganyu), 2-stage Split-K fwd/bwd parity, IEEE RNE BF16 packing, PFSP EMA + `.pfsp/` `--resume` persistence, `ShadowSession` stolen/Lyresong/hidden-removal/queued-target/fast-action-kill/Roll-dice/`onDispose`/generated-hand/self-apply-aura/Kusava-hidden-var parity, `InitActives` prior floor, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS (`∀` `ChooseActive`), 1vN focus-deck metrics, hidden-info invariance, and train-serve feature parity
    - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (**11,599/11,599** TOML decks verified across `meta.toml` (20), `classic.toml` (8), `community.toml` (310), `focus_linnea.toml` (1), and `universal.toml` (11,260))
 2. **Layer 2 — Official Upstream Vitest Trace Parity (`v2-upstream --fail-on-diff`)**:
    - **`190/190 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
@@ -81,7 +81,7 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `6f7920
   - **PyTorch `2.11+cu128` + zero-copy PyO3 (`f34860d`, `EFFICIENT_ATTENTION`, `ReLU²`)**:
     - `d=256 h=8 L=4`: **`49,340 steps/s`** (`25.5 GiB` VRAM, **`2.18×` Burn `v5.0`**, **`10.97×` Spot L4**) · `10⁻⁷` `verify-parity`
     - `d=384 h=6 L=4` (`Muon`, `2.2×` FLOPs): **`33,999 steps/s`** (`35.4 GiB` VRAM — **`1.50×` faster than Burn `d=256`**)
-    - `d=384 h=6 L=6` (`blackwell-384-l6`, `Muon`, `decks/universal.toml`, `9.32M` params): **`25,862 steps/s`** (`46.5 GiB` VRAM, `upd=200` eval: `100%/100%/100% | vsSearch d=2: meta=85.9% pool=89.8% unseen=89.1%`)
+    - `d=384 h=6 L=6` (`blackwell-384-l6`, `Muon`, `decks/universal.toml`, `9.32M` params): **`25,862 steps/s`** (`46.5 GiB` VRAM, `upd=4900` eval: `100%/100%/100% | vsSearch d=2: meta=95.3% pool=96.9% unseen=100.0%`)
     - `d=512 h=8 L=6` (`Muon`, `5.4×` FLOPs): **`18,526 steps/s`** (`61.1 GiB` VRAM; `--fp8` `16,903 sps` / `48.9 GiB`)
   - Burn `v5.0` (`7a3410a`, `d=256 h=8 L=4 --relu-sq`, 2-hop cross-attn): `22,620 steps/s` steady (`44.5 GiB` VRAM); won Wave 3B 50-update A/B vs SwiGLU (`87.5%/93.8%/100.0% | 25.0% vsSearch d=2`, `598s` vs `652s`).
   - Burn `v4.0` (`57365c6`, `d=256 h=8 L=5`, `lto="fat"`): `30,236 steps/s` (`6.72×` Spot L4 baseline `4,497 steps/s`).
@@ -177,7 +177,7 @@ Pre-built release binaries for 6 targets (`macos-arm64-{amx,metal}`, `linux-x86_
 git clone --recursive https://github.com/piovium/retaim-invokation.git
 mise install
 
-# Run all pure-Rust checks (fmt, clippy -D warnings, 105 tests, UPSTREAM.toml & 11,599 decks)
+# Run all pure-Rust checks (fmt, clippy -D warnings, 108 tests, UPSTREAM.toml & 11,599 decks)
 mise run verify   # or: cargo xtask verify
 
 # Typecheck TypeScript compiler/oracle/E2E harness
