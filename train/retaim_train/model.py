@@ -510,7 +510,7 @@ class RetaimNet(nn.Module):
             ptr_ctx_raw = ctx_tok[:, :PTR_CTX_LEN, :]
             h_p = rms_norm(ptr_ctx_raw)
             q_p = rms_norm(self.ptr_ctx_q(h_p).view(bsz, PTR_CTX_LEN, self.n_heads, self.head_dim)).transpose(1, 2)
-            p_out = _self_attention(q_p, k_last, v_last, self.attn_backend).transpose(1, 2)
+            p_out = _self_attention(q_p, k_last, v_last, self.cfg.attn_backend).transpose(1, 2)
             p_gate = torch.sigmoid(self.ptr_ctx_gate(h_p)).unsqueeze(-1)
             ptr_ctx = ptr_ctx_raw + self.ptr_ctx_o((p_out * p_gate).reshape(bsz, PTR_CTX_LEN, d))
 
