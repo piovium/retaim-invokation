@@ -565,6 +565,21 @@ class RetaimNet(nn.Module):
         p_win_prob = torch.sigmoid(self._pwin_logit(ctx))
         return lp, v_oracle, p_win_prob
 
+    def forward_search(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        action_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        ctx, core_out, ctx_tok, hand_bank_oh = self.encode_backbone(
+            actor_obs, token_ids, char_equip_ids, True
+        )
+        assert core_out is not None and ctx_tok is not None and hand_bank_oh is not None
+        lp = self.policy_from_backbone(ctx, core_out, ctx_tok, hand_bank_oh, action_mask)
+        value = torch.sigmoid(self._pwin_logit(ctx)) * 2.0 - 1.0
+        return lp, value
+
     def forward_search_with_belief(
         self,
         actor_obs: torch.Tensor,

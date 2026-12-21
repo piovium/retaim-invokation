@@ -1383,6 +1383,22 @@ fn mutation_tracker_shadow_fixes_and_technique_skill_slot_ordering() {
                 )),
             },
             pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onSwitchActive".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onSwitchActive".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
                 mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
                     pb::RemoveEntityEm {
                         who: 1,
@@ -2085,7 +2101,8 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
     assert!(!t.total.is_finite() && t.total.is_sign_positive());
 
     // 2. LiveHistoryTracker: Round 0->1 preserves plunging; Consume persists across notifications;
-    //    triggered_on="initiative" records USE_SKILL and clears plunging.
+    //    triggered_on="initiative" records USE_SKILL, keeps Consumed across `onUseSkill` close,
+    //    and clears plunging on `onRoundEnd`.
     let mut tracker = LiveHistoryTracker::new();
     let mut st = sample_pb_state();
     st.round_number = 0;
@@ -2101,6 +2118,22 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
                             who: 0,
                             from_action: pb::SwitchActiveFromAction::None as i32,
                             ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onSwitchActive".into(),
                         },
                     )),
                 },
@@ -2157,10 +2190,10 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
     let mid = retaim_proto::bridge::reconstruct_shadow_game_state(&st_consume, 0, &req, &tracker)
         .expect("shadow mid-skill");
     assert_eq!(mid.state.players[0].plunging, PlungingKind::Consumed);
-    // Closing `onUseSkill` transitions Consumed -> None.
+    // Closing `onUseSkill` preserves Consumed (upstream `17d73da2`).
     tracker.observe_notification(
         &pb::Notification {
-            state: Some(st_consume),
+            state: Some(st_consume.clone()),
             mutation: vec![pb::ExposedMutation {
                 mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
                     pb::HandleEventEm {
@@ -2169,6 +2202,32 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
                     },
                 )),
             }],
+        },
+        0,
+    );
+    assert_eq!(tracker.plunging(0), PlungingKind::Consumed);
+    // Closing `onRoundEnd` clears plunging to None.
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st_consume),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onRoundEnd".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onRoundEnd".into(),
+                        },
+                    )),
+                },
+            ],
         },
         0,
     );
@@ -6230,4 +6289,215 @@ fn fail_closed_replay_rejects_aura_energy_hand_order_summon_var_and_opp_support_
         ..Default::default()
     });
     assert_falls_back("character entity drift", &st_ent);
+}
+
+#[test]
+fn shadow_session_plunging_on_switch_active_and_pile_uninit_vars() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::types::PlungingKind;
+    use retaim_proto::client::DeckPayload;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].dice = vec![3, 3, 4, 8];
+    st.player[0].pile_card.push(pb::EntityState {
+        id: 901,
+        definition_id: 332004,
+        ..Default::default()
+    });
+
+    let own_deck = DeckPayload {
+        characters: vec![1301, 1202, 1417],
+        cards: vec![332001u32; 30],
+    };
+    let mut session = ShadowSession::new(0, Some(own_deck));
+
+    // 1. SwitchActive alone and opening `onSwitchActive` MUST NOT set Eligible yet.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchActive(
+                        pb::SwitchActiveEm {
+                            who: 0,
+                            character_id: 101,
+                            character_definition_id: 1301,
+                            from_action: pb::SwitchActiveFromAction::Fast as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.plunging(0), PlungingKind::None);
+
+    // 2. Closing `onSwitchActive` sets Eligible.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onSwitchActive".into(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.plunging(0), PlungingKind::Eligible);
+
+    // 3. Initiative skill transitions Eligible -> Consumed; closing `onUseSkill`, `onAction`,
+    //    `SwitchTurn`, and `ChangePhase` MUST preserve Consumed (upstream `17d73da2`).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 13012,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        triggered_on: Some("initiative".into()),
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            new_phase: pb::PhaseType::End as i32,
+                            has_change: true,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.plunging(0), PlungingKind::Consumed);
+
+    // 4. Closing `onRoundEnd` clears plunging to None.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onRoundEnd".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onRoundEnd".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.plunging(0), PlungingKind::None);
+
+    // 5. `CreateEntity(Pile)` creates the entity with `uninit_vars == false` (upstream `eaf24efe`).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                    pb::CreateEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Pile as i32,
+                        entity: Some(pb::EntityState {
+                            id: 901,
+                            definition_id: 332004,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let shadow = session
+        .build_shadow_game(&st, 0, Some(&act_req), None, false)
+        .expect("shadow state must reconstruct");
+    let expected_def = REGISTRY_V2.find_entity(332004).expect("Strategize def_idx");
+    let gen_card = shadow.state.players[0]
+        .pile
+        .as_slice()
+        .iter()
+        .find(|c| c.def_idx == expected_def)
+        .expect("generated pile card must exist");
+    assert!(gen_card.not_initial);
+    assert!(
+        !gen_card.uninit_vars,
+        "CreateEntity(Pile) must have uninit_vars == false"
+    );
 }

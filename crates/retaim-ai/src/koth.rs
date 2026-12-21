@@ -915,8 +915,13 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.search_worlds = raw
                     .parse()
                     .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| format!("invalid --search-worlds: `{raw}`"))?;
+                    .filter(|&n| (1..=crate::search_nn::MAX_PARTICLES).contains(&n))
+                    .ok_or_else(|| {
+                        format!(
+                            "invalid --search-worlds: `{raw}` (expected 1..={})",
+                            crate::search_nn::MAX_PARTICLES
+                        )
+                    })?;
             }
             "--search-sims" => {
                 let raw = require_flag_val(args, &mut i, arg)?;

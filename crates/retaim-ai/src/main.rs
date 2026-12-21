@@ -72,6 +72,22 @@ where
     })
 }
 
+fn parse_search_worlds(args: &[String], flag: &str, default: usize) -> usize {
+    match arg_val(args, flag) {
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if (1..=search_nn::MAX_PARTICLES).contains(&n) => n,
+            _ => {
+                eprintln!(
+                    "[RetaimAI] Invalid {flag}: `{raw}` (expected 1..={})",
+                    search_nn::MAX_PARTICLES
+                );
+                std::process::exit(1);
+            }
+        },
+        None => default,
+    }
+}
+
 fn validate_model_dims(d_model: usize, n_heads: usize, n_layers: usize) {
     assert!(d_model > 0, "--d-model must be > 0");
     assert!(n_heads > 0, "--heads must be > 0");
@@ -739,7 +755,7 @@ impl MatchThoughtLogger {
             "my_who": my_who,
             "name": name,
             "server": server,
-            "arch": "v5.0-compact-core32-ctx64",
+            "arch": retaim_env::ARCH_NAME,
             "retaim_commit": env!("RETAIM_GIT_SHA"),
             "built_at_utc": env!("RETAIM_BUILD_UTC"),
             "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
@@ -2085,9 +2101,7 @@ fn main() {
             let search_sims = arg_val(&args, "--search-sims")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0usize);
-            let search_worlds = arg_val(&args, "--search-worlds")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(8usize);
+            let search_worlds = parse_search_worlds(&args, "--search-worlds", 8);
             let search_max_actions = arg_val(&args, "--search-max-actions")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(BeliefSearchConfig::default().max_considered_actions);
@@ -2264,9 +2278,7 @@ fn main() {
                 let search_sims = arg_val(&args, "--search-sims")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0usize);
-                let search_worlds = arg_val(&args, "--search-worlds")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(8usize);
+                let search_worlds = parse_search_worlds(&args, "--search-worlds", 8);
                 let search_max_actions = arg_val(&args, "--search-max-actions")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(12usize);
@@ -2329,7 +2341,7 @@ fn main() {
             let default_min_keep = BeliefSearchConfig::default().root_min_keep;
             let default_burst_tilt = BeliefSearchConfig::default().opp_burst_tilt;
             let side_a = ArenaSideConfig {
-                num_worlds: parse_arg(&args, "--search-worlds-a").unwrap_or(16),
+                num_worlds: parse_search_worlds(&args, "--search-worlds-a", 16),
                 sims_per_world: parse_arg(&args, "--search-sims-a").unwrap_or(0),
                 max_considered_actions: parse_arg(&args, "--search-max-actions-a").unwrap_or(16),
                 c_puct,
@@ -2345,7 +2357,7 @@ fn main() {
                 adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-a"),
             };
             let side_b = ArenaSideConfig {
-                num_worlds: parse_arg(&args, "--search-worlds-b").unwrap_or(16),
+                num_worlds: parse_search_worlds(&args, "--search-worlds-b", 16),
                 sims_per_world: parse_arg(&args, "--search-sims-b").unwrap_or(0),
                 max_considered_actions: parse_arg(&args, "--search-max-actions-b").unwrap_or(16),
                 c_puct,
@@ -2904,7 +2916,7 @@ mod tests {
             .collect();
         assert!(lines.len() >= 3, "expected config + 2 train lines");
         assert_eq!(lines[0]["type"], "config");
-        assert_eq!(lines[0]["arch"], "v5.0-compact-core32-ctx64");
+        assert_eq!(lines[0]["arch"], retaim_env::ARCH_NAME);
         let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
         for key in [
             "loss",
