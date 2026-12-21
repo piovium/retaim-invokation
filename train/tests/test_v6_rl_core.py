@@ -9,6 +9,7 @@ only when `_retaim_native` is absent from the environment).
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import math
 import random
@@ -277,7 +278,7 @@ class TestSlicedMuon(unittest.TestCase):
             opt1.step()
 
         saved_p = p1.detach().clone()
-        saved_opt = opt1.state_dict()
+        saved_opt = copy.deepcopy(opt1.state_dict())
 
         p2 = nn.Parameter(saved_p.clone())
         opt2 = self.sm.SlicedMuon([{"params": [p2], "slice_dim0": 3}], lr=1e-2)
