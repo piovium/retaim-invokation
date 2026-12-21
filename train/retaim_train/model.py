@@ -921,42 +921,46 @@ def verify_attention_backward(cfg: RetaimNetConfig, device: torch.device, amp_dt
     """Startup check ensuring selected SDPA/Flex attention backward matches MATH with finite grads."""
     if device.type != "cuda":
         return
-    torch.manual_seed(0)
-    bsz = 16
-    obs = torch.randn((bsz, ACTOR_OBS_DIM), device=device, dtype=torch.float32)
-    tok = torch.randint(0, 100, (bsz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
-    eq = torch.randint(0, 50, (bsz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
-    priv = torch.randn((bsz, PRIVILEGED_DIM), device=device, dtype=torch.float32)
-    mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+    with torch.random.fork_rng(devices=[device]):
+        torch.manual_seed(0)
+        bsz = 16
+        obs = torch.randn((bsz, ACTOR_OBS_DIM), device=device, dtype=torch.float32)
+        tok = torch.randint(0, 100, (bsz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
+        eq = torch.randint(0, 50, (bsz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
+        priv = torch.randn((bsz, PRIVILEGED_DIM), device=device, dtype=torch.float32)
+        mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
 
-    m_ref = RetaimNet(RetaimNetConfig(**{**cfg.__dict__, "attn_backend": "math"})).to(device)
-    m_tst = RetaimNet(cfg).to(device)
-    m_tst.load_state_dict(m_ref.state_dict())
+        m_ref = RetaimNet(RetaimNetConfig(**{**cfg.__dict__, "attn_backend": "math"})).to(device)
+        m_tst = RetaimNet(cfg).to(device)
+        m_tst.load_state_dict(m_ref.state_dict())
 
-    def run_once(m: RetaimNet) -> dict[str, torch.Tensor]:
-        m.zero_grad(set_to_none=True)
-        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
-            out = m.forward_all(obs, tok, eq, priv, mask)
-            loss = (
-                out.log_probs.mean()
-                + out.v_oracle_logits.square().mean()
-                + out.p_win_logit.square().mean()
-                + out.belief_pred.square().mean()
+        def run_once(m: RetaimNet) -> dict[str, torch.Tensor]:
+            # Re-seed per pass so stochastic training layers (e.g. id_dropout) share identical masks.
+            torch.manual_seed(1234)
+            torch.cuda.manual_seed_all(1234)
+            m.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+                out = m.forward_all(obs, tok, eq, priv, mask)
+                loss = (
+                    out.log_probs.mean()
+                    + out.v_oracle_logits.square().mean()
+                    + out.p_win_logit.square().mean()
+                    + out.belief_pred.square().mean()
+                )
+            loss.backward()
+            return {n: p.grad.detach().float() for n, p in m.named_parameters() if p.grad is not None}
+
+        g_ref = run_once(m_ref)
+        g_tst = run_once(m_tst)
+        max_rel = 0.0
+        for name, gr in g_ref.items():
+            gt = g_tst[name]
+            if not torch.isfinite(gt).all():
+                raise RuntimeError(f"Non-finite gradient in `{name}` with attn_backend={cfg.attn_backend}")
+            diff = (gt - gr).abs().max().item()
+            denom = max(1.0, gr.abs().max().item())
+            max_rel = max(max_rel, diff / denom)
+        if max_rel > 0.05:
+            raise RuntimeError(
+                f"Attention backward mismatch vs MATH for backend={cfg.attn_backend} dtype={amp_dtype}: max_rel={max_rel:.4f}"
             )
-        loss.backward()
-        return {n: p.grad.detach().float() for n, p in m.named_parameters() if p.grad is not None}
-
-    g_ref = run_once(m_ref)
-    g_tst = run_once(m_tst)
-    max_rel = 0.0
-    for name, gr in g_ref.items():
-        gt = g_tst[name]
-        if not torch.isfinite(gt).all():
-            raise RuntimeError(f"Non-finite gradient in `{name}` with attn_backend={cfg.attn_backend}")
-        diff = (gt - gr).abs().max().item()
-        denom = max(1.0, gr.abs().max().item())
-        max_rel = max(max_rel, diff / denom)
-    if max_rel > 0.05:
-        raise RuntimeError(
-            f"Attention backward mismatch vs MATH for backend={cfg.attn_backend} dtype={amp_dtype}: max_rel={max_rel:.4f}"
-        )
