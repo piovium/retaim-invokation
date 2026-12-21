@@ -1321,6 +1321,10 @@ fn handle_internal_deferred(
             will_be_effectless,
             snapshot_dice_cost,
         } => {
+            if let Some(bucket) = crate::encoder::threat_bucket_for_def(reg, card_def) {
+                let slot = &mut state.public_played_buckets[(who as usize) & 1][bucket];
+                *slot = slot.saturating_add(1);
+            }
             let target_uid = if target_len > 0 {
                 targets[0]
             } else {
@@ -1773,6 +1777,10 @@ fn handle_request_play_card(
     let snapshot_dice_cost = cost.dice_total();
 
     if via_select {
+        if let Some(bucket) = crate::encoder::threat_bucket_for_def(reg, card_def) {
+            let slot = &mut state.public_played_buckets[(who as usize) & 1][bucket];
+            *slot = slot.saturating_add(1);
+        }
         execute_play_card_body(
             reg,
             state,

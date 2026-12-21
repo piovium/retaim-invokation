@@ -67,6 +67,18 @@ def verify_one(retaim_ai_bin: Path, use_relu_sq: bool, d_model: int, n_heads: in
             states["critic_priv"],
             states["action_mask"],
         )
+        so_lp, so_pwin, so_owin = model.forward_search_with_oracle(
+            states["actor_obs"],
+            states["token_ids"],
+            states["char_equip_ids"],
+            states["critic_priv"],
+            states["action_mask"],
+        )
+        assert torch.allclose(so_lp, lp, atol=1e-6), "PyTorch forward_search_with_oracle log_probs mismatch"
+        assert torch.allclose(so_pwin, val, atol=1e-6), "PyTorch forward_search_with_oracle p_win_val mismatch"
+        assert torch.allclose(
+            so_owin, torch.sigmoid(out_all.oracle_win_logit) * 2.0 - 1.0, atol=1e-6
+        ), "PyTorch forward_search_with_oracle oracle_win_val mismatch"
 
     with tempfile.TemporaryDirectory(prefix="retaim_parity_") as td:
         ckpt_path = Path(td) / "model.safetensors"
@@ -81,6 +93,8 @@ def verify_one(retaim_ai_bin: Path, use_relu_sq: bool, d_model: int, n_heads: in
                 "v_oracle_logits": out_all.v_oracle_logits.contiguous(),
                 "oracle_win_logit": out_all.oracle_win_logit.contiguous(),
                 "p_win_logit": out_all.p_win_logit.contiguous(),
+                "p_win_val_oracle": so_pwin.contiguous(),
+                "oracle_win_val": so_owin.contiguous(),
                 "aux_eor_hp": out_all.aux_eor_hp.contiguous(),
                 "aux_eor_ko": out_all.aux_eor_ko.contiguous(),
                 "aux_char_surv": out_all.aux_char_surv.contiguous(),
@@ -108,7 +122,7 @@ def main() -> None:
     parser.add_argument("--retaim-ai", type=Path, default=Path("../target/release/retaim-ai"))
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
-    parser.add_argument("--layers", type=int, default=4)
+    parser.add_argument("--layers", type=int, default=6)
     parser.add_argument("--tol", type=float, default=1e-4)
     args = parser.parse_args()
     if not os.path.exists(args.retaim_ai):

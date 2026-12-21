@@ -8,7 +8,7 @@ pub mod decks;
 pub mod rl_targets;
 pub mod vec_env;
 
-pub const ARCH_NAME: &str = "v5.0-compact-core32-ctx64";
+pub const ARCH_NAME: &str = "v6.0-alt-a1-fixed-h3-qwen-g144";
 pub const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
 
 pub fn parse_upstream_field(key: &str) -> String {

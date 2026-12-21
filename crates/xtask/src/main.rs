@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Workspace automation (`cargo xtask <cmd>`):
-//   - check-decks    : validate decks/{meta,classic,community,focus_linnea}.toml and static META_DECKS
+//   - check-decks    : validate decks/{meta,classic,community,focus_linnea,v6_curriculum,universal}.toml and static META_DECKS
 //   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs
 //   - regen-share-ids: regenerate crates/retaim-core/src/generated_share_ids.rs from vendor share_id.json
 //   - verify         : run fmt, clippy (-D warnings), workspace tests, check-upstream, check-decks
@@ -31,7 +31,7 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal}}.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea,v6_curriculum,universal}}.toml via verify_deck\n  \
            import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate every deck in `decks/{meta,classic,community,focus_linnea}.toml`.
+/// Validate every deck in `decks/{meta,classic,community,focus_linnea,v6_curriculum,universal}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
 
@@ -84,6 +84,7 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/classic.toml",
         "decks/community.toml",
         "decks/focus_linnea.toml",
+        "decks/v6_curriculum.toml",
         "decks/universal.toml",
     ] {
         let path = root.join(rel);

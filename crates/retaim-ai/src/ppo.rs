@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v5.0 Pure-Rust Self-Play Rao-Blackwellized R-NaD + PPO + Stratified Reservoir PFSP League
+// SOTA v6.0 Pure-Rust Self-Play Rao-Blackwellized R-NaD + PPO + Stratified Reservoir PFSP League
 // trainer on Burn 0.22:
 // - Rao-Blackwellized Exact Single-Counted R-NaD: state-level `k_t = D_KL(pi_old || pi_reg)` in
 //   transformed self-play reward `r_tilde_t = r_t + F_t - eta * m_sp_t * k_t` (symmetric on
@@ -1640,7 +1640,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
     let mut model = match cfg.resume_path.as_deref() {
         Some(path) => {
-            println!("[Retaim SOTA-v5.0 Burn-RL] Resuming full training state from {path}");
+            println!("[Retaim SOTA-v6.0 Burn-RL] Resuming full training state from {path}");
             let stem = ckpt_stem(path);
             let state_path = format!("{stem}.state.json");
             let expected_vocab_hash = format!("{VOCAB_HASH:#018x}");
@@ -1890,7 +1890,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         })
         .unwrap_or_default();
     println!(
-        "[Retaim SOTA-v5.0 Burn-RL] CompactCore32+Ctx64 | HL-Gauss+EOR+EMA+Exploiter | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | ckpt={} | relu_sq={} | ema={:.3} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}{focus_desc}",
+        "[Retaim SOTA-v6.0 Burn-RL] AltA1Fixed+H3+QwenGate ({ARCH_NAME}) | HL-Gauss+EOR+EMA+Exploiter | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | ckpt={} | relu_sq={} | ema={:.3} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}{focus_desc}",
         cfg.infer_dtype,
         cfg.grad_checkpoint,
         cfg.use_relu_sq,
@@ -3284,7 +3284,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
 
         if stop_requested.load(Ordering::Relaxed) {
             println!(
-                "[Retaim SOTA-v5.0 Burn-RL] Termination signal received at update {update}; saving checkpoint and exiting cleanly."
+                "[Retaim SOTA-v6.0 Burn-RL] Termination signal received at update {update}; saving checkpoint and exiting cleanly."
             );
             break;
         }
@@ -3303,7 +3303,7 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         ema_adv_std,
     );
     println!(
-        "[Retaim SOTA-v5.0 Burn-RL] Saved final checkpoint to {} (+ .ema.bpk, .optim.mpk, .rnad.mpk, .pfsp/, .state.json, .meta.json, .metrics.jsonl)",
+        "[Retaim SOTA-v6.0 Burn-RL] Saved final checkpoint to {} (+ .ema.bpk, .optim.mpk, .rnad.mpk, .pfsp/, .state.json, .meta.json, .metrics.jsonl)",
         cfg.save_path
     );
 }

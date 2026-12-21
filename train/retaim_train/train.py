@@ -67,7 +67,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _resolve_deck_spec(spec: str | None) -> str | None:
-    if spec is None or spec in ("v7.3", "latest", "classic", "meta"):
+    if spec is None or spec in ("v7.3", "latest", "classic", "meta", "v6", "v6-curriculum"):
         return spec
     if Path(spec).exists():
         return spec
@@ -333,6 +333,42 @@ def preset_config(preset: str) -> TrainConfig:
             mix_random=0.05,
             mutate_ratio=0.15,
             save_path="checkpoints/pt_bw_d384_l6_v6_prep",
+        )
+    if preset == "blackwell-v6":
+        return TrainConfig(
+            preset="blackwell-v6",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=5725,
+            minibatch_size=16384,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-3,
+            warmup_updates=50,
+            gamma=1.0,
+            ent_coef=0.015,
+            ent_coef_end=0.004,
+            rnad_eta=0.025,
+            rnad_eta_end=0.005,
+            rnad_sync_every=50,
+            reg_ema_tau=0.02,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.75,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            use_relu_sq=True,
+            optimizer="sliced-muon",
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/v6_curriculum.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_v6",
         )
     raise ValueError(f"Unknown preset: {preset}")
 
@@ -1878,6 +1914,7 @@ def main() -> None:
             "blackwell-384-l6",
             "blackwell-512",
             "blackwell-v6-prep",
+            "blackwell-v6",
         ],
     )
     parser.add_argument("--num-envs", type=int)

@@ -12,21 +12,32 @@ use retaim_core::deck_pool::{
 use retaim_core::rng::MinStdRng;
 use retaim_core::share_code::decode_share_code;
 
+/// Built-in copy of the v6.0 two-phase curriculum `decks/v6_curriculum.toml` pool embedded at compile time.
+const EMBEDDED_V6_CURRICULUM_TOML: &str = include_str!("../../../decks/v6_curriculum.toml");
+
 pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
     match spec {
         None | Some("v7.3") | Some("latest") => DeckPool::builtin_v73(),
         Some("classic") => DeckPool::classic_meta(),
+        Some("v6") | Some("v6-curriculum") => DeckPool::from_toml_str(
+            &REGISTRY_V2,
+            "embedded:v6_curriculum",
+            EMBEDDED_V6_CURRICULUM_TOML,
+        )
+        .expect("embedded decks/v6_curriculum.toml must be valid"),
         Some(path) => DeckPool::from_file(&REGISTRY_V2, Path::new(path))
             .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
     }
 }
 
-/// Resolve an asymmetric focus-deck pool from `"v7.3"` / `"meta"` / `"classic"`, a TOML path,
-/// or comma-separated 68-char GI TCG share code(s).
+/// Resolve an asymmetric focus-deck pool from `"v7.3"` / `"meta"` / `"classic"` / `"v6"` /
+/// `"v6-curriculum"`, a TOML path, or comma-separated 68-char GI TCG share code(s).
 pub fn resolve_focus_deck_pool(spec: &str) -> DeckPool {
     let trimmed = spec.trim();
-    if matches!(trimmed, "v7.3" | "latest" | "meta" | "classic")
-        || trimmed.ends_with(".toml")
+    if matches!(
+        trimmed,
+        "v7.3" | "latest" | "meta" | "classic" | "v6" | "v6-curriculum"
+    ) || trimmed.ends_with(".toml")
         || Path::new(trimmed).exists()
     {
         return resolve_deck_pool(Some(if trimmed == "meta" { "v7.3" } else { trimmed }));

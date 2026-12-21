@@ -1,16 +1,25 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v5.0 Pure-Rust Compact Core 32 + Context 64 Hybrid Transformer Actor-Critic (`RetaimNet`):
-// - GPU-only non-Param constant buffers (`dense_to_vocab [5400]`, frozen `static_sem [8192, 32]`,
+// SOTA v6.0 Pure-Rust `Alt-A1-Fixed + H3 + Qwen Gate` Hybrid Transformer Actor-Critic (`RetaimNet`):
+// - GPU-only non-Param constant buffers (`dense_to_vocab [5400]`, frozen `static_sem [8192, 64]`,
 //   `hl_bin_centers [31]`, `mulligan_bits [5, 32]`) migrated with `to_device`/`valid`/`train` and
 //   excluded from optimizer state and checkpoints.
 // - Remaps dense CPU IDs (`0..5400`) on GPU to append-only `VOCAB_SIZE = 8192`, fuses trainable
-//   `id_emb (32)` + frozen `static_sem (32)` + token numerics `(24)` -> `token_fc (88 -> d)`,
-//   plus 24 character equipment sidecar slots into tokens `[0..6]`.
-// - `L` `HybridBlock` layers on Core 32: Pre-RMSNorm 32x32 self-attention (pre-swap QK-Norm),
-//   32x64 cross-attention into pre-normalized Context 64 (masked padding, `OPP_DECK_TOK_IDX` always
-//   present), and Core-only FFN (SwiGLU or ungated `ReLU²`).
+//   `id_emb (32)` + frozen `static_sem (64)` + token numerics `(24)` -> `token_fc (120 -> d)`,
+//   plus 24 character equipment sidecar slots (`id_emb+slot (32)` + `static_sem (64)` ->
+//   `char_equip_fc (96 -> d)`) into tokens `[0..6]`.
+// - `L` `Alt-A1-Fixed` `HybridBlock` layers on Core 32 (`L=6`: `L0[C+S+F] -> L1[F] -> L2[S+F]
+//   -> L3[C+F] -> L4[F] -> L5[S+F]`): Pre-RMSNorm 32x64 cross-attention into pre-normalized
+//   Context 64 (shared projected `cross_kv`, masked padding), Pre-RMSNorm 32x32 self-attention
+//   (pre-swap QK-Norm), Qwen per-head post-SDPA sigmoid gates (`self_gate`, `cross_gate`), and
+//   iso-parameter Core-only FFN (`SwiGLU` `d_ff=2d` or ungated `ReLU²` `d_ff=3d`).
+// - Reused-KV `[9]x32` pointer cross-attention (`ptr_ctx_q`, `ptr_ctx_gate`, `ptr_ctx_o`) updating
+//   `select_cands[0..5]` and `my_summons[5..9]` against the last self-attention layer's `(K, V)`.
+// - `H3` post-pooling residual heads: 3-block Pre-RMSNorm `ResReLU²` trunk (`actor_h3`) feeding
+//   `p_win`, `head_meta`, `ptr_select_q`, and `belief` (with `rms_norm` on `belief_fc1`);
+//   2-block Pre-RMSNorm `ResReLU²` trunk (`critic_h3`) on `critic_fc1(cat(ctx, priv))` feeding
+//   `critic_hl` and `critic_win`.
 // - Exact `122`-action head: Switch `[0..3]`, innate skills `[3..7]`, 5-bank Card x Target Pointer
 //   `[7..57]`, Tuning `[57..67]`, DeclareEnd `[67]`, additive factorized Mulligan `[68..100]`,
 //   RerollPreset `[100..116]`, SelectCard Pointer `[116..121]`, Technique `[121]`.
@@ -33,12 +42,12 @@ use burn::tensor::{
 };
 use retaim_core::action::{ACTION_SPACE_SIZE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD};
 use retaim_core::encoder::{
-    ACTIVE_SKILLS_TOK_START, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS, DENSE_VOCAB_SIZE,
-    GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START,
-    MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUMMONS_TOK_START, MY_SUPPORTS_TOK_START,
-    NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START, PRIVILEGED_DIM,
-    SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
-    build_static_sem_table,
+    ACTIVE_SKILLS_TOK_START, ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
+    DENSE_VOCAB_SIZE, GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END,
+    HAND_BANK_FEAT_START, MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUMMONS_TOK_START,
+    MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START,
+    PRIVILEGED_DIM, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE,
+    build_dense_to_vocab_lut, build_static_sem_table,
 };
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
 use retaim_env::ARCH_NAME;
@@ -58,23 +67,34 @@ const OPP_SUMMONS_LEN: usize = 4;
 const SELECT_CANDS_LEN: usize = 5;
 const EMB_DIM: usize = 32;
 const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM;
+const CHAR_EQUIP_IN_DIM: usize = EMB_DIM + STATIC_SEM_DIM;
 const PTR_DIM: usize = 32;
+const PTR_CTX_LEN: usize = SELECT_CANDS_LEN + MY_SUMMONS_LEN; // 9
 const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START;
 const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1;
 const HEAD_META_DIM: usize = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CANDS_LEN; // 23
+const ACTOR_H3_BLOCKS: usize = 3;
+const CRITIC_H3_BLOCKS: usize = 2;
 
 const MY_SUMMONS_CTX_START: usize = MY_SUMMONS_TOK_START - CORE_TOKENS;
 const SELECT_CANDS_CTX_START: usize = SELECT_CANDS_TOK_START - CORE_TOKENS;
 
 const _: () = assert!(MY_SUMMONS_TOK_START >= CORE_TOKENS);
 const _: () = assert!(SELECT_CANDS_TOK_START == CORE_TOKENS);
+const _: () = assert!(SELECT_CANDS_CTX_START == 0);
+const _: () = assert!(MY_SUMMONS_CTX_START == SELECT_CANDS_LEN);
+const _: () = assert!(PTR_CTX_LEN == 9);
 const _: () = assert!(PTR_BANKS == 5);
 const _: () = assert!(PTR_TARGET_SLOTS == 4);
 const _: () = assert!(
     MY_CHARS_LEN + 1 + OPP_CHARS_LEN + 1 + MY_SUPPORTS_LEN + MY_SUMMONS_LEN + OPP_SUMMONS_LEN
         == PTR_BANKS * PTR_TARGET_SLOTS
 );
-const _: () = assert!(TOKEN_IN_DIM == 88);
+const _: () = assert!(GLOBAL_FEAT_DIM == 144);
+const _: () = assert!(ACTOR_OBS_DIM == 2448);
+const _: () = assert!(STATIC_SEM_DIM == 64);
+const _: () = assert!(TOKEN_IN_DIM == 120);
+const _: () = assert!(CHAR_EQUIP_IN_DIM == 96);
 const _: () = assert!(HEAD_META_DIM == 23);
 const _: () = assert!(ACTION_SPACE_SIZE == 122);
 const _: () = assert!(
@@ -91,7 +111,20 @@ const _: () = assert!(
 );
 
 /// Expected tensor-shape contract stored in `.safetensors` `__metadata__["dims"]`.
-pub const SAFETENSORS_DIMS_STR: &str = "2368,96,24,122,64";
+pub const SAFETENSORS_DIMS_STR: &str = "2448,96,24,122,64,64";
+
+/// `Alt-A1-Fixed` layer schedule returning `(has_cross, has_self)`.
+///
+/// For `L=6`: `L0[C+S+F] -> L1[F] -> L2[S+F] -> L3[C+F] -> L4[F] -> L5[S+F]`.
+#[inline]
+pub fn layer_schedule(layer: usize, n_layers: usize) -> (bool, bool) {
+    let is_mid_cross = n_layers >= 4 && layer == n_layers / 2;
+    let has_cross = layer == 0 || is_mid_cross;
+    let has_self = layer == 0
+        || (layer.is_multiple_of(2) && !is_mid_cross && layer + 2 < n_layers)
+        || layer + 1 == n_layers;
+    (has_cross, has_self)
+}
 
 /// Parsed `.safetensors` header JSON + byte offset where tensor payload begins.
 pub struct SafetensorsHeader {
@@ -784,17 +817,43 @@ pub struct ForwardAllOut {
     pub aux_char_surv: Tensor<2>, // [B, 6]   FP32 6-char EOR survival logits off core_out[:, 0..6, :]
 }
 
+/// Pre-RMSNorm residual `ReLU²` MLP block (`x + fc2(relu(fc1(rms_norm(x)))**2)`).
+#[derive(Module, Debug)]
+struct ResReLuSqBlock {
+    fc1: Linear,
+    fc2: Linear,
+}
+
+impl ResReLuSqBlock {
+    fn new(dim: usize, hidden: usize, device: &Device) -> Self {
+        Self {
+            fc1: LinearConfig::new(dim, hidden).with_bias(false).init(device),
+            fc2: LinearConfig::new(hidden, dim).with_bias(false).init(device),
+        }
+    }
+
+    #[inline]
+    fn forward(&self, x: Tensor<2>, split_k: SplitKMode, pure_f16_infer: bool) -> Tensor<2> {
+        let h = fast_rms_norm(x.clone(), pure_f16_infer);
+        let r = relu(linear_2d(&self.fc1, h, split_k));
+        x + linear_2d(&self.fc2, r.clone() * r, split_k)
+    }
+}
+
 #[derive(Module, Debug)]
 struct HybridBlock {
-    qkv: Linear,
-    o_proj: Linear,
-    // 2-hop cross-attention (`layer == 0 || layer + 1 == n_layers`)
+    // Alt-A1-Fixed cross-attention + Qwen per-head gate
     cross_q: Option<Linear>,
+    cross_gate: Option<Linear>,
     cross_o: Option<Linear>,
-    // SwiGLU (`!use_relu_sq`)
+    // Alt-A1-Fixed self-attention + Qwen per-head gate
+    qkv: Option<Linear>,
+    self_gate: Option<Linear>,
+    o_proj: Option<Linear>,
+    // SwiGLU (`!use_relu_sq`, `d_ff = 2d`)
     gate_up: Option<Linear>,
     down: Option<Linear>,
-    // Ungated ReLU² (`use_relu_sq`)
+    // Ungated ReLU² (`use_relu_sq`, `d_ff = 3d`)
     relu_fc1: Option<Linear>,
     relu_fc2: Option<Linear>,
     n_heads: usize,
@@ -803,16 +862,35 @@ struct HybridBlock {
 }
 
 impl HybridBlock {
-    fn new(d: usize, n_heads: usize, use_relu_sq: bool, has_cross: bool, device: &Device) -> Self {
-        let head_dim = (d / n_heads.max(1)).max(1);
-        let d_ff = d * 2;
-        let (cross_q, cross_o) = if has_cross {
+    fn new(
+        d: usize,
+        n_heads: usize,
+        use_relu_sq: bool,
+        has_cross: bool,
+        has_self: bool,
+        device: &Device,
+    ) -> Self {
+        let n_heads = n_heads.max(1);
+        let head_dim = (d / n_heads).max(1);
+        // Iso-parameter FFN: ungated ReLU² uses 3d (`2*d*3d = 6d²`), SwiGLU uses 2d (`3*d*2d = 6d²`).
+        let d_ff = if use_relu_sq { d * 3 } else { d * 2 };
+        let (cross_q, cross_gate, cross_o) = if has_cross {
             (
                 Some(LinearConfig::new(d, d).with_bias(false).init(device)),
+                Some(LinearConfig::new(d, n_heads).with_bias(false).init(device)),
                 Some(LinearConfig::new(d, d).with_bias(false).init(device)),
             )
         } else {
-            (None, None)
+            (None, None, None)
+        };
+        let (qkv, self_gate, o_proj) = if has_self {
+            (
+                Some(LinearConfig::new(d, d * 3).with_bias(false).init(device)),
+                Some(LinearConfig::new(d, n_heads).with_bias(false).init(device)),
+                Some(LinearConfig::new(d, d).with_bias(false).init(device)),
+            )
+        } else {
+            (None, None, None)
         };
         let (gate_up, down, relu_fc1, relu_fc2) = if use_relu_sq {
             (
@@ -830,10 +908,12 @@ impl HybridBlock {
             )
         };
         Self {
-            qkv: LinearConfig::new(d, d * 3).with_bias(false).init(device),
-            o_proj: LinearConfig::new(d, d).with_bias(false).init(device),
             cross_q,
+            cross_gate,
             cross_o,
+            qkv,
+            self_gate,
+            o_proj,
             gate_up,
             down,
             relu_fc1,
@@ -844,10 +924,11 @@ impl HybridBlock {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn forward(
         &self,
-        x: Tensor<3>,
+        mut x: Tensor<3>,
         k_ctx_t: &Tensor<4>,
         v_ctx: &Tensor<4>,
         ctx_bias: &Tensor<4>,
@@ -855,7 +936,8 @@ impl HybridBlock {
         is_infer: bool,
         pure_f16_infer: bool,
         pure_lowp_infer: bool,
-    ) -> Tensor<3> {
+        return_kv: bool,
+    ) -> (Tensor<3>, Option<(Tensor<4>, Tensor<4>)>) {
         let [bsz, seq, d] = x.dims();
         let use_fused_infer = is_infer || pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
         let split_k = if is_infer && !pure_lowp_infer {
@@ -864,75 +946,98 @@ impl HybridBlock {
             split_k_mode(pure_lowp_infer)
         };
 
-        // 1. Core Self-Attention (32 x 32)
-        let h1 = fast_rms_norm(x.clone(), pure_f16_infer);
-        let (q_raw, k_raw, v_raw) = if use_fused_infer {
-            let mut parts = linear_3d(&self.qkv, h1, split_k).chunk(3, 2);
-            let v = parts.pop().unwrap();
-            let k = parts.pop().unwrap();
-            let q = parts.pop().unwrap();
-            (q, k, v)
-        } else {
-            linear_3d_split3(&self.qkv, h1, split_k)
-        };
-        let v = v_raw
-            .reshape([bsz, seq, self.n_heads, self.head_dim])
-            .swap_dims(1, 2);
-        let k = fast_rms_norm_swap12(
-            k_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
-        let q = fast_rms_norm_swap12(
-            q_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
-        let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
-        let attn = safe_attn_softmax(scores, w_dtype);
-        let self_out = attn.matmul(v).swap_dims(1, 2).reshape([bsz, seq, d]);
-        let mut x = x + linear_3d(&self.o_proj, self_out, split_k);
-
-        // 2. Core -> Context Cross-Attention (32 x 64, shared projected K/V, additive bias, 2-hop)
-        if let (Some(cross_q), Some(cross_o)) = (&self.cross_q, &self.cross_o) {
-            let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
+        // 1. Core -> Context Cross-Attention (32 x 64, shared projected K/V, additive bias, Qwen gate)
+        if let (Some(cross_q), Some(cross_gate), Some(cross_o)) =
+            (&self.cross_q, &self.cross_gate, &self.cross_o)
+        {
+            let h_c = fast_rms_norm(x.clone(), pure_f16_infer);
             let q_c = fast_rms_norm_swap12(
-                linear_3d(cross_q, h2, split_k).reshape([bsz, seq, self.n_heads, self.head_dim]),
+                linear_3d(cross_q, h_c.clone(), split_k).reshape([
+                    bsz,
+                    seq,
+                    self.n_heads,
+                    self.head_dim,
+                ]),
                 pure_f16_infer,
             );
             let c_scores = q_c.matmul(k_ctx_t.clone()).mul_scalar(self.scale) + ctx_bias.clone();
             let c_attn = safe_attn_softmax(c_scores, w_dtype);
-            let cross_out = c_attn
-                .matmul(v_ctx.clone())
-                .swap_dims(1, 2)
-                .reshape([bsz, seq, d]);
-            x = x + linear_3d(cross_o, cross_out, split_k);
+            let cross_out = c_attn.matmul(v_ctx.clone()).swap_dims(1, 2); // [B, S, H, Dh]
+            let c_gate = sigmoid(linear_3d(cross_gate, h_c, split_k)).unsqueeze_dim::<4>(3);
+            x = x + linear_3d(
+                cross_o,
+                (cross_out * c_gate).reshape([bsz, seq, d]),
+                split_k,
+            );
         }
 
+        // 2. Core Self-Attention (32 x 32, pre-swap QK-Norm, Qwen gate)
+        let kv_out = if let (Some(qkv), Some(self_gate), Some(o_proj)) =
+            (&self.qkv, &self.self_gate, &self.o_proj)
+        {
+            let h_s = fast_rms_norm(x.clone(), pure_f16_infer);
+            let (q_raw, k_raw, v_raw) = if use_fused_infer {
+                let mut parts = linear_3d(qkv, h_s.clone(), split_k).chunk(3, 2);
+                let v = parts.pop().unwrap();
+                let k = parts.pop().unwrap();
+                let q = parts.pop().unwrap();
+                (q, k, v)
+            } else {
+                linear_3d_split3(qkv, h_s.clone(), split_k)
+            };
+            let v = v_raw
+                .reshape([bsz, seq, self.n_heads, self.head_dim])
+                .swap_dims(1, 2);
+            let k = fast_rms_norm_swap12(
+                k_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
+                pure_f16_infer,
+            );
+            let q = fast_rms_norm_swap12(
+                q_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
+                pure_f16_infer,
+            );
+            let saved_kv = return_kv.then(|| (k.clone(), v.clone()));
+            let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
+            let attn = safe_attn_softmax(scores, w_dtype);
+            let self_out = attn.matmul(v).swap_dims(1, 2); // [B, S, H, Dh]
+            let s_gate = sigmoid(linear_3d(self_gate, h_s, split_k)).unsqueeze_dim::<4>(3);
+            x = x + linear_3d(o_proj, (self_out * s_gate).reshape([bsz, seq, d]), split_k);
+            saved_kv
+        } else {
+            None
+        };
+
         // 3. FFN (Core 32 tokens only)
-        let h3 = fast_rms_norm(x.clone(), pure_f16_infer);
+        let h_f = fast_rms_norm(x.clone(), pure_f16_infer);
         let ff = match (&self.gate_up, &self.down, &self.relu_fc1, &self.relu_fc2) {
             (Some(gate_up), Some(down), _, _) => {
                 let (gate, up) = if use_fused_infer {
-                    let mut gu = linear_3d(gate_up, h3, split_k).chunk(2, 2);
+                    let mut gu = linear_3d(gate_up, h_f, split_k).chunk(2, 2);
                     let up = gu.pop().unwrap();
                     let gate = gu.pop().unwrap();
                     (gate, up)
                 } else {
-                    linear_3d_split2(gate_up, h3, split_k)
+                    linear_3d_split2(gate_up, h_f, split_k)
                 };
                 linear_3d(down, silu(gate) * up, split_k)
             }
             (_, _, Some(fc1), Some(fc2)) => {
-                let r = relu(linear_3d(fc1, h3, split_k));
+                let r = relu(linear_3d(fc1, h_f, split_k));
                 linear_3d(fc2, r.clone() * r, split_k)
             }
             _ => unreachable!("HybridBlock must configure either SwiGLU or ReLU² FFN"),
         };
-        x + ff
+        (x + ff, kv_out)
     }
 }
 
 impl RetaimNetConfig {
     pub fn init(&self, device: &Device) -> RetaimNet {
+        assert!(
+            self.n_layers >= 1,
+            "RetaimNet requires n_layers >= 1, got {}",
+            self.n_layers
+        );
         let d = self.d_model;
         let n_heads = self.n_heads.max(1);
         let vocab_size = self.vocab_size.max(1);
@@ -965,7 +1070,9 @@ impl RetaimNetConfig {
 
         let id_emb = EmbeddingConfig::new(vocab_size, EMB_DIM).init(device);
         let equip_slot_emb = EmbeddingConfig::new(4, EMB_DIM).init(device);
-        let char_equip_fc = LinearConfig::new(EMB_DIM, d).with_bias(false).init(device);
+        let char_equip_fc = LinearConfig::new(CHAR_EQUIP_IN_DIM, d)
+            .with_bias(false)
+            .init(device);
 
         let global_fc = LinearConfig::new(GLOBAL_FEAT_DIM, d).init(device);
         let token_fc = LinearConfig::new(TOKEN_IN_DIM, d)
@@ -979,13 +1086,26 @@ impl RetaimNetConfig {
         let cross_kv = LinearConfig::new(d, d * 2).with_bias(false).init(device);
         let blocks = (0..self.n_layers)
             .map(|i| {
-                let has_cross = i == 0 || i + 1 == self.n_layers;
-                HybridBlock::new(d, n_heads, self.use_relu_sq, has_cross, device)
+                let (has_cross, has_self) = layer_schedule(i, self.n_layers);
+                HybridBlock::new(d, n_heads, self.use_relu_sq, has_cross, has_self, device)
             })
             .collect();
 
+        // Reused-KV [9]x32 pointer cross-attention updating select_cands[0..5] & my_summons[5..9]
+        let ptr_ctx_q = LinearConfig::new(d, d).with_bias(false).init(device);
+        let ptr_ctx_gate = LinearConfig::new(d, n_heads).with_bias(false).init(device);
+        let ptr_ctx_o = LinearConfig::new(d, d).with_bias(false).init(device);
+
         // Pooled context `[core_out[:, 29, :], core_out.mean(1), g_proj] -> d`
         let ctx_fc = LinearConfig::new(d * 3, d).init(device);
+
+        // H3 post-pooling residual trunks
+        let actor_h3 = (0..ACTOR_H3_BLOCKS)
+            .map(|_| ResReLuSqBlock::new(d, d * 2, device))
+            .collect();
+        let critic_h3 = (0..CRITIC_H3_BLOCKS)
+            .map(|_| ResReLuSqBlock::new(d, d * 2, device))
+            .collect();
 
         // Exact 122-action policy heads
         let ptr_switch = LinearConfig::new(d, 1).with_bias(false).init(device);
@@ -1036,7 +1156,12 @@ impl RetaimNetConfig {
             blocks,
             n_heads,
             head_dim,
+            ptr_ctx_q,
+            ptr_ctx_gate,
+            ptr_ctx_o,
             ctx_fc,
+            actor_h3,
+            critic_h3,
             ptr_switch,
             ptr_skill,
             ptr_card_q,
@@ -1084,7 +1209,12 @@ pub struct RetaimNet {
     blocks: Vec<HybridBlock>,
     n_heads: usize,
     head_dim: usize,
+    ptr_ctx_q: Linear,
+    ptr_ctx_gate: Linear,
+    ptr_ctx_o: Linear,
     ctx_fc: Linear,
+    actor_h3: Vec<ResReLuSqBlock>,
+    critic_h3: Vec<ResReLuSqBlock>,
     ptr_switch: Linear,
     ptr_skill: Linear,
     ptr_card_q: Linear,
@@ -1366,8 +1496,8 @@ impl RetaimNet {
         }
     }
 
-    /// Encode `[B, 2368]` + `[B, 96]` dense token IDs + `[B, 24]` dense char equip IDs into
-    /// `(ctx [B, D], core_out [B, 32, D], ctx_tok [B, 64, D], hand_bank_oh [B, 10, 5])`.
+    /// Encode `[B, 2448]` + `[B, 96]` dense token IDs + `[B, 24]` dense char equip IDs into
+    /// `(ctx [B, D], core_out [B, 32, D], ptr_ctx [B, 9, D], hand_bank_oh [B, 10, 5])`.
     fn encode_backbone(
         &self,
         actor_obs: Tensor<2>,
@@ -1475,8 +1605,14 @@ impl RetaimNet {
                 sem_all.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..STATIC_SEM_DIM]);
 
             let eq_vec = self
-                .embed_ids(eq_mapped, w_dtype, is_infer, pure_lowp_infer)
+                .embed_ids(eq_mapped.clone(), w_dtype, is_infer, pure_lowp_infer)
                 .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
+            let eq_sem = self.lookup_static_sem(eq_mapped, w_dtype).reshape([
+                bsz,
+                TOTAL_CHARS_LEN,
+                4,
+                STATIC_SEM_DIM,
+            ]);
 
             let t_0_6 = t_feat
                 .clone()
@@ -1495,15 +1631,21 @@ impl RetaimNet {
                 ),
                 false,
             ));
-            let eq_sum =
-                (eq_vec * eq_present_4d)
-                    .sum_dim(2)
-                    .reshape([bsz, TOTAL_CHARS_LEN, EMB_DIM]);
+            let eq_sum = (eq_vec * eq_present_4d.clone()).sum_dim(2).reshape([
+                bsz,
+                TOTAL_CHARS_LEN,
+                EMB_DIM,
+            ]);
             let slot_sum = eq_present_3d
                 .reshape([bsz * TOTAL_CHARS_LEN, 4])
                 .matmul(self.equip_slot_emb.weight.val())
                 .reshape([bsz, TOTAL_CHARS_LEN, EMB_DIM]);
-            let char_eq_proj = linear_3d(&self.char_equip_fc, eq_sum + slot_sum, split_k);
+            let eq_sem_sum =
+                (eq_sem * eq_present_4d)
+                    .sum_dim(2)
+                    .reshape([bsz, TOTAL_CHARS_LEN, STATIC_SEM_DIM]);
+            let char_eq_in = Tensor::cat(vec![eq_sum + slot_sum, eq_sem_sum], 2);
+            let char_eq_proj = linear_3d(&self.char_equip_fc, char_eq_in, split_k);
             let chars_fused = raw_0_6 + char_eq_proj;
             let core_rest = silu(fast_rms_norm(
                 linear_3d(
@@ -1526,13 +1668,15 @@ impl RetaimNet {
         } else {
             let ids_all = Tensor::cat(vec![token_ids, char_equip_ids], 1);
             let mapped_all = self.remap_dense_ids(ids_all);
-            let tok_mapped = mapped_all.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS]);
-            let emb_all = self.embed_ids(mapped_all, w_dtype, is_infer, pure_lowp_infer); // [B, 120, 32]
+            let emb_all = self.embed_ids(mapped_all.clone(), w_dtype, is_infer, pure_lowp_infer); // [B, 120, 32]
+            let sem_all = self.lookup_static_sem(mapped_all, w_dtype); // [B, 120, 64]
             let id_vec = emb_all
                 .clone()
                 .slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..EMB_DIM]); // [B, 96, 32]
-            let sem_vec = self.lookup_static_sem(tok_mapped, w_dtype); // [B, 96, 32]
-            let t_in = Tensor::cat(vec![t_feat, id_vec, sem_vec], 2); // [B, 96, 88]
+            let sem_vec = sem_all
+                .clone()
+                .slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..STATIC_SEM_DIM]); // [B, 96, 64]
+            let t_in = Tensor::cat(vec![t_feat, id_vec, sem_vec], 2); // [B, 96, 120]
             let e_tok_raw = silu(fast_rms_norm(
                 linear_3d(&self.token_fc, t_in, split_k),
                 pure_f16_infer,
@@ -1545,13 +1689,23 @@ impl RetaimNet {
                     0..EMB_DIM,
                 ])
                 .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
+            let eq_sem = sem_all
+                .slice([
+                    0..bsz,
+                    NUM_ENTITY_TOKENS..(NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS),
+                    0..STATIC_SEM_DIM,
+                ])
+                .reshape([bsz, TOTAL_CHARS_LEN, 4, STATIC_SEM_DIM]);
             let slot_vec = self.equip_slot_emb.weight.val().reshape([1, 1, 4, EMB_DIM]);
-            let char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d).sum_dim(2).reshape([
-                bsz,
-                TOTAL_CHARS_LEN,
-                EMB_DIM,
-            ]);
-            let char_eq_proj = linear_3d(&self.char_equip_fc, char_eq_sum, split_k);
+            let char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d.clone())
+                .sum_dim(2)
+                .reshape([bsz, TOTAL_CHARS_LEN, EMB_DIM]);
+            let char_eq_sem_sum =
+                (eq_sem * eq_present_4d)
+                    .sum_dim(2)
+                    .reshape([bsz, TOTAL_CHARS_LEN, STATIC_SEM_DIM]);
+            let char_eq_in = Tensor::cat(vec![char_eq_sum, char_eq_sem_sum], 2);
+            let char_eq_proj = linear_3d(&self.char_equip_fc, char_eq_in, split_k);
             let chars_fused =
                 e_tok_raw.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..d]) + char_eq_proj;
             let core_rest = e_tok_raw
@@ -1624,8 +1778,11 @@ impl RetaimNet {
             pure_f16_infer,
         )
         .swap_dims(2, 3);
-        for blk in &self.blocks {
-            core = blk.forward(
+        let n_blocks = self.blocks.len();
+        let mut last_self_kv: Option<(Tensor<4>, Tensor<4>)> = None;
+        for (i, blk) in self.blocks.iter().enumerate() {
+            let return_kv = need_policy_tensors && i + 1 == n_blocks;
+            let (next_core, kv_opt) = blk.forward(
                 core,
                 &k_ctx_t,
                 &v_ctx,
@@ -1634,8 +1791,46 @@ impl RetaimNet {
                 is_infer,
                 pure_f16_infer,
                 pure_lowp_infer,
+                return_kv,
             );
+            core = next_core;
+            if kv_opt.is_some() {
+                last_self_kv = kv_opt;
+            }
         }
+
+        // Reused-KV [9]x32 pointer cross-attention updating select_cands[0..5] & my_summons[5..9]
+        let ptr_ctx = if need_policy_tensors {
+            let (k_last, v_last) = last_self_kv.expect(
+                "v6.0 RetaimNet requires n_layers >= 1 with self-attention on the last block",
+            );
+            let ptr_ctx_raw = ctx_tok.slice([0..bsz, 0..PTR_CTX_LEN, 0..d]);
+            let h_p = fast_rms_norm(ptr_ctx_raw.clone(), pure_f16_infer);
+            let q_p = fast_rms_norm_swap12(
+                linear_3d(&self.ptr_ctx_q, h_p.clone(), split_k).reshape([
+                    bsz,
+                    PTR_CTX_LEN,
+                    self.n_heads,
+                    self.head_dim,
+                ]),
+                pure_f16_infer,
+            );
+            let attn_scale = (self.head_dim as f32).sqrt().recip();
+            let p_scores = q_p.matmul(k_last.swap_dims(2, 3)).mul_scalar(attn_scale);
+            let p_attn = safe_attn_softmax(p_scores, w_dtype);
+            let p_out = p_attn.matmul(v_last).swap_dims(1, 2); // [B, 9, H, Dh]
+            let p_gate = sigmoid(linear_3d(&self.ptr_ctx_gate, h_p, split_k)).unsqueeze_dim::<4>(3);
+            Some(
+                ptr_ctx_raw
+                    + linear_3d(
+                        &self.ptr_ctx_o,
+                        (p_out * p_gate).reshape([bsz, PTR_CTX_LEN, d]),
+                        split_k,
+                    ),
+            )
+        } else {
+            None
+        };
 
         // Pooled context `[core_out[:, 29, :], core_out.mean(1), g_proj] -> D`
         let cls_tok = core
@@ -1653,22 +1848,34 @@ impl RetaimNet {
         ));
 
         if need_policy_tensors {
-            (ctx, Some(core), Some(ctx_tok), hand_bank_oh)
+            (ctx, Some(core), ptr_ctx, hand_bank_oh)
         } else {
             (ctx, None, None, None)
         }
     }
 
     #[inline]
+    fn apply_actor_h3(&self, mut x: Tensor<2>) -> Tensor<2> {
+        let id_dtype = self.id_emb.weight.val().dtype();
+        let pure_f16_infer = id_dtype == DType::F16;
+        let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
+        let split_k = split_k_mode(pure_lowp_infer);
+        for blk in &self.actor_h3 {
+            x = blk.forward(x, split_k, pure_f16_infer);
+        }
+        x
+    }
+
+    #[inline]
     fn policy_from_backbone(
         &self,
-        ctx: &Tensor<2>,
+        ctx_h3: &Tensor<2>,
         core_out: &Tensor<3>,
-        ctx_tok: &Tensor<3>,
+        ptr_ctx: &Tensor<3>,
         hand_bank_oh: Tensor<3>,
         action_mask: Tensor<2>,
     ) -> Tensor<2> {
-        let [bsz, d] = ctx.dims();
+        let [bsz, d] = ctx_h3.dims();
         let w_dtype = self.weight_float_dtype();
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
@@ -1704,16 +1911,16 @@ impl RetaimNet {
             OPP_SUMMONS_TOK_START..(OPP_SUMMONS_TOK_START + OPP_SUMMONS_LEN),
             0..d,
         ]); // [B, 4, D]
-        let my_summons = ctx_tok.clone().slice([
-            0..bsz,
-            MY_SUMMONS_CTX_START..(MY_SUMMONS_CTX_START + MY_SUMMONS_LEN),
-            0..d,
-        ]); // [B, 4, D]
-        let select_cands = ctx_tok.clone().slice([
+        let select_cands = ptr_ctx.clone().slice([
             0..bsz,
             SELECT_CANDS_CTX_START..(SELECT_CANDS_CTX_START + SELECT_CANDS_LEN),
             0..d,
         ]); // [B, 5, D]
+        let my_summons = ptr_ctx.clone().slice([
+            0..bsz,
+            MY_SUMMONS_CTX_START..(MY_SUMMONS_CTX_START + MY_SUMMONS_LEN),
+            0..d,
+        ]); // [B, 4, D]
 
         // [0..3]: Switch(0..3)
         let sw_logits =
@@ -1749,7 +1956,7 @@ impl RetaimNet {
         let play_logits = Tensor::cat(vec![play_notarget, target_scores], 2)
             .reshape([bsz, MY_HANDS_LEN * PLAY_TARGETS_PER_CARD]); // [B, 50]
 
-        let head_meta = linear_2d(&self.head_meta, ctx.clone(), split_k); // [B, 23]
+        let head_meta = linear_2d(&self.head_meta, ctx_h3.clone(), split_k); // [B, 23]
 
         // [67]: DeclareEnd
         let declare_end_logit = head_meta.clone().slice([0..bsz, 0..1]);
@@ -1769,7 +1976,8 @@ impl RetaimNet {
         let reroll_logits = head_meta.clone().slice([0..bsz, 2..18]);
 
         // [116..121]: SelectCard Pointer (`5`) + `head_meta[:, 18..23]`
-        let sel_q = linear_2d(&self.ptr_select_q, ctx.clone(), split_k).reshape([bsz, 1, PTR_DIM]);
+        let sel_q =
+            linear_2d(&self.ptr_select_q, ctx_h3.clone(), split_k).reshape([bsz, 1, PTR_DIM]);
         let sel_k = linear_3d(&self.ptr_select_k, select_cands, split_k); // [B, 5, 32]
         let sel_ptr = sel_q
             .matmul(sel_k.swap_dims(1, 2))
@@ -1810,10 +2018,13 @@ impl RetaimNet {
             priv_vec
         };
         let critic_in = Tensor::cat(vec![ctx, priv_vec], 1);
-        let v_h = silu(fast_rms_norm(
+        let mut v_h = silu(fast_rms_norm(
             linear_2d(&self.critic_fc1, critic_in, split_k),
             pure_f16_infer,
         ));
+        for blk in &self.critic_h3 {
+            v_h = blk.forward(v_h, split_k, pure_f16_infer);
+        }
         (v_h, split_k)
     }
 
@@ -1850,24 +2061,28 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn pwin_logit_from_ctx(&self, ctx: Tensor<2>) -> Tensor<1> {
+    fn pwin_logit_from_ctx_h3(&self, ctx_h3: Tensor<2>) -> Tensor<1> {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
         let split_k = split_k_mode(pure_lowp_infer);
         let h = silu(fast_rms_norm(
-            linear_2d(&self.pwin_fc1, ctx, split_k),
+            linear_2d(&self.pwin_fc1, ctx_h3, split_k),
             pure_f16_infer,
         ));
         cast_f32(linear_2d(&self.pwin_fc2, h, split_k).squeeze_dim::<1>(1))
     }
 
     #[inline]
-    fn belief_from_ctx(&self, ctx: Tensor<2>) -> Tensor<2> {
+    fn belief_from_ctx_h3(&self, ctx_h3: Tensor<2>) -> Tensor<2> {
         let id_dtype = self.id_emb.weight.val().dtype();
+        let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
         let split_k = split_k_mode(pure_lowp_infer);
-        let h = silu(linear_2d(&self.belief_fc1, ctx, split_k));
+        let h = silu(fast_rms_norm(
+            linear_2d(&self.belief_fc1, ctx_h3, split_k),
+            pure_f16_infer,
+        ));
         cast_f32(linear_2d(&self.belief_fc2, h, split_k))
     }
 
@@ -1879,12 +2094,13 @@ impl RetaimNet {
         char_equip_ids: Tensor<2, Int>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let ctx_h3 = self.apply_actor_h3(ctx.clone());
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
+            ptr_ctx.as_ref().unwrap(),
             hand_bank_oh.unwrap(),
             action_mask,
         );
@@ -1901,9 +2117,10 @@ impl RetaimNet {
     ) -> (Tensor<1>, Tensor<1>) {
         let (ctx, _, _, _) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, false, true);
-        let v_logits = self.oracle_hl_logits_only(ctx.clone(), critic_priv);
+        let ctx_h3 = self.apply_actor_h3(ctx.clone());
+        let v_logits = self.oracle_hl_logits_only(ctx, critic_priv);
         let v_oracle = self.hl_expected_scalar(v_logits);
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx_h3(ctx_h3));
         (v_oracle, p_win_prob)
     }
 
@@ -1916,18 +2133,19 @@ impl RetaimNet {
         critic_priv: Tensor<2>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let ctx_h3 = self.apply_actor_h3(ctx.clone());
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
+            ptr_ctx.as_ref().unwrap(),
             hand_bank_oh.unwrap(),
             action_mask,
         );
-        let v_logits = self.oracle_hl_logits_only(ctx.clone(), critic_priv);
+        let v_logits = self.oracle_hl_logits_only(ctx, critic_priv);
         let v_oracle = self.hl_expected_scalar(v_logits);
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx_h3(ctx_h3));
         (log_probs, v_oracle, p_win_prob)
     }
 
@@ -1939,16 +2157,17 @@ impl RetaimNet {
         char_equip_ids: Tensor<2, Int>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let ctx_h3 = self.apply_actor_h3(ctx);
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
+            ptr_ctx.as_ref().unwrap(),
             hand_bank_oh.unwrap(),
             action_mask,
         );
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx_h3(ctx_h3));
         let value = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         (log_probs, value)
     }
@@ -1961,18 +2180,19 @@ impl RetaimNet {
         char_equip_ids: Tensor<2, Int>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let ctx_h3 = self.apply_actor_h3(ctx);
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
+            ptr_ctx.as_ref().unwrap(),
             hand_bank_oh.unwrap(),
             action_mask,
         );
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx.clone()));
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx_h3(ctx_h3.clone()));
         let value = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
-        let belief = self.belief_from_ctx(ctx);
+        let belief = self.belief_from_ctx_h3(ctx_h3);
         (log_probs, value, belief)
     }
 
@@ -1986,16 +2206,17 @@ impl RetaimNet {
         critic_priv: Tensor<2>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let ctx_h3 = self.apply_actor_h3(ctx.clone());
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
+            ptr_ctx.as_ref().unwrap(),
             hand_bank_oh.unwrap(),
             action_mask,
         );
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx.clone()));
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx_h3(ctx_h3));
         let p_win_val = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         let oracle_win_prob = sigmoid(self.oracle_win_logit_only(ctx, critic_priv));
         let oracle_win_val = oracle_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
@@ -2016,21 +2237,22 @@ impl RetaimNet {
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
         let split_k = split_k_mode(pure_lowp_infer);
 
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+        let (ctx, core_out, ptr_ctx, hand_bank_oh) =
             self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, false);
         let core_out = core_out.unwrap();
-        let ctx_tok = ctx_tok.unwrap();
+        let ptr_ctx = ptr_ctx.unwrap();
+        let ctx_h3 = self.apply_actor_h3(ctx.clone());
         let log_probs = self.policy_from_backbone(
-            &ctx,
+            &ctx_h3,
             &core_out,
-            &ctx_tok,
+            &ptr_ctx,
             hand_bank_oh.unwrap(),
             action_mask,
         );
         let (v_oracle_logits, oracle_win_logit) =
             self.oracle_heads_from_ctx_and_priv(ctx.clone(), critic_priv);
-        let p_win_logit = self.pwin_logit_from_ctx(ctx.clone());
-        let belief_pred = self.belief_from_ctx(ctx.clone());
+        let p_win_logit = self.pwin_logit_from_ctx_h3(ctx_h3.clone());
+        let belief_pred = self.belief_from_ctx_h3(ctx_h3);
 
         let [bsz, d] = ctx.dims();
         let aux_eor_hp =
@@ -2057,7 +2279,7 @@ impl RetaimNet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retaim_core::encoder::{ACTOR_OBS_DIM, OPP_DECK_TOK_IDX};
+    use retaim_core::encoder::OPP_DECK_TOK_IDX;
     use retaim_env::rl_targets::hl_gauss_targets_f32;
 
     #[test]
@@ -2351,7 +2573,7 @@ mod tests {
     }
 
     #[test]
-    fn v5_compact_core32_ctx64_swiglu_and_relu_sq_fwd_bwd_and_ema() {
+    fn v6_alt_a1_fixed_h3_qwen_fwd_bwd_and_ema() {
         let infer_device = Device::default();
         let train_device = Device::autodiff(infer_device.clone());
         let bsz = 2usize;
@@ -2417,9 +2639,31 @@ mod tests {
             let model = RetaimNetConfig::new()
                 .with_d_model(d)
                 .with_n_heads(4)
-                .with_n_layers(2)
+                .with_n_layers(6)
                 .with_use_relu_sq(use_relu_sq)
                 .init(&train_device);
+
+            // Verify iso-parameter FFN width: ReLU²=3d, SwiGLU=2d
+            let expected_dff = if use_relu_sq { d * 3 } else { d * 2 };
+            if use_relu_sq {
+                assert_eq!(
+                    model.blocks[0].relu_fc1.as_ref().unwrap().weight.dims(),
+                    [d, expected_dff]
+                );
+                assert_eq!(
+                    model.blocks[0].relu_fc2.as_ref().unwrap().weight.dims(),
+                    [expected_dff, d]
+                );
+            } else {
+                assert_eq!(
+                    model.blocks[0].gate_up.as_ref().unwrap().weight.dims(),
+                    [d, expected_dff * 2]
+                );
+                assert_eq!(
+                    model.blocks[0].down.as_ref().unwrap().weight.dims(),
+                    [expected_dff, d]
+                );
+            }
 
             let out = model.forward_all(
                 obs_t.clone(),
@@ -2524,6 +2768,45 @@ mod tests {
                 ("ctx_pos_emb", model.ctx_pos_emb.weight.val().grad(&grads)),
                 ("cross_kv", model.cross_kv.weight.val().grad(&grads)),
                 (
+                    "blocks.0.cross_gate",
+                    model.blocks[0]
+                        .cross_gate
+                        .as_ref()
+                        .unwrap()
+                        .weight
+                        .val()
+                        .grad(&grads),
+                ),
+                (
+                    "blocks.5.self_gate",
+                    model.blocks[5]
+                        .self_gate
+                        .as_ref()
+                        .unwrap()
+                        .weight
+                        .val()
+                        .grad(&grads),
+                ),
+                ("ptr_ctx_q", model.ptr_ctx_q.weight.val().grad(&grads)),
+                ("ptr_ctx_gate", model.ptr_ctx_gate.weight.val().grad(&grads)),
+                ("ptr_ctx_o", model.ptr_ctx_o.weight.val().grad(&grads)),
+                (
+                    "actor_h3.0.fc1",
+                    model.actor_h3[0].fc1.weight.val().grad(&grads),
+                ),
+                (
+                    "actor_h3.2.fc2",
+                    model.actor_h3[2].fc2.weight.val().grad(&grads),
+                ),
+                (
+                    "critic_h3.0.fc1",
+                    model.critic_h3[0].fc1.weight.val().grad(&grads),
+                ),
+                (
+                    "critic_h3.1.fc2",
+                    model.critic_h3[1].fc2.weight.val().grad(&grads),
+                ),
+                (
                     "ptr_my_summ_k",
                     model.ptr_my_summ_k.weight.val().grad(&grads),
                 ),
@@ -2533,6 +2816,7 @@ mod tests {
                 ("critic_hl", model.critic_hl.weight.val().grad(&grads)),
                 ("critic_win", model.critic_win.weight.val().grad(&grads)),
                 ("pwin_fc2", model.pwin_fc2.weight.val().grad(&grads)),
+                ("belief_fc1", model.belief_fc1.weight.val().grad(&grads)),
                 ("belief_fc2", model.belief_fc2.weight.val().grad(&grads)),
                 ("aux_eor_hp", model.aux_eor_hp.weight.val().grad(&grads)),
                 ("aux_eor_ko", model.aux_eor_ko.weight.val().grad(&grads)),
@@ -2573,16 +2857,43 @@ mod tests {
             );
         }
 
-        // Verify 2-hop cross-attention placement on n_layers = 4 (layers 0 & 3 only)
+        // Verify Alt-A1-Fixed layer schedule for L=2, L=4, L=6
+        assert_eq!(layer_schedule(0, 2), (true, true));
+        assert_eq!(layer_schedule(1, 2), (false, true));
+
+        assert_eq!(layer_schedule(0, 4), (true, true));
+        assert_eq!(layer_schedule(1, 4), (false, false));
+        assert_eq!(layer_schedule(2, 4), (true, false));
+        assert_eq!(layer_schedule(3, 4), (false, true));
+
+        // L=6: L0[C+S+F] -> L1[F] -> L2[S+F] -> L3[C+F] -> L4[F] -> L5[S+F]
+        let expected_l6 = [
+            (true, true),
+            (false, false),
+            (false, true),
+            (true, false),
+            (false, false),
+            (false, true),
+        ];
         let hop_cfg = RetaimNetConfig::new()
             .with_d_model(d)
             .with_n_heads(4)
-            .with_n_layers(4);
+            .with_n_layers(6)
+            .with_use_relu_sq(true);
         let hop_model = hop_cfg.init(&infer_device);
-        assert!(hop_model.blocks[0].cross_q.is_some());
-        assert!(hop_model.blocks[1].cross_q.is_none());
-        assert!(hop_model.blocks[2].cross_q.is_none());
-        assert!(hop_model.blocks[3].cross_q.is_some());
+        for (i, &(exp_c, exp_s)) in expected_l6.iter().enumerate() {
+            assert_eq!(
+                layer_schedule(i, 6),
+                (exp_c, exp_s),
+                "schedule mismatch at L{i}"
+            );
+            assert_eq!(hop_model.blocks[i].cross_q.is_some(), exp_c);
+            assert_eq!(hop_model.blocks[i].cross_gate.is_some(), exp_c);
+            assert_eq!(hop_model.blocks[i].cross_o.is_some(), exp_c);
+            assert_eq!(hop_model.blocks[i].qkv.is_some(), exp_s);
+            assert_eq!(hop_model.blocks[i].self_gate.is_some(), exp_s);
+            assert_eq!(hop_model.blocks[i].o_proj.is_some(), exp_s);
+        }
 
         // Verify custom vocab_size != 8192 remains safe for id_emb and static_sem lookups
         let custom_model = RetaimNetConfig::new()
@@ -2612,7 +2923,7 @@ mod tests {
         let cfg = RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(4)
-            .with_n_layers(2)
+            .with_n_layers(6)
             .with_use_relu_sq(true);
         let src = cfg.init(&device);
 
@@ -2737,7 +3048,7 @@ mod tests {
             let model = RetaimNetConfig::new()
                 .with_d_model(d)
                 .with_n_heads(4)
-                .with_n_layers(2)
+                .with_n_layers(6)
                 .with_use_relu_sq(use_relu_sq)
                 .init(&device);
 

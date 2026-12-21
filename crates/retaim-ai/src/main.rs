@@ -726,7 +726,7 @@ impl MatchThoughtLogger {
             "my_who": my_who,
             "name": name,
             "server": server,
-            "arch": "v5.0-compact-core32-ctx64",
+            "arch": retaim_env::ARCH_NAME,
             "retaim_commit": env!("RETAIM_GIT_SHA"),
             "built_at_utc": env!("RETAIM_BUILD_UTC"),
             "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
@@ -1706,7 +1706,13 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
         assert_eq!(priv_shape, vec![bsz, PRIVILEGED_DIM]);
         let priv_t =
             Tensor::<1>::from_data(priv_v.as_slice(), &cpu_device).reshape([bsz, PRIVILEGED_DIM]);
-        let out_all = net.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let out_all = net.forward_all(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            priv_t.clone(),
+            msk_t.clone(),
+        );
         if g_hdr.json.get("v_oracle_logits").is_some() {
             let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "v_oracle_logits").unwrap();
             let g: Vec<f32> = out_all.v_oracle_logits.into_data().try_to_vec().unwrap();
@@ -1742,6 +1748,37 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
             let g: Vec<f32> = out_all.aux_char_surv.into_data().try_to_vec().unwrap();
             let d = check_tensor_close("aux_char_surv", &g, &r, tol);
             extra_msg.push_str(&format!(" char_surv={d:.2e}"));
+        }
+        if g_hdr.json.get("p_win_val_oracle").is_some()
+            && g_hdr.json.get("oracle_win_val").is_some()
+        {
+            let (_, ref_pwo) =
+                read_safetensors_tensor_f32(golden_p, &g_hdr, "p_win_val_oracle").unwrap();
+            let (_, ref_owv) =
+                read_safetensors_tensor_f32(golden_p, &g_hdr, "oracle_win_val").unwrap();
+            let (so_lp_t, so_pw_t, so_ow_t) =
+                net.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
+            let so_lp: Vec<f32> = so_lp_t.into_data().try_to_vec().unwrap();
+            let so_pw: Vec<f32> = so_pw_t.into_data().try_to_vec().unwrap();
+            let so_ow: Vec<f32> = so_ow_t.into_data().try_to_vec().unwrap();
+            let mut max_so_lp = 0.0f32;
+            for b in 0..bsz {
+                for a in 0..ACTION_SPACE_SIZE {
+                    let idx = b * ACTION_SPACE_SIZE + a;
+                    if msk_v[idx] > 0.5 {
+                        max_so_lp = max_so_lp.max((so_lp[idx] - ref_lp[idx]).abs());
+                    }
+                }
+            }
+            assert!(
+                max_so_lp < tol,
+                "parity FAIL on `forward_search_with_oracle.log_probs`: max_abs_diff={max_so_lp:.3e} >= tol={tol:.3e}"
+            );
+            let d_pw = check_tensor_close("p_win_val_oracle", &so_pw, &ref_pwo, tol);
+            let d_ow = check_tensor_close("oracle_win_val", &so_ow, &ref_owv, tol);
+            extra_msg.push_str(&format!(
+                " so_lp={max_so_lp:.2e} so_pwin={d_pw:.2e} so_owin={d_ow:.2e}"
+            ));
         }
     }
 
@@ -2698,7 +2735,7 @@ mod tests {
             .collect();
         assert!(lines.len() >= 3, "expected config + 2 train lines");
         assert_eq!(lines[0]["type"], "config");
-        assert_eq!(lines[0]["arch"], "v5.0-compact-core32-ctx64");
+        assert_eq!(lines[0]["arch"], retaim_env::ARCH_NAME);
         let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
         for key in [
             "loss",

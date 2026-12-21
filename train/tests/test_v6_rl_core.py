@@ -44,10 +44,10 @@ def _ensure_native_stub_if_missing() -> None:
     sys.modules["retaim_train"] = pkg
 
     native_stub = types.ModuleType("retaim_train._retaim_native")
-    native_stub.ARCH_NAME = "v5_compact_core32_ctx64"
+    native_stub.ARCH_NAME = "v6.0-alt-a1-fixed-h3-qwen-g144"
     native_stub.VOCAB_HASH_HEX = "0" * 16
-    native_stub.ACTOR_OBS_DIM = 2368
-    native_stub.GLOBAL_FEAT_DIM = 64
+    native_stub.ACTOR_OBS_DIM = 2448
+    native_stub.GLOBAL_FEAT_DIM = 144
     native_stub.NUM_ENTITY_TOKENS = 96
     native_stub.CORE_TOKENS = 32
     native_stub.CONTEXT_TOKENS = 64
@@ -59,7 +59,7 @@ def _ensure_native_stub_if_missing() -> None:
     native_stub.PLAY_TARGETS_PER_CARD = 5
     native_stub.VOCAB_SIZE = 8192
     native_stub.DENSE_VOCAB_SIZE = 5400
-    native_stub.STATIC_SEM_DIM = 32
+    native_stub.STATIC_SEM_DIM = 64
     native_stub.HL_NUM_BINS = 31
     native_stub.HL_VMIN = -1.5
     native_stub.HL_VMAX = 1.5
@@ -69,11 +69,13 @@ def _ensure_native_stub_if_missing() -> None:
     native_stub.ACTIVE_SKILLS_TOK_START = 16
     native_stub.MY_SUPPORTS_TOK_START = 21
     native_stub.OPP_SUMMONS_TOK_START = 25
-    native_stub.GLOBAL_CLS_TOK_IDX = 31
+    native_stub.GLOBAL_CLS_TOK_IDX = 29
     native_stub.HAND_BANK_FEAT_START = 14
     native_stub.HAND_BANK_FEAT_END = 19
-    native_stub.MY_SUMMONS_TOK_START = 32
-    native_stub.SELECT_CANDS_TOK_START = 36
+    native_stub.MY_SUMMONS_TOK_START = 37
+    native_stub.SELECT_CANDS_TOK_START = 32
+    native_stub.OPP_KNOWN_HAND_TOK_START = 83
+    native_stub.MAX_OPP_KNOWN_HAND = 4
     native_stub.upstream_info = lambda: ("stub", "stub")
     native_stub.hl_bin_centers = lambda: [0.0] * 31
     sys.modules["retaim_train._retaim_native"] = native_stub
@@ -444,6 +446,29 @@ class TestSchedulesAndPresets(unittest.TestCase):
         self.assertAlmostEqual(v5.reg_ema_tau, 0.0)
         self.assertIsNone(v5.rnad_eta_end)
         self.assertIsNone(v5.ent_coef_end)
+
+    def test_preset_blackwell_v6_fields(self) -> None:
+        cfg = self.train_mod.preset_config("blackwell-v6")
+        self.assertEqual(cfg.preset, "blackwell-v6")
+        self.assertEqual(cfg.decks_path, "decks/v6_curriculum.toml")
+        self.assertEqual(cfg.num_envs, 2048)
+        self.assertEqual(cfg.rollout_steps, 128)
+        self.assertEqual(cfg.gamma, 1.0)
+        self.assertEqual(cfg.d_model, 384)
+        self.assertEqual(cfg.n_heads, 6)
+        self.assertEqual(cfg.n_layers, 6)
+        self.assertTrue(cfg.use_relu_sq)
+        self.assertEqual(cfg.optimizer, "sliced-muon")
+        self.assertTrue(cfg.sp_only_value_loss)
+        self.assertAlmostEqual(cfg.pwin_z_weight, 0.75)
+        self.assertEqual(cfg.lr_schedule, "wsd")
+        self.assertAlmostEqual(cfg.reg_ema_tau, 0.02)
+        self.assertAlmostEqual(cfg.lr, 2.5e-4)
+        self.assertAlmostEqual(cfg.ent_coef, 0.015)
+        self.assertAlmostEqual(cfg.ent_coef_end, 0.004)
+        self.assertAlmostEqual(cfg.rnad_eta, 0.025)
+        self.assertAlmostEqual(cfg.rnad_eta_end, 0.005)
+        self.assertEqual(cfg.total_updates, 5725)
 
 
 if __name__ == "__main__":

@@ -2593,6 +2593,7 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
                         def_idx: didx,
                         not_initial: is_non_initial,
                         uninit_vars: false,
+                        is_revealed: true,
                         vars: retaim_core::v2::primitives::compute_inserted_vars(
                             reg.entities[usize::from(didx)].var_configs,
                             None,

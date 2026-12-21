@@ -62,7 +62,7 @@ const OPP_SUMMONS_LEN: usize = 4;
 const SELECT_CANDS_LEN: usize = 5;
 const PTR_CTX_LEN: usize = SELECT_CANDS_LEN + MY_SUMMONS_LEN; // 9
 const EMB_DIM: usize = 32;
-const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 88
+const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 120
 const PTR_DIM: usize = 32;
 const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START; // 5
 const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1; // 4
@@ -76,7 +76,7 @@ const _: () = assert!(HEAD_DIM == 64);
 const _: () = assert!(SELECT_CANDS_CTX_START == 0);
 const _: () = assert!(MY_SUMMONS_CTX_START == SELECT_CANDS_LEN);
 const _: () = assert!(PTR_CTX_LEN == 9);
-const _: () = assert!(TOKEN_IN_DIM == 88);
+const _: () = assert!(TOKEN_IN_DIM == 120);
 const _: () = assert!(PTR_BANKS == 5);
 const _: () = assert!(PTR_TARGET_SLOTS == 4);
 const _: () = assert!(HEAD_META_DIM == 23);
