@@ -22,6 +22,18 @@ const MIN_EXACT_TEMPLATES: usize = 4;
 const EXACT_TEAM_LOG_BONUS: f32 = 2.5;
 /// Laplace tech-card swap tolerance per excess seen copy (`ln(0.08)`).
 const TECH_SWAP_LOG_PENALTY: f32 = -2.525_728_7;
+/// Burst / tempo staple card IDs eligible for opt-in posterior tilting
+/// (Gambler's, Gladiator's, Lyresong, Narration Footnotes, Blessing From 'M', Cleaning Time).
+pub const BURST_STAPLE_IDS: [OfficialId; 6] = [312004, 312029, 332024, 332052, 332054, 332062];
+
+#[inline]
+fn sanitize_burst_tilt(burst_tilt: f32) -> f32 {
+    if !burst_tilt.is_finite() || burst_tilt <= 0.0 {
+        0.0
+    } else {
+        burst_tilt.min(3.0)
+    }
+}
 
 /// Sorted ascending by `OfficialId` for branch-predictable binary search.
 static CARD_COND_RATE_X10K: &[(OfficialId, u16)] = &[
@@ -703,6 +715,7 @@ pub struct OppDeckPosterior {
     /// Publicly seen initial-deck card counts, sorted ascending by `OfficialId`.
     seen_counts: Vec<(OfficialId, u8)>,
     legend_already_seen: bool,
+    burst_tilt: f32,
     n_exact_templates: u16,
     #[cfg_attr(not(test), allow(dead_code))]
     used_pair_fallback: bool,
@@ -717,11 +730,24 @@ impl OppDeckPosterior {
     }
 
     /// Construct a posterior while also honoring an externally observed `legend_used` flag.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
     pub fn from_evidence_with_legend(
         opp_chars: [u32; 3],
         seen_counts: &[(u32, u8)],
         legend_used: bool,
     ) -> Self {
+        Self::from_evidence_with_legend_and_burst_tilt(opp_chars, seen_counts, legend_used, 0.0)
+    }
+
+    /// Construct a posterior with optional `legend_used` and burst-staple posterior tilt.
+    pub fn from_evidence_with_legend_and_burst_tilt(
+        opp_chars: [u32; 3],
+        seen_counts: &[(u32, u8)],
+        legend_used: bool,
+        burst_tilt: f32,
+    ) -> Self {
+        let burst_tilt = sanitize_burst_tilt(burst_tilt);
         let lib = global_library();
         let team_key = canonical_team_key(opp_chars);
 
@@ -772,6 +798,19 @@ impl OppDeckPosterior {
                     ll += f32::from(s - c) * TECH_SWAP_LOG_PENALTY;
                 }
             }
+            if burst_tilt > 0.0 {
+                let mut unseen_burst = 0u8;
+                for &bid in &BURST_STAPLE_IDS {
+                    let c = count_in_template(tmpl, bid);
+                    if c > 0 {
+                        let s = merged_seen
+                            .binary_search_by_key(&bid, |&(id, _)| id)
+                            .map_or(0, |i| merged_seen[i].1);
+                        unseen_burst = unseen_burst.saturating_add(c.saturating_sub(s));
+                    }
+                }
+                ll += burst_tilt * 0.25 * f32::from(unseen_burst);
+            }
             ll
         };
 
@@ -804,6 +843,7 @@ impl OppDeckPosterior {
                 candidates: Vec::new(),
                 seen_counts: merged_seen,
                 legend_already_seen,
+                burst_tilt,
                 n_exact_templates,
                 used_pair_fallback,
             };
@@ -844,9 +884,16 @@ impl OppDeckPosterior {
             candidates: weights,
             seen_counts: merged_seen,
             legend_already_seen,
+            burst_tilt,
             n_exact_templates,
             used_pair_fallback,
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn burst_tilt(&self) -> f32 {
+        self.burst_tilt
     }
 
     #[inline]
@@ -972,11 +1019,14 @@ impl OppDeckPosterior {
                 if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
                     continue;
                 }
-                let w = if slot.weight.is_finite() {
+                let mut w = if slot.weight.is_finite() {
                     slot.weight.max(1e-4)
                 } else {
                     1e-4
                 };
+                if self.burst_tilt > 0.0 && BURST_STAPLE_IDS.contains(&slot.official_id) {
+                    w = (w * (1.0 + self.burst_tilt)).max(1e-4);
+                }
                 for _ in 0..slot.rem_copies {
                     let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                     keyed.push((-u.ln() / w, slot.official_id, slot.is_legend));
@@ -1312,5 +1362,187 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn burst_tilt_zero_is_bit_identical_to_default_posterior() {
+        let lib = global_library();
+        let (team_key, _) = lib
+            .team_ranges
+            .iter()
+            .find(|&(_, &(_, len))| len >= 2)
+            .map(|(&k, &r)| (k, r))
+            .expect("team with >= 2 templates");
+        let p_ref = OppDeckPosterior::from_evidence_with_legend(team_key, &[], false);
+        let p_zero =
+            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 0.0);
+        let p_neg =
+            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, -1.5);
+        let p_nan = OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(
+            team_key,
+            &[],
+            false,
+            f32::NAN,
+        );
+        assert_eq!(p_zero.burst_tilt(), 0.0);
+        assert_eq!(p_neg.burst_tilt(), 0.0);
+        assert_eq!(p_nan.burst_tilt(), 0.0);
+        assert_eq!(p_ref.candidates.len(), p_zero.candidates.len());
+        for (a, b) in p_ref.candidates.iter().zip(p_zero.candidates.iter()) {
+            assert_eq!(a.0, b.0);
+            assert_eq!(a.1.to_bits(), b.1.to_bits());
+        }
+        assert_eq!(p_ref.candidates, p_neg.candidates);
+        assert_eq!(p_ref.candidates, p_nan.candidates);
+
+        let legal_pool = build_test_legal_pool(team_key, &[], false);
+        for seed in 1..8u32 {
+            let mut rng_a = MinStdRng::new(seed * 131);
+            let mut rng_b = MinStdRng::new(seed * 131);
+            assert_eq!(
+                p_ref.sample_coherent_deck(30, &legal_pool, false, &mut rng_a),
+                p_zero.sample_coherent_deck(30, &legal_pool, false, &mut rng_b),
+            );
+        }
+    }
+
+    #[test]
+    fn burst_tilt_positive_boosts_unseen_burst_staples_and_respects_caps() {
+        let lib = global_library();
+        // Find a team whose templates disagree on unseen burst-staple counts.
+        let team_key = lib
+            .team_ranges
+            .iter()
+            .find_map(|(&k, &(s, len))| {
+                if len < 2 {
+                    return None;
+                }
+                let slice = &lib.team_tmpls[s as usize..(s + len) as usize];
+                let mut min_b = u8::MAX;
+                let mut max_b = 0u8;
+                for &ti in slice {
+                    let tmpl = &lib.templates[ti as usize];
+                    let cnt: u8 = BURST_STAPLE_IDS
+                        .iter()
+                        .map(|&bid| count_in_template(tmpl, bid))
+                        .fold(0u8, u8::saturating_add);
+                    min_b = min_b.min(cnt);
+                    max_b = max_b.max(cnt);
+                }
+                (max_b > min_b).then_some(k)
+            })
+            .expect("universal pool has a team with varying burst staple counts");
+
+        let p0 =
+            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 0.0);
+        let p_hi =
+            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 2.0);
+        let p_clamped =
+            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 99.0);
+        assert_eq!(p_clamped.burst_tilt(), 3.0);
+
+        let exp_burst = |p: &OppDeckPosterior| -> f32 {
+            BURST_STAPLE_IDS
+                .iter()
+                .map(|&bid| p.posterior_card_weight(bid).unwrap_or(0.0))
+                .sum()
+        };
+        let e0 = exp_burst(&p0);
+        let e_hi = exp_burst(&p_hi);
+        assert!(
+            e_hi > e0,
+            "expected positive burst_tilt to strictly increase expected unseen burst staples ({e_hi} vs {e0})"
+        );
+        assert!((p_hi.candidate_probs_sum() - 1.0).abs() < 1e-4);
+
+        // Verify fallback sampling rate strictly increases for burst staples when no template matches.
+        let synthetic_post_0 = OppDeckPosterior {
+            candidates: Vec::new(),
+            seen_counts: Vec::new(),
+            legend_already_seen: false,
+            burst_tilt: 0.0,
+            n_exact_templates: 0,
+            used_pair_fallback: false,
+        };
+        let synthetic_post_hi = OppDeckPosterior {
+            burst_tilt: 3.0,
+            ..synthetic_post_0.clone()
+        };
+        let mut pool = Vec::new();
+        for &bid in &BURST_STAPLE_IDS {
+            pool.push(LegalCardSlot {
+                official_id: bid,
+                rem_copies: 2,
+                is_legend: false,
+                weight: 1.0,
+            });
+        }
+        for oid in 311101..311121u32 {
+            pool.push(LegalCardSlot {
+                official_id: oid,
+                rem_copies: 2,
+                is_legend: false,
+                weight: 1.0,
+            });
+        }
+        let trials = 200u32;
+        let mut hits_0 = 0usize;
+        let mut hits_hi = 0usize;
+        let mut hits_hi_repeat = 0usize;
+        for seed in 1..=trials {
+            let mut r0 = MinStdRng::new(seed * 17 + 3);
+            let mut r1 = MinStdRng::new(seed * 17 + 3);
+            let mut r2 = MinStdRng::new(seed * 17 + 3);
+            let s0 = synthetic_post_0.sample_coherent_deck(10, &pool, false, &mut r0);
+            let s1 = synthetic_post_hi.sample_coherent_deck(10, &pool, false, &mut r1);
+            let s2 = synthetic_post_hi.sample_coherent_deck(10, &pool, false, &mut r2);
+            assert_eq!(s1, s2, "fallback sampling must be deterministic");
+            assert_eq!(s1.len(), 10);
+            let mut counts = HashMap::new();
+            for &oid in &s1 {
+                *counts.entry(oid).or_insert(0u8) += 1;
+                if BURST_STAPLE_IDS.contains(&oid) {
+                    hits_hi += 1;
+                }
+            }
+            for &c in counts.values() {
+                assert!(c <= 2, "exceeded copy limit in fallback sampling");
+            }
+            hits_0 += s0
+                .iter()
+                .filter(|oid| BURST_STAPLE_IDS.contains(oid))
+                .count();
+            hits_hi_repeat += s2
+                .iter()
+                .filter(|oid| BURST_STAPLE_IDS.contains(oid))
+                .count();
+        }
+        assert_eq!(hits_hi, hits_hi_repeat);
+        assert!(
+            hits_hi > hits_0,
+            "expected fallback burst sampling rate to increase ({hits_hi} vs {hits_0})"
+        );
+
+        // Verify full legal-pool sampling with tilt preserves copy limits, legend cap, and determinism.
+        let legal_pool = build_test_legal_pool(team_key, &[], false);
+        let mut ra = MinStdRng::new(9001);
+        let mut rb = MinStdRng::new(9001);
+        let sa = p_hi.sample_coherent_deck(30, &legal_pool, false, &mut ra);
+        let sb = p_hi.sample_coherent_deck(30, &legal_pool, false, &mut rb);
+        assert_eq!(sa, sb);
+        assert_eq!(sa.len(), 30);
+        let mut counts: HashMap<OfficialId, u8> = HashMap::new();
+        let mut legends = 0usize;
+        for &oid in &sa {
+            let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+            let ed = &REGISTRY_V2.entities[usize::from(di)];
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                legends += 1;
+            }
+            let c = counts.entry(oid).or_insert(0);
+            *c += 1;
+            assert!(usize::from(*c) <= card_max_copies(ed));
+        }
+        assert!(legends <= 1);
     }
 }

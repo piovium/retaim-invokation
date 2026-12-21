@@ -48,6 +48,8 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 ## 3. Exact `retaim-ai` CLI Reference
 
+Training is 100% PyTorch CUDA in `train/` (`retaim-ai train` was removed). `retaim-ai` is an inference, evaluation, arena, KOTH serving, and parity-verification binary:
+
 ```bash
 cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-parity> [OPTIONS]
 ```
@@ -63,9 +65,9 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-
 | `l4` | `256 / 8 / 4` | `checkpoints/gcp_l4_sota_v50` |
 | `cpu` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
 
-- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq` (auto-loaded from `.safetensors`/`.state.json`/`.meta.json`; CLI overrides fail fast on mismatch), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-oracle-leaf`
-- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-oracle-leaf`
-- `arena`: `--ckpt-a`, `--ckpt-b`, `--decks`, `--games 64`, `--seed 42`, `--precision`, `--c-puct`, `--deadline-ms`, per-side `--search-worlds-{a,b}` (`1..=32`), `--search-sims-{a,b}`, `--search-max-actions-{a,b}`, `--ood-tail-thresh-{a,b}`, `--root-min-keep-{a,b}`, `--opp-oracle-leaf-{a,b}`, arch flags `--d-model-{a,b}`, `--heads-{a,b}`, `--layers-{a,b}`, `--ffn-mult-{a,b}`, `--actor-h3-blocks-{a,b}`, `--critic-h3-blocks-{a,b}`, `--relu-sq-{a,b}`
+- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq` (auto-loaded from `.safetensors`/`.state.json`/`.meta.json`; CLI overrides fail fast on mismatch), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`
+- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`
+- `arena`: `--ckpt-a`, `--ckpt-b`, `--decks`, `--games 64`, `--seed 42`, `--precision`, `--c-puct`, `--deadline-ms`, per-side `--search-worlds-{a,b}` (`1..=32`), `--search-sims-{a,b}`, `--search-max-actions-{a,b}`, `--ood-tail-thresh-{a,b}`, `--root-min-keep-{a,b}`, `--opp-burst-tilt-{a,b}`, `--adaptive-budget-{a,b}`, `--opp-oracle-leaf-{a,b}`, arch flags `--d-model-{a,b}`, `--heads-{a,b}`, `--layers-{a,b}`, `--ffn-mult-{a,b}`, `--actor-h3-blocks-{a,b}`, `--critic-h3-blocks-{a,b}`, `--relu-sq-{a,b}`
 - `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--tol 1e-4]` (auto-loads arch, verifies fail-closed metadata, asserts `< tol` on all heads including oracle search values & 100% argmax match)
 
 ### PyTorch Blackwell Trainer (`train/`, isolated via `train/mise.toml` + `uv` + `maturin`)

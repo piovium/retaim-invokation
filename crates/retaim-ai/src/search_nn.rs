@@ -94,6 +94,10 @@ pub struct BeliefSearchConfig {
     pub ood_tail_threshold: f32,
     /// Minimum number of top-prior root candidates preserved by Action-root nucleus pruning.
     pub root_min_keep: usize,
+    /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled, clamped to `[0.0, 3.0]`).
+    pub opp_burst_tilt: f32,
+    /// Opt-in dynamic early-stopping based on live inter-world `world_q_std` variance.
+    pub adaptive_budget: bool,
 }
 
 impl Default for BeliefSearchConfig {
@@ -108,6 +112,8 @@ impl Default for BeliefSearchConfig {
             use_opp_oracle_leaf: false,
             ood_tail_threshold: DEFAULT_OOD_TAIL_THRESHOLD,
             root_min_keep: 2,
+            opp_burst_tilt: 0.0,
+            adaptive_budget: false,
         }
     }
 }
@@ -1060,6 +1066,7 @@ impl OppLegalCardPool {
         game: &GameV2,
         observer: u8,
         evidence: Option<&OppDeckEvidence>,
+        opp_burst_tilt: f32,
     ) -> Self {
         let opp = ((observer & 1) ^ 1) as usize;
         let p_opp = &game.state.players[opp];
@@ -1155,11 +1162,13 @@ impl OppLegalCardPool {
             MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
 
         let team_prior = crate::opp_card_prior::TeamDeckPrior::lookup(team_char_ids);
-        let posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_legend(
-            team_char_ids,
-            &seen_oid_pairs,
-            legend_already_seen,
-        );
+        let posterior =
+            crate::opp_card_prior::OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(
+                team_char_ids,
+                &seen_oid_pairs,
+                legend_already_seen,
+                opp_burst_tilt,
+            );
         let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
         let opp_pair_fallback_used = posterior.used_pair_fallback();
@@ -1273,7 +1282,7 @@ fn sample_belief_determinization(
     root_belief: &[f32; PRIVILEGED_DIM],
     rng: &mut MinStdRng,
 ) -> GameV2 {
-    let pool = OppLegalCardPool::build(reg, game, observer, None);
+    let pool = OppLegalCardPool::build(reg, game, observer, None, 0.0);
     sample_belief_determinization_with_pool(
         reg,
         game,
@@ -1739,6 +1748,99 @@ fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool, threshold: f32) -> 
         ((root_rel_lp - threshold) * 0.005).clamp(-0.20, 0.0)
     } else {
         0.0
+    }
+}
+
+/// Compute how many top-prior candidates survive Action-root nucleus pruning.
+/// Keeps top-k covering 99% cumulative probability or `p >= 0.005`, clamped to
+/// `[root_min_keep.max(2), max_considered_actions.max(2)]`.
+fn action_root_nucleus_keep(
+    candidates: &[(usize, usize)],
+    root_lp: &[f32; ACTION_SPACE_SIZE],
+    max_considered_actions: usize,
+    root_min_keep: usize,
+) -> usize {
+    let max_m = max_considered_actions.max(2).min(candidates.len());
+    let max_lp = candidates
+        .iter()
+        .map(|&(a, _)| root_lp[a])
+        .filter(|v| v.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f32 = candidates
+        .iter()
+        .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
+        .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+        .sum();
+    let mut cum_prob = 0.0f32;
+    let mut keep = 0usize;
+    let min_keep = root_min_keep.max(2).min(max_m);
+    for &(a, _) in candidates {
+        if keep >= max_m {
+            break;
+        }
+        let prob =
+            if sum_exp.is_finite() && sum_exp > 0.0 && root_lp[a].is_finite() && max_lp.is_finite()
+            {
+                (root_lp[a] - max_lp).exp() / sum_exp
+            } else {
+                0.0
+            };
+        if keep < min_keep || prob >= 0.005 || cum_prob < 0.99 {
+            keep += 1;
+            cum_prob += prob;
+        } else {
+            break;
+        }
+    }
+    keep.max(min_keep.min(candidates.len()))
+}
+
+/// Decide whether to trigger an early stop during Sequential Halving.
+/// When `adaptive_budget` is `false`, preserves the exact legacy `early_high_conf` /
+/// `early_blowout` rules. When `true`, suppresses `early_high_conf` under high inter-world
+/// disagreement (`std > 0.28`) and allows `early_low_var` under low variance (`std < 0.12`).
+fn adaptive_early_stop_reason(
+    best_v: u32,
+    second_v: u32,
+    q_gap: f32,
+    p_max: f32,
+    best_matches_top_prior: bool,
+    cur_world_q_std: Option<f32>,
+    adaptive_budget: bool,
+) -> Option<&'static str> {
+    let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
+    if !adaptive_budget {
+        let high_conf = best_v >= 128
+            && second_v >= 128
+            && q_gap > 0.25
+            && p_max > 0.92
+            && best_matches_top_prior;
+        return if high_conf {
+            Some("early_high_conf")
+        } else if blowout {
+            Some("early_blowout")
+        } else {
+            None
+        };
+    }
+    let high_var = cur_world_q_std.is_some_and(|s| s > 0.28);
+    let low_var = cur_world_q_std.is_some_and(|s| s < 0.12);
+    let high_conf = !high_var
+        && best_v >= 128
+        && second_v >= 128
+        && q_gap > 0.25
+        && p_max > 0.92
+        && best_matches_top_prior;
+    let early_low_var =
+        low_var && best_v >= 96 && second_v >= 96 && q_gap > 0.22 && best_matches_top_prior;
+    if high_conf {
+        Some("early_high_conf")
+    } else if early_low_var {
+        Some("early_low_var")
+    } else if blowout {
+        Some("early_blowout")
+    } else {
+        None
     }
 }
 
@@ -3086,7 +3188,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
     let opp_pool = cfg
         .blind_opp_deck
-        .then(|| OppLegalCardPool::build(reg, game, observer, evidence));
+        .then(|| OppLegalCardPool::build(reg, game, observer, evidence, cfg.opp_burst_tilt));
     let mut stats = SearchStats {
         stop_reason: "budget",
         ..SearchStats::default()
@@ -3357,42 +3459,14 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         }
     } else if !is_init_active {
         // Action-root nucleus pruning: keep top-k covering 99% cumulative prob or p >= 0.005,
-        // clamped to [2, max_considered_actions].
-        let max_m = cfg.max_considered_actions.max(2).min(candidates.len());
-        let max_lp = candidates
-            .iter()
-            .map(|&(a, _)| root_lp[a])
-            .filter(|v| v.is_finite())
-            .fold(f32::NEG_INFINITY, f32::max);
-        let sum_exp: f32 = candidates
-            .iter()
-            .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
-            .map(|&(a, _)| (root_lp[a] - max_lp).exp())
-            .sum();
-        let mut cum_prob = 0.0f32;
-        let mut keep = 0usize;
-        let min_keep = cfg.root_min_keep.max(2).min(max_m);
-        for &(a, _) in &candidates {
-            if keep >= max_m {
-                break;
-            }
-            let prob = if sum_exp.is_finite()
-                && sum_exp > 0.0
-                && root_lp[a].is_finite()
-                && max_lp.is_finite()
-            {
-                (root_lp[a] - max_lp).exp() / sum_exp
-            } else {
-                0.0
-            };
-            if keep < min_keep || prob >= 0.005 || cum_prob < 0.99 {
-                keep += 1;
-                cum_prob += prob;
-            } else {
-                break;
-            }
-        }
-        candidates.truncate(keep.max(min_keep.min(candidates.len())));
+        // clamped to [root_min_keep.max(2), max_considered_actions].
+        let keep = action_root_nucleus_keep(
+            &candidates,
+            &root_lp,
+            cfg.max_considered_actions,
+            cfg.root_min_keep,
+        );
+        candidates.truncate(keep);
     } else {
         let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
         candidates.truncate(m_init);
@@ -3919,7 +3993,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             }
 
             // Safe intra-phase early stopping (fixes dead post-truncate check on m_cur == 2).
-            if deadline.is_some()
+            if (deadline.is_some() || cfg.adaptive_budget)
                 && total_budget >= 512
                 && m_cur >= 2
                 && cand_done >= 128
@@ -3949,18 +4023,18 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     }
                 }
                 let q_gap = best_q - second_q;
-                let high_conf = best_v >= 128
-                    && second_v >= 128
-                    && q_gap > 0.25
-                    && p_max > 0.92
-                    && best_a == top_prior_action;
-                let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
-                if high_conf || blowout {
-                    stats.stop_reason = if high_conf {
-                        "early_high_conf"
-                    } else {
-                        "early_blowout"
-                    };
+                let cur_world_q_std =
+                    (w_v_count >= 8).then(|| (w_v_m2 / (w_v_count as f64)).max(0.0).sqrt() as f32);
+                if let Some(reason) = adaptive_early_stop_reason(
+                    best_v,
+                    second_v,
+                    q_gap,
+                    p_max,
+                    best_a == top_prior_action,
+                    cur_world_q_std,
+                    cfg.adaptive_budget,
+                ) {
+                    stats.stop_reason = reason;
                     break 'phase_loop;
                 }
             }
@@ -4033,7 +4107,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             s2.total_cmp(&s1)
         });
         // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
-        if deadline.is_some()
+        if (deadline.is_some() || cfg.adaptive_budget)
             && total_budget >= 512
             && phase + 1 < num_phases
             && candidates.len() >= 2
@@ -4046,18 +4120,18 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 let q0 = e0.value_sum / (e0.visits as f32);
                 let q1 = e1.value_sum / (e1.visits as f32);
                 let q_gap = q0 - q1;
-                let high_conf = e0.visits >= 128
-                    && e1.visits >= 128
-                    && q_gap > 0.25
-                    && p_max > 0.92
-                    && a0 == top_prior_action;
-                let blowout = e0.visits >= 256 && e1.visits >= 256 && q_gap > 0.40;
-                if high_conf || blowout {
-                    stats.stop_reason = if high_conf {
-                        "early_high_conf"
-                    } else {
-                        "early_blowout"
-                    };
+                let cur_world_q_std =
+                    (w_v_count >= 8).then(|| (w_v_m2 / (w_v_count as f64)).max(0.0).sqrt() as f32);
+                if let Some(reason) = adaptive_early_stop_reason(
+                    e0.visits,
+                    e1.visits,
+                    q_gap,
+                    p_max,
+                    a0 == top_prior_action,
+                    cur_world_q_std,
+                    cfg.adaptive_budget,
+                ) {
+                    stats.stop_reason = reason;
                     break;
                 }
             }
@@ -5059,7 +5133,7 @@ mod tests {
         }
 
         // Case 1: no Legend seen -> <= 1 Legend total, strict Resonance/Weapon/Talent legality, zero leak.
-        let pool_open = OppLegalCardPool::build(reg, &game, 0, None);
+        let pool_open = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
         let belief = [0.0f32; PRIVILEGED_DIM];
         let mut rng = MinStdRng::new(2026);
         let mut saw_non_liben = false;
@@ -5153,7 +5227,7 @@ mod tests {
             known_hand_slots: Vec::new(),
             ..OppDeckEvidence::default()
         };
-        let pool_ev = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
+        let pool_ev = OppLegalCardPool::build(reg, &game, 0, Some(&ev), 0.0);
         assert_eq!(pool_ev.unseen_budget, 2);
         assert!(pool_ev.legend_already_seen);
         let det_ev = sample_belief_determinization_with_pool(
@@ -5426,7 +5500,7 @@ mod tests {
             ],
             ..OppDeckEvidence::default()
         };
-        let pool = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
+        let pool = OppLegalCardPool::build(reg, &game, 0, Some(&ev), 0.0);
         let belief = [0.0f32; PRIVILEGED_DIM];
         let mut rng = MinStdRng::new(987654);
         let mut seen_slot1 = [false; 3];
@@ -6273,7 +6347,7 @@ mod tests {
             min_known_dice: [2, 0, 1, 2, 0, 0, 0, 0], // Omni=2, Hydro=1, Pyro=2
             ..OppDeckEvidence::default()
         };
-        let pool_mm = OppLegalCardPool::build(reg, &game, 0, Some(&ev_mm));
+        let pool_mm = OppLegalCardPool::build(reg, &game, 0, Some(&ev_mm), 0.0);
         for _ in 0..24 {
             let det = sample_belief_determinization_with_pool(
                 reg,
@@ -6298,7 +6372,7 @@ mod tests {
             min_known_dice: [0, 1, 0, 1, 0, 0, 0, 0], // Cryo=1, Pyro=1
             ..OppDeckEvidence::default()
         };
-        let pool_low = OppLegalCardPool::build(reg, &game, 0, Some(&ev_low));
+        let pool_low = OppLegalCardPool::build(reg, &game, 0, Some(&ev_low), 0.0);
         for _ in 0..24 {
             let det = sample_belief_determinization_with_pool(
                 reg,
@@ -6322,7 +6396,7 @@ mod tests {
             min_known_dice: [3, 3, 2, 2, 0, 0, 0, 0],
             ..OppDeckEvidence::default()
         };
-        let pool_bad = OppLegalCardPool::build(reg, &game, 0, Some(&ev_bad));
+        let pool_bad = OppLegalCardPool::build(reg, &game, 0, Some(&ev_bad), 0.0);
         for _ in 0..16 {
             let det = sample_belief_determinization_with_pool(
                 reg,
@@ -6376,7 +6450,7 @@ mod tests {
             legend_hint: OppLegendHint::Impossible,
             ..OppDeckEvidence::default()
         };
-        let pool_imp = OppLegalCardPool::build(reg, &game, 0, Some(&ev_imp));
+        let pool_imp = OppLegalCardPool::build(reg, &game, 0, Some(&ev_imp), 0.0);
         assert!(pool_imp.legend_already_seen);
         for _ in 0..32 {
             let det = sample_belief_determinization_with_pool(
@@ -6406,7 +6480,7 @@ mod tests {
             legend_hint: OppLegendHint::OnlyHandSlot(2),
             ..OppDeckEvidence::default()
         };
-        let pool_slot = OppLegalCardPool::build(reg, &game, 0, Some(&ev_slot));
+        let pool_slot = OppLegalCardPool::build(reg, &game, 0, Some(&ev_slot), 0.0);
         for _ in 0..32 {
             let det = sample_belief_determinization_with_pool(
                 reg,
@@ -6439,7 +6513,7 @@ mod tests {
             legend_hint: OppLegendHint::OnlyHandSlot(2),
             ..OppDeckEvidence::default()
         };
-        let pool_pinned = OppLegalCardPool::build(reg, &game, 0, Some(&ev_pinned));
+        let pool_pinned = OppLegalCardPool::build(reg, &game, 0, Some(&ev_pinned), 0.0);
         for _ in 0..24 {
             let det = sample_belief_determinization_with_pool(
                 reg,
@@ -6574,5 +6648,81 @@ mod tests {
             vec![true],
             "3 known Pyro dice should flag Diluc Searing Onslaught lethal on 3 HP"
         );
+    }
+
+    #[test]
+    fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
+        // Default mode ignores world_q_std and matches legacy early_high_conf / early_blowout rules.
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.50), false),
+            Some("early_high_conf")
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(96, 96, 0.23, 0.50, true, Some(0.05), false),
+            None
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(256, 256, 0.45, 0.30, false, Some(0.50), false),
+            Some("early_blowout")
+        );
+
+        // Adaptive mode suppresses early_high_conf under high inter-world variance (> 0.28).
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.29), true),
+            None
+        );
+        // Still allows early_high_conf when variance is moderate or unavailable.
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.20), true),
+            Some("early_high_conf")
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, true),
+            Some("early_high_conf")
+        );
+
+        // Adaptive mode triggers early_low_var when variance < 0.12, visits >= 96, q_gap > 0.22, top-prior agrees.
+        assert_eq!(
+            adaptive_early_stop_reason(96, 96, 0.23, 0.60, true, Some(0.11), true),
+            Some("early_low_var")
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(96, 96, 0.23, 0.60, false, Some(0.11), true),
+            None
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(95, 96, 0.23, 0.60, true, Some(0.11), true),
+            None
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(96, 96, 0.23, 0.60, true, Some(0.12), true),
+            None
+        );
+
+        // Blowout overrides high inter-world variance.
+        assert_eq!(
+            adaptive_early_stop_reason(256, 256, 0.45, 0.30, false, Some(0.50), true),
+            Some("early_blowout")
+        );
+    }
+
+    #[test]
+    fn action_root_nucleus_root_min_keep_preserves_four_candidates_above_99pct() {
+        let candidates: Vec<(usize, usize)> = (0..6).map(|i| (i, i)).collect();
+        let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+        // top1_p > 0.99 and remaining candidates each have p < 0.005.
+        root_lp[0] = 0.0;
+        root_lp[1] = -6.0;
+        root_lp[2] = -6.5;
+        root_lp[3] = -7.0;
+        root_lp[4] = -8.0;
+        root_lp[5] = -9.0;
+
+        let sum_exp: f32 = (0..6).map(|i| root_lp[i].exp()).sum();
+        let top1_p = root_lp[0].exp() / sum_exp;
+        assert!(top1_p > 0.99, "expected top1_p > 0.99, got {top1_p}");
+
+        assert_eq!(action_root_nucleus_keep(&candidates, &root_lp, 16, 2), 2);
+        assert_eq!(action_root_nucleus_keep(&candidates, &root_lp, 16, 4), 4);
     }
 }

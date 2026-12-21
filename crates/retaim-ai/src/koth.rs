@@ -789,6 +789,8 @@ struct KothConfig {
     opp_oracle_leaf: bool,
     ood_tail_threshold: f32,
     root_min_keep: usize,
+    opp_burst_tilt: f32,
+    adaptive_budget: bool,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -818,6 +820,9 @@ Options:
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
   --opp-oracle-leaf            Enable oracle leaf value on opponent search nodes
   --ood-tail-thresh <f32>      OOD tail penalty threshold for SO-ISMCTS
+  --root-min-keep <n>          Min top-prior candidates kept by nucleus pruning (default: 2)
+  --opp-burst-tilt <f32>       Posterior tilt for unseen burst-staple cards (default: 0.0)
+  --adaptive-budget            Enable variance-aware adaptive early stopping
   --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
   -h, --help                   Show this help message and exit"
@@ -855,6 +860,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         opp_oracle_leaf: false,
         ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
         root_min_keep: BeliefSearchConfig::default().root_min_keep,
+        opp_burst_tilt: BeliefSearchConfig::default().opp_burst_tilt,
+        adaptive_budget: BeliefSearchConfig::default().adaptive_budget,
         names_json: None,
         share_id_json: None,
     };
@@ -959,6 +966,13 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     .map_err(|_| format!("invalid --root-min-keep: `{raw}`"))?
                     .max(2);
             }
+            "--opp-burst-tilt" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.opp_burst_tilt = raw
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --opp-burst-tilt: `{raw}`"))?;
+            }
+            "--adaptive-budget" => cfg.adaptive_budget = true,
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
@@ -1421,6 +1435,8 @@ fn run_slot_loop(
         use_opp_oracle_leaf: cfg.opp_oracle_leaf,
         ood_tail_threshold: cfg.ood_tail_threshold,
         root_min_keep: cfg.root_min_keep,
+        opp_burst_tilt: cfg.opp_burst_tilt,
+        adaptive_budget: cfg.adaptive_budget,
         ..BeliefSearchConfig::default()
     });
 

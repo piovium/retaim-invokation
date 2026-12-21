@@ -752,6 +752,9 @@ impl MatchThoughtLogger {
                 "deadline_ms": sc.deadline_ms,
                 "use_opp_oracle_leaf": sc.use_opp_oracle_leaf,
                 "ood_tail_threshold": sc.ood_tail_threshold,
+                "root_min_keep": sc.root_min_keep,
+                "opp_burst_tilt": sc.opp_burst_tilt,
+                "adaptive_budget": sc.adaptive_budget,
             })
         });
         let rec = json!({
@@ -2130,9 +2133,10 @@ fn main() {
                     "--search-max-actions",
                     "--ood-tail-thresh",
                     "--root-min-keep",
+                    "--opp-burst-tilt",
                     "--precision",
                 ],
-                &["--relu-sq", "--opp-oracle-leaf"],
+                &["--relu-sq", "--opp-oracle-leaf", "--adaptive-budget"],
             );
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
@@ -2164,6 +2168,9 @@ fn main() {
             let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
                 .unwrap_or(BeliefSearchConfig::default().root_min_keep)
                 .max(2);
+            let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
+                .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
+            let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
             let precision_arg = arg_val(&args, "--precision");
             let net =
                 load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
@@ -2177,6 +2184,8 @@ fn main() {
                     use_opp_oracle_leaf,
                     ood_tail_threshold,
                     root_min_keep,
+                    opp_burst_tilt,
+                    adaptive_budget,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -2234,6 +2243,7 @@ fn main() {
                     "--search-max-actions",
                     "--ood-tail-thresh",
                     "--root-min-keep",
+                    "--opp-burst-tilt",
                     "--duration-mins",
                 ],
                 &[
@@ -2242,6 +2252,7 @@ fn main() {
                     "--heuristic",
                     "--private",
                     "--opp-oracle-leaf",
+                    "--adaptive-budget",
                     "--loop",
                 ],
             );
@@ -2380,6 +2391,9 @@ fn main() {
                 let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
                     .unwrap_or(BeliefSearchConfig::default().root_min_keep)
                     .max(2);
+                let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
+                    .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
+                let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
@@ -2387,6 +2401,8 @@ fn main() {
                     use_opp_oracle_leaf,
                     ood_tail_threshold,
                     root_min_keep,
+                    opp_burst_tilt,
+                    adaptive_budget,
                     ..BeliefSearchConfig::default()
                 });
                 let is_private = args.iter().any(|a| a == "--private");
@@ -2428,11 +2444,13 @@ fn main() {
                     "--search-max-actions-a",
                     "--ood-tail-thresh-a",
                     "--root-min-keep-a",
+                    "--opp-burst-tilt-a",
                     "--search-worlds-b",
                     "--search-sims-b",
                     "--search-max-actions-b",
                     "--ood-tail-thresh-b",
                     "--root-min-keep-b",
+                    "--opp-burst-tilt-b",
                     "--d-model-a",
                     "--heads-a",
                     "--layers-a",
@@ -2449,6 +2467,8 @@ fn main() {
                 &[
                     "--opp-oracle-leaf-a",
                     "--opp-oracle-leaf-b",
+                    "--adaptive-budget-a",
+                    "--adaptive-budget-b",
                     "--relu-sq-a",
                     "--relu-sq-b",
                 ],
@@ -2470,6 +2490,7 @@ fn main() {
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
             let default_ood_thresh = BeliefSearchConfig::default().ood_tail_threshold;
             let default_min_keep = BeliefSearchConfig::default().root_min_keep;
+            let default_burst_tilt = BeliefSearchConfig::default().opp_burst_tilt;
             let search_worlds_a: usize = parse_arg(&args, "--search-worlds-a").unwrap_or(16);
             validate_search_worlds(search_worlds_a, "--search-worlds-a");
             let side_a = ArenaSideConfig {
@@ -2484,6 +2505,9 @@ fn main() {
                 root_min_keep: parse_arg(&args, "--root-min-keep-a")
                     .unwrap_or(default_min_keep)
                     .max(2),
+                opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-a")
+                    .unwrap_or(default_burst_tilt),
+                adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-a"),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2499,6 +2523,9 @@ fn main() {
                 root_min_keep: parse_arg(&args, "--root-min-keep-b")
                     .unwrap_or(default_min_keep)
                     .max(2),
+                opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-b")
+                    .unwrap_or(default_burst_tilt),
+                adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-b"),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,
