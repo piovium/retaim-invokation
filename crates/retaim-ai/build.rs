@@ -49,8 +49,22 @@ fn utc_build_stamp() -> String {
 }
 
 fn main() {
-    if Path::new("../../.git/HEAD").exists() {
+    let head_path = Path::new("../../.git/HEAD");
+    if head_path.exists() {
         println!("cargo:rerun-if-changed=../../.git/HEAD");
+        if let Ok(head) = std::fs::read_to_string(head_path)
+            && let Some(git_ref) = head.trim().strip_prefix("ref: ")
+            && !git_ref.is_empty()
+            && !git_ref.contains("..")
+        {
+            let ref_path = format!("../../.git/{git_ref}");
+            if Path::new(&ref_path).exists() {
+                println!("cargo:rerun-if-changed={ref_path}");
+            }
+        }
+    }
+    if Path::new("../../.git/packed-refs").exists() {
+        println!("cargo:rerun-if-changed=../../.git/packed-refs");
     }
     println!("cargo:rustc-env=RETAIM_GIT_SHA={}", git_short_sha());
     println!("cargo:rustc-env=RETAIM_BUILD_UTC={}", utc_build_stamp());

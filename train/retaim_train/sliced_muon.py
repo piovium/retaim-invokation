@@ -6,7 +6,8 @@
 Standard Muon orthogonalizes fused `qkv [3d, d]` or `cross_kv [2d, d]` weights as a single matrix,
 coupling the singular spectra of Q, K, and V projections. `SlicedMuon` splits the momentum-adjusted
 gradient along `dim=0` into `slice_dim0` equal chunks, runs quintic Newton-Schulz-5 independently
-on each projection (scaled by `sqrt(max(1.0, rows / cols))`), and concatenates before applying
+on each projection (scaled by `0.2 * sqrt(max(rows, cols))`, matching PyTorch's
+`torch.optim.Muon(..., adjust_lr_fn="match_rms_adamw")`), and concatenates before applying
 decoupled weight decay and the step update.
 """
 
@@ -21,7 +22,37 @@ _NS_A = 3.4445
 _NS_B = -4.7750
 _NS_C = 2.0315
 
-_EXCLUDED_NAME_SUBSTRS = ("emb", "embed", "norm", "bias", "vocab", "lm_head")
+_EXCLUDED_NAME_SUBSTRS = (
+    "emb",
+    "embed",
+    "norm",
+    "bias",
+    "vocab",
+    "lm_head",
+    # Heterogeneous input projections
+    "token_fc",
+    "global_fc",
+    "char_equip_fc",
+    # Pointer / output heads
+    "ptr_card_q",
+    "ptr_my_char_k",
+    "ptr_opp_char_k",
+    "ptr_my_supp_k",
+    "ptr_my_summ_k",
+    "ptr_opp_summ_k",
+    "ptr_select_q",
+    "ptr_select_k",
+    "ptr_switch",
+    "ptr_skill",
+    "ptr_hand_scalars",
+    "ptr_mulligan",
+    "head_meta",
+    "belief_fc2",
+    "critic_hl",
+    "critic_win",
+    "pwin_fc",
+    "aux_",
+)
 
 
 def _zeropower_via_newtonschulz5(
@@ -136,14 +167,14 @@ class SlicedMuon(torch.optim.Optimizer):
                     ortho_slices: list[torch.Tensor] = []
                     for s in update.chunk(slice_dim0, dim=0):
                         rows, cols = s.shape
-                        scale = math.sqrt(max(1.0, rows / cols))
+                        scale = 0.2 * math.sqrt(max(rows, cols))
                         ortho_slices.append(
                             _zeropower_via_newtonschulz5(s, steps=ns_steps, eps=eps) * scale
                         )
                     ortho = torch.cat(ortho_slices, dim=0)
                 else:
                     rows, cols = update.shape
-                    scale = math.sqrt(max(1.0, rows / cols))
+                    scale = 0.2 * math.sqrt(max(rows, cols))
                     ortho = _zeropower_via_newtonschulz5(update, steps=ns_steps, eps=eps) * scale
 
                 if weight_decay != 0.0:
@@ -166,8 +197,11 @@ def build_sliced_muon_param_groups(
     Routing rules (for parameters with `requires_grad=True`):
     - Fused `qkv` 2D weights (`"qkv"` in name, `shape[0] == 3 * shape[1]`) -> `slice_dim0=3`.
     - Fused `cross_kv` / `kv` 2D weights (`"kv"` in name, `shape[0] == 2 * shape[1]`) -> `slice_dim0=2`.
-    - Other 2D hidden weights excluding embeddings, norms, biases, vocab/output heads, and
-      tiny matrices with `min(shape) < 32` -> `slice_dim0=1`.
+    - Other trunk 2D hidden weights (`blocks.*.{cross_q,cross_o,o_proj,relu_fc1,relu_fc2,gate_up,down}`,
+      `ptr_ctx_q`, `ptr_ctx_o`, `ctx_fc`, `actor_h3.*.{fc1,fc2}`, `critic_fc1`, `critic_h3.*.{fc1,fc2}`,
+      `belief_fc1`), excluding embeddings, norms, biases, vocab/output heads, heterogeneous input
+      projections (`token_fc`, `global_fc`, `char_equip_fc`), pointer/output heads, and tiny
+      matrices with `min(shape) < 32` -> `slice_dim0=1`.
     - Everything else -> `AdamW` (with weight decay on 2D non-embedding matrices, 0.0 otherwise).
     """
     eff_adamw_lr = lr if adamw_lr is None else adamw_lr

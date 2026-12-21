@@ -1,0 +1,2270 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Single-process multi-room King-of-the-Hill ("擂台") server (`retaim-ai koth`)
+// backed by a centralized micro-batching `InferenceServer`, plus a pure-Rust
+// opponent deck extractor matching `ts/src/koth/{koth_room,extract_opp_deck}.ts`.
+//
+// On-disk format compatibility:
+// - `<runs-dir>/slot<N>_deck.json` (atomic `.tmp` + rename)
+// - `<runs-dir>/stolen_decks.jsonl` (mutex-serialized append)
+// - `<runs-dir>/matches/*` (shared `MatchThoughtLogger` + official gameLog JSON)
+// - `<runs-dir>/bot_room<N>.log` (includes `Live room active: #<id> (<room_name>)`)
+// - `<runs-dir>/current_deployed_upd.txt` (single coordinator fail-closed hot-reload)
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use retaim_core::REGISTRY_V2;
+use retaim_core::share_code::{decode_share_code, encode_raw_share_ids_clean, encode_share_code};
+use retaim_proto::client::{DeckPayload, DeleteRoomOutcome, RoomCleanupHandle, ServerBotClient};
+use serde_json::{Value, json};
+
+use crate::inference::{InferenceClient, InferenceServer, try_load_checkpoint_on_device};
+use crate::ppo::{PpoConfig, try_load_meta_arch_cfg};
+use crate::search_nn::BeliefSearchConfig;
+use crate::{LiveRoomConfig, civil_from_days, init_optimal_device, run_live_room_once};
+
+const DEFAULT_SERVER_URL: &str = "https://play.piovium.org";
+const DEFAULT_CHECKPOINT_TEMPLATE: &str = "checkpoints/pt_bw_d384_l6_univ_u{upd}.ema.safetensors";
+const DEFAULT_SHARE_ID_REL: &str =
+    "vendor/genius-invokation/packages/assets-manager/src/data/share_id.json";
+const DEFAULT_CHS_NAMES_REL: &str =
+    "vendor/genius-invokation/packages/assets-manager/src/data/CHS/names.json";
+
+const BACKOFF_BASE_MS: u64 = 15_000;
+const BACKOFF_MAX_MS: u64 = 60_000;
+const BACKOFF_JITTER_MS: u64 = 3_000;
+const SERVER_RETRY_SECS: u64 = 15;
+const HEALTHY_SESSION_SECS: u64 = 60;
+const RELOAD_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
+const MAX_DEREF_DEPTH: usize = 64;
+
+/// Extracted opponent initial 3+30 deck and match-end forfeit telemetry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedDeck {
+    pub opp_who: usize,
+    pub opp_name: String,
+    pub characters: [u32; 3],
+    pub cards: [u32; 30],
+    pub share_code: String,
+    pub label: String,
+    pub outcome: String,
+    pub final_round: i64,
+    pub rpc_count: usize,
+    pub opp_conceded: bool,
+    pub opp_alive_count: usize,
+    pub opp_total_hp: i64,
+    pub is_instant_forfeit: bool,
+}
+
+/// Optional hints passed from live match execution into [`extract_opponent_deck_from_gamelog_json`].
+#[derive(Debug, Clone, Default)]
+pub struct ExtractHints<'a> {
+    pub my_who: Option<usize>,
+    pub outcome: Option<&'a str>,
+    pub final_round: Option<i64>,
+    pub rpc_count: Option<usize>,
+    pub bot_prefix: Option<&'a str>,
+    pub share_id_map: Option<&'a HashMap<u32, u16>>,
+    pub names_map: Option<&'a HashMap<String, String>>,
+}
+
+/// Persistent per-slot deck metadata stored in `<runs-dir>/slot<N>_deck.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotDeckConfig {
+    pub share_code: String,
+    pub label: Option<String>,
+    pub win_streak: u32,
+    pub deck_source: String,
+    pub deck_age_matches: u32,
+    pub parent_room_id: Option<i64>,
+    pub source_room: Option<i64>,
+    pub source_opp: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+impl SlotDeckConfig {
+    fn from_json(v: &Value) -> Result<Self, String> {
+        let share_code = v
+            .get("share_code")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "slot deck JSON missing string `share_code`".to_string())?
+            .to_string();
+        let label = v.get("label").and_then(Value::as_str).map(str::to_string);
+        let win_streak = v.get("win_streak").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let deck_source = v
+            .get("deck_source")
+            .and_then(Value::as_str)
+            .unwrap_or("seed")
+            .to_string();
+        let deck_age_matches = v
+            .get("deck_age_matches")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let parent_room_id = v.get("parent_room_id").and_then(Value::as_i64);
+        let source_room = v.get("source_room").and_then(Value::as_i64);
+        let source_opp = v
+            .get("source_opp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let updated_at = v
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok(Self {
+            share_code,
+            label,
+            win_streak,
+            deck_source,
+            deck_age_matches,
+            parent_room_id,
+            source_room,
+            source_opp,
+            updated_at,
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("share_code".to_string(), json!(self.share_code));
+        if let Some(ref l) = self.label {
+            obj.insert("label".to_string(), json!(l));
+        }
+        obj.insert("win_streak".to_string(), json!(self.win_streak));
+        obj.insert("deck_source".to_string(), json!(self.deck_source));
+        obj.insert("deck_age_matches".to_string(), json!(self.deck_age_matches));
+        if let Some(p) = self.parent_room_id {
+            obj.insert("parent_room_id".to_string(), json!(p));
+        }
+        if let Some(s) = self.source_room {
+            obj.insert("source_room".to_string(), json!(s));
+        }
+        if let Some(ref o) = self.source_opp {
+            obj.insert("source_opp".to_string(), json!(o));
+        }
+        if let Some(ref ts) = self.updated_at {
+            obj.insert("updated_at".to_string(), json!(ts));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KothDecision {
+    KeepForfeit,
+    SwapForfeit,
+    KeepWin,
+    SwapLoss,
+    KeepUnknown,
+}
+
+impl KothDecision {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::KeepForfeit => "keep_forfeit",
+            Self::SwapForfeit => "swap_forfeit",
+            Self::KeepWin => "keep_win",
+            Self::SwapLoss => "swap_loss",
+            Self::KeepUnknown => "keep_unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransitionOutcome {
+    pub decision: KothDecision,
+    pub swapped: bool,
+    pub resulting_streak: u32,
+    pub resulting_age: u32,
+    pub persist: Option<SlotDeckConfig>,
+}
+
+/// Pure KOTH state-transition logic matching `ts/src/koth/koth_room.ts`.
+pub fn decide_koth_transition(
+    prev: &SlotDeckConfig,
+    base_label: &str,
+    extracted: &ExtractedDeck,
+    room_id: i64,
+    keep_forfeit: bool,
+    now_iso: &str,
+) -> TransitionOutcome {
+    let streak = prev.win_streak;
+    let prev_age = prev.deck_age_matches;
+    let decision_source = if prev.deck_source.is_empty() {
+        "seed".to_string()
+    } else {
+        prev.deck_source.clone()
+    };
+
+    if extracted.is_instant_forfeit {
+        if keep_forfeit {
+            TransitionOutcome {
+                decision: KothDecision::KeepForfeit,
+                swapped: false,
+                resulting_streak: streak,
+                resulting_age: prev_age,
+                persist: None,
+            }
+        } else {
+            TransitionOutcome {
+                decision: KothDecision::SwapForfeit,
+                swapped: true,
+                resulting_streak: 0,
+                resulting_age: 0,
+                persist: Some(SlotDeckConfig {
+                    share_code: extracted.share_code.clone(),
+                    label: Some(extracted.label.clone()),
+                    win_streak: 0,
+                    deck_source: "stolen".to_string(),
+                    deck_age_matches: 0,
+                    parent_room_id: Some(room_id),
+                    source_room: Some(room_id),
+                    source_opp: Some(extracted.opp_name.clone()),
+                    updated_at: Some(now_iso.to_string()),
+                }),
+            }
+        }
+    } else if extracted.outcome == "WIN" {
+        let next_streak = streak.saturating_add(1);
+        let next_age = prev_age.saturating_add(1);
+        TransitionOutcome {
+            decision: KothDecision::KeepWin,
+            swapped: false,
+            resulting_streak: next_streak,
+            resulting_age: next_age,
+            persist: Some(SlotDeckConfig {
+                share_code: prev.share_code.clone(),
+                label: Some(base_label.to_string()),
+                win_streak: next_streak,
+                deck_source: decision_source,
+                deck_age_matches: next_age,
+                parent_room_id: prev.parent_room_id,
+                source_room: prev.source_room,
+                source_opp: prev.source_opp.clone(),
+                updated_at: Some(now_iso.to_string()),
+            }),
+        }
+    } else if extracted.outcome == "LOSS" || extracted.outcome == "DRAW" {
+        TransitionOutcome {
+            decision: KothDecision::SwapLoss,
+            swapped: true,
+            resulting_streak: 0,
+            resulting_age: 0,
+            persist: Some(SlotDeckConfig {
+                share_code: extracted.share_code.clone(),
+                label: Some(extracted.label.clone()),
+                win_streak: 0,
+                deck_source: "stolen".to_string(),
+                deck_age_matches: 0,
+                parent_room_id: Some(room_id),
+                source_room: Some(room_id),
+                source_opp: Some(extracted.opp_name.clone()),
+                updated_at: Some(now_iso.to_string()),
+            }),
+        }
+    } else {
+        TransitionOutcome {
+            decision: KothDecision::KeepUnknown,
+            swapped: false,
+            resulting_streak: streak,
+            resulting_age: prev_age.saturating_add(1),
+            persist: None,
+        }
+    }
+}
+
+/// ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+pub fn iso_timestamp_now() -> String {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let total_secs = dur.as_secs() as i64;
+    let millis = dur.subsec_millis();
+    let days = total_secs.div_euclid(86_400);
+    let rem = total_secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+/// Truncate `s` to at most `max_chars` Unicode scalar values.
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let mut out = String::with_capacity(s.len().min(max_chars * 4));
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(ch) => out.push(ch),
+            None => break,
+        }
+    }
+    out
+}
+
+/// Derive short slash-initials tag matching `ts/src/koth/koth_room.ts::shortDeckTag`.
+pub fn short_deck_tag(base_label: &str) -> String {
+    let parts: Vec<&str> = base_label
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        parts
+            .into_iter()
+            .filter_map(|p| p.chars().next())
+            .collect::<String>()
+    } else {
+        truncate_chars(base_label, 3)
+    }
+}
+
+/// Build the public KOTH room title capped at 60 Unicode scalar values.
+pub fn format_room_title(base_label: &str, streak: u32, tag: &str, reveal_deck: bool) -> String {
+    let raw = if reveal_deck {
+        let short_tag = short_deck_tag(base_label);
+        let front = if streak >= 1 {
+            format!("🤖🔥{streak} {short_tag}")
+        } else {
+            format!("🤖{short_tag}")
+        };
+        format!("{front} · Retaim {tag} {base_label}")
+    } else {
+        let front = if streak >= 1 {
+            format!("🤖🔥{streak}")
+        } else {
+            "🤖".to_string()
+        };
+        format!("{front} · Retaim {tag}")
+    };
+    truncate_chars(&raw, 60)
+}
+
+/// Parse `--slots` spec (`"1..8"`, `"1..=8"`, `"1,2,3"`, or `"3"`).
+pub fn parse_slots_spec(raw: &str) -> Result<Vec<usize>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty --slots specification".to_string());
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let seg = part.trim();
+        if seg.is_empty() {
+            return Err(format!("empty segment in --slots `{raw}`"));
+        }
+        if let Some((start_s, end_s)) = seg.split_once("..=").or_else(|| seg.split_once("..")) {
+            let start: usize = start_s
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid range start in --slots `{seg}`"))?;
+            let end: usize = end_s
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid range end in --slots `{seg}`"))?;
+            if start == 0 || end == 0 || start > end {
+                return Err(format!(
+                    "invalid range in --slots `{seg}` (must be 1..=N with start <= end)"
+                ));
+            }
+            for s in start..=end {
+                if seen.insert(s) {
+                    out.push(s);
+                }
+            }
+        } else {
+            let n: usize = seg
+                .parse()
+                .map_err(|_| format!("invalid slot number `{seg}` in --slots"))?;
+            if n == 0 {
+                return Err("slot numbers must be positive integers (>= 1)".to_string());
+            }
+            if seen.insert(n) {
+                out.push(n);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("no slots parsed from --slots".to_string());
+    }
+    Ok(out)
+}
+
+/// Exact instant-forfeit predicate matching `ts/src/koth/extract_opp_deck.ts`.
+pub fn is_instant_forfeit(
+    outcome: &str,
+    opp_conceded: bool,
+    final_round: i64,
+    rpc_count: usize,
+    opp_alive_count: usize,
+    opp_total_hp: i64,
+) -> bool {
+    outcome == "WIN"
+        && opp_conceded
+        && (final_round == 0
+            || (final_round == 1 && rpc_count <= 8 && opp_alive_count == 3 && opp_total_hp >= 24))
+}
+
+/// Load `share_id.json` (`{ "<share_id>": <official_id> }`) inverted to `official_id -> share_id`.
+pub fn load_share_id_map(path: &Path) -> Result<HashMap<u32, u16>, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read share_id map {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse share_id map {}: {e}", path.display()))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| format!("share_id map {} must be a JSON object", path.display()))?;
+    let mut map = HashMap::with_capacity(obj.len());
+    for (sid_str, oid_val) in obj {
+        let sid: u16 = sid_str
+            .parse()
+            .map_err(|_| format!("invalid share_id key `{sid_str}` in {}", path.display()))?;
+        let oid = oid_val.as_u64().ok_or_else(|| {
+            format!(
+                "invalid official_id value for key `{sid_str}` in {}",
+                path.display()
+            )
+        })? as u32;
+        map.insert(oid, sid);
+    }
+    Ok(map)
+}
+
+/// Load optional CHS names map (`{ "<id>": "<name>" }`), returning an empty map if absent.
+pub fn load_names_map(path: &Path) -> HashMap<String, String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return HashMap::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return HashMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect()
+}
+
+/// Follow `{"$": idx}` reference hops in `store` without cloning JSON subtrees.
+/// Guards against cycles and chains deeper than `MAX_DEREF_DEPTH`.
+fn deref_ref<'a>(store: &'a [Value], mut v: &'a Value) -> Option<&'a Value> {
+    let mut visited = [0usize; MAX_DEREF_DEPTH];
+    let mut hops = 0usize;
+    loop {
+        let Some(obj) = v.as_object() else {
+            return Some(v);
+        };
+        if obj.len() != 1 {
+            return Some(v);
+        }
+        let Some(idx_u64) = obj.get("$").and_then(Value::as_u64) else {
+            return Some(v);
+        };
+        let idx = idx_u64 as usize;
+        if hops >= MAX_DEREF_DEPTH || visited[..hops].contains(&idx) {
+            return None;
+        }
+        visited[hops] = idx;
+        hops += 1;
+        v = store.get(idx)?;
+    }
+}
+
+fn get_field_ref<'a>(store: &'a [Value], v: &'a Value, key: &str) -> Option<&'a Value> {
+    let raw = deref_ref(store, v)?.as_object()?.get(key)?;
+    deref_ref(store, raw)
+}
+
+fn get_array_ref<'a>(store: &'a [Value], v: &'a Value) -> Option<&'a [Value]> {
+    deref_ref(store, v)?.as_array().map(Vec::as_slice)
+}
+
+fn get_def_id_ref(store: &[Value], v: &Value) -> Option<u32> {
+    let obj = deref_ref(store, v)?.as_object()?;
+    if let Some(def_raw) = obj.get("definition")
+        && let Some(def_obj) = deref_ref(store, def_raw).and_then(Value::as_object)
+        && let Some(id) = def_obj.get("id").and_then(Value::as_u64)
+    {
+        return Some(id as u32);
+    }
+    if let Some(id) = obj.get("definitionId").and_then(Value::as_u64) {
+        return Some(id as u32);
+    }
+    obj.get("id").and_then(Value::as_u64).map(|id| id as u32)
+}
+
+fn char_display_label(
+    characters: &[u32; 3],
+    names_map: Option<&HashMap<String, String>>,
+) -> String {
+    characters
+        .iter()
+        .map(|id| {
+            let key = id.to_string();
+            let raw = names_map
+                .and_then(|m| m.get(&key))
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&key);
+            truncate_chars(raw, 5)
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn encode_deck_clean(
+    characters: &[u32; 3],
+    cards: &[u32; 30],
+    share_id_map: Option<&HashMap<u32, u16>>,
+) -> Result<String, String> {
+    if let Some(map) = share_id_map {
+        let mut raw_ids = [0u16; 33];
+        for (dst, &oid) in raw_ids[..3].iter_mut().zip(characters.iter()) {
+            *dst = *map
+                .get(&oid)
+                .ok_or_else(|| format!("official ID {oid} missing from share_id.json"))?;
+        }
+        for (dst, &oid) in raw_ids[3..33].iter_mut().zip(cards.iter()) {
+            *dst = *map
+                .get(&oid)
+                .ok_or_else(|| format!("official ID {oid} missing from share_id.json"))?;
+        }
+        encode_raw_share_ids_clean(&raw_ids)
+    } else {
+        encode_share_code(characters, cards)
+    }
+}
+
+/// Extract the opponent's initial 3+30 deck, outcome, and instant-forfeit flags directly
+/// from an official `genius-invokation` `SerializedLog` JSON string.
+pub fn extract_opponent_deck_from_gamelog_json(
+    gamelog_json: &str,
+    hints: &ExtractHints<'_>,
+) -> Result<ExtractedDeck, String> {
+    let root: Value =
+        serde_json::from_str(gamelog_json).map_err(|e| format!("invalid gameLog JSON: {e}"))?;
+    let store = root
+        .get("store")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "invalid gameLog JSON: missing `store` array".to_string())?;
+    let log = root
+        .get("log")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "invalid gameLog JSON: missing `log` array".to_string())?;
+    if log.is_empty() {
+        return Err("invalid gameLog JSON: empty `log` array".to_string());
+    }
+    let first_s = log[0]
+        .get("s")
+        .ok_or_else(|| "invalid gameLog JSON: missing log[0].s".to_string())?;
+    let last_s = log[log.len() - 1]
+        .get("s")
+        .ok_or_else(|| "invalid gameLog JSON: missing log[last].s".to_string())?;
+
+    let players_meta = root
+        .get("m")
+        .and_then(|m| m.get("players"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let bot_prefix = hints.bot_prefix.unwrap_or("Retaim");
+    let my_who = hints.my_who.or_else(|| {
+        players_meta.iter().find_map(|p| {
+            let name = p.get("name")?.as_str()?;
+            if name.contains(bot_prefix) || name.starts_with('🤖') {
+                p.get("who").and_then(Value::as_u64).map(|w| w as usize)
+            } else {
+                None
+            }
+        })
+    });
+    let my_who = match my_who {
+        Some(w @ (0 | 1)) => w,
+        other => return Err(format!("could not determine bot seat (my_who={other:?})")),
+    };
+    let opp_who = 1 - my_who;
+    let opp_name = players_meta
+        .iter()
+        .find(|p| p.get("who").and_then(Value::as_u64) == Some(opp_who as u64))
+        .and_then(|p| p.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("player{opp_who}"));
+
+    let opp0 = get_field_ref(store, first_s, "players")
+        .and_then(|v| get_array_ref(store, v))
+        .and_then(|ps| ps.get(opp_who))
+        .and_then(|p| deref_ref(store, p))
+        .ok_or_else(|| format!("missing state.players[{opp_who}] in log[0]"))?;
+
+    let chars_vec: Vec<u32> = get_field_ref(store, opp0, "characters")
+        .and_then(|v| get_array_ref(store, v))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| get_def_id_ref(store, c))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cards_vec: Vec<u32> = get_field_ref(store, opp0, "initialPile")
+        .and_then(|v| get_array_ref(store, v))
+        .filter(|arr| arr.len() == 30)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| get_def_id_ref(store, c))
+                .collect()
+        })
+        .unwrap_or_default();
+    if cards_vec.len() != 30 {
+        let mut combined = Vec::with_capacity(30);
+        if let Some(pile) = get_field_ref(store, opp0, "pile").and_then(|v| get_array_ref(store, v))
+        {
+            combined.extend(pile.iter().filter_map(|c| get_def_id_ref(store, c)));
+        }
+        if let Some(hands) =
+            get_field_ref(store, opp0, "hands").and_then(|v| get_array_ref(store, v))
+        {
+            combined.extend(hands.iter().filter_map(|c| get_def_id_ref(store, c)));
+        }
+        if combined.len() == 30 {
+            cards_vec = combined;
+        }
+    }
+    let characters: [u32; 3] = chars_vec.as_slice().try_into().map_err(|_| {
+        format!(
+            "invalid extracted deck size: chars={}, cards={}",
+            chars_vec.len(),
+            cards_vec.len()
+        )
+    })?;
+    let cards: [u32; 30] = cards_vec.as_slice().try_into().map_err(|_| {
+        format!(
+            "invalid extracted deck size: chars={}, cards={}",
+            characters.len(),
+            cards_vec.len()
+        )
+    })?;
+
+    let last_phase = get_field_ref(store, last_s, "phase").and_then(Value::as_str);
+    let last_winner = get_field_ref(store, last_s, "winner").and_then(Value::as_i64);
+    let last_round = get_field_ref(store, last_s, "roundNumber").and_then(Value::as_i64);
+
+    let mut opp_alive_count = 0usize;
+    let mut opp_total_hp = 0i64;
+    if let Some(opp_chars) = get_field_ref(store, last_s, "players")
+        .and_then(|v| get_array_ref(store, v))
+        .and_then(|ps| ps.get(opp_who))
+        .and_then(|p| get_field_ref(store, p, "characters"))
+        .and_then(|v| get_array_ref(store, v))
+    {
+        for ch in opp_chars {
+            let vars = get_field_ref(store, ch, "variables");
+            let alive = vars
+                .and_then(|v| get_field_ref(store, v, "alive"))
+                .and_then(Value::as_i64)
+                == Some(1);
+            let hp = vars
+                .and_then(|v| get_field_ref(store, v, "health"))
+                .and_then(|h| h.as_i64().or_else(|| h.as_f64().map(|f| f as i64)));
+            if alive
+                && let Some(hp_val) = hp
+                && hp_val > 0
+            {
+                opp_alive_count += 1;
+                opp_total_hp += hp_val;
+            }
+        }
+    }
+
+    let outcome = match hints.outcome {
+        Some(o @ ("WIN" | "LOSS" | "DRAW")) => o.to_string(),
+        _ => match last_winner {
+            Some(w) if w == my_who as i64 => "WIN".to_string(),
+            Some(w) if w == opp_who as i64 => "LOSS".to_string(),
+            _ => "UNKNOWN".to_string(),
+        },
+    };
+    let final_round = hints.final_round.or(last_round).unwrap_or(0);
+    let rpc_count = hints.rpc_count.unwrap_or(0);
+    let opp_conceded = outcome == "WIN"
+        && ((last_phase == Some("gameEnd") && last_winner == Some(my_who as i64))
+            || opp_alive_count > 0);
+    let instant_forfeit = is_instant_forfeit(
+        &outcome,
+        opp_conceded,
+        final_round,
+        rpc_count,
+        opp_alive_count,
+        opp_total_hp,
+    );
+
+    let share_code = encode_deck_clean(&characters, &cards, hints.share_id_map)?;
+    let label = char_display_label(&characters, hints.names_map);
+
+    Ok(ExtractedDeck {
+        opp_who,
+        opp_name,
+        characters,
+        cards,
+        share_code,
+        label,
+        outcome,
+        final_round,
+        rpc_count,
+        opp_conceded,
+        opp_alive_count,
+        opp_total_hp,
+        is_instant_forfeit: instant_forfeit,
+    })
+}
+
+/// Atomically write JSON to `path` by writing `<path>.tmp`, flushing, and renaming.
+pub fn write_slot_deck_atomic(path: &Path, data: &SlotDeckConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let body = serde_json::to_string_pretty(&data.to_json())
+        .map_err(|e| format!("failed to serialize slot deck JSON: {e}"))?;
+    {
+        let mut f = File::create(&tmp)
+            .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
+        f.write_all(body.as_bytes())
+            .and_then(|()| f.write_all(b"\n"))
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("failed to write temp file {}: {e}", tmp.display()))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        format!(
+            "failed to rename {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        )
+    })
+}
+
+fn read_slot_deck(path: &Path) -> Result<SlotDeckConfig, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+    SlotDeckConfig::from_json(&val)
+}
+
+#[derive(Debug, Clone)]
+struct KothConfig {
+    slots: Vec<usize>,
+    checkpoint: Option<PathBuf>,
+    checkpoint_template: PathBuf,
+    tag: Option<String>,
+    deck_code: Option<String>,
+    deck_label: Option<String>,
+    server_url: String,
+    runs_dir: PathBuf,
+    search_worlds: usize,
+    search_sims: usize,
+    search_max_actions: usize,
+    preset: Option<String>,
+    precision: Option<String>,
+    reveal_deck: bool,
+    keep_forfeit: bool,
+    opp_oracle_leaf: bool,
+    ood_tail_threshold: f32,
+    names_json: Option<PathBuf>,
+    share_id_json: Option<PathBuf>,
+}
+
+fn print_usage() {
+    println!(
+        "\
+Usage: retaim-ai koth [OPTIONS]
+
+Options:
+  --slots <spec>               Room slots (e.g. 1..8, 1..=8, 1,2,3; default: 1)
+  --slot <N>                   Single room slot number (alias for --slots <N>)
+  --checkpoint <path>          Direct checkpoint path (overrides template & current_deployed_upd.txt)
+  --checkpoint-template <path> Template with {{upd}} placeholder (default: {DEFAULT_CHECKPOINT_TEMPLATE})
+  --tag <str>                  Room label tag (e.g. v5-u5725; auto-derived from checkpoint if omitted)
+  --deck-code <68-char>        Seed share code used when slot<N>_deck.json does not exist yet
+  --deck-label <str>           Label for the seed deck (default: 种子卡组)
+  --server <url>               Game server URL (default: {DEFAULT_SERVER_URL})
+  --runs-dir <path>            State/log directory (default: runs)
+  --search-worlds <n>          SO-ISMCTS worlds (default: 32)
+  --search-sims <n>            SO-ISMCTS sims per world (default: 128)
+  --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
+  --preset <name>              Optional preset fallback for model dims
+  --precision <f16|bf16|f32>   Optional inference precision override
+  --hide-deck                  Omit deck character names from public room title
+  --reveal-deck                Include deck character names in public room title (default)
+  --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
+  --opp-oracle-leaf            Enable oracle leaf value on opponent search nodes
+  --ood-tail-thresh <f32>      OOD tail penalty threshold for SO-ISMCTS
+  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
+  --share-id-json <path>       Optional path to share_id.json override
+  -h, --help                   Show this help message and exit"
+    );
+}
+
+fn require_flag_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    let val = args
+        .get(*i + 1)
+        .ok_or_else(|| format!("missing value for {flag}"))?;
+    if val.is_empty() {
+        return Err(format!("empty value for {flag}"));
+    }
+    *i += 1;
+    Ok(val.clone())
+}
+
+fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
+    let mut cfg = KothConfig {
+        slots: vec![1],
+        checkpoint: None,
+        checkpoint_template: PathBuf::from(DEFAULT_CHECKPOINT_TEMPLATE),
+        tag: None,
+        deck_code: None,
+        deck_label: None,
+        server_url: DEFAULT_SERVER_URL.to_string(),
+        runs_dir: PathBuf::from("runs"),
+        search_worlds: 32,
+        search_sims: 128,
+        search_max_actions: 16,
+        preset: None,
+        precision: None,
+        reveal_deck: true,
+        keep_forfeit: false,
+        opp_oracle_leaf: false,
+        ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
+        names_json: None,
+        share_id_json: None,
+    };
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => {
+                print_usage();
+                return Ok(None);
+            }
+            "--slots" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.slots = parse_slots_spec(&raw)?;
+            }
+            "--slot" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                let n: usize = raw
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("invalid value for --slot: `{raw}`"))?;
+                cfg.slots = vec![n];
+            }
+            "--checkpoint" => {
+                cfg.checkpoint = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
+            }
+            "--checkpoint-template" => {
+                cfg.checkpoint_template = PathBuf::from(require_flag_val(args, &mut i, arg)?);
+            }
+            "--tag" => {
+                cfg.tag = Some(require_flag_val(args, &mut i, arg)?);
+            }
+            "--deck-code" => {
+                cfg.deck_code = Some(require_flag_val(args, &mut i, arg)?.trim().to_string());
+            }
+            "--deck-label" => {
+                cfg.deck_label = Some(require_flag_val(args, &mut i, arg)?);
+            }
+            "--server" => {
+                cfg.server_url = require_flag_val(args, &mut i, arg)?
+                    .trim_end_matches('/')
+                    .to_string();
+            }
+            "--runs-dir" => {
+                cfg.runs_dir = PathBuf::from(require_flag_val(args, &mut i, arg)?);
+            }
+            "--search-worlds" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.search_worlds = raw
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("invalid --search-worlds: `{raw}`"))?;
+            }
+            "--search-sims" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.search_sims = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --search-sims: `{raw}`"))?;
+            }
+            "--search-max-actions" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.search_max_actions = raw
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("invalid --search-max-actions: `{raw}`"))?;
+            }
+            "--preset" => {
+                cfg.preset = Some(require_flag_val(args, &mut i, arg)?);
+            }
+            "--precision" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                if !matches!(raw.as_str(), "f16" | "bf16" | "f32") {
+                    return Err(format!(
+                        "invalid value for --precision: `{raw}` (expected f16, bf16, or f32)"
+                    ));
+                }
+                cfg.precision = Some(raw);
+            }
+            "--hide-deck" => cfg.reveal_deck = false,
+            "--reveal-deck" => cfg.reveal_deck = true,
+            "--keep-forfeit" => cfg.keep_forfeit = true,
+            "--opp-oracle-leaf" => cfg.opp_oracle_leaf = true,
+            "--ood-tail-thresh" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.ood_tail_threshold = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --ood-tail-thresh: `{raw}`"))?;
+            }
+            "--names-json" => {
+                cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
+            }
+            "--share-id-json" => {
+                cfg.share_id_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
+            }
+            other => {
+                return Err(format!("unknown option `{other}`"));
+            }
+        }
+        i += 1;
+    }
+    Ok(Some(cfg))
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedModel {
+    ckpt_path: String,
+    tag: String,
+    upd_num: Option<u64>,
+}
+
+fn parse_upd_from_filename(path: &Path) -> Option<u64> {
+    let fname = path.file_name()?.to_string_lossy();
+    let bytes = fname.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'u' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if let Ok(n) = fname[i + 1..j].parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<ResolvedModel, String> {
+    if let Some(ref direct) = cfg.checkpoint {
+        let upd_num = parse_upd_from_filename(direct);
+        let tag = cfg
+            .tag
+            .clone()
+            .unwrap_or_else(|| upd_num.map_or_else(|| "v5".to_string(), |u| format!("v5-u{u}")));
+        return Ok(ResolvedModel {
+            ckpt_path: direct.to_string_lossy().to_string(),
+            tag,
+            upd_num,
+        });
+    }
+    let upd_raw = fs::read_to_string(upd_path)
+        .map_err(|_| format!("neither --checkpoint nor {} exists", upd_path.display()))?;
+    let upd = upd_raw.trim();
+    if upd.is_empty() {
+        return Err(format!("{} is empty", upd_path.display()));
+    }
+    let tmpl = cfg.checkpoint_template.to_string_lossy();
+    let ckpt_path = tmpl.replace("{upd}", upd);
+    let upd_num = upd.parse::<u64>().ok();
+    let tag = cfg.tag.clone().unwrap_or_else(|| format!("v5-u{upd}"));
+    Ok(ResolvedModel {
+        ckpt_path,
+        tag,
+        upd_num,
+    })
+}
+
+fn resolve_arch_for_checkpoint(
+    ckpt_path: &str,
+    preset_cfg: &PpoConfig,
+) -> Result<(usize, usize, usize, bool), String> {
+    let saved = try_load_meta_arch_cfg(ckpt_path)?;
+    let d_model = saved.map_or(preset_cfg.d_model, |a| a.0);
+    let n_heads = saved.map_or(preset_cfg.n_heads, |a| a.1);
+    let n_layers = saved.map_or(preset_cfg.n_layers, |a| a.2);
+    let use_relu_sq = saved.map_or(preset_cfg.use_relu_sq, |a| a.3);
+    if d_model == 0 || n_heads == 0 || n_layers == 0 || !d_model.is_multiple_of(n_heads) {
+        return Err(format!(
+            "invalid model dimensions for {ckpt_path}: d_model={d_model} n_heads={n_heads} n_layers={n_layers}"
+        ));
+    }
+    Ok((d_model, n_heads, n_layers, use_relu_sq))
+}
+
+struct SlotLogger {
+    slot: usize,
+    file: Mutex<File>,
+}
+
+impl SlotLogger {
+    fn open(slot: usize, path: &Path) -> Result<Self, String> {
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+        Ok(Self {
+            slot,
+            file: Mutex::new(f),
+        })
+    }
+
+    fn log(&self, line: &str) {
+        let msg = format!("[{}] [slot{}] {line}\n", iso_timestamp_now(), self.slot);
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.write_all(msg.as_bytes());
+            let _ = f.flush();
+        }
+        print!("{msg}");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FailedReloadEntry {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    len: u64,
+    retry_after: Instant,
+}
+
+impl FailedReloadEntry {
+    fn should_skip(&self, path: &Path, mtime: Option<SystemTime>, len: u64, now: Instant) -> bool {
+        self.path == path && self.mtime == mtime && self.len == len && now < self.retry_after
+    }
+}
+
+struct DeployedState {
+    model: ResolvedModel,
+    last_failed: Option<FailedReloadEntry>,
+}
+
+fn file_sig(path: &Path) -> (Option<SystemTime>, u64) {
+    match fs::metadata(path) {
+        Ok(meta) => (meta.modified().ok(), meta.len()),
+        Err(_) => (None, 0),
+    }
+}
+
+struct SharedState {
+    shutdown: AtomicBool,
+    shutdown_lock: Mutex<()>,
+    shutdown_cv: Condvar,
+    active_rooms: Mutex<HashMap<usize, RoomCleanupHandle>>,
+    retry_rooms: Mutex<Vec<(usize, RoomCleanupHandle)>>,
+    in_match_flags: HashMap<usize, Arc<AtomicBool>>,
+    deployed_model: Mutex<DeployedState>,
+    stolen_lock: Mutex<()>,
+}
+
+impl SharedState {
+    /// Atomically mark shutdown while holding `shutdown_lock` so `shutdown_cv`
+    /// never suffers a lost wakeup. Returns `true` if shutdown was already requested.
+    fn trigger_shutdown(&self) -> bool {
+        let _guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let already = self.shutdown.swap(true, Ordering::SeqCst);
+        self.shutdown_cv.notify_all();
+        already
+    }
+
+    fn sleep_interruptible(&self, dur: Duration) -> bool {
+        if self.shutdown.load(Ordering::SeqCst) || dur.is_zero() {
+            return !self.shutdown.load(Ordering::SeqCst);
+        }
+        let guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutdown.load(Ordering::SeqCst) {
+            return false;
+        }
+        let _ = self
+            .shutdown_cv
+            .wait_timeout(guard, dur)
+            .unwrap_or_else(|e| e.into_inner());
+        !self.shutdown.load(Ordering::SeqCst)
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
+    }
+
+    fn reclaim_idle_rooms(&self, reason: &str) {
+        let max_passes = if self.is_stopping() { 3 } else { 1 };
+        for pass in 0..max_passes {
+            let mut drained: Vec<(usize, RoomCleanupHandle)> = {
+                let mut rooms = self.active_rooms.lock().unwrap_or_else(|e| e.into_inner());
+                let idle_slots: Vec<usize> = rooms
+                    .keys()
+                    .copied()
+                    .filter(|slot| {
+                        self.in_match_flags
+                            .get(slot)
+                            .is_none_or(|f| !f.load(Ordering::SeqCst))
+                    })
+                    .collect();
+                idle_slots
+                    .into_iter()
+                    .filter_map(|slot| rooms.remove(&slot).map(|h| (slot, h)))
+                    .collect()
+            };
+            {
+                let mut retries = self.retry_rooms.lock().unwrap_or_else(|e| e.into_inner());
+                drained.append(&mut *retries);
+            }
+            if drained.is_empty() {
+                break;
+            }
+            let failed_mutex = Mutex::new(Vec::<(usize, RoomCleanupHandle)>::new());
+            std::thread::scope(|s| {
+                for (slot, handle) in drained {
+                    let failed_ref = &failed_mutex;
+                    s.spawn(move || {
+                        let rid = handle.room_id();
+                        match handle.delete_if_waiting() {
+                            Ok(DeleteRoomOutcome::Deleted) => {
+                                println!(
+                                    "[RetaimAI] [slot{slot}] {reason}; deleted idle room #{rid}."
+                                );
+                            }
+                            Ok(DeleteRoomOutcome::NotFound) => {
+                                println!(
+                                    "[RetaimAI] [slot{slot}] {reason}; room #{rid} already closed."
+                                );
+                            }
+                            Ok(DeleteRoomOutcome::NotWaiting) => {
+                                println!(
+                                    "[RetaimAI] [slot{slot}] {reason}; room #{rid} already playing; letting match finish."
+                                );
+                            }
+                            Err(e) => {
+                                println!(
+                                    "[RetaimAI] [slot{slot}] {reason}; failed to delete room #{rid}: {e}"
+                                );
+                                failed_ref
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push((slot, handle));
+                            }
+                        }
+                    });
+                }
+            });
+            let mut failed = failed_mutex.into_inner().unwrap_or_else(|e| e.into_inner());
+            if !failed.is_empty() {
+                let mut retries = self.retry_rooms.lock().unwrap_or_else(|e| e.into_inner());
+                retries.append(&mut failed);
+                drop(retries);
+                if pass + 1 < max_passes {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            } else {
+                break;
+            }
+        }
+        let _ = std::io::stdout().flush();
+    }
+
+    fn remove_and_delete_room(&self, slot: usize, reason: &str) {
+        let stale = self
+            .active_rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&slot);
+        if let Some(handle) = stale {
+            let rid = handle.room_id();
+            if let Err(e) = handle.delete_if_waiting() {
+                println!("[RetaimAI] [slot{slot}] {reason}; failed to delete room #{rid}: {e}");
+                self.retry_rooms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((slot, handle));
+            }
+        }
+    }
+}
+
+fn jitter_ms(slot: usize, attempt: u32) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as u64;
+    let mut x = nanos ^ ((slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ (attempt as u64);
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    x % (BACKOFF_JITTER_MS + 1)
+}
+
+fn wait_for_server(server_url: &str, shared: &SharedState, logger: &SlotLogger) -> bool {
+    while !shared.is_stopping() {
+        match ServerBotClient::probe_server(server_url) {
+            Ok(()) => return true,
+            Err(e) => {
+                if shared.is_stopping() {
+                    return false;
+                }
+                logger.log(&format!(
+                    "Server unreachable ({e}); retrying in {SERVER_RETRY_SECS}s (zero GPU churn)..."
+                ));
+                if !shared.sleep_interruptible(Duration::from_secs(SERVER_RETRY_SECS)) {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Result<(), String> {
+    if slot_deck_path.exists() {
+        return Ok(());
+    }
+    let Some(ref code) = cfg.deck_code else {
+        return Err(format!(
+            "missing {} and no --deck-code provided to seed slot {slot}",
+            slot_deck_path.display()
+        ));
+    };
+    decode_share_code(&REGISTRY_V2, code)
+        .map_err(|e| format!("invalid seed --deck-code `{code}` for slot {slot}: {e}"))?;
+    let seed = SlotDeckConfig {
+        share_code: code.clone(),
+        label: Some(
+            cfg.deck_label
+                .clone()
+                .unwrap_or_else(|| "种子卡组".to_string()),
+        ),
+        win_streak: 0,
+        deck_source: "seed".to_string(),
+        deck_age_matches: 0,
+        parent_room_id: None,
+        source_room: None,
+        source_opp: None,
+        updated_at: Some(iso_timestamp_now()),
+    };
+    write_slot_deck_atomic(slot_deck_path, &seed)
+}
+
+fn maybe_hot_reload(
+    cfg: &KothConfig,
+    upd_path: &Path,
+    preset_cfg: &PpoConfig,
+    shared: &SharedState,
+    client: &InferenceClient,
+    logger: &SlotLogger,
+) -> ResolvedModel {
+    if cfg.checkpoint.is_some() {
+        return shared
+            .deployed_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone();
+    }
+    let desired = match resolve_checkpoint_and_tag(cfg, upd_path) {
+        Ok(m) => m,
+        Err(_) => {
+            return shared
+                .deployed_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .model
+                .clone();
+        }
+    };
+    let mut deployed = shared
+        .deployed_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if deployed.model.ckpt_path == desired.ckpt_path {
+        deployed.last_failed = None;
+        return deployed.model.clone();
+    }
+    let desired_path = Path::new(&desired.ckpt_path);
+    let (mtime, len) = file_sig(desired_path);
+    let now = Instant::now();
+    if let Some(ref fail) = deployed.last_failed
+        && fail.should_skip(desired_path, mtime, len, now)
+    {
+        return deployed.model.clone();
+    }
+    let arch = match resolve_arch_for_checkpoint(&desired.ckpt_path, preset_cfg) {
+        Ok(a) => a,
+        Err(e) => {
+            logger.log(&format!(
+                "Hot-reload rejected for {} ({e}); keeping {} (cooldown {}s)",
+                desired.ckpt_path,
+                deployed.model.ckpt_path,
+                RELOAD_FAIL_COOLDOWN.as_secs()
+            ));
+            deployed.last_failed = Some(FailedReloadEntry {
+                path: desired_path.to_path_buf(),
+                mtime,
+                len,
+                retry_after: now + RELOAD_FAIL_COOLDOWN,
+            });
+            return deployed.model.clone();
+        }
+    };
+    logger.log(&format!(
+        "Hot-reloading checkpoint {} (tag={})...",
+        desired.ckpt_path, desired.tag
+    ));
+    match client.reload_checkpoint(
+        &desired.ckpt_path,
+        arch.0,
+        arch.1,
+        arch.2,
+        arch.3,
+        cfg.precision.as_deref(),
+    ) {
+        Ok(()) => {
+            logger.log(&format!(
+                "Hot-reload complete: {} (tag={})",
+                desired.ckpt_path, desired.tag
+            ));
+            deployed.model = desired.clone();
+            deployed.last_failed = None;
+            desired
+        }
+        Err(e) => {
+            logger.log(&format!(
+                "Hot-reload FAILED for {} ({e}); keeping {} (cooldown {}s)",
+                desired.ckpt_path,
+                deployed.model.ckpt_path,
+                RELOAD_FAIL_COOLDOWN.as_secs()
+            ));
+            deployed.last_failed = Some(FailedReloadEntry {
+                path: desired_path.to_path_buf(),
+                mtime,
+                len,
+                retry_after: Instant::now() + RELOAD_FAIL_COOLDOWN,
+            });
+            deployed.model.clone()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_slot_loop(
+    slot: usize,
+    cfg: &KothConfig,
+    preset_cfg: &PpoConfig,
+    shared: &Arc<SharedState>,
+    client: &InferenceClient,
+    in_match: &Arc<AtomicBool>,
+    names_map: &HashMap<String, String>,
+    share_id_map: Option<&HashMap<u32, u16>>,
+    logger: &SlotLogger,
+) {
+    let matches_dir = cfg.runs_dir.join("matches");
+    let slot_deck_path = cfg.runs_dir.join(format!("slot{slot}_deck.json"));
+    let upd_path = cfg.runs_dir.join("current_deployed_upd.txt");
+    let stolen_path = cfg.runs_dir.join("stolen_decks.jsonl");
+
+    let search_cfg = (cfg.search_sims > 0).then_some(BeliefSearchConfig {
+        num_worlds: cfg.search_worlds,
+        sims_per_world: cfg.search_sims,
+        max_considered_actions: cfg.search_max_actions,
+        use_opp_oracle_leaf: cfg.opp_oracle_leaf,
+        ood_tail_threshold: cfg.ood_tail_threshold,
+        ..BeliefSearchConfig::default()
+    });
+
+    let mut no_room_backoff_attempts = 0u32;
+    let mut match_no = 0usize;
+
+    while !shared.is_stopping() && client.is_alive() {
+        if !wait_for_server(&cfg.server_url, shared, logger) {
+            break;
+        }
+        let model = maybe_hot_reload(cfg, &upd_path, preset_cfg, shared, client, logger);
+        if !client.is_alive() {
+            logger.log("FATAL: inference worker died; exiting slot loop.");
+            break;
+        }
+        let deck_cfg = match read_slot_deck(&slot_deck_path) {
+            Ok(d) => d,
+            Err(e) => {
+                logger.log(&format!(
+                    "Failed to read {}: {e}; retrying in 15s...",
+                    slot_deck_path.display()
+                ));
+                if !shared.sleep_interruptible(Duration::from_secs(15)) {
+                    break;
+                }
+                continue;
+            }
+        };
+        let (chars, cards) = match decode_share_code(&REGISTRY_V2, &deck_cfg.share_code) {
+            Ok(pair) => pair,
+            Err(e) => {
+                logger.log(&format!(
+                    "Invalid share_code `{}` in slot{slot}_deck.json: {e}; retrying in 15s...",
+                    deck_cfg.share_code
+                ));
+                if !shared.sleep_interruptible(Duration::from_secs(15)) {
+                    break;
+                }
+                continue;
+            }
+        };
+        let deck_payload = DeckPayload {
+            characters: chars.to_vec(),
+            cards: cards.to_vec(),
+        };
+
+        let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
+        let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
+        let streak = deck_cfg.win_streak;
+        let room_name = format_room_title(base_label, streak, &model.tag, cfg.reveal_deck);
+        let ckpt_name = Path::new(&model.ckpt_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| model.ckpt_path.clone());
+        logger.log(&format!(
+            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={}, deck={})",
+            cfg.reveal_deck, deck_cfg.share_code
+        ));
+
+        match_no += 1;
+        let slot_active_room = Arc::clone(shared);
+        let room_cfg = LiveRoomConfig {
+            server_url: &cfg.server_url,
+            room_id: None,
+            name: &room_name,
+            deck: &deck_payload,
+            search_cfg,
+            checkpoint: Some(&model.ckpt_path),
+            is_private: false,
+            log_dir: Some(&matches_dir),
+            match_no,
+            log_prefix: Some(&format!("[slot{slot}]")),
+        };
+
+        if shared.is_stopping() || !client.is_alive() {
+            break;
+        }
+        let session_started = Instant::now();
+        let outcome = run_live_room_once(
+            client,
+            &room_cfg,
+            in_match,
+            &shared.shutdown,
+            |handle, rid| {
+                slot_active_room
+                    .active_rooms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(slot, handle);
+                if !slot_active_room.is_stopping() {
+                    logger.log(&format!("Live room active: #{rid} ({room_name})"));
+                }
+            },
+            || {
+                slot_active_room
+                    .active_rooms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&slot);
+            },
+        );
+        let session_duration = session_started.elapsed();
+
+        let mut extracted_ok = false;
+        if let Some(ref gamelog_json) = outcome.game_log_json
+            && let Some(room_id) = outcome.room_id
+        {
+            let outcome_hint = match outcome.outcome.as_str() {
+                "WIN" => Some("WIN"),
+                "LOSS" => Some("LOSS"),
+                "DRAW" => Some("DRAW"),
+                _ => None,
+            };
+            let hints = ExtractHints {
+                my_who: outcome.my_who,
+                outcome: outcome_hint,
+                final_round: outcome.final_round.map(|r| r as i64),
+                rpc_count: Some(outcome.rpc_count),
+                bot_prefix: Some("Retaim"),
+                share_id_map,
+                names_map: Some(names_map),
+            };
+            match extract_opponent_deck_from_gamelog_json(gamelog_json, &hints) {
+                Ok(extracted) => {
+                    extracted_ok = true;
+                    let now_iso = iso_timestamp_now();
+                    let tr = decide_koth_transition(
+                        &deck_cfg,
+                        base_label,
+                        &extracted,
+                        room_id,
+                        cfg.keep_forfeit,
+                        &now_iso,
+                    );
+                    let mut persist_ok = true;
+                    if let Some(ref next_cfg) = tr.persist
+                        && let Err(e) = write_slot_deck_atomic(&slot_deck_path, next_cfg)
+                    {
+                        persist_ok = false;
+                        logger.log(&format!(
+                            "Failed to persist {}: {e}",
+                            slot_deck_path.display()
+                        ));
+                    }
+                    let recorded_swapped = tr.swapped && persist_ok;
+                    let game_log_name = outcome
+                        .game_log_path
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let decision_source = if deck_cfg.deck_source.is_empty() {
+                        "seed"
+                    } else {
+                        deck_cfg.deck_source.as_str()
+                    };
+                    let recorded_streak = if persist_ok {
+                        tr.resulting_streak
+                    } else {
+                        streak
+                    };
+                    let rec = json!({
+                        "ts": now_iso,
+                        "slot": slot,
+                        "room_id": room_id,
+                        "parent_room_id": deck_cfg.parent_room_id,
+                        "deck_source": decision_source,
+                        "deck_age_matches": deck_cfg.deck_age_matches,
+                        "opp_name": extracted.opp_name,
+                        "label": extracted.label,
+                        "characters": extracted.characters,
+                        "share_code": extracted.share_code,
+                        "checkpoint_upd": model.upd_num,
+                        "game_log": game_log_name,
+                        "outcome": extracted.outcome,
+                        "final_round": extracted.final_round,
+                        "rpc_count": extracted.rpc_count,
+                        "is_instant_forfeit": extracted.is_instant_forfeit,
+                        "swapped": recorded_swapped,
+                        "decision": tr.decision.as_str(),
+                        "win_streak": recorded_streak,
+                    });
+                    if let Ok(_guard) = shared.stolen_lock.lock() {
+                        match OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&stolen_path)
+                        {
+                            Ok(mut f) => {
+                                if let Err(e) = writeln!(f, "{rec}") {
+                                    logger.log(&format!(
+                                        "Failed to append {}: {e}",
+                                        stolen_path.display()
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                logger
+                                    .log(&format!("Failed to open {}: {e}", stolen_path.display()));
+                            }
+                        }
+                    }
+                    if tr.swapped && !persist_ok {
+                        logger.log(&format!(
+                            "Swap NOT persisted for room #{room_id} ({} -> {}); recorded swapped=false.",
+                            base_label, extracted.label
+                        ));
+                    } else {
+                        match tr.decision {
+                            KothDecision::KeepForfeit => logger.log(&format!(
+                                "Instant forfeit (R{}, rpc={}, opp={}c/{}hp) from {} -> keep_forfeit, keeping {base_label} (streak={})",
+                                extracted.final_round,
+                                extracted.rpc_count,
+                                extracted.opp_alive_count,
+                                extracted.opp_total_hp,
+                                extracted.opp_name,
+                                tr.resulting_streak
+                            )),
+                            KothDecision::SwapForfeit => logger.log(&format!(
+                                "Instant forfeit (R{}, rpc={}, opp={}c/{}hp) from {} -> swap_forfeit, swapped to {} ({})",
+                                extracted.final_round,
+                                extracted.rpc_count,
+                                extracted.opp_alive_count,
+                                extracted.opp_total_hp,
+                                extracted.opp_name,
+                                extracted.label,
+                                extracted.share_code
+                            )),
+                            KothDecision::KeepWin => logger.log(&format!(
+                                "Defended title (WIN R{}, rpc={}, streak={}) vs {} ({}) -> keeping {base_label}",
+                                extracted.final_round,
+                                extracted.rpc_count,
+                                tr.resulting_streak,
+                                extracted.opp_name,
+                                extracted.label
+                            )),
+                            KothDecision::SwapLoss => logger.log(&format!(
+                                "Dethroned ({} R{}, rpc={}) by {} -> swapped to {} ({})",
+                                extracted.outcome,
+                                extracted.final_round,
+                                extracted.rpc_count,
+                                extracted.opp_name,
+                                extracted.label,
+                                extracted.share_code
+                            )),
+                            KothDecision::KeepUnknown => logger.log(&format!(
+                                "Unknown outcome (R{}, rpc={}) vs {} -> keeping {base_label}",
+                                extracted.final_round, extracted.rpc_count, extracted.opp_name
+                            )),
+                        }
+                    }
+                }
+                Err(e) => {
+                    logger.log(&format!(
+                        "Deck extraction skipped/failed for room #{room_id}: {e}"
+                    ));
+                }
+            }
+        } else if let Some(room_id) = outcome.room_id
+            && outcome.was_in_match
+        {
+            logger.log(&format!(
+                "fetch_game_log skipped/unavailable for room #{room_id} (outcome={}, exit_ok={}, err={:?})",
+                outcome.outcome, outcome.exit_ok, outcome.error
+            ));
+        }
+
+        if shared.is_stopping() || !client.is_alive() {
+            break;
+        }
+
+        let healthy = outcome.room_id.is_some()
+            && (extracted_ok
+                || (!outcome.saw_conflict_409
+                    && outcome.exit_ok
+                    && session_duration >= Duration::from_secs(HEALTHY_SESSION_SECS)));
+        let had_room_failure = outcome.room_id.is_none()
+            || (outcome.saw_conflict_409 && !extracted_ok && !outcome.exit_ok);
+
+        if healthy {
+            no_room_backoff_attempts = 0;
+            let delay = if outcome.exit_ok {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_secs(3)
+            };
+            if !shared.sleep_interruptible(delay) {
+                break;
+            }
+        } else if had_room_failure {
+            let exp = no_room_backoff_attempts.min(2);
+            let base_ms = (BACKOFF_BASE_MS * (1u64 << exp)).min(BACKOFF_MAX_MS);
+            let delay_ms = base_ms + jitter_ms(slot, no_room_backoff_attempts);
+            no_room_backoff_attempts = no_room_backoff_attempts.saturating_add(1);
+            let reason = if outcome.saw_conflict_409 {
+                "409 Conflict"
+            } else {
+                outcome.error.as_deref().unwrap_or("no room created")
+            };
+            logger.log(&format!(
+                "Backing off {:.1}s ({reason}, attempt={no_room_backoff_attempts})",
+                delay_ms as f64 / 1000.0
+            ));
+            if !shared.sleep_interruptible(Duration::from_millis(delay_ms)) {
+                break;
+            }
+        } else {
+            let delay = if outcome.exit_ok {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_secs(3)
+            };
+            if !shared.sleep_interruptible(delay) {
+                break;
+            }
+        }
+    }
+}
+
+/// Entry point for `retaim-ai koth [OPTIONS]`.
+pub fn run_koth_server(args: &[String]) {
+    let cfg = match parse_koth_args(args) {
+        Ok(Some(c)) => c,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] {e}");
+            print_usage();
+            std::process::exit(1);
+        }
+    };
+
+    let matches_dir = cfg.runs_dir.join("matches");
+    if let Err(e) = fs::create_dir_all(&matches_dir) {
+        eprintln!(
+            "[RetaimAI koth] failed to create {}: {e}",
+            matches_dir.display()
+        );
+        std::process::exit(1);
+    }
+    for &slot in &cfg.slots {
+        let slot_deck_path = cfg.runs_dir.join(format!("slot{slot}_deck.json"));
+        if let Err(e) = ensure_seed_deck(&cfg, slot, &slot_deck_path) {
+            eprintln!("[RetaimAI koth] {e}");
+            std::process::exit(1);
+        }
+    }
+
+    let upd_path = cfg.runs_dir.join("current_deployed_upd.txt");
+    let initial_model = match resolve_checkpoint_and_tag(&cfg, &upd_path) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] {e}");
+            std::process::exit(1);
+        }
+    };
+    let preset_cfg = match cfg.preset.as_deref() {
+        Some(p) => PpoConfig::from_preset(p),
+        None => PpoConfig::default(),
+    };
+    let init_arch = match resolve_arch_for_checkpoint(&initial_model.ckpt_path, &preset_cfg) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let names_path = cfg
+        .names_json
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_CHS_NAMES_REL));
+    let names_map = Arc::new(load_names_map(&names_path));
+
+    let share_id_map: Option<Arc<HashMap<u32, u16>>> = if let Some(ref p) = cfg.share_id_json {
+        match load_share_id_map(p) {
+            Ok(m) => Some(Arc::new(m)),
+            Err(e) => {
+                eprintln!("[RetaimAI koth] {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        let default_p = Path::new(DEFAULT_SHARE_ID_REL);
+        default_p
+            .exists()
+            .then(|| load_share_id_map(default_p).ok().map(Arc::new))
+            .flatten()
+    };
+
+    // Start the single-device inference server strictly inside its own worker thread.
+    let init_ckpt = initial_model.ckpt_path.clone();
+    let init_prec = cfg.precision.clone();
+    let (infer_server, infer_client) =
+        match InferenceServer::spawn_with_init_opts(cfg.opp_oracle_leaf, move || {
+            let device = init_optimal_device();
+            let net = try_load_checkpoint_on_device(
+                &init_ckpt,
+                init_arch.0,
+                init_arch.1,
+                init_arch.2,
+                init_arch.3,
+                init_prec.as_deref(),
+                &device,
+            )?;
+            Ok((device, net))
+        }) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("[RetaimAI koth] failed to start inference server: {e}");
+                std::process::exit(1);
+            }
+        };
+
+    let mut in_match_flags = HashMap::with_capacity(cfg.slots.len());
+    for &slot in &cfg.slots {
+        in_match_flags.insert(slot, Arc::new(AtomicBool::new(false)));
+    }
+    let shared = Arc::new(SharedState {
+        shutdown: AtomicBool::new(false),
+        shutdown_lock: Mutex::new(()),
+        shutdown_cv: Condvar::new(),
+        active_rooms: Mutex::new(HashMap::new()),
+        retry_rooms: Mutex::new(Vec::new()),
+        in_match_flags,
+        deployed_model: Mutex::new(DeployedState {
+            model: initial_model,
+            last_failed: None,
+        }),
+        stolen_lock: Mutex::new(()),
+    });
+
+    // Unified SIGINT/SIGTERM handler: immediately deletes all idle waiting rooms across slots
+    // while allowing active matches to finish naturally.
+    let sig_shared = Arc::clone(&shared);
+    let _ = ctrlc::set_handler(move || {
+        if sig_shared.trigger_shutdown() {
+            std::process::exit(130);
+        }
+        let reclaim_shared = Arc::clone(&sig_shared);
+        let _ = std::thread::Builder::new()
+            .name("retaim-reclaim".to_string())
+            .spawn(move || reclaim_shared.reclaim_idle_rooms("Shutdown signal received"));
+    });
+
+    println!(
+        "[RetaimAI koth] Single-process KOTH server started for slots {:?} (server={}, reveal_deck={}, keep_forfeit={})",
+        cfg.slots, cfg.server_url, cfg.reveal_deck, cfg.keep_forfeit
+    );
+    let _ = std::io::stdout().flush();
+
+    let mut handles = Vec::with_capacity(cfg.slots.len());
+    for &slot in &cfg.slots {
+        let cfg_c = cfg.clone();
+        let preset_c = preset_cfg.clone();
+        let shared_c = Arc::clone(&shared);
+        let client_c = infer_client.clone();
+        let in_match = Arc::clone(&shared.in_match_flags[&slot]);
+        let names_c = Arc::clone(&names_map);
+        let share_c = share_id_map.clone();
+        let log_path = cfg.runs_dir.join(format!("bot_room{slot}.log"));
+
+        let h = thread::Builder::new()
+            .name(format!("koth-slot-{slot}"))
+            .spawn(move || {
+                let logger = match SlotLogger::open(slot, &log_path) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("[RetaimAI koth] [slot{slot}] {e}");
+                        return;
+                    }
+                };
+                logger.log("King-of-the-Hill room slot (Rust single-process) started.");
+                while !shared_c.is_stopping() {
+                    if !client_c.is_alive() {
+                        logger.log(
+                            "FATAL: GPU inference worker died; shutting down KOTH instead of restarting slot.",
+                        );
+                        shared_c.trigger_shutdown();
+                        shared_c.reclaim_idle_rooms("Fatal GPU worker exit");
+                        break;
+                    }
+                    let res = catch_unwind(AssertUnwindSafe(|| {
+                        run_slot_loop(
+                            slot,
+                            &cfg_c,
+                            &preset_c,
+                            &shared_c,
+                            &client_c,
+                            &in_match,
+                            &names_c,
+                            share_c.as_deref(),
+                            &logger,
+                        );
+                    }));
+                    if let Err(payload) = res {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("unknown panic");
+                        in_match.store(false, Ordering::SeqCst);
+                        shared_c.remove_and_delete_room(slot, "Slot panic cleanup");
+                        if !client_c.is_alive() {
+                            logger.log(&format!(
+                                "FATAL: GPU inference worker died ({msg}); shutting down KOTH instead of restarting slot {slot}."
+                            ));
+                            shared_c.trigger_shutdown();
+                            shared_c.reclaim_idle_rooms("Fatal GPU worker exit");
+                            break;
+                        }
+                        logger.log(&format!(
+                            "Slot thread panicked ({msg}); restarting only slot {slot} in 5s..."
+                        ));
+                        if !shared_c.sleep_interruptible(Duration::from_secs(5)) {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                logger.log("King-of-the-Hill room slot exited cleanly.");
+            })
+            .expect("failed to spawn KOTH slot thread");
+        handles.push(h);
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+    shared.reclaim_idle_rooms("Final cleanup");
+    infer_server.shutdown();
+    if !infer_client.is_alive() {
+        eprintln!("[RetaimAI koth] FATAL: inference worker died; exiting with status 1.");
+        std::process::exit(1);
+    }
+    println!("[RetaimAI koth] All slots exited and inference server stopped cleanly.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retaim_core::share_code::decode_raw_share_ids;
+
+    #[test]
+    fn parse_slots_spec_handles_ranges_lists_singles_and_errors() {
+        assert_eq!(
+            parse_slots_spec("1..8").unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(parse_slots_spec("1..=3").unwrap(), vec![1, 2, 3]);
+        assert_eq!(parse_slots_spec("1,3,5").unwrap(), vec![1, 3, 5]);
+        assert_eq!(parse_slots_spec("3").unwrap(), vec![3]);
+        assert_eq!(parse_slots_spec("2, 1..3, 4").unwrap(), vec![2, 1, 3, 4]);
+        assert!(parse_slots_spec("").is_err());
+        assert!(parse_slots_spec("0").is_err());
+        assert!(parse_slots_spec("0..4").is_err());
+        assert!(parse_slots_spec("5..2").is_err());
+        assert!(parse_slots_spec("1,,2").is_err());
+        assert!(parse_slots_spec("abc").is_err());
+    }
+
+    #[test]
+    fn room_title_truncation_and_short_deck_tag() {
+        assert_eq!(short_deck_tag("菲林斯/法尔伽/哥伦比娅"), "菲法哥");
+        assert_eq!(short_deck_tag("单卡组长名字"), "单卡组");
+        let title = format_room_title("菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true);
+        assert!(title.starts_with("🤖🔥3 菲法哥 · Retaim v5-u5725"));
+        assert!(title.chars().count() <= 60);
+
+        let long_label = "甲乙丙丁戊己庚辛壬癸/子丑寅卯辰巳午未申酉/一二三四五六七八九十";
+        let truncated = format_room_title(long_label, 12, "v5-u99999", true);
+        assert_eq!(truncated.chars().count(), 60);
+
+        let hidden = format_room_title("菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", false);
+        assert_eq!(hidden, "🤖 · Retaim v5-u5725");
+    }
+
+    #[test]
+    fn instant_forfeit_edge_cases() {
+        // R0 forfeit
+        assert!(is_instant_forfeit("WIN", true, 0, 0, 3, 30));
+        // R1 boundary: rpc<=8, opp alive==3, HP>=24
+        assert!(is_instant_forfeit("WIN", true, 1, 8, 3, 24));
+        assert!(is_instant_forfeit("WIN", true, 1, 2, 3, 30));
+        // R1 rejects: rpc==9, HP==23, alive==2
+        assert!(!is_instant_forfeit("WIN", true, 1, 9, 3, 30));
+        assert!(!is_instant_forfeit("WIN", true, 1, 5, 3, 23));
+        assert!(!is_instant_forfeit("WIN", true, 1, 5, 2, 24));
+        // Normal R3 win or non-concede or loss
+        assert!(!is_instant_forfeit("WIN", true, 3, 5, 3, 30));
+        assert!(!is_instant_forfeit("WIN", false, 0, 0, 3, 30));
+        assert!(!is_instant_forfeit("LOSS", true, 0, 0, 3, 30));
+    }
+
+    #[test]
+    fn koth_state_transitions_match_ts_supervisor() {
+        let seed = SlotDeckConfig {
+            share_code: "SEED_CODE".to_string(),
+            label: Some("种子".to_string()),
+            win_streak: 2,
+            deck_source: "seed".to_string(),
+            deck_age_matches: 3,
+            parent_room_id: None,
+            source_room: None,
+            source_opp: None,
+            updated_at: None,
+        };
+        let mk_ext = |outcome: &str, forfeit: bool| ExtractedDeck {
+            opp_who: 1,
+            opp_name: "Alice".to_string(),
+            characters: [1417, 1418, 1217],
+            cards: [211011; 30],
+            share_code: "OPP_CODE".to_string(),
+            label: "菲/伊/哥".to_string(),
+            outcome: outcome.to_string(),
+            final_round: if forfeit { 0 } else { 4 },
+            rpc_count: 10,
+            opp_conceded: forfeit,
+            opp_alive_count: 3,
+            opp_total_hp: 30,
+            is_instant_forfeit: forfeit,
+        };
+
+        // swap_forfeit
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("WIN", true), 42, false, "t");
+        assert_eq!(tr.decision, KothDecision::SwapForfeit);
+        assert!(tr.swapped);
+        assert_eq!(tr.resulting_streak, 0);
+        assert_eq!(tr.resulting_age, 0);
+        assert_eq!(tr.persist.as_ref().unwrap().share_code, "OPP_CODE");
+        assert_eq!(tr.persist.as_ref().unwrap().deck_source, "stolen");
+
+        // keep_forfeit
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("WIN", true), 42, true, "t");
+        assert_eq!(tr.decision, KothDecision::KeepForfeit);
+        assert!(!tr.swapped);
+        assert_eq!(tr.resulting_streak, 2);
+        assert_eq!(tr.resulting_age, 3);
+        assert!(tr.persist.is_none());
+
+        // keep_win
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("WIN", false), 42, false, "t");
+        assert_eq!(tr.decision, KothDecision::KeepWin);
+        assert!(!tr.swapped);
+        assert_eq!(tr.resulting_streak, 3);
+        assert_eq!(tr.resulting_age, 4);
+        assert_eq!(tr.persist.as_ref().unwrap().share_code, "SEED_CODE");
+
+        // swap_loss & draw
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("LOSS", false), 42, false, "t");
+        assert_eq!(tr.decision, KothDecision::SwapLoss);
+        assert!(tr.swapped);
+        assert_eq!(tr.resulting_streak, 0);
+        assert_eq!(tr.persist.as_ref().unwrap().share_code, "OPP_CODE");
+
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("DRAW", false), 42, false, "t");
+        assert_eq!(tr.decision, KothDecision::SwapLoss);
+        assert!(tr.swapped);
+
+        // keep_unknown
+        let tr = decide_koth_transition(&seed, "种子", &mk_ext("UNKNOWN", false), 42, false, "t");
+        assert_eq!(tr.decision, KothDecision::KeepUnknown);
+        assert!(!tr.swapped);
+        assert_eq!(tr.resulting_streak, 2);
+        assert_eq!(tr.resulting_age, 4);
+        assert!(tr.persist.is_none());
+    }
+
+    #[test]
+    fn extract_opponent_deck_synthetic_log_roundtrip() {
+        let code = "J0Hiim0YHaHhuuEbJ6LyA38gCTJxBLkgDEKgBsogDWKQONkkIXLSR0UmJKJQavQkD0AA";
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, code).expect("valid v7.3 share code");
+        let orig_raw = decode_raw_share_ids(code).unwrap();
+
+        let mut store: Vec<Value> = vec![
+            json!({ "$$": "characters", "id": chars[0] }),
+            json!({ "$$": "characters", "id": chars[1] }),
+            json!({ "$$": "characters", "id": chars[2] }),
+            json!({ "definition": { "$": 0 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 1 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 2 }, "variables": { "alive": 1, "health": 10 } }),
+            json!([{ "$": 3 }, { "$": 4 }, { "$": 5 }]),
+        ];
+        let mut card_refs = Vec::with_capacity(30);
+        for &cid in &cards {
+            let def_idx = store.len();
+            store.push(json!({ "$$": "entities", "id": cid }));
+            let ent_idx = store.len();
+            store.push(json!({ "definition": { "$": def_idx } }));
+            card_refs.push(json!({ "$": ent_idx }));
+        }
+        let init_pile_idx = store.len();
+        store.push(Value::Array(card_refs));
+
+        let fake_log = json!({
+            "v": "7.3.0",
+            "store": store,
+            "log": [{
+                "s": {
+                    "phase": "gameEnd",
+                    "roundNumber": 0,
+                    "winner": 0,
+                    "extraMap": { "__type": "map", "entries": [["k", { "$": 0 }]] },
+                    "extraSet": { "__type": "set", "values": [{ "$": 1 }] },
+                    "players": [
+                        { "characters": [], "initialPile": [] },
+                        { "characters": { "$": 6 }, "initialPile": { "$": init_pile_idx } }
+                    ]
+                },
+                "e": [],
+                "r": true
+            }],
+            "m": {
+                "roomId": 9999,
+                "players": [
+                    { "who": 0, "id": 1, "name": "🤖🔥2 菲法哥 · Retaim v5-u4700 菲林斯/法尔伽/哥伦比娅" },
+                    { "who": 1, "id": 2, "name": "TestPlayer" }
+                ]
+            }
+        });
+
+        let extracted = extract_opponent_deck_from_gamelog_json(
+            &fake_log.to_string(),
+            &ExtractHints::default(),
+        )
+        .expect("synthetic log extraction");
+        assert_eq!(extracted.opp_who, 1);
+        assert_eq!(extracted.opp_name, "TestPlayer");
+        assert_eq!(extracted.characters, chars);
+        assert_eq!(extracted.cards, cards);
+        assert_eq!(extracted.outcome, "WIN");
+        assert!(extracted.is_instant_forfeit);
+        assert_eq!(extracted.opp_alive_count, 3);
+        assert_eq!(extracted.opp_total_hp, 30);
+        assert_eq!(
+            decode_raw_share_ids(&extracted.share_code).unwrap(),
+            orig_raw
+        );
+    }
+
+    #[test]
+    fn atomic_slot_deck_persistence_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("retaim_koth_test_{}", std::process::id()));
+        let path = dir.join("slot1_deck.json");
+        let cfg = SlotDeckConfig {
+            share_code: "J0Hiim0YHaHhuuEbJ6LyA38gCTJxBLkgDEKgBsogDWKQONkkIXLSR0UmJKJQavQkD0AA"
+                .to_string(),
+            label: Some("菲林斯/法尔伽/哥伦比娅".to_string()),
+            win_streak: 4,
+            deck_source: "stolen".to_string(),
+            deck_age_matches: 7,
+            parent_room_id: Some(123),
+            source_room: Some(123),
+            source_opp: Some("Challenger".to_string()),
+            updated_at: Some("2026-12-21T00:00:00.000Z".to_string()),
+        };
+        write_slot_deck_atomic(&path, &cfg).expect("atomic write");
+        assert!(!dir.join("slot1_deck.json.tmp").exists());
+        let loaded = read_slot_deck(&path).expect("read back");
+        assert_eq!(loaded, cfg);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_opponent_deck_ignores_exponential_dag_bomb() {
+        let code = "J0Hiim0YHaHhuuEbJ6LyA38gCTJxBLkgDEKgBsogDWKQONkkIXLSR0UmJKJQavQkD0AA";
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, code).expect("valid v7.3 share code");
+
+        let mut store: Vec<Value> = vec![
+            json!({ "$$": "characters", "id": chars[0] }),
+            json!({ "$$": "characters", "id": chars[1] }),
+            json!({ "$$": "characters", "id": chars[2] }),
+            json!({ "definition": { "$": 0 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 1 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 2 }, "variables": { "alive": 1, "health": 10 } }),
+            json!([{ "$": 3 }, { "$": 4 }, { "$": 5 }]),
+        ];
+        let mut card_refs = Vec::with_capacity(30);
+        for &cid in &cards {
+            let def_idx = store.len();
+            store.push(json!({ "$$": "entities", "id": cid }));
+            let ent_idx = store.len();
+            store.push(json!({ "definition": { "$": def_idx } }));
+            card_refs.push(json!({ "$": ent_idx }));
+        }
+        let init_pile_idx = store.len();
+        store.push(Value::Array(card_refs));
+
+        // Construct a depth-20 binary DAG (2^20 = 1,048,576 paths) in `store`.
+        let mut prev_idx = store.len();
+        store.push(json!({ "leaf": 1 }));
+        for _ in 0..20 {
+            let next_idx = store.len();
+            store.push(json!({ "l": { "$": prev_idx }, "r": { "$": prev_idx } }));
+            prev_idx = next_idx;
+        }
+        // Also add a self-referential cycle node.
+        let cycle_idx = store.len();
+        store.push(json!({ "$": cycle_idx }));
+
+        let fake_log = json!({
+            "v": "7.3.0",
+            "store": store,
+            "log": [{
+                "s": {
+                    "phase": "gameEnd",
+                    "roundNumber": 3,
+                    "winner": 1,
+                    "dagBomb": { "$": prev_idx },
+                    "cycleBomb": { "$": cycle_idx },
+                    "players": [
+                        { "characters": [], "initialPile": [] },
+                        { "characters": { "$": 6 }, "initialPile": { "$": init_pile_idx } }
+                    ]
+                },
+                "e": [],
+                "r": true
+            }],
+            "m": {
+                "roomId": 7777,
+                "players": [
+                    { "who": 0, "id": 1, "name": "Retaim v5" },
+                    { "who": 1, "id": 2, "name": "DagTester" }
+                ]
+            }
+        });
+
+        let payload = fake_log.to_string();
+        let t0 = Instant::now();
+        let extracted = extract_opponent_deck_from_gamelog_json(&payload, &ExtractHints::default())
+            .expect("DAG bomb must not blow up extraction");
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "DAG bomb extraction too slow: {elapsed:?}"
+        );
+        assert_eq!(extracted.characters, chars);
+        assert_eq!(extracted.cards, cards);
+        assert_eq!(extracted.outcome, "LOSS");
+    }
+
+    #[test]
+    fn failed_reload_negative_cache_cooldown_and_invalidation() {
+        let p = Path::new("checkpoints/bad.safetensors");
+        let t0 = Instant::now();
+        let entry = FailedReloadEntry {
+            path: p.to_path_buf(),
+            mtime: None,
+            len: 123,
+            retry_after: t0 + RELOAD_FAIL_COOLDOWN,
+        };
+        assert!(entry.should_skip(p, None, 123, t0 + Duration::from_secs(1)));
+        assert!(!entry.should_skip(p, None, 456, t0 + Duration::from_secs(1)));
+        assert!(!entry.should_skip(
+            p,
+            Some(SystemTime::UNIX_EPOCH),
+            123,
+            t0 + Duration::from_secs(1)
+        ));
+        assert!(!entry.should_skip(p, None, 123, t0 + RELOAD_FAIL_COOLDOWN));
+        assert!(!entry.should_skip(
+            Path::new("checkpoints/other.safetensors"),
+            None,
+            123,
+            t0 + Duration::from_secs(1)
+        ));
+    }
+}

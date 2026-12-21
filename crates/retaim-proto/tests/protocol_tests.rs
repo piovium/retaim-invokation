@@ -5423,7 +5423,7 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
     );
     assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
 
-    // Two Pyro tunes + one Omni convert => lane 0 (Omni) = 1, lane 3 (Pyro) = 2.
+    // Two Pyro tunes => lane 3 (Pyro) = 2.
     emit_reset(
         &mut session,
         &st,
@@ -5438,12 +5438,32 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
         8,
         Some(pb::DiceType::Pyro),
     );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 2, 0, 0, 0, 0]);
+
+    // Convert clears previously pinned lanes so the converted die is never double-pinned.
     emit_reset(
         &mut session,
         &st,
         pb::ResetDiceReason::Convert,
         8,
         Some(pb::DiceType::Omni),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 0, 0, 0, 0, 0]);
+
+    // Re-seed [Omni=1, Pyro=2] via ElementalTuning to exercise multi-lane Consume decay.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Pyro),
+    );
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Pyro),
     );
     assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 2, 0, 0, 0, 0]);
 
@@ -5736,6 +5756,13 @@ fn fail_closed_replay_recovers_select_card_and_mid_skill_choose_active_and_rejec
     st_action.phase = pb::PhaseType::Action as i32;
     st_action.current_turn = 0;
     st_action.player[0].legend_used = false;
+    st_action.player[0].summon = vec![pb::EntityState {
+        id: 801,
+        definition_id: 116140,
+        variable_name: Some("usage".into()),
+        variable_value: Some(2),
+        ..Default::default()
+    }];
     st_action.player[0].hand_card = vec![pb::EntityState {
         id: 901,
         definition_id: 330012,
@@ -5901,6 +5928,7 @@ fn fail_closed_replay_recovers_select_card_and_mid_skill_choose_active_and_rejec
     let mut st_post = st_pre.clone();
     st_post.player[0].character[0].health = 0;
     st_post.player[0].character[0].defeated = true;
+    st_post.player[0].character[0].energy = 0;
     st_post.player[0].status = pb::PlayerStatus::ChoosingActive as i32;
     st_post.player[1].character[0].energy = 1;
     st_post.player[1].dice = vec![pb::DiceType::Unspecified as i32; 5];
@@ -5968,4 +5996,238 @@ fn fail_closed_replay_recovers_select_card_and_mid_skill_choose_active_and_rejec
             .try_replay_continuation_shadow(&st_init, &choose_req)
             .is_none()
     );
+}
+
+#[test]
+fn opp_min_known_dice_convert_clears_old_lanes_no_double_pin() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 4];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    let emit_reset = |s: &mut ShadowSession,
+                      st: &pb::State,
+                      reason: pb::ResetDiceReason,
+                      dice_len: usize,
+                      hint: Option<pb::DiceType>| {
+        s.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: vec![pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; dice_len],
+                        reason: reason as i32,
+                        conversion_target_hint: hint.map(|h| h as i32),
+                    })),
+                }],
+            },
+            0,
+        );
+    };
+
+    // Pin [Pyro=1] (lane 3 = 1).
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        4,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+
+    // Convert to Omni with total dice >= 2: must yield [Omni=1, Pyro=0], NEVER [Omni=1, Pyro=1].
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::Convert,
+        4,
+        Some(pb::DiceType::Omni),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 0, 0, 0, 0, 0]);
+
+    // Convert with unknown/unspecified target clears all lanes.
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Convert, 4, None);
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+}
+
+#[test]
+fn fail_closed_replay_rejects_aura_energy_hand_order_summon_var_and_opp_support_drift() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st_action = sample_pb_state();
+    st_action.round_number = 2;
+    st_action.phase = pb::PhaseType::Action as i32;
+    st_action.current_turn = 0;
+    st_action.player[0].legend_used = false;
+    st_action.player[0].summon = vec![pb::EntityState {
+        id: 801,
+        definition_id: 116140,
+        variable_name: Some("usage".into()),
+        variable_value: Some(2),
+        ..Default::default()
+    }];
+    st_action.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 901,
+            definition_id: 330012,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 902,
+            definition_id: 332004,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 903,
+            definition_id: 332005,
+            ..Default::default()
+        },
+    ];
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 901,
+                    card_definition_id: 330012,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_action.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_action.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    session.observe_own_response(&st_action, &act_req, IDX_PLAY_BASE);
+
+    let mut st_select = st_action.clone();
+    st_select.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 902,
+            definition_id: 332004,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 903,
+            definition_id: 332005,
+            ..Default::default()
+        },
+    ];
+    st_select.player[0].legend_used = true;
+    st_select.player[0].status = pb::PlayerStatus::SelectingCards as i32;
+    let select_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![300008, 300009],
+        })),
+    };
+
+    let assert_falls_back = |label: &str, drifted: &pb::State| {
+        let view = session.prepare_decision(drifted, &select_req);
+        assert!(
+            view.shadow_game
+                .as_ref()
+                .and_then(|g| g.stack.pending_request)
+                .is_none(),
+            "{label} must fail closed to canonical shadow state"
+        );
+    };
+
+    // Baseline matches and accepts replay.
+    let ok_view = session.prepare_decision(&st_select, &select_req);
+    assert!(
+        ok_view
+            .shadow_game
+            .as_ref()
+            .and_then(|g| g.stack.pending_request)
+            .is_some(),
+        "baseline SelectCard must accept replay"
+    );
+
+    // 1. Hand slot order drift (same multiset [332004, 332005] swapped).
+    let mut st_hand_order = st_select.clone();
+    st_hand_order.player[0].hand_card.swap(0, 1);
+    assert_falls_back("hand slot order drift", &st_hand_order);
+
+    // 2. Character aura drift (own and opp).
+    let mut st_my_aura = st_select.clone();
+    st_my_aura.player[0].character[0].aura = pb::AuraType::Pyro as i32;
+    assert_falls_back("my aura drift", &st_my_aura);
+    let mut st_opp_aura = st_select.clone();
+    st_opp_aura.player[1].character[0].aura = pb::AuraType::Hydro as i32;
+    assert_falls_back("opp aura drift", &st_opp_aura);
+
+    // 3. Character energy drift (own and opp).
+    let mut st_my_energy = st_select.clone();
+    st_my_energy.player[0].character[0].energy = 1;
+    assert_falls_back("my energy drift", &st_my_energy);
+    let mut st_opp_energy = st_select.clone();
+    st_opp_energy.player[1].character[0].energy = 1;
+    assert_falls_back("opp energy drift", &st_opp_energy);
+
+    // 4. Own summon var drift (same count and def_idx, different usage).
+    let mut st_summon = st_select.clone();
+    st_summon.player[0].summon[0].variable_value = Some(1);
+    assert_falls_back("my summon var drift", &st_summon);
+
+    // 5. Opponent support drift.
+    let mut st_opp_sup = st_select.clone();
+    st_opp_sup.player[1].support.push(pb::EntityState {
+        id: 802,
+        definition_id: 322001,
+        ..Default::default()
+    });
+    assert_falls_back("opp support drift", &st_opp_sup);
+
+    // 6. Combat status drift.
+    let mut st_cs = st_select.clone();
+    st_cs.player[0].combat_status.push(pb::EntityState {
+        id: 803,
+        definition_id: 111011,
+        ..Default::default()
+    });
+    assert_falls_back("combat status drift", &st_cs);
+
+    // 7. Character entity drift.
+    let mut st_ent = st_select.clone();
+    st_ent.player[0].character[0].entity.push(pb::EntityState {
+        id: 804,
+        definition_id: 311301,
+        ..Default::default()
+    });
+    assert_falls_back("character entity drift", &st_ent);
 }

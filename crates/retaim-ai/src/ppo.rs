@@ -1098,7 +1098,7 @@ pub fn evaluate_generalization_suite(
 // Full `--resume` Checkpoint Persistence (Model + Optim + R-NaD Reg + state.json)
 // ============================================================================
 
-fn ckpt_stem(path: &str) -> &str {
+pub(crate) fn ckpt_stem(path: &str) -> &str {
     path.strip_suffix(".safetensors")
         .or_else(|| path.strip_suffix(".bpk"))
         .or_else(|| path.strip_suffix(".mpk"))
@@ -1239,7 +1239,11 @@ fn save_full_training_checkpoint(
 /// `.safetensors` `__metadata__`, `<stem>.state.json`, or `<stem>.meta.json` (also stripping a
 /// trailing `.ema` stem if given). Hard-panics if a `.safetensors` `vocab_hash` differs from the
 /// compiled `VOCAB_HASH`.
-pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)> {
+/// Fallible version of [`load_meta_arch_cfg`] returning `Err` instead of panicking on
+/// `.safetensors` `vocab_hash` mismatch (used by fail-closed KOTH hot-reload).
+pub fn try_load_meta_arch_cfg(
+    ckpt_path: &str,
+) -> Result<Option<(usize, usize, usize, bool)>, String> {
     let expected_hash = format!("{VOCAB_HASH:#018x}");
     let raw_stem = ckpt_stem(ckpt_path);
     let stem = raw_stem.strip_suffix(".ema").unwrap_or(raw_stem);
@@ -1254,13 +1258,13 @@ pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)
         && let Ok(hdr) = read_safetensors_header(&st_path)
     {
         let meta = safetensors_metadata(&hdr);
-        if let Some(sh) = meta.get("vocab_hash") {
-            assert_eq!(
-                sh,
-                &expected_hash,
+        if let Some(sh) = meta.get("vocab_hash")
+            && sh != &expected_hash
+        {
+            return Err(format!(
                 "safetensors {} vocab_hash mismatch (saved={sh} vs current={expected_hash})",
                 st_path.display()
-            );
+            ));
         }
         if let (Some(d), Some(h), Some(l)) = (
             meta.get("d_model").and_then(|s| s.parse::<usize>().ok()),
@@ -1270,7 +1274,7 @@ pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)
             let use_relu_sq = meta
                 .get("use_relu_sq")
                 .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
-            return Some((d, h, l, use_relu_sq));
+            return Ok(Some((d, h, l, use_relu_sq)));
         }
     }
 
@@ -1295,7 +1299,7 @@ pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)
                 );
             }
             let use_relu_sq = ac["use_relu_sq"].as_bool().unwrap_or(false);
-            return Some((d as usize, h as usize, l as usize, use_relu_sq));
+            return Ok(Some((d as usize, h as usize, l as usize, use_relu_sq)));
         }
     }
 
@@ -1316,9 +1320,13 @@ pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)
             );
         }
         let use_relu_sq = mt["use_relu_sq"].as_bool().unwrap_or(false);
-        return Some((d as usize, h as usize, l as usize, use_relu_sq));
+        return Ok(Some((d as usize, h as usize, l as usize, use_relu_sq)));
     }
-    None
+    Ok(None)
+}
+
+pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)> {
+    try_load_meta_arch_cfg(ckpt_path).unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {

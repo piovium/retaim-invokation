@@ -45,4 +45,5 @@ burn = { version = "0.22.1", default-features = false, features = ["std", "autod
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Keep unwinding enabled so `catch_unwind` and `WorkerDeathGuard` work in release `retaim-ai koth`.
+panic = "unwind"

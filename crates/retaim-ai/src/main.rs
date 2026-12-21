@@ -11,6 +11,8 @@
 //   - `--features wgpu`:  Cross-platform WebGPU / Vulkan / Metal
 
 mod arena;
+mod inference;
+mod koth;
 mod model;
 mod opp_card_prior;
 mod ppo;
@@ -41,6 +43,7 @@ use retaim_proto::pb;
 use serde_json::json;
 
 use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena};
+use crate::inference::{SearchEvaluator, warmup_net};
 use crate::model::{
     RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
@@ -52,7 +55,7 @@ use crate::ppo::{
 };
 use crate::search_nn::{
     BeliefSearchConfig, OppDeckEvidence, belief_puct_search,
-    belief_puct_search_detailed_masked_with_evidence,
+    belief_puct_search_blind_detailed_with_eval,
 };
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
@@ -164,7 +167,7 @@ fn install_room_cleanup_handler(
 
 /// Convert days since Unix epoch (1970-01-01) to UTC `(year, month, day)` via
 /// Howard Hinnant's civil-from-days algorithm.
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let z = days_since_epoch + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64; // [0, 146096]
@@ -303,20 +306,24 @@ fn summarize_pb_state(state: &pb::State, my_who: usize) -> serde_json::Value {
     })
 }
 
-fn save_official_game_log(client: &ServerBotClient, log_dir: &Path, stem: &str) {
+fn save_official_game_log(
+    client: &ServerBotClient,
+    log_dir: &Path,
+    stem: &str,
+) -> Option<(PathBuf, String)> {
     if let Err(e) = fs::create_dir_all(log_dir) {
         println!(
             "[RetaimAI] Warning: failed to create log dir {}: {e}",
             log_dir.display()
         );
         let _ = std::io::stdout().flush();
-        return;
+        return None;
     }
     let out_path = log_dir.join(format!("{stem}.json"));
-    match client.fetch_game_log() {
+    let res = match client.fetch_game_log() {
         Ok(body) => {
             let bytes = body.len();
-            if let Err(e) = fs::write(&out_path, body) {
+            if let Err(e) = fs::write(&out_path, &body) {
                 println!(
                     "[RetaimAI] Warning: failed to write game log {}: {e}",
                     out_path.display()
@@ -327,15 +334,18 @@ fn save_official_game_log(client: &ServerBotClient, log_dir: &Path, stem: &str) 
                     out_path.display()
                 );
             }
+            Some((out_path, body))
         }
         Err(e) => {
             println!(
                 "[RetaimAI] Warning: failed to fetch official gameLog for room {}: {e}",
                 client.room_id()
             );
+            None
         }
-    }
+    };
     let _ = std::io::stdout().flush();
+    res
 }
 
 fn format_candidate_pv(c: &crate::search_nn::SearchCandidate) -> Vec<serde_json::Value> {
@@ -840,24 +850,667 @@ fn compute_adaptive_move_cap(
 }
 
 fn warmup_inference_net(net: &RetaimNet, device: &Device) {
-    use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+    warmup_net(net, device);
+}
 
-    let t0 = Instant::now();
-    for bsz in [1usize, 8, 16, 24, 32, 48, 64] {
-        let obs = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
-        let tok = Tensor::<2, Int>::zeros([bsz, NUM_ENTITY_TOKENS], device);
-        let eq = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
-        let mask = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
-        let (lp, val, _bel) = net.forward_search_with_belief(obs, tok, eq, mask);
-        // Materialize outputs so lazy GPU/CubeCL kernels compile before RPC #1.
-        let _ = lp.slice([0..1, 0..1]).into_data();
-        let _ = val.slice(0..1).into_data();
-    }
-    println!(
-        "[RetaimAI] Inference warmup complete (B=1,8,16,24,32,48,64) in {}ms.",
-        t0.elapsed().as_millis()
+pub(crate) struct LiveRoomConfig<'a> {
+    pub server_url: &'a str,
+    pub room_id: Option<i64>,
+    pub name: &'a str,
+    pub deck: &'a DeckPayload,
+    pub search_cfg: Option<BeliefSearchConfig>,
+    pub checkpoint: Option<&'a str>,
+    pub is_private: bool,
+    pub log_dir: Option<&'a Path>,
+    pub match_no: usize,
+    pub log_prefix: Option<&'a str>,
+}
+
+pub(crate) struct LiveMatchOutcome {
+    pub room_id: Option<i64>,
+    pub outcome: String,
+    pub my_who: Option<usize>,
+    pub rpc_count: usize,
+    pub final_round: Option<i32>,
+    pub saw_conflict_409: bool,
+    pub was_in_match: bool,
+    pub exit_ok: bool,
+    pub game_log_path: Option<PathBuf>,
+    pub game_log_json: Option<String>,
+    pub error: Option<String>,
+}
+
+fn is_conflict_409_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("409 conflict")
+        || lower.contains("http 409")
+        || lower.contains("status: 409")
+        || lower.contains("status=409")
+        || lower.contains("status 409")
+}
+
+/// Shared single-match live room execution used by both `retaim-ai bot` and `retaim-ai koth`.
+pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
+    eval: &E,
+    cfg: &LiveRoomConfig<'_>,
+    in_match: &AtomicBool,
+    shutdown_requested: &AtomicBool,
+    on_room_created: impl FnOnce(RoomCleanupHandle, i64),
+    on_room_done: impl FnOnce(),
+) -> LiveMatchOutcome {
+    let pfx = cfg.log_prefix.unwrap_or("");
+    let tag_sp = if pfx.is_empty() { "" } else { " " };
+    let client = match cfg.room_id {
+        Some(rid) => {
+            println!(
+                "[RetaimAI]{tag_sp}{pfx} Joining room {rid} on {}...",
+                cfg.server_url
+            );
+            let _ = std::io::stdout().flush();
+            match ServerBotClient::join_room(cfg.server_url, rid, cfg.name, cfg.deck) {
+                Ok(c) => c,
+                Err(e) => {
+                    return LiveMatchOutcome {
+                        room_id: None,
+                        outcome: "UNKNOWN".to_string(),
+                        my_who: None,
+                        rpc_count: 0,
+                        final_round: None,
+                        saw_conflict_409: is_conflict_409_error(&e),
+                        was_in_match: false,
+                        exit_ok: false,
+                        game_log_path: None,
+                        game_log_json: None,
+                        error: Some(e),
+                    };
+                }
+            }
+        }
+        None => {
+            if shutdown_requested.load(Ordering::SeqCst) {
+                return LiveMatchOutcome {
+                    room_id: None,
+                    outcome: "UNKNOWN".to_string(),
+                    my_who: None,
+                    rpc_count: 0,
+                    final_round: None,
+                    saw_conflict_409: false,
+                    was_in_match: false,
+                    exit_ok: true,
+                    game_log_path: None,
+                    game_log_json: None,
+                    error: None,
+                };
+            }
+            let opts = CreateRoomOptions {
+                watchable: Some(true),
+                private: cfg.is_private.then_some(true),
+                ..CreateRoomOptions::default()
+            };
+            match ServerBotClient::create_room_with_options(
+                cfg.server_url,
+                cfg.name,
+                cfg.deck,
+                &opts,
+            ) {
+                Ok((c, rid)) => {
+                    on_room_created(c.cleanup_handle(), rid);
+                    if shutdown_requested.load(Ordering::SeqCst) {
+                        match c.cleanup_handle().delete_if_waiting() {
+                            Ok(_) => on_room_done(),
+                            Err(e) => {
+                                eprintln!(
+                                    "[RetaimAI] shutdown after create room #{rid}: delete failed ({e}); keeping handle for retry"
+                                );
+                            }
+                        }
+                        return LiveMatchOutcome {
+                            room_id: Some(rid),
+                            outcome: "UNKNOWN".to_string(),
+                            my_who: None,
+                            rpc_count: 0,
+                            final_round: None,
+                            saw_conflict_409: false,
+                            was_in_match: false,
+                            exit_ok: true,
+                            game_log_path: None,
+                            game_log_json: None,
+                            error: None,
+                        };
+                    }
+                    let vis = if cfg.is_private {
+                        "private+watchable"
+                    } else {
+                        "public+watchable"
+                    };
+                    println!(
+                        "[RetaimAI]{tag_sp}{pfx} Match #{}: created room {rid} ({vis}) on {}, waiting for opponent...",
+                        cfg.match_no, cfg.server_url
+                    );
+                    let _ = std::io::stdout().flush();
+                    c
+                }
+                Err(e) => {
+                    return LiveMatchOutcome {
+                        room_id: None,
+                        outcome: "UNKNOWN".to_string(),
+                        my_who: None,
+                        rpc_count: 0,
+                        final_round: None,
+                        saw_conflict_409: is_conflict_409_error(&e),
+                        was_in_match: false,
+                        exit_ok: false,
+                        game_log_path: None,
+                        game_log_json: None,
+                        error: Some(e),
+                    };
+                }
+            }
+        }
+    };
+
+    in_match.store(false, Ordering::SeqCst);
+    let mut rpc_count = 0usize;
+    let last_my_who = std::cell::Cell::new(None::<usize>);
+    let last_round = std::cell::Cell::new(None::<i32>);
+    let session = std::cell::RefCell::new(ShadowSession::new(0, Some(cfg.deck.clone())));
+    let logger = std::cell::RefCell::new(MatchThoughtLogger::new(cfg.log_dir, client.room_id()));
+    let cur_room_id = client.room_id();
+    let match_res = client.run_match_full(
+        |state, my_who, req, timer| {
+            in_match.store(true, Ordering::SeqCst);
+            last_my_who.set(Some(my_who));
+            last_round.set(Some(state.round_number));
+            logger.borrow_mut().ensure_started(
+                cur_room_id,
+                my_who,
+                cfg.name,
+                cfg.server_url,
+                cfg.deck,
+                cfg.search_cfg,
+                cfg.checkpoint,
+            );
+            let t0 = Instant::now();
+            rpc_count += 1;
+            session.borrow_mut().set_my_who(my_who);
+            let view = session.borrow().prepare_decision(state, req);
+            let is_select_card_prompt = matches!(
+                req.request.as_ref(),
+                Some(retaim_proto::pb::request::Request::SelectCard(_))
+            );
+            let is_select_option_prompt = matches!(
+                req.request.as_ref(),
+                Some(retaim_proto::pb::request::Request::SelectOption(_))
+            );
+            let is_select_prompt = is_select_card_prompt || is_select_option_prompt;
+            let mask_drift = !is_select_prompt
+                && view.shadow_game.is_some()
+                && view.shadow_mask_bits != view.mask_bits;
+            if mask_drift {
+                println!(
+                    "[mask-drift]{tag_sp}{pfx} RPC #{rpc_count:03} shadow={:#x} pb={:#x}",
+                    view.shadow_mask_bits, view.mask_bits
+                );
+            }
+            let bool_mask = view.mask_bool;
+            let any_valid = view.mask_bits != 0;
+            let mut search_dec = None;
+            let mut policy_top: Vec<(usize, f32)> = Vec::new();
+            let ts_start_ms = unix_now_ms();
+            let mut rpc_cap_ms: Option<u64> = None;
+            let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
+            let chosen_idx = if any_valid {
+                let search_choice = if is_select_option_prompt {
+                    None
+                } else {
+                    cfg.search_cfg.and_then(|scfg| {
+                        let shadow = view.shadow_game.as_ref()?;
+                        if is_select_card_prompt {
+                            if !matches!(
+                                shadow.state.waiting,
+                                retaim_core::v2::state::WaitingV2::SelectCard { .. }
+                            ) || shadow.stack.pending_request.is_none()
+                            {
+                                return None;
+                            }
+                        } else if matches!(
+                            shadow.state.waiting,
+                            retaim_core::v2::state::WaitingV2::SelectCard { .. }
+                                | retaim_core::v2::state::WaitingV2::SelectOption { .. }
+                        ) {
+                            return None;
+                        }
+                        let legal_count = view.mask_bits.count_ones() as usize;
+                        let cap_dur = timer
+                            .map(|t| {
+                                compute_adaptive_move_cap(
+                                    t,
+                                    shadow.state.phase,
+                                    shadow.state.round,
+                                    legal_count,
+                                )
+                            })
+                            .or_else(|| scfg.deadline_ms.map(Duration::from_millis));
+                        rpc_cap_ms = cap_dur.map(|d| d.as_millis() as u64);
+                        let deadline = cap_dur.map(|d| Instant::now() + d);
+                        let (seen_initial_counts, hidden_initial_removed) =
+                            session.borrow().opp_seen_initial_counts();
+                        last_opp_seen_snapshot.clone_from(&seen_initial_counts);
+                        let known_hand_slots = session.borrow().opp_known_hand_slots(state);
+                        let min_known_dice = session.borrow().opp_min_known_dice(state);
+                        let legend_hint = session.borrow().opp_legend_hint(state);
+                        let opp_evidence = OppDeckEvidence {
+                            seen_initial_counts,
+                            hidden_initial_removed,
+                            known_hand_slots,
+                            min_known_dice,
+                            legend_hint,
+                        };
+                        let dec = belief_puct_search_blind_detailed_with_eval(
+                            &REGISTRY_V2,
+                            shadow,
+                            eval,
+                            scfg,
+                            (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
+                            deadline,
+                            Some(view.mask_bits),
+                            Some(&opp_evidence),
+                        );
+                        if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
+                            search_dec = Some(dec);
+                            Some(dec.action_idx)
+                        } else {
+                            None
+                        }
+                    })
+                };
+
+                if let Some(idx) = search_choice {
+                    idx
+                } else {
+                    let mut mask_f32 = [0.0f32; ACTION_SPACE_SIZE];
+                    for (dst, &ok) in mask_f32.iter_mut().zip(bool_mask.iter()) {
+                        *dst = if ok { 1.0 } else { 0.0 };
+                    }
+                    let (lp_vec, _val) = eval.eval_policy_and_value(
+                        view.actor_obs.as_slice(),
+                        view.token_ids.as_slice(),
+                        view.char_equip_ids.as_slice(),
+                        mask_f32.as_slice(),
+                    );
+                    let best = ppo::argmax_masked(&lp_vec, &mask_f32);
+                    let max_lp = lp_vec
+                        .iter()
+                        .zip(mask_f32.iter())
+                        .filter(|&(_, &m)| m > 0.5)
+                        .map(|(&lp, _)| lp)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let sum_exp: f32 = lp_vec
+                        .iter()
+                        .zip(mask_f32.iter())
+                        .filter(|&(_, &m)| m > 0.5)
+                        .map(|(&lp, _)| {
+                            if lp.is_finite() && max_lp.is_finite() {
+                                (lp - max_lp).exp()
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum();
+                    let mut legal_probs: Vec<(usize, f32)> = lp_vec
+                        .iter()
+                        .zip(mask_f32.iter())
+                        .enumerate()
+                        .filter(|&(_, (_, &m))| m > 0.5)
+                        .map(|(i, (&lp, _))| {
+                            let p = if sum_exp.is_finite()
+                                && sum_exp > 0.0
+                                && lp.is_finite()
+                                && max_lp.is_finite()
+                            {
+                                (lp - max_lp).exp() / sum_exp
+                            } else {
+                                0.0
+                            };
+                            (i, p)
+                        })
+                        .collect();
+                    legal_probs.sort_by(|a, b| {
+                        (b.0 == best)
+                            .cmp(&(a.0 == best))
+                            .then_with(|| b.1.total_cmp(&a.1))
+                    });
+                    legal_probs.truncate(crate::search_nn::MAX_REPORTED_CANDIDATES);
+                    policy_top = legal_probs;
+                    best
+                }
+            } else {
+                999
+            };
+
+            let elapsed_ms = t0.elapsed().as_millis();
+            let is_choose = matches!(
+                req.request.as_ref(),
+                Some(retaim_proto::pb::request::Request::ChooseActive(_))
+            );
+            let act_desc = Action::from_index(chosen_idx, is_choose)
+                .map(|a| format!("{a:?}"))
+                .unwrap_or_else(|| format!("idx={chosen_idx}"));
+            let (mode, v_pub_json, best_q_json, sims_used, nodes_used, top_cands_json) =
+                match search_dec {
+                    Some(dec) if dec.used_lethal => {
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} RPC #{rpc_count:03} | {act_desc} | LETHAL ({elapsed_ms}ms)"
+                        );
+                        let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
+                            .iter()
+                            .map(|c| {
+                                let desc = Action::from_index(c.action_idx, is_choose)
+                                    .map(|a| format!("{a:?}"))
+                                    .unwrap_or_else(|| format!("idx={}", c.action_idx));
+                                json!({
+                                    "idx": c.action_idx,
+                                    "action": desc,
+                                    "visits": c.visits,
+                                    "q": c.q,
+                                    "prior": c.prior,
+                                    "pv": format_candidate_pv(c),
+                                })
+                            })
+                            .collect();
+                        (
+                            "lethal",
+                            json!(dec.root_v_pub),
+                            json!(dec.best_q),
+                            dec.sims_used,
+                            dec.unique_evals,
+                            json!(cands),
+                        )
+                    }
+                    Some(dec) if dec.unique_evals == 0 && !dec.used_lethal => {
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} RPC #{rpc_count:03} | {act_desc} | forced ({elapsed_ms}ms)"
+                        );
+                        (
+                            "forced",
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            0usize,
+                            0usize,
+                            json!([]),
+                        )
+                    }
+                    Some(dec) => {
+                        let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
+                        let runner_up = if dec.top_len >= 2 {
+                            let c2 = &dec.top_candidates[1];
+                            let desc2 = Action::from_index(c2.action_idx, is_choose)
+                                .map(|a| format!("{a:?}"))
+                                .unwrap_or_else(|| format!("idx={}", c2.action_idx));
+                            format!(" | #2: {desc2} (Q={:+.2}, v={})", c2.q, c2.visits)
+                        } else {
+                            String::new()
+                        };
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} RPC #{rpc_count:03} | {act_desc} | SO-ISMCTS({} sims, {} nodes, {elapsed_ms}ms) | V_pub={:+.2} (win~{wp:.0}%) Q={:+.2}{runner_up}",
+                            dec.sims_used, dec.unique_evals, dec.root_v_pub, dec.best_q
+                        );
+                        let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
+                            .iter()
+                            .map(|c| {
+                                let desc = Action::from_index(c.action_idx, is_choose)
+                                    .map(|a| format!("{a:?}"))
+                                    .unwrap_or_else(|| format!("idx={}", c.action_idx));
+                                json!({
+                                    "idx": c.action_idx,
+                                    "action": desc,
+                                    "visits": c.visits,
+                                    "q": c.q,
+                                    "prior": c.prior,
+                                    "pv": format_candidate_pv(c),
+                                })
+                            })
+                            .collect();
+                        (
+                            "so_ismcts",
+                            json!(dec.root_v_pub),
+                            json!(dec.best_q),
+                            dec.sims_used,
+                            dec.unique_evals,
+                            json!(cands),
+                        )
+                    }
+                    None => {
+                        let (mode_str, tag) = if is_select_prompt {
+                            ("policy_select", " (select-prompt)")
+                        } else if cfg.search_cfg.is_some() && any_valid {
+                            ("policy_fallback", " [shadow-fallback]")
+                        } else {
+                            ("policy", "")
+                        };
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} RPC #{rpc_count:03} | {act_desc} | policy ({elapsed_ms}ms){tag}"
+                        );
+                        let cands: Vec<serde_json::Value> = policy_top
+                            .iter()
+                            .map(|&(idx, prob)| {
+                                let desc = Action::from_index(idx, is_choose)
+                                    .map(|a| format!("{a:?}"))
+                                    .unwrap_or_else(|| format!("idx={idx}"));
+                                json!({
+                                    "idx": idx,
+                                    "action": desc,
+                                    "visits": 0,
+                                    "q": serde_json::Value::Null,
+                                    "prior": prob,
+                                })
+                            })
+                            .collect();
+                        (
+                            mode_str,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            0usize,
+                            0usize,
+                            json!(cands),
+                        )
+                    }
+                };
+            let _ = std::io::stdout().flush();
+
+            if cfg.log_dir.is_some() {
+                let ts_end_ms = unix_now_ms();
+                let mut lg = logger.borrow_mut();
+                let eval_dec = search_dec.filter(|d| d.unique_evals > 0 || d.used_lethal);
+                let prev_v_minus_curr_v = lg.record_rpc_stats(
+                    rpc_count,
+                    state.round_number,
+                    state.phase,
+                    elapsed_ms as u64,
+                    mask_drift,
+                    state,
+                    my_who,
+                    eval_dec.map(|d| d.root_v_pub),
+                    eval_dec.map(|d| d.best_q),
+                    timer,
+                    is_select_prompt,
+                    search_dec.as_ref(),
+                );
+                if last_opp_seen_snapshot.is_empty() {
+                    last_opp_seen_snapshot = session.borrow().opp_seen_initial_counts().0;
+                }
+                let opp_newly_revealed = lg.diff_opp_newly_revealed(&last_opp_seen_snapshot);
+                let q_minus_v = eval_dec.map(|d| d.best_q - d.root_v_pub);
+                let search_stats_json = search_dec.as_ref().map(|d| {
+                    let s = &d.stats;
+                    json!({
+                        "stop_reason": s.stop_reason,
+                        "gpu_ms": s.gpu_ms,
+                        "cache_hits": s.cache_hits,
+                        "batch_dedup_hits": s.batch_dedup_hits,
+                        "gpu_evals": s.gpu_evals,
+                        "padded_evals": s.padded_evals,
+                        "terminal_hits": s.terminal_hits,
+                        "skipped_inflight": s.skipped_inflight,
+                        "max_depth": s.max_depth,
+                        "leaf_depth_sum": s.leaf_depth_sum,
+                        "opp_unseen_appended": s.opp_unseen_appended,
+                        "opp_unseen_visits": s.opp_unseen_visits,
+                        "opp_unseen_picks": s.opp_unseen_picks,
+                        "root_top1_p": s.root_top1_p,
+                        "root_entropy": s.root_entropy,
+                        "chosen_prior_rank": s.chosen_prior_rank,
+                        "chosen_rel_lp": s.chosen_rel_lp,
+                        "def_vetoed_cnt": s.def_vetoed_cnt,
+                        "def_guard_checked": s.def_guard_checked,
+                        "def_guard_timed_out": s.def_guard_timed_out,
+                        "ood_penalized_cnt": s.ood_penalized_cnt,
+                        "world_v_mean": s.world_v_mean,
+                        "world_q_std": s.world_q_std,
+                        "bel_act_plus_omni": s.bel_act_plus_omni,
+                        "bel_omni": s.bel_omni,
+                        "bel_dice_ent": s.bel_dice_ent,
+                        "opp_seen_n": s.opp_seen_n,
+                        "opp_hidden_rem": s.opp_hidden_rem,
+                        "opp_unseen_budget": s.opp_unseen_budget,
+                        "opp_n_tmpls": s.opp_n_tmpls,
+                        "opp_fallback_used": s.opp_fallback_used,
+                        "opp_pair_fallback_used": s.opp_pair_fallback_used,
+                        "opp_post_cands": s.opp_post_cands,
+                    })
+                });
+                let timer_json = timer.map(|t| {
+                    json!({
+                        "current": t.current.is_finite().then_some(t.current),
+                        "total": t.total.is_finite().then_some(t.total),
+                    })
+                });
+                let rec = json!({
+                    "type": "rpc",
+                    "rpc": rpc_count,
+                    "round": state.round_number,
+                    "phase": state.phase,
+                    "my_who": my_who,
+                    "ts_start_ms": ts_start_ms,
+                    "ts_end_ms": ts_end_ms,
+                    "cap_ms": rpc_cap_ms,
+                    "elapsed_ms": elapsed_ms as u64,
+                    "mode": mode,
+                    "chosen_idx": chosen_idx,
+                    "chosen_action": act_desc,
+                    "v_pub": v_pub_json,
+                    "best_q": best_q_json,
+                    "q_minus_v": q_minus_v,
+                    "prev_v_minus_curr_v": prev_v_minus_curr_v,
+                    "sims": sims_used,
+                    "nodes": nodes_used,
+                    "mask_drift": mask_drift,
+                    "timer": timer_json,
+                    "opp_newly_revealed_oids": opp_newly_revealed,
+                    "search_stats": search_stats_json,
+                    "state": summarize_pb_state(state, my_who),
+                    "top_candidates": top_cands_json,
+                });
+                lg.write_json(&rec);
+            }
+
+            session
+                .borrow_mut()
+                .observe_own_response(state, req, chosen_idx);
+            rl_index_to_pb_response(state, my_who, req, chosen_idx)
+        },
+        |notif, my_who| {
+            last_my_who.set(Some(my_who));
+            if let Some(state) = notif.state.as_ref() {
+                in_match.store(true, Ordering::SeqCst);
+                last_round.set(Some(state.round_number));
+                let mut lg = logger.borrow_mut();
+                lg.ensure_started(
+                    cur_room_id,
+                    my_who,
+                    cfg.name,
+                    cfg.server_url,
+                    cfg.deck,
+                    cfg.search_cfg,
+                    cfg.checkpoint,
+                );
+                lg.observe_notification_state(state, my_who);
+            }
+            session.borrow_mut().observe_notification(notif, my_who);
+        },
     );
-    let _ = std::io::stdout().flush();
+
+    let was_in_match = in_match.swap(false, Ordering::SeqCst);
+    on_room_done();
+    match match_res {
+        Ok(winner) => {
+            let outcome = match (last_my_who.get(), winner) {
+                (Some(me), Some(w)) if w == me as i32 => "WIN",
+                (Some(_), Some(_)) => "LOSS",
+                _ => "DRAW/UNKNOWN",
+            };
+            println!(
+                "[RetaimAI]{tag_sp}{pfx} Match finished after {rpc_count} neural RPCs! my_who={:?} Winner: {winner:?} ({outcome})",
+                last_my_who.get()
+            );
+            let _ = std::io::stdout().flush();
+            let stem = {
+                let mut lg = logger.borrow_mut();
+                lg.finish(cur_room_id, last_my_who.get(), winner, outcome, rpc_count);
+                lg.stem.clone()
+            };
+            let saved = cfg
+                .log_dir
+                .and_then(|dir| save_official_game_log(&client, dir, &stem));
+            let (game_log_path, game_log_json) = match saved {
+                Some((p, j)) => (Some(p), Some(j)),
+                None => (None, None),
+            };
+            LiveMatchOutcome {
+                room_id: Some(cur_room_id),
+                outcome: outcome.to_string(),
+                my_who: last_my_who.get(),
+                rpc_count,
+                final_round: last_round.get(),
+                saw_conflict_409: false,
+                was_in_match,
+                exit_ok: true,
+                game_log_path,
+                game_log_json,
+                error: None,
+            }
+        }
+        Err(e) => {
+            if !was_in_match && cfg.room_id.is_none() {
+                match client.cleanup_handle().delete_if_waiting() {
+                    Ok(DeleteRoomOutcome::Deleted) => {
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop; deleted old waiting room {cur_room_id} before recreating."
+                        );
+                    }
+                    Ok(DeleteRoomOutcome::NotFound | DeleteRoomOutcome::NotWaiting) => {}
+                    Err(de) => {
+                        println!(
+                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop; failed to delete old room {cur_room_id}: {de}"
+                        );
+                    }
+                }
+            }
+            LiveMatchOutcome {
+                room_id: Some(cur_room_id),
+                outcome: "UNKNOWN".to_string(),
+                my_who: last_my_who.get(),
+                rpc_count,
+                final_round: last_round.get(),
+                saw_conflict_409: is_conflict_409_error(&e),
+                was_in_match,
+                exit_ok: false,
+                game_log_path: None,
+                game_log_json: None,
+                error: Some(e),
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -916,6 +1569,7 @@ fn run_neural_server_bot(
         deadline
     });
 
+    let eval = (net, device);
     let mut match_no = 0usize;
     loop {
         if shutdown_requested.load(Ordering::SeqCst) {
@@ -929,530 +1583,44 @@ fn run_neural_server_bot(
             break;
         }
         match_no += 1;
-        let client = match room_id {
-            Some(rid) => {
-                println!("[RetaimAI] Joining room {rid} on {server_url}...");
-                let _ = std::io::stdout().flush();
-                match ServerBotClient::join_room(server_url, rid, name, deck) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("[RetaimAI] failed to join room: {e}");
-                        std::process::exit(1);
-                    }
-                }
-            }
-            None => {
-                let opts = CreateRoomOptions {
-                    watchable: Some(true),
-                    private: is_private.then_some(true),
-                    ..CreateRoomOptions::default()
-                };
-                match ServerBotClient::create_room_with_options(server_url, name, deck, &opts) {
-                    Ok((c, rid)) => {
-                        *active_room.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(c.cleanup_handle());
-                        if shutdown_requested.load(Ordering::SeqCst) {
-                            let _ = try_reclaim_empty_room(
-                                &active_room,
-                                "Shutdown requested during room creation",
-                            );
-                            break;
-                        }
-                        let vis = if is_private {
-                            "private+watchable"
-                        } else {
-                            "public+watchable"
-                        };
-                        println!(
-                            "[RetaimAI] Match #{match_no}: created room {rid} ({vis}) on {server_url}, waiting for opponent..."
-                        );
-                        let _ = std::io::stdout().flush();
-                        c
-                    }
-                    Err(e) if loop_rooms => {
-                        println!("[RetaimAI] create_room failed ({e}); retrying in 5s...");
-                        let _ = std::io::stdout().flush();
-                        std::thread::sleep(Duration::from_secs(5));
-                        continue;
-                    }
-                    Err(e) => {
-                        eprintln!("[RetaimAI] failed to create room: {e}");
-                        std::process::exit(1);
-                    }
-                }
-            }
+        let room_cfg = LiveRoomConfig {
+            server_url,
+            room_id,
+            name,
+            deck,
+            search_cfg,
+            checkpoint,
+            is_private,
+            log_dir,
+            match_no,
+            log_prefix: None,
         };
-
-        in_match.store(false, Ordering::SeqCst);
-        let mut rpc_count = 0usize;
-        let last_my_who = std::cell::Cell::new(None::<usize>);
-        let session = std::cell::RefCell::new(ShadowSession::new(0, Some(deck.clone())));
-        let logger = std::cell::RefCell::new(MatchThoughtLogger::new(log_dir, client.room_id()));
-        let cur_room_id = client.room_id();
-        let match_res = client.run_match_full(
-            |state, my_who, req, timer| {
-                in_match.store(true, Ordering::SeqCst);
-                last_my_who.set(Some(my_who));
-                logger.borrow_mut().ensure_started(
-                    cur_room_id,
-                    my_who,
-                    name,
-                    server_url,
-                    deck,
-                    search_cfg,
-                    checkpoint,
-                );
-                let t0 = Instant::now();
-                rpc_count += 1;
-                session.borrow_mut().set_my_who(my_who);
-                let view = session.borrow().prepare_decision(state, req);
-                let is_select_card_prompt = matches!(
-                    req.request.as_ref(),
-                    Some(retaim_proto::pb::request::Request::SelectCard(_))
-                );
-                let is_select_option_prompt = matches!(
-                    req.request.as_ref(),
-                    Some(retaim_proto::pb::request::Request::SelectOption(_))
-                );
-                let is_select_prompt = is_select_card_prompt || is_select_option_prompt;
-                let mask_drift = !is_select_prompt
-                    && view.shadow_game.is_some()
-                    && view.shadow_mask_bits != view.mask_bits;
-                if mask_drift {
-                    println!(
-                        "[mask-drift] RPC #{rpc_count:03} shadow={:#x} pb={:#x}",
-                        view.shadow_mask_bits, view.mask_bits
-                    );
-                }
-                let bool_mask = view.mask_bool;
-                let any_valid = view.mask_bits != 0;
-                let mut search_dec = None;
-                let mut policy_top: Vec<(usize, f32)> = Vec::new();
-                let ts_start_ms = unix_now_ms();
-                let mut rpc_cap_ms: Option<u64> = None;
-                let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
-                let chosen_idx = if any_valid {
-                    let search_choice = if is_select_option_prompt {
-                        None
-                    } else {
-                        search_cfg.and_then(|scfg| {
-                            let shadow = view.shadow_game.as_ref()?;
-                            if is_select_card_prompt {
-                                if !matches!(
-                                    shadow.state.waiting,
-                                    retaim_core::v2::state::WaitingV2::SelectCard { .. }
-                                ) || shadow.stack.pending_request.is_none()
-                                {
-                                    return None;
-                                }
-                            } else if matches!(
-                                shadow.state.waiting,
-                                retaim_core::v2::state::WaitingV2::SelectCard { .. }
-                                    | retaim_core::v2::state::WaitingV2::SelectOption { .. }
-                            ) {
-                                return None;
-                            }
-                            let legal_count = view.mask_bits.count_ones() as usize;
-                            let cap_dur = timer
-                                .map(|t| {
-                                    compute_adaptive_move_cap(
-                                        t,
-                                        shadow.state.phase,
-                                        shadow.state.round,
-                                        legal_count,
-                                    )
-                                })
-                                .or_else(|| scfg.deadline_ms.map(Duration::from_millis));
-                            rpc_cap_ms = cap_dur.map(|d| d.as_millis() as u64);
-                            let deadline = cap_dur.map(|d| Instant::now() + d);
-                            let (seen_initial_counts, hidden_initial_removed) =
-                                session.borrow().opp_seen_initial_counts();
-                            last_opp_seen_snapshot.clone_from(&seen_initial_counts);
-                            let known_hand_slots = session.borrow().opp_known_hand_slots(state);
-                            let min_known_dice = session.borrow().opp_min_known_dice(state);
-                            let legend_hint = session.borrow().opp_legend_hint(state);
-                            let opp_evidence = OppDeckEvidence {
-                                seen_initial_counts,
-                                hidden_initial_removed,
-                                known_hand_slots,
-                                min_known_dice,
-                                legend_hint,
-                            };
-                            let dec = belief_puct_search_detailed_masked_with_evidence(
-                                &REGISTRY_V2,
-                                shadow,
-                                net,
-                                device,
-                                scfg,
-                                (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
-                                deadline,
-                                Some(view.mask_bits),
-                                Some(&opp_evidence),
-                            );
-                            if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
-                                search_dec = Some(dec);
-                                Some(dec.action_idx)
-                            } else {
-                                None
-                            }
-                        })
-                    };
-
-                    if let Some(idx) = search_choice {
-                        idx
-                    } else {
-                        let mut mask_f32 = [0.0f32; ACTION_SPACE_SIZE];
-                        for (dst, &ok) in mask_f32.iter_mut().zip(bool_mask.iter()) {
-                            *dst = if ok { 1.0 } else { 0.0 };
-                        }
-                        let obs_t = Tensor::<1>::from_data(view.actor_obs.as_slice(), device)
-                            .reshape([1, retaim_core::encoder::ACTOR_OBS_DIM]);
-                        let tok_t = Tensor::<1, Int>::from_data(view.token_ids.as_slice(), device)
-                            .reshape([1, retaim_core::encoder::NUM_ENTITY_TOKENS]);
-                        let eq_t =
-                            Tensor::<1, Int>::from_data(view.char_equip_ids.as_slice(), device)
-                                .reshape([1, retaim_core::encoder::CHAR_EQUIP_SLOTS]);
-                        let msk_t = Tensor::<1>::from_data(mask_f32.as_slice(), device)
-                            .reshape([1, ACTION_SPACE_SIZE]);
-                        let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
-                        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-                        let best = ppo::argmax_masked(&lp_vec, &mask_f32);
-                        let max_lp = lp_vec
-                            .iter()
-                            .zip(mask_f32.iter())
-                            .filter(|&(_, &m)| m > 0.5)
-                            .map(|(&lp, _)| lp)
-                            .fold(f32::NEG_INFINITY, f32::max);
-                        let sum_exp: f32 = lp_vec
-                            .iter()
-                            .zip(mask_f32.iter())
-                            .filter(|&(_, &m)| m > 0.5)
-                            .map(|(&lp, _)| {
-                                if lp.is_finite() && max_lp.is_finite() {
-                                    (lp - max_lp).exp()
-                                } else {
-                                    0.0
-                                }
-                            })
-                            .sum();
-                        let mut legal_probs: Vec<(usize, f32)> = lp_vec
-                            .iter()
-                            .zip(mask_f32.iter())
-                            .enumerate()
-                            .filter(|&(_, (_, &m))| m > 0.5)
-                            .map(|(i, (&lp, _))| {
-                                let p = if sum_exp.is_finite()
-                                    && sum_exp > 0.0
-                                    && lp.is_finite()
-                                    && max_lp.is_finite()
-                                {
-                                    (lp - max_lp).exp() / sum_exp
-                                } else {
-                                    0.0
-                                };
-                                (i, p)
-                            })
-                            .collect();
-                        legal_probs.sort_by(|a, b| {
-                            (b.0 == best)
-                                .cmp(&(a.0 == best))
-                                .then_with(|| b.1.total_cmp(&a.1))
-                        });
-                        legal_probs.truncate(crate::search_nn::MAX_REPORTED_CANDIDATES);
-                        policy_top = legal_probs;
-                        best
-                    }
-                } else {
-                    999
-                };
-
-                let elapsed_ms = t0.elapsed().as_millis();
-                let is_choose = matches!(
-                    req.request.as_ref(),
-                    Some(retaim_proto::pb::request::Request::ChooseActive(_))
-                );
-                let act_desc = Action::from_index(chosen_idx, is_choose)
-                    .map(|a| format!("{a:?}"))
-                    .unwrap_or_else(|| format!("idx={chosen_idx}"));
-                let (mode, v_pub_json, best_q_json, sims_used, nodes_used, top_cands_json) =
-                    match search_dec {
-                        Some(dec) if dec.used_lethal => {
-                            println!(
-                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | LETHAL ({elapsed_ms}ms)"
-                            );
-                            let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
-                                .iter()
-                                .map(|c| {
-                                    let desc = Action::from_index(c.action_idx, is_choose)
-                                        .map(|a| format!("{a:?}"))
-                                        .unwrap_or_else(|| format!("idx={}", c.action_idx));
-                                    json!({
-                                        "idx": c.action_idx,
-                                        "action": desc,
-                                        "visits": c.visits,
-                                        "q": c.q,
-                                        "prior": c.prior,
-                                        "pv": format_candidate_pv(c),
-                                    })
-                                })
-                                .collect();
-                            (
-                                "lethal",
-                                json!(dec.root_v_pub),
-                                json!(dec.best_q),
-                                dec.sims_used,
-                                dec.unique_evals,
-                                json!(cands),
-                            )
-                        }
-                        Some(dec) if dec.unique_evals == 0 && !dec.used_lethal => {
-                            println!(
-                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | forced ({elapsed_ms}ms)"
-                            );
-                            (
-                                "forced",
-                                serde_json::Value::Null,
-                                serde_json::Value::Null,
-                                0usize,
-                                0usize,
-                                json!([]),
-                            )
-                        }
-                        Some(dec) => {
-                            let wp = ((dec.root_v_pub + 1.0) * 50.0).clamp(0.0, 100.0);
-                            let runner_up = if dec.top_len >= 2 {
-                                let c2 = &dec.top_candidates[1];
-                                let desc2 = Action::from_index(c2.action_idx, is_choose)
-                                    .map(|a| format!("{a:?}"))
-                                    .unwrap_or_else(|| format!("idx={}", c2.action_idx));
-                                format!(" | #2: {desc2} (Q={:+.2}, v={})", c2.q, c2.visits)
-                            } else {
-                                String::new()
-                            };
-                            println!(
-                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | SO-ISMCTS({} sims, {} nodes, {elapsed_ms}ms) | V_pub={:+.2} (win~{wp:.0}%) Q={:+.2}{runner_up}",
-                                dec.sims_used, dec.unique_evals, dec.root_v_pub, dec.best_q
-                            );
-                            let cands: Vec<serde_json::Value> = dec.top_candidates[..dec.top_len]
-                                .iter()
-                                .map(|c| {
-                                    let desc = Action::from_index(c.action_idx, is_choose)
-                                        .map(|a| format!("{a:?}"))
-                                        .unwrap_or_else(|| format!("idx={}", c.action_idx));
-                                    json!({
-                                        "idx": c.action_idx,
-                                        "action": desc,
-                                        "visits": c.visits,
-                                        "q": c.q,
-                                        "prior": c.prior,
-                                        "pv": format_candidate_pv(c),
-                                    })
-                                })
-                                .collect();
-                            (
-                                "so_ismcts",
-                                json!(dec.root_v_pub),
-                                json!(dec.best_q),
-                                dec.sims_used,
-                                dec.unique_evals,
-                                json!(cands),
-                            )
-                        }
-                        None => {
-                            let (mode_str, tag) = if is_select_prompt {
-                                ("policy_select", " (select-prompt)")
-                            } else if search_cfg.is_some() && any_valid {
-                                ("policy_fallback", " [shadow-fallback]")
-                            } else {
-                                ("policy", "")
-                            };
-                            println!(
-                                "[RetaimAI] RPC #{rpc_count:03} | {act_desc} | policy ({elapsed_ms}ms){tag}"
-                            );
-                            let cands: Vec<serde_json::Value> = policy_top
-                                .iter()
-                                .map(|&(idx, prob)| {
-                                    let desc = Action::from_index(idx, is_choose)
-                                        .map(|a| format!("{a:?}"))
-                                        .unwrap_or_else(|| format!("idx={idx}"));
-                                    json!({
-                                        "idx": idx,
-                                        "action": desc,
-                                        "visits": 0,
-                                        "q": serde_json::Value::Null,
-                                        "prior": prob,
-                                    })
-                                })
-                                .collect();
-                            (
-                                mode_str,
-                                serde_json::Value::Null,
-                                serde_json::Value::Null,
-                                0usize,
-                                0usize,
-                                json!(cands),
-                            )
-                        }
-                    };
-                let _ = std::io::stdout().flush();
-
-                if log_dir.is_some() {
-                    let ts_end_ms = unix_now_ms();
-                    let mut lg = logger.borrow_mut();
-                    let eval_dec = search_dec.filter(|d| d.unique_evals > 0 || d.used_lethal);
-                    let prev_v_minus_curr_v = lg.record_rpc_stats(
-                        rpc_count,
-                        state.round_number,
-                        state.phase,
-                        elapsed_ms as u64,
-                        mask_drift,
-                        state,
-                        my_who,
-                        eval_dec.map(|d| d.root_v_pub),
-                        eval_dec.map(|d| d.best_q),
-                        timer,
-                        is_select_prompt,
-                        search_dec.as_ref(),
-                    );
-                    if last_opp_seen_snapshot.is_empty() {
-                        last_opp_seen_snapshot = session.borrow().opp_seen_initial_counts().0;
-                    }
-                    let opp_newly_revealed = lg.diff_opp_newly_revealed(&last_opp_seen_snapshot);
-                    let q_minus_v = eval_dec.map(|d| d.best_q - d.root_v_pub);
-                    let search_stats_json = search_dec.as_ref().map(|d| {
-                        let s = &d.stats;
-                        json!({
-                            "stop_reason": s.stop_reason,
-                            "gpu_ms": s.gpu_ms,
-                            "cache_hits": s.cache_hits,
-                            "batch_dedup_hits": s.batch_dedup_hits,
-                            "gpu_evals": s.gpu_evals,
-                            "padded_evals": s.padded_evals,
-                            "terminal_hits": s.terminal_hits,
-                            "skipped_inflight": s.skipped_inflight,
-                            "max_depth": s.max_depth,
-                            "leaf_depth_sum": s.leaf_depth_sum,
-                            "opp_unseen_appended": s.opp_unseen_appended,
-                            "opp_unseen_visits": s.opp_unseen_visits,
-                            "opp_unseen_picks": s.opp_unseen_picks,
-                            "root_top1_p": s.root_top1_p,
-                            "root_entropy": s.root_entropy,
-                            "chosen_prior_rank": s.chosen_prior_rank,
-                            "chosen_rel_lp": s.chosen_rel_lp,
-                            "def_vetoed_cnt": s.def_vetoed_cnt,
-                            "ood_penalized_cnt": s.ood_penalized_cnt,
-                            "world_v_mean": s.world_v_mean,
-                            "world_q_std": s.world_q_std,
-                            "bel_act_plus_omni": s.bel_act_plus_omni,
-                            "bel_omni": s.bel_omni,
-                            "bel_dice_ent": s.bel_dice_ent,
-                            "opp_seen_n": s.opp_seen_n,
-                            "opp_hidden_rem": s.opp_hidden_rem,
-                            "opp_unseen_budget": s.opp_unseen_budget,
-                            "opp_n_tmpls": s.opp_n_tmpls,
-                            "opp_fallback_used": s.opp_fallback_used,
-                        })
-                    });
-                    let timer_json = timer.map(|t| {
-                        json!({
-                            "current": t.current.is_finite().then_some(t.current),
-                            "total": t.total.is_finite().then_some(t.total),
-                        })
-                    });
-                    let rec = json!({
-                        "type": "rpc",
-                        "rpc": rpc_count,
-                        "round": state.round_number,
-                        "phase": state.phase,
-                        "my_who": my_who,
-                        "ts_start_ms": ts_start_ms,
-                        "ts_end_ms": ts_end_ms,
-                        "cap_ms": rpc_cap_ms,
-                        "elapsed_ms": elapsed_ms as u64,
-                        "mode": mode,
-                        "chosen_idx": chosen_idx,
-                        "chosen_action": act_desc,
-                        "v_pub": v_pub_json,
-                        "best_q": best_q_json,
-                        "q_minus_v": q_minus_v,
-                        "prev_v_minus_curr_v": prev_v_minus_curr_v,
-                        "sims": sims_used,
-                        "nodes": nodes_used,
-                        "mask_drift": mask_drift,
-                        "timer": timer_json,
-                        "opp_newly_revealed_oids": opp_newly_revealed,
-                        "search_stats": search_stats_json,
-                        "state": summarize_pb_state(state, my_who),
-                        "top_candidates": top_cands_json,
-                    });
-                    lg.write_json(&rec);
-                }
-
-                session
-                    .borrow_mut()
-                    .observe_own_response(state, req, chosen_idx);
-                rl_index_to_pb_response(state, my_who, req, chosen_idx)
+        let res = run_live_room_once(
+            &eval,
+            &room_cfg,
+            &in_match,
+            &shutdown_requested,
+            |handle, _rid| {
+                *active_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
             },
-            |notif, my_who| {
-                last_my_who.set(Some(my_who));
-                if let Some(state) = notif.state.as_ref() {
-                    in_match.store(true, Ordering::SeqCst);
-                    let mut lg = logger.borrow_mut();
-                    lg.ensure_started(
-                        cur_room_id,
-                        my_who,
-                        name,
-                        server_url,
-                        deck,
-                        search_cfg,
-                        checkpoint,
-                    );
-                    lg.observe_notification_state(state, my_who);
-                }
-                session.borrow_mut().observe_notification(notif, my_who);
+            || {
+                let _ = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
             },
         );
 
-        let was_in_match = in_match.swap(false, Ordering::SeqCst);
-        let stale_handle = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match match_res {
-            Ok(winner) => {
-                let outcome = match (last_my_who.get(), winner) {
-                    (Some(me), Some(w)) if w == me as i32 => "WIN",
-                    (Some(_), Some(_)) => "LOSS",
-                    _ => "DRAW/UNKNOWN",
-                };
-                println!(
-                    "[RetaimAI] Match finished after {rpc_count} neural RPCs! my_who={:?} Winner: {winner:?} ({outcome})",
-                    last_my_who.get()
-                );
-                let _ = std::io::stdout().flush();
-                let stem = {
-                    let mut lg = logger.borrow_mut();
-                    lg.finish(cur_room_id, last_my_who.get(), winner, outcome, rpc_count);
-                    lg.stem.clone()
-                };
-                if let Some(dir) = log_dir {
-                    save_official_game_log(&client, dir, &stem);
+        if !res.exit_ok {
+            let e = res.error.unwrap_or_else(|| "unknown error".to_string());
+            if res.room_id.is_none() {
+                if loop_rooms && room_id.is_none() {
+                    println!("[RetaimAI] create_room failed ({e}); retrying in 5s...");
+                    let _ = std::io::stdout().flush();
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
                 }
+                eprintln!("[RetaimAI] failed to create/join room: {e}");
+                std::process::exit(1);
             }
-            Err(e) if room_id.is_none() && (loop_rooms || !was_in_match) => {
-                if !was_in_match && let Some(h) = stale_handle {
-                    let rid = h.room_id();
-                    match h.delete_if_waiting() {
-                        Ok(DeleteRoomOutcome::Deleted) => {
-                            println!(
-                                "[RetaimAI] Idle SSE drop; deleted old waiting room {rid} before recreating."
-                            );
-                        }
-                        Ok(DeleteRoomOutcome::NotFound | DeleteRoomOutcome::NotWaiting) => {}
-                        Err(de) => {
-                            println!(
-                                "[RetaimAI] Idle SSE drop; failed to delete old room {rid}: {de}"
-                            );
-                        }
-                    }
-                }
+            if room_id.is_none() && (loop_rooms || !res.was_in_match) {
                 if shutdown_requested.load(Ordering::SeqCst)
                     || stop_at.is_some_and(|t| Instant::now() >= t)
                 {
@@ -1465,11 +1633,10 @@ fn run_neural_server_bot(
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             }
-            Err(e) => {
-                eprintln!("[RetaimAI] match error: {e}");
-                std::process::exit(1);
-            }
+            eprintln!("[RetaimAI] match error: {e}");
+            std::process::exit(1);
         }
+
         if !loop_rooms || room_id.is_some() || shutdown_requested.load(Ordering::SeqCst) {
             break;
         }
@@ -1544,7 +1711,7 @@ fn evaluate_belief_puct_vs_search(
     (wins as f32) / (num_games.max(1) as f32)
 }
 
-fn init_optimal_device() -> Device {
+pub(crate) fn init_optimal_device() -> Device {
     #[cfg(feature = "metal")]
     {
         Device::wgpu_options()
@@ -1784,6 +1951,10 @@ fn resolve_net_config(
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("train");
+    if cmd == "koth" {
+        koth::run_koth_server(&args[2..]);
+        return;
+    }
     let device = init_optimal_device();
 
     let d_model_arg: Option<usize> = parse_arg(&args, "--d-model");
@@ -2202,7 +2373,7 @@ fn main() {
             run_verify_parity(&ckpt, &golden, tol);
         }
         _ => {
-            eprintln!("Usage: retaim-ai <train|eval|bot|arena|verify-parity> [options]");
+            eprintln!("Usage: retaim-ai <train|eval|bot|koth|arena|verify-parity> [options]");
             std::process::exit(1);
         }
     }

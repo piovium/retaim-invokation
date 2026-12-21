@@ -9,6 +9,7 @@ only when `_retaim_native` is absent from the environment).
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import math
 import random
@@ -201,6 +202,46 @@ class TestSlicedMuon(unittest.TestCase):
         for p in params:
             self.assertTrue(torch.isfinite(p).all())
 
+    def test_matches_torch_muon_match_rms_adamw(self) -> None:
+        if not hasattr(torch.optim, "Muon"):
+            self.skipTest("torch.optim.Muon not available in this PyTorch version")
+        for seed, shape in ((11, (384, 384)), (12, (384, 1152)), (13, (1152, 384))):
+            torch.manual_seed(seed)
+            base = torch.randn(shape)
+            grad = torch.randn(shape)
+            p_sliced = nn.Parameter(base.clone())
+            p_ref = nn.Parameter(base.clone())
+            p_sliced.grad = grad.clone()
+            p_ref.grad = grad.clone()
+            lr = 2.5e-4
+            momentum = 0.95
+            weight_decay = 1e-3
+            opt_sliced = self.sm.SlicedMuon(
+                [{"params": [p_sliced], "slice_dim0": 1}],
+                lr=lr,
+                momentum=momentum,
+                weight_decay=weight_decay,
+                nesterov=True,
+                ns_steps=5,
+            )
+            opt_ref = torch.optim.Muon(
+                [p_ref],
+                lr=lr,
+                momentum=momentum,
+                weight_decay=weight_decay,
+                nesterov=True,
+                ns_steps=5,
+                adjust_lr_fn="match_rms_adamw",
+            )
+            opt_sliced.step()
+            opt_ref.step()
+            max_abs_diff = (p_sliced.detach() - p_ref.detach()).abs().max().item()
+            dp_sliced = p_sliced.detach() - base
+            dp_ref = p_ref.detach() - base
+            rel_rms = ((dp_sliced - dp_ref).norm() / dp_ref.norm().clamp_min(1e-12)).item()
+            self.assertLess(max_abs_diff, 1e-4, f"shape={shape} max_abs_diff={max_abs_diff:.3e} rel_rms={rel_rms:.3e}")
+            self.assertLess(rel_rms, 2e-2, f"shape={shape} max_abs_diff={max_abs_diff:.3e} rel_rms={rel_rms:.3e}")
+
     def test_build_param_groups_and_coverage(self) -> None:
         d = 64
 
@@ -211,8 +252,8 @@ class TestSlicedMuon(unittest.TestCase):
                 self.o_proj = nn.Linear(d, d, bias=False)
                 self.cross_q = nn.Linear(d, d, bias=False)
                 self.cross_o = nn.Linear(d, d, bias=False)
-                self.relu_fc1 = nn.Linear(d, 2 * d, bias=False)
-                self.relu_fc2 = nn.Linear(2 * d, d, bias=False)
+                self.relu_fc1 = nn.Linear(d, 3 * d, bias=False)
+                self.relu_fc2 = nn.Linear(3 * d, d, bias=False)
 
         class _DummyNet(nn.Module):
             def __init__(self) -> None:
@@ -222,11 +263,13 @@ class TestSlicedMuon(unittest.TestCase):
                 self.ctx_pos_emb = nn.Embedding(64, d)
                 self.global_fc = nn.Linear(64, d, bias=True)
                 self.token_fc = nn.Linear(88, d, bias=False)
+                self.char_equip_fc = nn.Linear(64, d, bias=False)
                 self.cross_kv = nn.Linear(d, 2 * d, bias=False)
-                self.blocks = nn.ModuleList([_DummyBlock()])
+                self.blocks = nn.ModuleList([_DummyBlock(), _DummyBlock()])
                 self.ctx_fc = nn.Linear(3 * d, d, bias=True)
                 self.ptr_switch = nn.Linear(d, 1, bias=False)
                 self.ptr_card_q = nn.Linear(d, 32, bias=False)
+                self.ptr_my_char_k = nn.Linear(d, 32, bias=False)
                 self.head_meta = nn.Linear(d, 23, bias=True)
                 self.critic_fc1 = nn.Linear(d + 64, d, bias=True)
                 self.critic_hl = nn.Linear(d, 31, bias=True)
@@ -253,18 +296,25 @@ class TestSlicedMuon(unittest.TestCase):
             net.id_emb.weight,
             net.core_pos_emb.weight,
             net.ctx_pos_emb.weight,
+            net.global_fc.weight,
             net.global_fc.bias,
+            net.token_fc.weight,
+            net.char_equip_fc.weight,
             net.ptr_switch.weight,
+            net.ptr_card_q.weight,
+            net.ptr_my_char_k.weight,
             net.head_meta.weight,
             net.critic_hl.weight,
+            net.pwin_fc1.weight,
             net.pwin_fc2.weight,
+            net.belief_fc2.weight,
             net.aux_eor_hp.weight,
         ):
             self.assertIn(id(excluded), adam_ids)
 
         cov = self.sm.sliced_muon_coverage(net, muon_groups)
         self.assertEqual(cov["muon_params"] + cov["adamw_params"], cov["total_params"])
-        self.assertGreater(cov["coverage_frac"], 0.85)
+        self.assertGreater(cov["coverage_frac"], 0.70)
 
     def test_state_dict_roundtrip(self) -> None:
         torch.manual_seed(3)
@@ -275,7 +325,7 @@ class TestSlicedMuon(unittest.TestCase):
             opt1.step()
 
         saved_p = p1.detach().clone()
-        saved_opt = opt1.state_dict()
+        saved_opt = copy.deepcopy(opt1.state_dict())
 
         p2 = nn.Parameter(saved_p.clone())
         opt2 = self.sm.SlicedMuon([{"params": [p2], "slice_dim0": 3}], lr=1e-2)

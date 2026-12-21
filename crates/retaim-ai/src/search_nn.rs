@@ -45,6 +45,9 @@ use retaim_core::v2::types::{
 };
 use retaim_proto::session::OppLegendHint;
 
+use crate::inference::{
+    LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator, eval_batch_bucket,
+};
 use crate::model::RetaimNet;
 
 const FPU_REDUCTION: f32 = 0.25;
@@ -55,30 +58,12 @@ const LETHAL_DFS_MAX_NODES: usize = 512;
 const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
 const DEFENSIVE_LETHAL_MAX_DEPTH: usize = 3;
 const DEFENSIVE_LETHAL_MAX_NODES: usize = 160;
-const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 4;
+const DEFENSIVE_LETHAL_PER_CAND_US: u64 = 1_500;
+const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 12;
 const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
 const MAX_PARTICLES: usize = 16;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
-
-#[inline]
-const fn gpu_batch_bucket(bsz: usize) -> usize {
-    if bsz <= 8 {
-        8
-    } else if bsz <= 16 {
-        16
-    } else if bsz <= 24 {
-        24
-    } else if bsz <= 32 {
-        32
-    } else if bsz <= 48 {
-        48
-    } else if bsz <= 64 {
-        64
-    } else {
-        bsz
-    }
-}
 
 // Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
 const _: () = assert!(REGISTRY_V2.entities.len() < 4095);
@@ -1062,6 +1047,8 @@ struct OppLegalCardPool {
     opp_hidden_rem: u16,
     opp_n_tmpls: u16,
     opp_fallback_used: bool,
+    opp_pair_fallback_used: bool,
+    opp_post_cands: u16,
 }
 
 impl OppLegalCardPool {
@@ -1172,6 +1159,8 @@ impl OppLegalCardPool {
         );
         let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
+        let opp_pair_fallback_used = posterior.used_pair_fallback();
+        let opp_post_cands = posterior.n_candidates().min(u16::MAX as usize) as u16;
         let mut candidates = Vec::with_capacity(512);
         let mut legal_slots = Vec::with_capacity(320);
         for (di, ed) in reg.entities.iter().enumerate() {
@@ -1266,6 +1255,8 @@ impl OppLegalCardPool {
             opp_hidden_rem: hidden_removed.min(u16::MAX as usize) as u16,
             opp_n_tmpls,
             opp_fallback_used,
+            opp_pair_fallback_used,
+            opp_post_cands,
         }
     }
 }
@@ -2494,7 +2485,7 @@ fn iterative_deepening_lethal_dfs_bounded(
 /// Active only in danger/endgame (`my_alive_chars == 1 || my_total_hp <= 12`).
 /// For each candidate action handing the turn to `opp` (or resolving End Phase on `DeclareEnd`),
 /// checks with known unambiguous opponent hand cards (empty when unknown) and pinned `min_known_dice`
-/// plus belief-expected remaining dice (capped at `depth=3, 160 nodes, 4ms`)
+/// plus belief-expected remaining dice (capped at `depth=3, 160 nodes, 1.5ms/cand, 12ms cap`)
 /// whether the move walks into deterministic opponent board lethal.
 /// Returns a bit-aligned `Vec<bool>` of lethal candidates (never empties all candidates in caller).
 #[cfg(test)]
@@ -2517,6 +2508,7 @@ fn find_defensive_opp_lethal_candidates(
     )
 }
 
+#[cfg(test)]
 fn find_defensive_opp_lethal_candidates_with_evidence(
     reg: &RegistryV2,
     game: &GameV2,
@@ -2526,9 +2518,30 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
     deadline: Option<Instant>,
     opp_evidence: Option<&OppDeckEvidence>,
 ) -> Vec<bool> {
+    find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        game,
+        observer,
+        root_belief,
+        candidates,
+        deadline,
+        opp_evidence,
+    )
+    .0
+}
+
+fn find_defensive_opp_lethal_candidates_tracked(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    candidates: &[(usize, usize)],
+    deadline: Option<Instant>,
+    opp_evidence: Option<&OppDeckEvidence>,
+) -> (Vec<bool>, u8, u8) {
     let mut lethal_flags = vec![false; candidates.len()];
     if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
-        return lethal_flags;
+        return (lethal_flags, 0, 0);
     }
     let my_p = &game.state.players[(observer & 1) as usize];
     let my_alive_chars = my_p
@@ -2543,7 +2556,7 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
         .map(|c| c.hp.max(0))
         .sum();
     if my_alive_chars != 1 && my_total_hp > 12 {
-        return lethal_flags;
+        return (lethal_flags, 0, 0);
     }
     let mut guard_cap = Instant::now() + Duration::from_millis(DEFENSIVE_LETHAL_TIME_CAP_MS);
     if let Some(d) = deadline
@@ -2552,15 +2565,26 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
         guard_cap = d;
     }
     if Instant::now() >= guard_cap {
-        return lethal_flags;
+        return (
+            lethal_flags,
+            0,
+            candidates.len().min(u8::MAX as usize) as u8,
+        );
     }
 
     let opp = observer ^ 1;
+    let mut checked = 0u8;
+    let mut timed_out = 0u8;
     let mut probe = *game;
     for (ci, &(action_idx, _)) in candidates.iter().enumerate() {
-        if Instant::now() >= guard_cap {
+        let now = Instant::now();
+        if now >= guard_cap {
+            timed_out = timed_out
+                .saturating_add(candidates.len().saturating_sub(ci).min(u8::MAX as usize) as u8);
             break;
         }
+        let cand_cap = (now + Duration::from_micros(DEFENSIVE_LETHAL_PER_CAND_US)).min(guard_cap);
+        checked = checked.saturating_add(1);
         game.clone_into(&mut probe);
         // Strip hidden opponent hand/pile/initial_pile_defs and replace dice faces with
         // pinned `min_known_dice` + belief expectation for remaining dice (zero hidden-info leak).
@@ -2617,24 +2641,27 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
         }
         if matches!(probe.state.waiting, WaitingV2::Action { who } if who == opp) {
             let opp_bits = probe.legal_action_bits(reg);
-            if opp_bits != 0
-                && iterative_deepening_lethal_dfs_bounded(
+            if opp_bits != 0 {
+                if iterative_deepening_lethal_dfs_bounded(
                     reg,
                     &probe,
                     opp,
                     opp_bits,
-                    Some(guard_cap),
+                    Some(cand_cap),
                     DEFENSIVE_LETHAL_MAX_DEPTH,
                     DEFENSIVE_LETHAL_MAX_NODES,
                     DEFENSIVE_LETHAL_TIME_CAP_MS,
                 )
                 .is_some()
-            {
-                lethal_flags[ci] = true;
+                {
+                    lethal_flags[ci] = true;
+                } else if Instant::now() >= cand_cap {
+                    timed_out = timed_out.saturating_add(1);
+                }
             }
         }
     }
-    lethal_flags
+    (lethal_flags, checked, timed_out)
 }
 
 /// Maximum number of root search candidates reported in `SearchDecision`.
@@ -2730,6 +2757,10 @@ pub struct SearchStats {
     pub opp_unseen_budget: u16,
     pub opp_n_tmpls: u16,
     pub opp_fallback_used: bool,
+    pub opp_pair_fallback_used: bool,
+    pub opp_post_cands: u16,
+    pub def_guard_checked: u8,
+    pub def_guard_timed_out: u8,
 }
 
 impl Default for SearchStats {
@@ -2764,6 +2795,10 @@ impl Default for SearchStats {
             opp_unseen_budget: 0,
             opp_n_tmpls: 0,
             opp_fallback_used: false,
+            opp_pair_fallback_used: false,
+            opp_post_cands: 0,
+            def_guard_checked: 0,
+            def_guard_timed_out: 0,
         }
     }
 }
@@ -2853,6 +2888,65 @@ pub fn belief_puct_search_detailed_masked(
     )
 }
 
+/// Run Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS search
+/// using any [`SearchEvaluator`], returning a strictly legal RL action index `0..ACTION_SPACE_SIZE`.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn belief_puct_search_with_eval<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+) -> usize {
+    let deadline = cfg
+        .deadline_ms
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    belief_puct_search_detailed_with_eval(reg, game, eval, cfg, seed, deadline).action_idx
+}
+
+/// Deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search using any
+/// [`SearchEvaluator`], returning full decision telemetry.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn belief_puct_search_detailed_with_eval<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+) -> SearchDecision {
+    belief_puct_search_detailed_masked_with_evidence_eval(
+        reg, game, eval, cfg, seed, deadline, None, None,
+    )
+}
+
+/// Blind deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search using any
+/// [`SearchEvaluator`], forcing `blind_opp_deck = true` and accepting server `root_mask_bits`
+/// plus public `OppDeckEvidence`.
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_blind_detailed_with_eval<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    mut cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+) -> SearchDecision {
+    cfg.blind_opp_deck = true;
+    belief_puct_search_detailed_masked_with_evidence_eval(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+    )
+}
+
 /// Deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search accepting both
 /// authoritative `root_mask_bits` and public `OppDeckEvidence` from `ShadowSession::opp_seen_initial_counts`.
 #[allow(clippy::too_many_arguments)]
@@ -2861,6 +2955,31 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     game: &GameV2,
     net: &RetaimNet,
     device: &Device,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+) -> SearchDecision {
+    belief_puct_search_detailed_masked_with_evidence_eval(
+        reg,
+        game,
+        &(net, device),
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+    )
+}
+
+/// Generic core of Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS parameterized over any
+/// [`SearchEvaluator`] (direct `(&RetaimNet, &Device)` or centralized [`crate::inference::InferenceClient`]).
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
     cfg: BeliefSearchConfig,
     seed: u32,
     deadline: Option<Instant>,
@@ -2975,6 +3094,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         stats.opp_unseen_budget = pool.unseen_budget.min(u16::MAX as usize) as u16;
         stats.opp_n_tmpls = pool.opp_n_tmpls;
         stats.opp_fallback_used = pool.opp_fallback_used;
+        stats.opp_pair_fallback_used = pool.opp_pair_fallback_used;
+        stats.opp_post_cands = pool.opp_post_cands;
     }
 
     let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
@@ -3016,17 +3137,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             &mut tmp_mask,
         );
         let r_hash = hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, r_bits);
-        let obs_t = Tensor::<1>::from_data(tmp_obs.as_slice(), device).reshape([1, ACTOR_OBS_DIM]);
-        let tok_t =
-            Tensor::<1, Int>::from_data(tmp_tok.as_slice(), device).reshape([1, NUM_ENTITY_TOKENS]);
-        let eq_t =
-            Tensor::<1, Int>::from_data(tmp_eq.as_slice(), device).reshape([1, CHAR_EQUIP_SLOTS]);
-        let msk_t =
-            Tensor::<1>::from_data(tmp_mask.as_slice(), device).reshape([1, ACTION_SPACE_SIZE]);
         let t_gpu0 = Instant::now();
-        let (lp_t, val_t, bel_t) = net.forward_search_with_belief(obs_t, tok_t, eq_t, msk_t);
-        let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1), bel_t], 1);
-        let pvec: Vec<f32> = packed.into_data().try_to_vec().unwrap();
+        let pvec = eval.eval_root_with_belief(&tmp_obs, &tmp_tok, &tmp_eq, &tmp_mask);
         stats.gpu_ms = stats
             .gpu_ms
             .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
@@ -3037,8 +3149,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         } else {
             0.0
         };
-        root_belief
-            .copy_from_slice(&pvec[ACTION_SPACE_SIZE + 1..ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM]);
+        root_belief.copy_from_slice(&pvec[ACTION_SPACE_SIZE + 1..ROOT_BELIEF_STRIDE]);
         // Summarize opponent dice belief (strictly from `root_belief[..8]`).
         let opp_p = &game.state.players[((observer & 1) ^ 1) as usize];
         let act_elem = opp_p
@@ -3283,9 +3394,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         candidates.truncate(m_init);
     }
 
-    // Defensive 3-ply public-board opponent-lethal guard (danger/endgame only, <= 4 ms).
+    // Defensive 3-ply public-board opponent-lethal guard (danger/endgame only, 1.5 ms/cand, <= 12 ms).
     if !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
-        let lethal_flags = find_defensive_opp_lethal_candidates_with_evidence(
+        let (lethal_flags, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
             reg,
             game,
             observer,
@@ -3294,6 +3405,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             deadline,
             evidence,
         );
+        stats.def_guard_checked = checked;
+        stats.def_guard_timed_out = timed_out;
         let safe_count = lethal_flags.iter().filter(|&&l| !l).count();
         if safe_count > 0 && safe_count < candidates.len() {
             let mut safe = Vec::with_capacity(safe_count);
@@ -3491,132 +3604,27 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 2usize
             };
+            let was_first_wave = first_wave;
             let reps = if first_wave {
                 first_wave = false;
                 1
             } else {
                 (MAX_WAVE_LEAVES / m_cur).clamp(1, max_reps.min(visits_per_cand - cand_done))
             };
+            let prev_cand_done = cand_done;
             cand_done += reps;
 
-            // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
-            // sharing persistent coherent particle worlds `0..K`.
-            for r in 0..reps {
-                wave_pids[r] = (particle_cursor % k_particles) as u8;
-                particle_cursor = particle_cursor.wrapping_add(1);
-                wave_seeds[r] = rng.next_u32().max(1);
-            }
-            tasks.clear();
-            for &(_act_idx, root_ei) in &candidates {
-                for r in 0..reps {
-                    tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
-                }
-            }
-            let dets: Vec<(usize, u8, GameV2)> = tasks
-                .iter()
-                .map(|&(root_ei, pid, task_seed)| {
-                    let mut det = particles[pid as usize];
-                    if resample_rng_per_wave {
-                        let mut local_rng = MinStdRng::new(task_seed);
-                        det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
-                        if is_mulligan {
-                            shuffle_own_pile(&mut det, observer, &mut local_rng);
-                        }
-                    }
-                    (root_ei, pid, det)
-                })
-                .collect();
-
-            // Stage 2: sequential tree descent with inner-wave deadline check
-            to_encode.clear();
-            for (root_ei, pid, det) in dets {
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    stats.stop_reason = "deadline";
-                    break;
-                }
-                let Some((leaf_node, leaf_state, leaf_actor, term_opt)) = tree
-                    .descend_from_root_edge_inner(
-                        reg,
-                        det,
-                        root_ei,
-                        pid,
-                        cfg.c_puct,
-                        &mut path_scratch,
-                        true,
-                        &mut stats,
-                    )
-                else {
-                    stats.skipped_inflight = stats.skipped_inflight.saturating_add(1);
-                    continue;
-                };
-                sims_used += 1;
-                let depth = path_scratch.len() as u16;
-                if depth > stats.max_depth {
-                    stats.max_depth = depth;
-                }
-                stats.leaf_depth_sum = stats.leaf_depth_sum.saturating_add(depth as u32);
-                if let Some(tval) = term_opt {
-                    stats.terminal_hits = stats.terminal_hits.saturating_add(1);
-                    let rv = if leaf_actor == observer { tval } else { -tval } as f64;
-                    w_v_count += 1;
-                    let delta = rv - w_v_mean;
-                    w_v_mean += delta / (w_v_count as f64);
-                    w_v_m2 += delta * (rv - w_v_mean);
-                    tree.backup(&path_scratch, leaf_actor, tval);
-                    continue;
-                }
-                tree.apply_virtual_loss(&path_scratch);
-                to_encode.push(ToEncode {
-                    leaf_node,
-                    leaf_state,
-                    leaf_actor,
-                    path: path_scratch.clone(),
-                });
-            }
-
-            if to_encode.is_empty() {
-                continue;
-            }
-
-            // Stage 3: encode & hash non-terminal leaves (rayon-parallel for >= 16 leaves)
-            let encode_one = |item: &ToEncode| -> EncodedLeaf {
-                let mut obs = [0.0f32; ACTOR_OBS_DIM];
-                let mut tok = [0i32; NUM_ENTITY_TOKENS];
-                let mut eq = [0i32; CHAR_EQUIP_SLOTS];
-                let mut mask = [0.0f32; ACTION_SPACE_SIZE];
-                let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
-                let bits = encode_actor_f32_mask(
-                    reg,
-                    &item.leaf_state,
-                    &mut obs,
-                    &mut tok,
-                    &mut eq,
-                    &mut mask,
-                );
-                let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
-                let is_opp = use_opp_oracle && item.leaf_actor != observer;
-                if is_opp {
-                    encode_critic_priv(reg, &item.leaf_state.state, &mut priv_vec);
-                    hash = hash_mix_priv(hash, &priv_vec);
-                }
-                EncodedLeaf {
-                    obs,
-                    tok,
-                    eq,
-                    mask,
-                    priv_vec,
-                    is_opp,
-                    bits,
-                    hash,
-                }
-            };
-            let encoded: Vec<EncodedLeaf> = if to_encode.len() >= 16 {
-                to_encode.par_iter().map(encode_one).collect()
+            let target_bucket = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
+                && !was_first_wave
+            {
+                eval_batch_bucket(m_cur.saturating_mul(reps).max(1))
             } else {
-                to_encode.iter().map(encode_one).collect()
+                0
             };
+            let max_extra_reps = target_bucket.saturating_mul(2).min(MAX_WAVE_LEAVES * 2);
+            let mut cur_reps = reps;
+            let mut extra_reps_used = 0usize;
 
-            // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
             pending.clear();
             batch_hashes.clear();
             batch_obs.clear();
@@ -3625,88 +3633,212 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             batch_mask.clear();
             batch_priv.clear();
             batch_is_opp.clear();
-            for (item, enc) in to_encode.drain(..).zip(encoded) {
-                if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
-                    stats.cache_hits = stats.cache_hits.saturating_add(1);
-                    let rv = if item.leaf_actor == observer {
-                        *cached_val
-                    } else {
-                        -*cached_val
-                    } as f64;
-                    w_v_count += 1;
-                    let delta = rv - w_v_mean;
-                    w_v_mean += delta / (w_v_count as f64);
-                    w_v_m2 += delta * (rv - w_v_mean);
-                    if let Some(ln) = item.leaf_node {
-                        tree.expand_node(
-                            ln,
-                            item.leaf_actor,
-                            reg,
-                            &item.leaf_state.state,
-                            cached_lp,
-                            enc.bits,
-                            *cached_val,
-                        );
-                    }
-                    tree.revert_virtual_loss(&item.path);
-                    tree.backup(&item.path, item.leaf_actor, *cached_val);
-                    continue;
+
+            loop {
+                // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
+                // sharing persistent coherent particle worlds `0..K`.
+                for r in 0..cur_reps {
+                    wave_pids[r] = (particle_cursor % k_particles) as u8;
+                    particle_cursor = particle_cursor.wrapping_add(1);
+                    wave_seeds[r] = rng.next_u32().max(1);
                 }
-                let batch_slot =
-                    if let Some(existing) = batch_hashes.iter().position(|&eh| eh == enc.hash) {
-                        stats.batch_dedup_hits = stats.batch_dedup_hits.saturating_add(1);
-                        existing
-                    } else {
-                        let slot = batch_hashes.len();
-                        batch_hashes.push(enc.hash);
-                        batch_obs.extend_from_slice(&enc.obs);
-                        batch_tok.extend_from_slice(&enc.tok);
-                        batch_eq.extend_from_slice(&enc.eq);
-                        batch_mask.extend_from_slice(&enc.mask);
-                        if use_opp_oracle {
-                            batch_priv.extend_from_slice(&enc.priv_vec);
-                            batch_is_opp.push(enc.is_opp);
+                tasks.clear();
+                for &(_act_idx, root_ei) in &candidates {
+                    for r in 0..cur_reps {
+                        tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
+                    }
+                }
+                let dets: Vec<(usize, u8, GameV2)> = tasks
+                    .iter()
+                    .map(|&(root_ei, pid, task_seed)| {
+                        let mut det = particles[pid as usize];
+                        if resample_rng_per_wave {
+                            let mut local_rng = MinStdRng::new(task_seed);
+                            det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
+                            if is_mulligan {
+                                shuffle_own_pile(&mut det, observer, &mut local_rng);
+                            }
                         }
-                        slot
+                        (root_ei, pid, det)
+                    })
+                    .collect();
+
+                // Stage 2: sequential tree descent with inner-wave deadline check
+                to_encode.clear();
+                for (root_ei, pid, det) in dets {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        stats.stop_reason = "deadline";
+                        break;
+                    }
+                    let Some((leaf_node, leaf_state, leaf_actor, term_opt)) = tree
+                        .descend_from_root_edge_inner(
+                            reg,
+                            det,
+                            root_ei,
+                            pid,
+                            cfg.c_puct,
+                            &mut path_scratch,
+                            true,
+                            &mut stats,
+                        )
+                    else {
+                        stats.skipped_inflight = stats.skipped_inflight.saturating_add(1);
+                        continue;
                     };
-                pending.push(PendingLeaf {
-                    leaf_node: item.leaf_node,
-                    leaf_state: item.leaf_state.state,
-                    leaf_actor: item.leaf_actor,
-                    path: item.path,
-                    bits: enc.bits,
-                    batch_slot,
-                });
+                    sims_used += 1;
+                    let depth = path_scratch.len() as u16;
+                    if depth > stats.max_depth {
+                        stats.max_depth = depth;
+                    }
+                    stats.leaf_depth_sum = stats.leaf_depth_sum.saturating_add(depth as u32);
+                    if let Some(tval) = term_opt {
+                        stats.terminal_hits = stats.terminal_hits.saturating_add(1);
+                        let rv = if leaf_actor == observer { tval } else { -tval } as f64;
+                        w_v_count += 1;
+                        let delta = rv - w_v_mean;
+                        w_v_mean += delta / (w_v_count as f64);
+                        w_v_m2 += delta * (rv - w_v_mean);
+                        tree.backup(&path_scratch, leaf_actor, tval);
+                        continue;
+                    }
+                    tree.apply_virtual_loss(&path_scratch);
+                    to_encode.push(ToEncode {
+                        leaf_node,
+                        leaf_state,
+                        leaf_actor,
+                        path: path_scratch.clone(),
+                    });
+                }
+
+                if !to_encode.is_empty() {
+                    // Stage 3: encode & hash non-terminal leaves (rayon-parallel for >= 16 leaves)
+                    let encode_one = |item: &ToEncode| -> EncodedLeaf {
+                        let mut obs = [0.0f32; ACTOR_OBS_DIM];
+                        let mut tok = [0i32; NUM_ENTITY_TOKENS];
+                        let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+                        let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+                        let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
+                        let bits = encode_actor_f32_mask(
+                            reg,
+                            &item.leaf_state,
+                            &mut obs,
+                            &mut tok,
+                            &mut eq,
+                            &mut mask,
+                        );
+                        let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
+                        let is_opp = use_opp_oracle && item.leaf_actor != observer;
+                        if is_opp {
+                            encode_critic_priv(reg, &item.leaf_state.state, &mut priv_vec);
+                            hash = hash_mix_priv(hash, &priv_vec);
+                        }
+                        EncodedLeaf {
+                            obs,
+                            tok,
+                            eq,
+                            mask,
+                            priv_vec,
+                            is_opp,
+                            bits,
+                            hash,
+                        }
+                    };
+                    let encoded: Vec<EncodedLeaf> = if to_encode.len() >= 16 {
+                        to_encode.par_iter().map(encode_one).collect()
+                    } else {
+                        to_encode.iter().map(encode_one).collect()
+                    };
+
+                    // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
+                    for (item, enc) in to_encode.drain(..).zip(encoded) {
+                        if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
+                            stats.cache_hits = stats.cache_hits.saturating_add(1);
+                            let rv = if item.leaf_actor == observer {
+                                *cached_val
+                            } else {
+                                -*cached_val
+                            } as f64;
+                            w_v_count += 1;
+                            let delta = rv - w_v_mean;
+                            w_v_mean += delta / (w_v_count as f64);
+                            w_v_m2 += delta * (rv - w_v_mean);
+                            if let Some(ln) = item.leaf_node {
+                                tree.expand_node(
+                                    ln,
+                                    item.leaf_actor,
+                                    reg,
+                                    &item.leaf_state.state,
+                                    cached_lp,
+                                    enc.bits,
+                                    *cached_val,
+                                );
+                            }
+                            tree.revert_virtual_loss(&item.path);
+                            tree.backup(&item.path, item.leaf_actor, *cached_val);
+                            continue;
+                        }
+                        let batch_slot = if let Some(existing) =
+                            batch_hashes.iter().position(|&eh| eh == enc.hash)
+                        {
+                            stats.batch_dedup_hits = stats.batch_dedup_hits.saturating_add(1);
+                            existing
+                        } else {
+                            let slot = batch_hashes.len();
+                            batch_hashes.push(enc.hash);
+                            batch_obs.extend_from_slice(&enc.obs);
+                            batch_tok.extend_from_slice(&enc.tok);
+                            batch_eq.extend_from_slice(&enc.eq);
+                            batch_mask.extend_from_slice(&enc.mask);
+                            if use_opp_oracle {
+                                batch_priv.extend_from_slice(&enc.priv_vec);
+                                batch_is_opp.push(enc.is_opp);
+                            }
+                            slot
+                        };
+                        pending.push(PendingLeaf {
+                            leaf_node: item.leaf_node,
+                            leaf_state: item.leaf_state.state,
+                            leaf_actor: item.leaf_actor,
+                            path: item.path,
+                            bits: enc.bits,
+                            batch_slot,
+                        });
+                    }
+                }
+
+                // When cache hits thin a GPU wave below `target_bucket`, boundedly collect extra
+                // CRN reps to pack the batch without jumping into the next bucket.
+                let bsz = batch_hashes.len();
+                let rem_budget_now = total_budget.saturating_sub(sims_used);
+                if target_bucket > 1
+                    && bsz > 0
+                    && bsz < target_bucket
+                    && rem_budget_now > 0
+                    && cand_done < visits_per_cand
+                    && extra_reps_used < max_extra_reps
+                    && !deadline.is_some_and(|d| Instant::now() >= d)
+                {
+                    let deficit = target_bucket - bsz;
+                    let extra_reps = (deficit / m_cur)
+                        .min(wave_pids.len())
+                        .min(visits_per_cand - cand_done)
+                        .min(max_extra_reps - extra_reps_used);
+                    if extra_reps > 0 && extra_reps.saturating_mul(m_cur) <= rem_budget_now {
+                        cur_reps = extra_reps;
+                        cand_done += extra_reps;
+                        extra_reps_used += extra_reps;
+                        continue;
+                    }
+                }
+                break;
             }
 
             if batch_hashes.is_empty() {
                 continue;
             }
             let bsz = batch_hashes.len();
-            // Stage 5: GPU-only finer batch bucketing (8 / 16 / 24 / 32 / 48 / 64) to cut padding waste.
-            let padded_bsz = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
-                gpu_batch_bucket(bsz)
-            } else {
-                bsz
-            };
-            if padded_bsz > bsz {
-                let obs_start = (bsz - 1) * ACTOR_OBS_DIM;
-                let tok_start = (bsz - 1) * NUM_ENTITY_TOKENS;
-                let eq_start = (bsz - 1) * CHAR_EQUIP_SLOTS;
-                let msk_start = (bsz - 1) * ACTION_SPACE_SIZE;
-                let priv_start = (bsz - 1) * PRIVILEGED_DIM;
-                let last_is_opp = batch_is_opp.last().copied().unwrap_or(false);
-                for _ in bsz..padded_bsz {
-                    batch_obs.extend_from_within(obs_start..obs_start + ACTOR_OBS_DIM);
-                    batch_tok.extend_from_within(tok_start..tok_start + NUM_ENTITY_TOKENS);
-                    batch_eq.extend_from_within(eq_start..eq_start + CHAR_EQUIP_SLOTS);
-                    batch_mask.extend_from_within(msk_start..msk_start + ACTION_SPACE_SIZE);
-                    if use_opp_oracle {
-                        batch_priv.extend_from_within(priv_start..priv_start + PRIVILEGED_DIM);
-                        batch_is_opp.push(last_is_opp);
-                    }
-                }
-            }
+            // Stage 5: align GPU batch bucketing with `inference::eval_batch_bucket`.
+            let padded_bsz = eval_batch_bucket(bsz);
 
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 stats.stop_reason = "deadline";
@@ -3723,39 +3855,23 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 .padded_evals
                 .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
             let t_gpu0 = Instant::now();
-            let obs_t = Tensor::<1>::from_data(batch_obs.as_slice(), device)
-                .reshape([padded_bsz, ACTOR_OBS_DIM]);
-            let tok_t = Tensor::<1, Int>::from_data(batch_tok.as_slice(), device)
-                .reshape([padded_bsz, NUM_ENTITY_TOKENS]);
-            let eq_t = Tensor::<1, Int>::from_data(batch_eq.as_slice(), device)
-                .reshape([padded_bsz, CHAR_EQUIP_SLOTS]);
-            let msk_t = Tensor::<1>::from_data(batch_mask.as_slice(), device)
-                .reshape([padded_bsz, ACTION_SPACE_SIZE]);
-
             let (packed_vec, stride) = if use_opp_oracle {
-                let priv_t = Tensor::<1>::from_data(batch_priv.as_slice(), device)
-                    .reshape([padded_bsz, PRIVILEGED_DIM]);
-                let (lp_t, pwin_t, owin_t) =
-                    net.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
-                let packed = Tensor::cat(
-                    vec![
-                        lp_t,
-                        pwin_t.unsqueeze_dim::<2>(1),
-                        owin_t.unsqueeze_dim::<2>(1),
-                    ],
-                    1,
-                );
                 (
-                    packed.into_data().try_to_vec::<f32>().unwrap(),
-                    ACTION_SPACE_SIZE + 2,
+                    eval.eval_leaves_with_oracle(
+                        &batch_obs,
+                        &batch_tok,
+                        &batch_eq,
+                        &batch_priv,
+                        &batch_mask,
+                        bsz,
+                    ),
+                    LEAVES_ORACLE_STRIDE,
                 )
             } else {
                 // Zero-covariate-shift `V_pub` evaluation!
-                let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
-                let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
                 (
-                    packed.into_data().try_to_vec::<f32>().unwrap(),
-                    ACTION_SPACE_SIZE + 1,
+                    eval.eval_leaves(&batch_obs, &batch_tok, &batch_eq, &batch_mask, bsz),
+                    LEAVES_STRIDE,
                 )
             };
             stats.gpu_ms = stats
@@ -3803,7 +3919,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 && total_budget >= 512
                 && m_cur >= 2
                 && cand_done >= 128
-                && (cand_done % 128) < reps
+                && (cand_done / 128) > (prev_cand_done / 128)
             {
                 let mut best_a = candidates[0].0;
                 let mut best_q = f32::NEG_INFINITY;
@@ -5710,26 +5826,46 @@ mod tests {
 
     #[test]
     fn gpu_batch_bucket_selector_uses_finer_buckets() {
-        let cases = [
-            (1, 8),
-            (8, 8),
-            (9, 16),
-            (16, 16),
-            (17, 24),
-            (24, 24),
-            (25, 32),
-            (32, 32),
-            (33, 48),
-            (48, 48),
-            (49, 64),
-            (64, 64),
-            (65, 65),
-        ];
+        let cases = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
+            [
+                (0, 1),
+                (1, 1),
+                (8, 8),
+                (9, 16),
+                (16, 16),
+                (17, 24),
+                (24, 24),
+                (25, 32),
+                (32, 32),
+                (33, 48),
+                (48, 48),
+                (49, 64),
+                (64, 64),
+                (65, 65),
+            ]
+        } else {
+            [
+                (0, 1),
+                (1, 1),
+                (8, 8),
+                (9, 9),
+                (16, 16),
+                (17, 17),
+                (24, 24),
+                (25, 25),
+                (32, 32),
+                (33, 33),
+                (48, 48),
+                (49, 49),
+                (64, 64),
+                (65, 65),
+            ]
+        };
         for (input, expected) in cases {
             assert_eq!(
-                gpu_batch_bucket(input),
+                eval_batch_bucket(input),
                 expected,
-                "gpu_batch_bucket({input}) expected {expected}"
+                "eval_batch_bucket({input}) expected {expected}"
             );
         }
     }
@@ -6380,7 +6516,8 @@ mod tests {
     fn defensive_opp_lethal_guard_uses_depth3_budget() {
         assert_eq!(DEFENSIVE_LETHAL_MAX_DEPTH, 3);
         assert_eq!(DEFENSIVE_LETHAL_MAX_NODES, 160);
-        assert_eq!(DEFENSIVE_LETHAL_TIME_CAP_MS, 4);
+        assert_eq!(DEFENSIVE_LETHAL_PER_CAND_US, 1_500);
+        assert_eq!(DEFENSIVE_LETHAL_TIME_CAP_MS, 12);
 
         // Verify pinned `min_known_dice` allows the guard to detect Diluc lethal on 3 HP
         // without leaking raw hidden dice when `evidence` is None.

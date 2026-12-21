@@ -239,6 +239,23 @@ fn normalize_api_base(base_url: &str) -> String {
 }
 
 impl ServerBotClient {
+    /// Lightweight reachability check (`GET /api/rooms`) used before creating live rooms
+    /// so server outages do not churn GPU initialization or room-creation backoff.
+    pub fn probe_server(base_url: &str) -> Result<(), String> {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| format!("failed to build probe HTTP client: {e}"))?;
+        let url = format!("{}/rooms", normalize_api_base(base_url));
+        let resp = http.get(&url).send().map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status.is_server_error() {
+            return Err(format!("GET {url} returned HTTP {status}"));
+        }
+        Ok(())
+    }
+
     /// Create a new room as a guest player on `packages/server` (`POST /api/rooms`).
     pub fn create_room(
         base_url: &str,

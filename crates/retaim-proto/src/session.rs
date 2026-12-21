@@ -74,6 +74,25 @@ fn pb_phase_to_kind(phase: i32) -> PhaseKind {
     }
 }
 
+fn combat_statuses_match(a: &[CombatStatusInst], b: &[CombatStatusInst]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut sa: [(u16, [i32; 6]); MAX_COMBAT_STATUSES] =
+        [(INVALID_DEF, [0; 6]); MAX_COMBAT_STATUSES];
+    let mut sb: [(u16, [i32; 6]); MAX_COMBAT_STATUSES] =
+        [(INVALID_DEF, [0; 6]); MAX_COMBAT_STATUSES];
+    for (i, st) in a.iter().enumerate() {
+        sa[i] = (st.def_idx, st.vars);
+    }
+    for (i, st) in b.iter().enumerate() {
+        sb[i] = (st.def_idx, st.vars);
+    }
+    sa[..a.len()].sort_unstable();
+    sb[..b.len()].sort_unstable();
+    sa[..a.len()] == sb[..b.len()]
+}
+
 fn verify_replay_matches_canonical(
     replayed: &GameStateV2,
     canonical: &GameStateV2,
@@ -89,26 +108,51 @@ fn verify_replay_matches_canonical(
         || rp.can_charged != cp.can_charged
         || rp.hands.len() != cp.hands.len()
         || rp.supports.len() != cp.supports.len()
+        || ro.supports.len() != co.supports.len()
         || rp.summons.len() != cp.summons.len()
+        || ro.summons.len() != co.summons.len()
         || replayed.extensions != canonical.extensions
     {
         return false;
     }
-    let mut r_hand: [u16; MAX_HANDS] = [INVALID_DEF; MAX_HANDS];
-    let mut c_hand: [u16; MAX_HANDS] = [INVALID_DEF; MAX_HANDS];
-    for (i, card) in rp.hands.iter().enumerate() {
-        r_hand[i] = card.def_idx;
+    // Exact hand slot order (no sorting) so slot-index mismatches fail closed.
+    for (a, b) in rp.hands.iter().zip(cp.hands.iter()) {
+        if a.def_idx != b.def_idx {
+            return false;
+        }
     }
-    for (i, card) in cp.hands.iter().enumerate() {
-        c_hand[i] = card.def_idx;
-    }
-    r_hand[..rp.hands.len()].sort_unstable();
-    c_hand[..cp.hands.len()].sort_unstable();
-    if r_hand[..rp.hands.len()] != c_hand[..cp.hands.len()] {
-        return false;
-    }
-    for (a, b) in rp.supports.iter().zip(cp.supports.iter()) {
-        if a.def_idx != b.def_idx || a.vars != b.vars {
+    for side in [me, opp] {
+        let r_side = &replayed.players[side];
+        let c_side = &canonical.players[side];
+        for (a, b) in r_side.characters.iter().zip(c_side.characters.iter()) {
+            if a.alive != b.alive
+                || a.hp != b.hp
+                || a.energy != b.energy
+                || a.aura != b.aura
+                || a.entities.len() != b.entities.len()
+            {
+                return false;
+            }
+            for (ea, eb) in a.entities.iter().zip(b.entities.iter()) {
+                if ea.def_idx != eb.def_idx || ea.vars != eb.vars {
+                    return false;
+                }
+            }
+        }
+        for (a, b) in r_side.supports.iter().zip(c_side.supports.iter()) {
+            if a.def_idx != b.def_idx || a.vars != b.vars {
+                return false;
+            }
+        }
+        for (a, b) in r_side.summons.iter().zip(c_side.summons.iter()) {
+            if a.def_idx != b.def_idx || a.vars != b.vars {
+                return false;
+            }
+        }
+        if !combat_statuses_match(
+            r_side.combat_statuses.as_slice(),
+            c_side.combat_statuses.as_slice(),
+        ) {
             return false;
         }
     }
@@ -120,29 +164,23 @@ fn verify_replay_chars_match(
     me: usize,
     pb_me: &pb::PlayerState,
     pb_opp: &pb::PlayerState,
-    check_my_energy: bool,
 ) -> bool {
     let opp = me ^ 1;
-    for (ci, pb_ch) in pb_me.character.iter().take(3).enumerate() {
-        let ch = &replayed.players[me].characters[ci];
-        let pb_alive = !pb_ch.defeated && pb_ch.health > 0;
-        let pb_hp = pb_ch.health.max(0);
-        if ch.alive != pb_alive || ch.hp != pb_hp {
-            return false;
-        }
-        if check_my_energy && pb_ch.special_energy_name.is_none() {
-            let pb_energy = pb_ch.energy.clamp(0, pb_ch.max_energy.max(0));
-            if ch.energy != pb_energy {
+    for (side, pb_side) in [(me, pb_me), (opp, pb_opp)] {
+        for (ci, pb_ch) in pb_side.character.iter().take(3).enumerate() {
+            let ch = &replayed.players[side].characters[ci];
+            let pb_alive = !pb_ch.defeated && pb_ch.health > 0;
+            let pb_hp = pb_ch.health.max(0);
+            let pb_aura = AuraKind::from_u8(pb_ch.aura as u8);
+            if ch.alive != pb_alive || ch.hp != pb_hp || ch.aura != pb_aura {
                 return false;
             }
-        }
-    }
-    for (ci, pb_ch) in pb_opp.character.iter().take(3).enumerate() {
-        let ch = &replayed.players[opp].characters[ci];
-        let pb_alive = !pb_ch.defeated && pb_ch.health > 0;
-        let pb_hp = pb_ch.health.max(0);
-        if ch.alive != pb_alive || ch.hp != pb_hp {
-            return false;
+            if pb_ch.special_energy_name.is_none() {
+                let pb_energy = pb_ch.energy.clamp(0, pb_ch.max_energy.max(0));
+                if ch.energy != pb_energy {
+                    return false;
+                }
+            }
         }
     }
     true
@@ -1529,14 +1567,22 @@ impl ShadowSession {
                             x if x == pb::ResetDiceReason::Roll as i32 => {
                                 self.opp_min_known_dice = [0; 8];
                             }
-                            x if x == pb::ResetDiceReason::ElementalTuning as i32
-                                || x == pb::ResetDiceReason::Convert as i32 =>
-                            {
+                            x if x == pb::ResetDiceReason::ElementalTuning as i32 => {
                                 if let Some(hint) = rd.conversion_target_hint
                                     && let Some(lane) = pb_dice_to_pool_lane(hint)
                                 {
                                     self.opp_min_known_dice[lane] =
                                         self.opp_min_known_dice[lane].saturating_add(1);
+                                }
+                            }
+                            x if x == pb::ResetDiceReason::Convert as i32 => {
+                                // Clear all previously pinned lanes so a converted die is never
+                                // double-pinned alongside its old element.
+                                self.opp_min_known_dice = [0; 8];
+                                if let Some(hint) = rd.conversion_target_hint
+                                    && let Some(lane) = pb_dice_to_pool_lane(hint)
+                                {
+                                    self.opp_min_known_dice[lane] = 1;
                                 }
                             }
                             x if x == pb::ResetDiceReason::Consume as i32 => {
@@ -2550,7 +2596,7 @@ impl ShadowSession {
                     Some(PendingRequestCtx::SelectCard { who, .. }) if who as usize == me
                 ) || replayed.state.round != expected_round
                     || replayed.state.phase != expected_phase
-                    || !verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp, true)
+                    || !verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
                     || replayed.state.players[me].hands.len()
                         != pb_me.hand_card.len().min(MAX_HANDS)
                     || replayed.state.players[me].summons.len()
@@ -2602,7 +2648,7 @@ impl ShadowSession {
                             WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
                         ) && replayed.state.round == expected_round
                             && replayed.state.phase == expected_phase
-                            && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp, false)
+                            && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
                             && verify_choose_active_candidates(
                                 &replayed.state,
                                 me,
@@ -2642,13 +2688,7 @@ impl ShadowSession {
                                 WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
                             ) && replayed.state.round == expected_round
                                 && replayed.state.phase == expected_phase
-                                && verify_replay_chars_match(
-                                    &replayed.state,
-                                    me,
-                                    pb_me,
-                                    pb_opp,
-                                    false,
-                                )
+                                && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
                                 && verify_choose_active_candidates(
                                     &replayed.state,
                                     me,
