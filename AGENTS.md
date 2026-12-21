@@ -80,7 +80,7 @@ Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`
 
 Install the pinned toolchain once via `mise install`. Run before every commit:
 ```bash
-# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 108 tests, UPSTREAM.toml 6f792049, 11,599 decks)
+# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 112 tests, UPSTREAM.toml 6f792049, 11,599 decks)
 mise run verify      # wraps: cargo xtask verify
 
 # 2. TypeScript compiler/oracle/E2E typecheck
