@@ -26,11 +26,10 @@ use burn::tensor::{
 use retaim_core::action::{ACTION_SPACE_SIZE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD};
 use retaim_core::encoder::{
     ACTIVE_SKILLS_TOK_START, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS, DENSE_VOCAB_SIZE,
-    GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START,
-    MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUMMONS_TOK_START, MY_SUPPORTS_TOK_START,
-    NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START, OPP_DECK_TOK_IDX, OPP_SUMMONS_TOK_START,
-    SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
-    build_static_sem_table,
+    GLOBAL_CLS_TOK_IDX, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START, MY_CHARS_TOK_START,
+    MY_HANDS_TOK_START, MY_SUMMONS_TOK_START, MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS,
+    OPP_CHARS_TOK_START, OPP_DECK_TOK_IDX, OPP_SUMMONS_TOK_START, SELECT_CANDS_TOK_START,
+    STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
 };
 
 const D_MODEL: usize = 384;
@@ -39,6 +38,7 @@ const HEAD_DIM: usize = D_MODEL / N_HEADS; // 64
 const V5_LAYERS: usize = 6;
 const V5_D_FF: usize = D_MODEL * 2; // 768
 const V6_D_FF: usize = D_MODEL * 3; // 1152
+const V5_GLOBAL_FEAT_DIM: usize = 64;
 const V6_GLOBAL_FEAT_DIM: usize = 144;
 const H3_BLOCKS: usize = 3;
 const H3_D_FF: usize = D_MODEL * 2; // 768
@@ -863,7 +863,7 @@ impl V5BaselineNet {
             .map(|i| V5Block::new(i == 0 || i + 1 == V5_LAYERS, device))
             .collect();
         Self {
-            stem: TransformerStem::new(GLOBAL_FEAT_DIM, device),
+            stem: TransformerStem::new(V5_GLOBAL_FEAT_DIM, device),
             blocks,
             ctx_fc: LinearConfig::new(D_MODEL * 3, D_MODEL).init(device),
             head: PolicyAndPwinHead::new(device),
@@ -889,7 +889,7 @@ impl V5BaselineNet {
             actor_obs,
             token_ids,
             char_equip_ids,
-            GLOBAL_FEAT_DIM,
+            V5_GLOBAL_FEAT_DIM,
             w_dtype,
         );
         let ctx_kv = CtxKv {
@@ -1484,7 +1484,7 @@ fn make_inputs(device: &Device, bsz: usize, dtype: FloatDType) -> BenchInputs {
     let obs_v5 = make_obs_tensor(
         device,
         bsz,
-        GLOBAL_FEAT_DIM,
+        V5_GLOBAL_FEAT_DIM,
         dtype,
         0x1234_5678 ^ bsz as u32,
     );

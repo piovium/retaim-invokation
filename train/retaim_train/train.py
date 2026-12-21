@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v5.0` Compact Core-32 + Context-64).
+"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v6.0` Compact Core-32 + Context-64).
 
 Architecture:
 - Zero-copy GIL-free PyO3 `PyBatchEnv` writing directly into double-buffered pinned host tensors.
@@ -705,16 +705,16 @@ def _compute_ppo_loss(
         clipped = ((ratio - 1.0).abs() > clip_coef).float()
         clip_frac = (clipped * lm).sum() / lm_denom
 
-        ret_mean = (ret * lm).sum() / lm_denom
-        ret_var = (((ret - ret_mean) ** 2) * lm).sum().div(lm_denom).clamp_min(1e-6)
+        ret_mean = (ret * val_mask).sum() / val_denom
+        ret_var = (((ret - ret_mean) ** 2) * val_mask).sum().div(val_denom).clamp_min(1e-6)
         v_oracle = (F.softmax(out.v_oracle_logits.detach(), dim=1) * hl_bin_centers).sum(dim=1)
         v_pub = torch.sigmoid(out.p_win_logit.detach()) * 2.0 - 1.0
         vo_err = v_oracle - ret
-        vo_err_mean = (vo_err * lm).sum() / lm_denom
-        vo_ev = (1.0 - (((vo_err - vo_err_mean) ** 2) * lm).sum() / lm_denom / ret_var).clamp(-5.0, 1.0)
+        vo_err_mean = (vo_err * val_mask).sum() / val_denom
+        vo_ev = (1.0 - (((vo_err - vo_err_mean) ** 2) * val_mask).sum() / val_denom / ret_var).clamp(-5.0, 1.0)
         vp_err = v_pub - ret
-        vp_err_mean = (vp_err * lm).sum() / lm_denom
-        vp_ev = (1.0 - (((vp_err - vp_err_mean) ** 2) * lm).sum() / lm_denom / ret_var).clamp(-5.0, 1.0)
+        vp_err_mean = (vp_err * val_mask).sum() / val_denom
+        vp_ev = (1.0 - (((vp_err - vp_err_mean) ** 2) * val_mask).sum() / val_denom / ret_var).clamp(-5.0, 1.0)
 
         metrics = torch.stack(
             (

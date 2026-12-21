@@ -204,8 +204,67 @@ class TestSlicedMuon(unittest.TestCase):
         for p in params:
             self.assertTrue(torch.isfinite(p).all())
 
+    def test_matches_torch_muon_match_rms_adamw(self) -> None:
+        if not hasattr(torch.optim, "Muon"):
+            self.skipTest("torch.optim.Muon requires PyTorch >= 2.9")
+        torch.manual_seed(7)
+        lr = 2.5e-4
+        momentum = 0.95
+        weight_decay = 1e-3
+        for shape in ((384, 384), (384, 1152), (1152, 384)):
+            base = torch.randn(*shape, dtype=torch.float32)
+            grad = torch.randn(*shape, dtype=torch.float32)
+
+            p_sliced = nn.Parameter(base.clone())
+            p_ref = nn.Parameter(base.clone())
+            p_sliced.grad = grad.clone()
+            p_ref.grad = grad.clone()
+
+            opt_sliced = self.sm.SlicedMuon(
+                [{"params": [p_sliced], "slice_dim0": 1}],
+                lr=lr,
+                momentum=momentum,
+                weight_decay=weight_decay,
+                nesterov=True,
+                ns_steps=5,
+            )
+            opt_ref = torch.optim.Muon(
+                [p_ref],
+                lr=lr,
+                momentum=momentum,
+                weight_decay=weight_decay,
+                nesterov=True,
+                ns_steps=5,
+                adjust_lr_fn="match_rms_adamw",
+            )
+            opt_sliced.step()
+            opt_ref.step()
+
+            max_abs_diff = (p_sliced.detach() - p_ref.detach()).abs().max().item()
+            dp_sliced = p_sliced.detach() - base
+            dp_ref = p_ref.detach() - base
+            rel_rms = (
+                (dp_sliced - dp_ref).norm() / dp_ref.norm().clamp_min(1e-12)
+            ).item()
+            self.assertLess(
+                max_abs_diff,
+                1e-4,
+                f"shape={shape} max_abs_diff={max_abs_diff:.3e} rel_rms={rel_rms:.3e}",
+            )
+            self.assertLess(
+                rel_rms,
+                1e-2,
+                f"shape={shape} max_abs_diff={max_abs_diff:.3e} rel_rms={rel_rms:.3e}",
+            )
+
     def test_build_param_groups_and_coverage(self) -> None:
         d = 64
+
+        class _DummyResBlock(nn.Module):
+            def __init__(self, dim: int, hidden: int) -> None:
+                super().__init__()
+                self.fc1 = nn.Linear(dim, hidden, bias=False)
+                self.fc2 = nn.Linear(hidden, dim, bias=False)
 
         class _DummyBlock(nn.Module):
             def __init__(self) -> None:
@@ -214,8 +273,8 @@ class TestSlicedMuon(unittest.TestCase):
                 self.o_proj = nn.Linear(d, d, bias=False)
                 self.cross_q = nn.Linear(d, d, bias=False)
                 self.cross_o = nn.Linear(d, d, bias=False)
-                self.relu_fc1 = nn.Linear(d, 2 * d, bias=False)
-                self.relu_fc2 = nn.Linear(2 * d, d, bias=False)
+                self.relu_fc1 = nn.Linear(d, 3 * d, bias=False)
+                self.relu_fc2 = nn.Linear(3 * d, d, bias=False)
 
         class _DummyNet(nn.Module):
             def __init__(self) -> None:
@@ -223,13 +282,21 @@ class TestSlicedMuon(unittest.TestCase):
                 self.id_emb = nn.Embedding(128, 32)
                 self.core_pos_emb = nn.Embedding(32, d)
                 self.ctx_pos_emb = nn.Embedding(64, d)
-                self.global_fc = nn.Linear(64, d, bias=True)
-                self.token_fc = nn.Linear(88, d, bias=False)
+                self.global_fc = nn.Linear(144, d, bias=True)
+                self.token_fc = nn.Linear(120, d, bias=False)
+                self.char_equip_fc = nn.Linear(96, d, bias=False)
                 self.cross_kv = nn.Linear(d, 2 * d, bias=False)
-                self.blocks = nn.ModuleList([_DummyBlock()])
+                self.blocks = nn.ModuleList([_DummyBlock(), _DummyBlock()])
+                self.ptr_ctx_q = nn.Linear(d, d, bias=False)
+                self.ptr_ctx_o = nn.Linear(d, d, bias=False)
                 self.ctx_fc = nn.Linear(3 * d, d, bias=True)
+                self.actor_h3 = nn.ModuleList([_DummyResBlock(d, 2 * d) for _ in range(3)])
+                self.critic_h3 = nn.ModuleList([_DummyResBlock(d, 2 * d) for _ in range(2)])
                 self.ptr_switch = nn.Linear(d, 1, bias=False)
                 self.ptr_card_q = nn.Linear(d, 32, bias=False)
+                self.ptr_my_char_k = nn.Linear(d, 32, bias=False)
+                self.ptr_select_q = nn.Linear(d, 32, bias=False)
+                self.ptr_select_k = nn.Linear(d, 32, bias=False)
                 self.head_meta = nn.Linear(d, 23, bias=True)
                 self.critic_fc1 = nn.Linear(d + 64, d, bias=True)
                 self.critic_hl = nn.Linear(d, 31, bias=True)
@@ -244,30 +311,63 @@ class TestSlicedMuon(unittest.TestCase):
             net, lr=2.5e-4, momentum=0.95, weight_decay=1e-3, adamw_lr=2.5e-4, adamw_wd=1e-3
         )
         by_slice = {g["slice_dim0"]: set(id(p) for p in g["params"]) for g in muon_groups}
-        self.assertIn(id(net.blocks[0].qkv.weight), by_slice[3])
+        for blk in net.blocks:
+            self.assertIn(id(blk.qkv.weight), by_slice[3])
+            self.assertIn(id(blk.o_proj.weight), by_slice[1])
+            self.assertIn(id(blk.cross_q.weight), by_slice[1])
+            self.assertIn(id(blk.cross_o.weight), by_slice[1])
+            self.assertIn(id(blk.relu_fc1.weight), by_slice[1])
+            self.assertIn(id(blk.relu_fc2.weight), by_slice[1])
         self.assertIn(id(net.cross_kv.weight), by_slice[2])
-        self.assertIn(id(net.blocks[0].o_proj.weight), by_slice[1])
+        self.assertIn(id(net.ptr_ctx_q.weight), by_slice[1])
+        self.assertIn(id(net.ptr_ctx_o.weight), by_slice[1])
         self.assertIn(id(net.ctx_fc.weight), by_slice[1])
+        for blk in net.actor_h3:
+            self.assertIn(id(blk.fc1.weight), by_slice[1])
+            self.assertIn(id(blk.fc2.weight), by_slice[1])
         self.assertIn(id(net.critic_fc1.weight), by_slice[1])
+        for blk in net.critic_h3:
+            self.assertIn(id(blk.fc1.weight), by_slice[1])
+            self.assertIn(id(blk.fc2.weight), by_slice[1])
         self.assertIn(id(net.belief_fc1.weight), by_slice[1])
 
         adam_ids = {id(p) for g in adam_groups for p in g["params"]}
-        for excluded in (
+        adam_decay_ids = {
+            id(p) for g in adam_groups if g["weight_decay"] > 0.0 for p in g["params"]
+        }
+        adam_nodecay_ids = {
+            id(p) for g in adam_groups if g["weight_decay"] == 0.0 for p in g["params"]
+        }
+        for excluded_decay in (
+            net.token_fc.weight,
+            net.global_fc.weight,
+            net.char_equip_fc.weight,
+            net.ptr_switch.weight,
+            net.ptr_card_q.weight,
+            net.ptr_my_char_k.weight,
+            net.ptr_select_q.weight,
+            net.ptr_select_k.weight,
+            net.head_meta.weight,
+            net.critic_hl.weight,
+            net.pwin_fc1.weight,
+            net.pwin_fc2.weight,
+            net.belief_fc2.weight,
+            net.aux_eor_hp.weight,
+        ):
+            self.assertIn(id(excluded_decay), adam_ids)
+            self.assertIn(id(excluded_decay), adam_decay_ids)
+        for excluded_nodecay in (
             net.id_emb.weight,
             net.core_pos_emb.weight,
             net.ctx_pos_emb.weight,
             net.global_fc.bias,
-            net.ptr_switch.weight,
-            net.head_meta.weight,
-            net.critic_hl.weight,
-            net.pwin_fc2.weight,
-            net.aux_eor_hp.weight,
         ):
-            self.assertIn(id(excluded), adam_ids)
+            self.assertIn(id(excluded_nodecay), adam_ids)
+            self.assertIn(id(excluded_nodecay), adam_nodecay_ids)
 
         cov = self.sm.sliced_muon_coverage(net, muon_groups)
         self.assertEqual(cov["muon_params"] + cov["adamw_params"], cov["total_params"])
-        self.assertGreater(cov["coverage_frac"], 0.85)
+        self.assertGreater(cov["coverage_frac"], 0.80)
 
     def test_state_dict_roundtrip(self) -> None:
         torch.manual_seed(3)
