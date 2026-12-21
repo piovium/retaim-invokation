@@ -1,15 +1,17 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v4.0 Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS:
+// SOTA v5.2 Gumbel Sequential Halving (`g = 0` at test time) + Coherent-Particle SO-ISMCTS:
 // - Iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, 512 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
-// - Shared Single-Observer ISMCTS tree with zero-alloc `SemanticMoveKey` + inline 4-bucket outcome routing
+// - Shared observer prefix + `particle_id`-partitioned opponent nodes over a flat `Vec<SoChild>` arena
+// - Persistent `K = num_worlds.clamp(1, 16)` coherent particles sampled from `OppDeckPosterior` (whole-deck Bayesian template posterior)
+// - 1-edge opponent tuning collapse (`SemanticMoveKey::pack(4, 0, 0, 0)`) keeping observer tuning uncollapsed
 // - Duplicate unattached hand-card prior summing + lowest legal `action_idx` stepping per world
 // - Root evaluated ONCE via `forward_search_with_belief` -> `(prior, V_pub, belief[64])`
 // - Zero-covariate-shift leaf evaluation via decoupled `V_pub(ctx)` (`forward_search`) + FNV-1a cache
-// - Rules-legal universal Bayesian determinization from `REGISTRY_V2` (zero hidden-info peeking!)
+// - Rules-legal universal Bayesian determinization from `REGISTRY_V2` + `decks/universal.toml` (zero hidden-info peeking!)
 // - Zero-virtual-loss root waves via Gumbel Sequential Halving (`g = 0` deterministic test-time ranking)
-// - Hard `Instant` deadline bounding compatible with live `SSERpc.timer`.
+// - Hard `Instant` deadline bounding compatible with live `SSERpc.timer` + finer GPU buckets `[8, 16, 24, 32, 48, 64]`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -53,8 +55,28 @@ const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
 const DEFENSIVE_LETHAL_MAX_DEPTH: usize = 2;
 const DEFENSIVE_LETHAL_MAX_NODES: usize = 48;
 const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 2;
-const OUTCOME_BUCKETS: usize = 4;
-const EMPTY_OUTCOME_KEY: u16 = u16::MAX;
+const SHARED_PARTICLE: u8 = u8::MAX;
+const MAX_PARTICLES: usize = 16;
+const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
+
+#[inline]
+const fn gpu_batch_bucket(bsz: usize) -> usize {
+    if bsz <= 8 {
+        8
+    } else if bsz <= 16 {
+        16
+    } else if bsz <= 24 {
+        24
+    } else if bsz <= 32 {
+        32
+    } else if bsz <= 48 {
+        48
+    } else if bsz <= 64 {
+        64
+    } else {
+        bsz
+    }
+}
 
 // Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
 const _: () = assert!(REGISTRY_V2.entities.len() < 4095);
@@ -263,68 +285,63 @@ const fn outcome_bucket_key(state: &GameStateV2) -> u16 {
     (next_actor << 8) | (waiting_kind_tag(state.waiting) as u16)
 }
 
-#[derive(Clone)]
+#[inline]
+fn semantic_move_key_for_node(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    action_idx: usize,
+    is_opp_node: bool,
+) -> SemanticMoveKey {
+    if is_opp_node && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&action_idx) {
+        OPP_TUNE_COLLAPSED_KEY
+    } else {
+        SemanticMoveKey::from_state_action(reg, state, action_idx)
+    }
+}
+
+#[inline]
+const fn child_route_key(
+    outcome_key: u16,
+    next_actor: u8,
+    root_actor: u8,
+    parent_particle_id: u8,
+    particle_id: u8,
+) -> (u32, u8) {
+    let child_pid = if next_actor != root_actor || parent_particle_id != SHARED_PARTICLE {
+        particle_id
+    } else {
+        SHARED_PARTICLE
+    };
+    ((outcome_key as u32) | ((child_pid as u32) << 16), child_pid)
+}
+
+/// Flat arena entry storing one outcome child edge for a `SoEdge`.
+/// Supports arbitrarily many `(outcome_key, particle_id)` children with zero overflow/collision.
+#[derive(Clone, Copy, Debug)]
+struct SoChild {
+    route_key: u32,
+    node_idx: i32,
+    next_child: i32, // -1 = end of linked child list for owning `SoEdge`
+}
+
+#[derive(Clone, Copy)]
 struct SoEdge {
     key: SemanticMoveKey,
-    action_idx: u8, // Lowest legal representative action index at expansion time
+    action_idx: u8, // Representative legal action index (highest-prior for collapsed opp tuning, else lowest)
     prior: f32,
     prior_count: u16,
     visits: u32,
     in_flight: u16,
     avail_count: u32,
     value_sum: f32,
-    children: [(u16, i32); OUTCOME_BUCKETS], // (outcome_key, child_node_idx); (u16::MAX, -1) = empty
-    next_edge: i32,                          // -1 = end of linked edge list for owning SoNode
+    first_child: i32, // -1 = no children yet; index into `SoTree::children`
+    next_edge: i32,   // -1 = end of linked edge list for owning `SoNode`
 }
 
-impl SoEdge {
-    #[inline]
-    fn get_or_insert_child(
-        &mut self,
-        outcome_key: u16,
-        make_node: impl FnOnce() -> i32,
-    ) -> (usize, bool) {
-        for slot in &mut self.children {
-            if slot.0 == outcome_key {
-                return (slot.1 as usize, false);
-            }
-            if slot.0 == EMPTY_OUTCOME_KEY {
-                let idx = make_node();
-                *slot = (outcome_key, idx);
-                return (idx as usize, true);
-            }
-        }
-        // All 4 inline buckets occupied: route overflow into bucket 3 without overwriting node ID.
-        (self.children[OUTCOME_BUCKETS - 1].1 as usize, false)
-    }
-
-    #[inline]
-    fn best_child_for_pv(&self, nodes: &[SoNode], edges: &[SoEdge]) -> i32 {
-        let mut best_child = -1i32;
-        let mut best_visits = 0u32;
-        for &(_, c) in &self.children {
-            if c < 0 {
-                continue;
-            }
-            let mut sum_v = 0u32;
-            let mut ei = nodes[c as usize].first_edge;
-            while ei >= 0 {
-                let e = &edges[ei as usize];
-                sum_v = sum_v.saturating_add(e.visits);
-                ei = e.next_edge;
-            }
-            if best_child < 0 || sum_v > best_visits {
-                best_child = c;
-                best_visits = sum_v;
-            }
-        }
-        best_child
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct SoNode {
     actor: u8,
+    particle_id: u8, // `SHARED_PARTICLE` for shared observer nodes; `0..K` for partitioned opp subtrees
     expanded: bool,
     in_flight_expand: bool,
     eval_value: f32,
@@ -333,8 +350,13 @@ struct SoNode {
 
 impl SoNode {
     fn new(actor: u8) -> Self {
+        Self::new_with_particle(actor, SHARED_PARTICLE)
+    }
+
+    fn new_with_particle(actor: u8, particle_id: u8) -> Self {
         Self {
             actor,
+            particle_id,
             expanded: false,
             in_flight_expand: false,
             eval_value: 0.0,
@@ -346,16 +368,20 @@ impl SoNode {
 struct SoTree {
     nodes: Vec<SoNode>,
     edges: Vec<SoEdge>,
+    children: Vec<SoChild>,
 }
 
-/// Group all legal bits in `bits` by `SemanticMoveKey`, keeping the lowest legal `action_idx`
-/// per group and summing softmax probabilities across duplicate unattached cards.
+/// Group all legal bits in `bits` by semantic key, summing softmax probabilities across
+/// duplicate unattached cards. On opponent-acting nodes (`is_opp_node == true`), collapses
+/// all `ElementalTuning` bits (`57..67`) into a single `OPP_TUNE_COLLAPSED_KEY` edge keeping
+/// the highest-prior legal tuning action index; elsewhere keeps the lowest legal `action_idx`.
 #[inline]
 fn build_semantic_groups(
     reg: &RegistryV2,
     state: &GameStateV2,
     bits: u128,
     log_probs_row: &[f32],
+    is_opp_node: bool,
     out: &mut [(SemanticMoveKey, u8, f32); ACTION_SPACE_SIZE],
 ) -> usize {
     let mut max_lp = f32::NEG_INFINITY;
@@ -380,11 +406,12 @@ fn build_semantic_groups(
     }
     let total_bits = bits.count_ones() as usize;
     let mut n_groups = 0usize;
+    let mut best_tune_p = f32::NEG_INFINITY;
     let mut scan = bits;
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = SemanticMoveKey::from_state_action(reg, state, a);
+        let key = semantic_move_key_for_node(reg, state, a, is_opp_node);
         let lp = log_probs_row[a];
         let p = if sum.is_finite() && sum > 0.0 && lp.is_finite() && max_lp.is_finite() {
             (lp - max_lp).exp() / sum
@@ -394,9 +421,15 @@ fn build_semantic_groups(
             0.0
         };
         if let Some(existing) = out[..n_groups].iter_mut().find(|g| g.0 == key) {
-            // `scan` walks ascending bits, so `existing.1` is guaranteed to be the lowest legal `action_idx`.
             existing.2 += p;
+            if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY && p > best_tune_p {
+                best_tune_p = p;
+                existing.1 = a as u8;
+            }
         } else if n_groups < ACTION_SPACE_SIZE {
+            if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY {
+                best_tune_p = p;
+            }
             out[n_groups] = (key, a as u8, p);
             n_groups += 1;
         }
@@ -404,12 +437,13 @@ fn build_semantic_groups(
     n_groups
 }
 
-/// Zero-alloc lookup table mapping each legal `SemanticMoveKey` in `state` to its lowest legal `action_idx`.
+/// Zero-alloc lookup table mapping each legal semantic key in `state` to its lowest legal `action_idx`.
 #[inline]
 fn build_legal_semantic_reps(
     reg: &RegistryV2,
     state: &GameStateV2,
     bits: u128,
+    is_opp_node: bool,
     out: &mut [(SemanticMoveKey, u8); ACTION_SPACE_SIZE],
 ) -> usize {
     let mut n = 0usize;
@@ -417,7 +451,7 @@ fn build_legal_semantic_reps(
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = SemanticMoveKey::from_state_action(reg, state, a);
+        let key = semantic_move_key_for_node(reg, state, a, is_opp_node);
         if !out[..n].iter().any(|&(k, _)| k == key) && n < ACTION_SPACE_SIZE {
             out[n] = (key, a as u8);
             n += 1;
@@ -433,7 +467,66 @@ impl SoTree {
         Self {
             nodes,
             edges: Vec::with_capacity(capacity * 10),
+            children: Vec::with_capacity(capacity),
         }
+    }
+
+    #[inline]
+    fn get_or_insert_child(
+        &mut self,
+        edge_idx: usize,
+        route_key: u32,
+        next_actor: u8,
+        child_pid: u8,
+    ) -> (usize, bool) {
+        let mut cur = self.edges[edge_idx].first_child;
+        while cur >= 0 {
+            let ch = &self.children[cur as usize];
+            if ch.route_key == route_key {
+                return (ch.node_idx as usize, false);
+            }
+            cur = ch.next_child;
+        }
+        let node_idx = self.nodes.len();
+        let mut node = SoNode::new_with_particle(next_actor, child_pid);
+        node.in_flight_expand = true;
+        self.nodes.push(node);
+
+        let ci = self.children.len() as i32;
+        let prev_head = self.edges[edge_idx].first_child;
+        self.children.push(SoChild {
+            route_key,
+            node_idx: node_idx as i32,
+            next_child: prev_head,
+        });
+        self.edges[edge_idx].first_child = ci;
+        (node_idx, true)
+    }
+
+    #[inline]
+    fn best_child_for_pv(&self, edge_idx: usize) -> i32 {
+        let mut best_child = -1i32;
+        let mut best_visits = 0u32;
+        let mut cur = self.edges[edge_idx].first_child;
+        while cur >= 0 {
+            let ch = &self.children[cur as usize];
+            let c = ch.node_idx;
+            if c >= 0 {
+                let mut sum_v = 0u32;
+                let mut ei = self.nodes[c as usize].first_edge;
+                while ei >= 0 {
+                    let e = &self.edges[ei as usize];
+                    sum_v = sum_v.saturating_add(e.visits);
+                    ei = e.next_edge;
+                }
+                if best_child < 0 || sum_v > best_visits {
+                    best_child = c;
+                    best_visits = sum_v;
+                }
+            }
+            cur = ch.next_child;
+        }
+        best_child
     }
 
     fn has_edge_key(&self, node_idx: usize, key: SemanticMoveKey) -> bool {
@@ -460,15 +553,15 @@ impl SoTree {
         eval_value: f32,
     ) {
         let was_expanded = self.nodes[node_idx].expanded;
-        if was_expanded && (self.nodes[node_idx].actor != actor || actor != self.nodes[0].actor) {
-            // Never merge a second unnormalized softmax onto an already-expanded opponent node;
-            // unseen opponent cards from later worlds enter via the bounded `unseen_budget` path
-            // in `descend_from_root_edge_inner`.
+        let is_opp_node = actor != self.nodes[0].actor;
+        if was_expanded && (self.nodes[node_idx].actor != actor || is_opp_node) {
+            // Partitioned opponent nodes expand exactly ONCE with full normalized policy priors.
             self.nodes[node_idx].in_flight_expand = false;
             return;
         }
         let mut groups = [(SemanticMoveKey(0), 0u8, 0.0f32); ACTION_SPACE_SIZE];
-        let n_groups = build_semantic_groups(reg, state, bits, log_probs_row, &mut groups);
+        let n_groups =
+            build_semantic_groups(reg, state, bits, log_probs_row, is_opp_node, &mut groups);
         let mut head = self.nodes[node_idx].first_edge;
         let mut added = false;
         for &(key, rep_a, prior_sum) in &groups[..n_groups] {
@@ -485,7 +578,7 @@ impl SoTree {
                 in_flight: 0,
                 avail_count: 0,
                 value_sum: 0.0,
-                children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
+                first_child: -1,
                 next_edge: head,
             });
             head = ei;
@@ -523,10 +616,8 @@ impl SoTree {
         None
     }
 
-    /// Step a determinized world from a chosen root edge down through the shared SO-ISMCTS tree
-    /// using `SemanticMoveKey` matching and inline 4-bucket outcome routing.
-    /// Returns `None` when `skip_in_flight_expand` skips a duplicate deterministic `observer` node
-    /// expansion already queued in the current wave.
+    /// Step a determinized world from a chosen root edge down through the SO-ISMCTS tree
+    /// using `SemanticMoveKey` matching and flat-arena `(outcome_key, particle_id)` routing.
     #[cfg(test)]
     fn descend_from_root_edge(
         &mut self,
@@ -536,11 +627,25 @@ impl SoTree {
         c_puct: f32,
         path: &mut Vec<(usize, usize)>,
     ) -> (Option<usize>, GameV2, u8, Option<f32>) {
+        self.descend_from_root_edge_with_particle(reg, det_game, root_edge_idx, 0, c_puct, path)
+    }
+
+    #[cfg(test)]
+    fn descend_from_root_edge_with_particle(
+        &mut self,
+        reg: &RegistryV2,
+        det_game: GameV2,
+        root_edge_idx: usize,
+        particle_id: u8,
+        c_puct: f32,
+        path: &mut Vec<(usize, usize)>,
+    ) -> (Option<usize>, GameV2, u8, Option<f32>) {
         let mut dummy_stats = SearchStats::default();
         self.descend_from_root_edge_inner(
             reg,
             det_game,
             root_edge_idx,
+            particle_id,
             c_puct,
             path,
             false,
@@ -555,6 +660,7 @@ impl SoTree {
         reg: &RegistryV2,
         mut det_game: GameV2,
         root_edge_idx: usize,
+        particle_id: u8,
         c_puct: f32,
         path: &mut Vec<(usize, usize)>,
         skip_in_flight_expand: bool,
@@ -580,13 +686,11 @@ impl SoTree {
 
         let okey = outcome_bucket_key(&det_game.state);
         let next_actor = det_game.state.current_actor().unwrap_or(0);
-        let new_node_id = self.nodes.len() as i32;
+        let (rkey, child_pid) =
+            child_route_key(okey, next_actor, root_actor, SHARED_PARTICLE, particle_id);
         let (mut cur, created) =
-            self.edges[root_edge_idx].get_or_insert_child(okey, || new_node_id);
+            self.get_or_insert_child(root_edge_idx, rkey, next_actor, child_pid);
         if created {
-            let mut node = SoNode::new(next_actor);
-            node.in_flight_expand = next_actor == root_actor;
-            self.nodes.push(node);
             return Some((Some(cur), det_game, next_actor, None));
         }
 
@@ -594,23 +698,19 @@ impl SoTree {
         // Depth >= 1: SO-ISMCTS availability-weighted PUCT over semantic edges legal in THIS world
         for _ in 0..48 {
             let cur_actor = det_game.state.current_actor().unwrap_or(0);
+            let cur_pid = self.nodes[cur].particle_id;
             let n_expanded = self.nodes[cur].expanded;
             if !n_expanded {
                 if self.nodes[cur].actor != cur_actor {
                     return Some((None, det_game, cur_actor, None));
                 }
-                if skip_in_flight_expand
-                    && cur_actor == root_actor
-                    && self.nodes[cur].in_flight_expand
-                {
+                if skip_in_flight_expand && self.nodes[cur].in_flight_expand {
                     for &(_, ei) in path.iter() {
                         self.edges[ei].avail_count = self.edges[ei].avail_count.saturating_sub(1);
                     }
                     return None;
                 }
-                if cur_actor == root_actor {
-                    self.nodes[cur].in_flight_expand = true;
-                }
+                self.nodes[cur].in_flight_expand = true;
                 return Some((Some(cur), det_game, cur_actor, None));
             }
             if self.nodes[cur].actor != cur_actor {
@@ -621,10 +721,16 @@ impl SoTree {
             if cur_bits == 0 {
                 return Some((None, det_game, cur_actor, Some(0.0)));
             }
-            let n_reps = build_legal_semantic_reps(reg, &det_game.state, cur_bits, &mut legal_reps);
+            let is_opp_node = cur_actor != root_actor;
+            let n_reps = build_legal_semantic_reps(
+                reg,
+                &det_game.state,
+                cur_bits,
+                is_opp_node,
+                &mut legal_reps,
+            );
             // Single-pass edge walk to match legal semantic moves, bump `avail_count`, and
-            // lazily append any unseen keys (e.g. newly sampled hidden opponent cards) instead
-            // of aborting descent at depth 1 and backing up raw `-V_pub`.
+            // lazily append any unseen keys (should stay 0 on deterministic coherent particles).
             let mut matched = [-1i32; ACTION_SPACE_SIZE];
             let mut legal_avail_total = 0u32;
             let mut existing_legal_prior_sum = 0.0f32;
@@ -647,7 +753,6 @@ impl SoTree {
                 }
                 e_cursor = edge.next_edge;
             }
-            let is_opp_node = cur_actor != root_actor;
             let n_unseen = legal_reps[..n_reps]
                 .iter()
                 .enumerate()
@@ -674,7 +779,9 @@ impl SoTree {
             for (r, &(key, rep_a)) in legal_reps[..n_reps].iter().enumerate() {
                 if matched[r] < 0 {
                     let edge_unseen_prior = if is_opp_node {
-                        if (57..67).contains(&(rep_a as usize)) {
+                        if key == OPP_TUNE_COLLAPSED_KEY
+                            || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(rep_a as usize))
+                        {
                             (opp_base_unseen * 0.3).min(0.005)
                         } else {
                             opp_base_unseen
@@ -692,7 +799,7 @@ impl SoTree {
                         in_flight: 0,
                         avail_count: 1,
                         value_sum: 0.0,
-                        children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
+                        first_child: -1,
                         next_edge: head,
                     });
                     head = ei;
@@ -710,7 +817,7 @@ impl SoTree {
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
             let sqrt_n = ((legal_avail_total + 1) as f32).sqrt();
 
-            let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, lowest_legal_action_idx)
+            let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, representative legal action_idx)
             let mut best_score = f32::NEG_INFINITY;
             for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
                 let ei = matched[r] as usize;
@@ -730,14 +837,24 @@ impl SoTree {
                 } else {
                     1.0 / (n_reps.max(1) as f32)
                 };
-                // True SO-ISMCTS availability scaling (prevents 1-world unseen random cards
+                // True SO-ISMCTS availability scaling (prevents rare unseen random cards
                 // from receiving full global `sqrt_n` exploration blowup).
                 let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
                 let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
                 let score = q + u;
                 if score > best_score {
                     best_score = score;
-                    best_edge = Some((ei, rep_act as usize));
+                    // For collapsed opp tuning, play the highest-prior legal tuning action if still legal.
+                    let chosen_act = if is_opp_node
+                        && edge.key == OPP_TUNE_COLLAPSED_KEY
+                        && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(edge.action_idx as usize))
+                        && ((cur_bits >> edge.action_idx) & 1) != 0
+                    {
+                        edge.action_idx as usize
+                    } else {
+                        rep_act as usize
+                    };
+                    best_edge = Some((ei, chosen_act));
                 }
             }
 
@@ -760,13 +877,11 @@ impl SoTree {
 
             let okey = outcome_bucket_key(&det_game.state);
             let next_actor = det_game.state.current_actor().unwrap_or(0);
-            let new_node_id = self.nodes.len() as i32;
+            let (rkey, child_pid) =
+                child_route_key(okey, next_actor, root_actor, cur_pid, particle_id);
             let (child_idx, created) =
-                self.edges[chosen_edge].get_or_insert_child(okey, || new_node_id);
+                self.get_or_insert_child(chosen_edge, rkey, next_actor, child_pid);
             if created {
-                let mut node = SoNode::new(next_actor);
-                node.in_flight_expand = next_actor == root_actor;
-                self.nodes.push(node);
                 return Some((Some(child_idx), det_game, next_actor, None));
             }
             cur = child_idx;
@@ -884,6 +999,9 @@ struct OppCandidate {
 struct OppLegalCardPool {
     /// One entry per remaining legal copy slot (up to `card_max_copies(ed) - seen_count`).
     candidates: Vec<OppCandidate>,
+    /// Compact per-card slots `(slot, threat_bucket)` for `OppDeckPosterior::sample_coherent_deck`.
+    legal_slots: Vec<(crate::opp_card_prior::LegalCardSlot, Option<u8>)>,
+    posterior: crate::opp_card_prior::OppDeckPosterior,
     seen_defs: Vec<(DefIdx, u8)>,
     unseen_budget: usize,
     legend_already_seen: bool,
@@ -972,6 +1090,7 @@ impl OppLegalCardPool {
         }
 
         let mut seen_defs: Vec<(DefIdx, u8)> = Vec::with_capacity(seen_counts.len());
+        let mut seen_oid_pairs: Vec<(u32, u8)> = Vec::with_capacity(seen_counts.len());
         let mut total_seen_initial = 0usize;
         let mut legend_already_seen = p_opp.legend_used;
         for (&oid, cnt) in &mut seen_counts {
@@ -984,6 +1103,7 @@ impl OppLegalCardPool {
                     legend_already_seen = true;
                 }
                 seen_defs.push((di, clamped));
+                seen_oid_pairs.push((oid, clamped));
                 total_seen_initial += usize::from(clamped);
             }
         }
@@ -991,9 +1111,15 @@ impl OppLegalCardPool {
             MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
 
         let team_prior = crate::opp_card_prior::TeamDeckPrior::lookup(team_char_ids);
-        let opp_n_tmpls = team_prior.n_templates();
+        let posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_legend(
+            team_char_ids,
+            &seen_oid_pairs,
+            legend_already_seen,
+        );
+        let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
         let mut candidates = Vec::with_capacity(512);
+        let mut legal_slots = Vec::with_capacity(320);
         for (di, ed) in reg.entities.iter().enumerate() {
             if !is_obtainable_action_card(ed) {
                 continue;
@@ -1035,6 +1161,15 @@ impl OppLegalCardPool {
             }
             let threat_bucket = threat_bucket_for_def(reg, di as u16).map(|b| b as u8);
             let prior_w = team_prior.card_prior(ed.official_id);
+            legal_slots.push((
+                crate::opp_card_prior::LegalCardSlot {
+                    official_id: ed.official_id,
+                    rem_copies: rem_c,
+                    is_legend,
+                    weight: prior_w,
+                },
+                threat_bucket,
+            ));
             for _ in 0..rem_c {
                 candidates.push(OppCandidate {
                     def_idx: di as DefIdx,
@@ -1065,6 +1200,8 @@ impl OppLegalCardPool {
 
         Self {
             candidates,
+            legal_slots,
+            posterior,
             seen_defs,
             unseen_budget,
             legend_already_seen,
@@ -1291,9 +1428,38 @@ fn sample_belief_determinization_with_pool(
         }
 
         let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unpinned_slots);
-        if unpinned_slots > 0 && !pool.candidates.is_empty() {
+        let initial_cap = unpinned_slots.min(pool.unseen_budget);
+        if initial_cap > 0 && !pool.legal_slots.is_empty() {
+            let weighted_slots: Vec<crate::opp_card_prior::LegalCardSlot> = pool
+                .legal_slots
+                .iter()
+                .map(|&(mut slot, tb)| {
+                    let base_w = tb.map_or(1.0, |bi| bucket_w[usize::from(bi)]);
+                    slot.weight = (base_w * slot.weight).max(1e-4);
+                    slot
+                })
+                .collect();
+            let coherent_oids = pool.posterior.sample_coherent_deck(
+                initial_cap,
+                &weighted_slots,
+                pool.legend_already_seen,
+                rng,
+            );
+            for oid in coherent_oids {
+                if let Some(di) = reg.find_entity(oid) {
+                    sampled.push((di, false));
+                }
+            }
+        }
+        // If opponent holds extra generated cards beyond remaining initial-deck budget,
+        // fill remaining slots with non-legend legal cards without violating legend <= 1.
+        if sampled.len() < unpinned_slots && !pool.candidates.is_empty() {
+            let need = unpinned_slots - sampled.len();
             let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
             for (ci, cand) in pool.candidates.iter().enumerate() {
+                if cand.is_legend {
+                    continue;
+                }
                 let base_w = cand
                     .threat_bucket
                     .map_or(1.0, |bi| bucket_w[usize::from(bi)]);
@@ -1301,54 +1467,13 @@ fn sample_belief_determinization_with_pool(
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                 keyed.push((-u.ln() / w, ci));
             }
-            let take_k = unpinned_slots.saturating_add(8).min(keyed.len());
+            let take_k = need.min(keyed.len());
             if take_k > 0 && take_k < keyed.len() {
                 keyed.select_nth_unstable_by(take_k - 1, |a, b| a.0.total_cmp(&b.0));
             }
             keyed[..take_k].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut tail_sorted = take_k >= keyed.len();
-            let mut legend_picked = pool.legend_already_seen;
-            let initial_cap = unpinned_slots.min(pool.unseen_budget);
-            let mut scan_end = take_k;
-            let mut start = 0usize;
-            loop {
-                for &(_, ci) in &keyed[start..scan_end] {
-                    if sampled.len() >= initial_cap {
-                        break;
-                    }
-                    let cand = &pool.candidates[ci];
-                    if cand.is_legend {
-                        if legend_picked {
-                            continue;
-                        }
-                        legend_picked = true;
-                    }
-                    sampled.push((cand.def_idx, false));
-                }
-                if sampled.len() >= initial_cap || tail_sorted {
-                    break;
-                }
-                keyed[take_k..].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-                tail_sorted = true;
-                start = take_k;
-                scan_end = keyed.len();
-            }
-            // If opponent holds extra generated cards beyond remaining initial-deck budget,
-            // fill remaining slots with non-legend legal cards without violating legend <= 1.
-            if sampled.len() < unpinned_slots {
-                if !tail_sorted {
-                    keyed[take_k..].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-                }
-                for &(_, ci) in &keyed {
-                    if sampled.len() >= unpinned_slots {
-                        break;
-                    }
-                    let cand = &pool.candidates[ci];
-                    if cand.is_legend {
-                        continue;
-                    }
-                    sampled.push((cand.def_idx, true));
-                }
+            for &(_, ci) in &keyed[..take_k] {
+                sampled.push((pool.candidates[ci].def_idx, true));
             }
         }
         while sampled.len() < unpinned_slots {
@@ -1458,6 +1583,13 @@ fn sample_belief_determinization_with_pool(
     }
 
     // 3. Always shuffle observer's own draw pile (pinning any attached own-pile cards) to prevent peeking / fixed TOML order.
+    shuffle_own_pile(&mut det, observer, rng);
+    det
+}
+
+#[inline]
+fn shuffle_own_pile(det: &mut GameV2, observer: u8, rng: &mut MinStdRng) {
+    let me = (observer & 1) as usize;
     let my_p = &mut det.state.players[me];
     let my_pile_len = my_p.pile.len();
     if my_pile_len > 1 {
@@ -1474,7 +1606,6 @@ fn sample_belief_determinization_with_pool(
             my_p.pile.as_mut_slice().swap(unatt[i], unatt[j]);
         }
     }
-    det
 }
 
 /// Mild linear tail penalty beyond `root_rel_lp < -18` on Action roots (e.g. `prior ≈ 6e-22`
@@ -2318,40 +2449,41 @@ fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MA
     let mut actors = [0u8; MAX_PV_LEN];
     let mut actions = [0u8; MAX_PV_LEN];
     let mut len = 0usize;
-    let mut node_i = tree.edges[root_edge_idx].best_child_for_pv(&tree.nodes, &tree.edges);
+    let mut node_i = tree.best_child_for_pv(root_edge_idx);
     while len < MAX_PV_LEN && node_i >= 0 {
         let node = &tree.nodes[node_i as usize];
         if !node.expanded {
             break;
         }
-        let mut best_edge: Option<&SoEdge> = None;
+        let mut best_edge: Option<(usize, &SoEdge)> = None;
         let mut best_q = f32::NEG_INFINITY;
         let mut ei = node.first_edge;
         while ei >= 0 {
-            let e = &tree.edges[ei as usize];
+            let e_idx = ei as usize;
+            let e = &tree.edges[e_idx];
             if e.visits > 0 {
                 let q = e.value_sum / (e.visits as f32);
                 let better = match best_edge {
                     None => true,
-                    Some(cur) => {
+                    Some((_, cur)) => {
                         e.visits > cur.visits
                             || (e.visits == cur.visits && q.total_cmp(&best_q).is_gt())
                     }
                 };
                 if better {
-                    best_edge = Some(e);
+                    best_edge = Some((e_idx, e));
                     best_q = q;
                 }
             }
             ei = e.next_edge;
         }
-        let Some(be) = best_edge else {
+        let Some((be_idx, be)) = best_edge else {
             break;
         };
         actors[len] = node.actor;
         actions[len] = be.action_idx;
         len += 1;
-        node_i = be.best_child_for_pv(&tree.nodes, &tree.edges);
+        node_i = tree.best_child_for_pv(be_idx);
     }
     (actors, actions, len as u8)
 }
@@ -3064,7 +3196,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         hash: u64,
     }
 
-    let mut tasks: Vec<(usize, u32)> = Vec::with_capacity(MAX_WAVE_LEAVES);
+    let mut tasks: Vec<(usize, u8, u32)> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut to_encode: Vec<ToEncode> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut pending: Vec<PendingLeaf> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut batch_hashes: Vec<u64> = Vec::with_capacity(MAX_WAVE_LEAVES);
@@ -3074,6 +3206,25 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     let mut batch_mask = Vec::with_capacity(MAX_WAVE_LEAVES * ACTION_SPACE_SIZE);
     let mut path_scratch: Vec<(usize, usize)> = Vec::with_capacity(24);
     let mut sims_used = 0usize;
+
+    // Pre-sample persistent K coherent opponent particle worlds once per root decision.
+    // Reusing particles across waves eliminates World-0 opponent lobotomy (`opp_unseen_appended == 0`
+    // on Action roots) and dramatically boosts `eval_cache` hit rates.
+    let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
+    let mut particles: Vec<GameV2> = Vec::with_capacity(k_particles);
+    for _ in 0..k_particles {
+        particles.push(sample_belief_determinization_with_pool(
+            reg,
+            game,
+            observer,
+            &root_belief,
+            opp_pool.as_ref(),
+            cfg.blind_opp_deck,
+            &mut rng,
+        ));
+    }
+    let resample_rng_per_wave = is_stochastic_root || is_init_active;
+    let mut particle_cursor = 0usize;
 
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     'phase_loop: for phase in 0..num_phases {
@@ -3089,6 +3240,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         let phase_sims = sims_per_phase_budget.min(rem_budget);
         let visits_per_cand = (phase_sims / m_cur).max(1);
         let mut first_wave = phase == 0;
+        let mut wave_pids = [0u8; 8];
         let mut wave_seeds = [0u32; 8];
 
         let mut cand_done = 0usize;
@@ -3121,55 +3273,36 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             cand_done += reps;
 
             // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
-            // cuts Sequential Halving comparison variance without sacrificing world diversity.
-            for ws in &mut wave_seeds[..reps] {
-                *ws = rng.next_u32().max(1);
+            // sharing persistent coherent particle worlds `0..K`.
+            for r in 0..reps {
+                wave_pids[r] = (particle_cursor % k_particles) as u8;
+                particle_cursor = particle_cursor.wrapping_add(1);
+                wave_seeds[r] = rng.next_u32().max(1);
             }
             tasks.clear();
             for &(_act_idx, root_ei) in &candidates {
-                for &ws in &wave_seeds[..reps] {
-                    tasks.push((root_ei, ws));
+                for r in 0..reps {
+                    tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
                 }
             }
-            let dets: Vec<(usize, GameV2)> = if tasks.len() >= 16 {
-                tasks
-                    .par_iter()
-                    .map(|&(root_ei, task_seed)| {
+            let dets: Vec<(usize, u8, GameV2)> = tasks
+                .iter()
+                .map(|&(root_ei, pid, task_seed)| {
+                    let mut det = particles[pid as usize];
+                    if resample_rng_per_wave {
                         let mut local_rng = MinStdRng::new(task_seed);
-                        let det = sample_belief_determinization_with_pool(
-                            reg,
-                            game,
-                            observer,
-                            &root_belief,
-                            opp_pool.as_ref(),
-                            cfg.blind_opp_deck,
-                            &mut local_rng,
-                        );
-                        (root_ei, det)
-                    })
-                    .collect()
-            } else {
-                tasks
-                    .iter()
-                    .map(|&(root_ei, task_seed)| {
-                        let mut local_rng = MinStdRng::new(task_seed);
-                        let det = sample_belief_determinization_with_pool(
-                            reg,
-                            game,
-                            observer,
-                            &root_belief,
-                            opp_pool.as_ref(),
-                            cfg.blind_opp_deck,
-                            &mut local_rng,
-                        );
-                        (root_ei, det)
-                    })
-                    .collect()
-            };
+                        det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
+                        if is_mulligan {
+                            shuffle_own_pile(&mut det, observer, &mut local_rng);
+                        }
+                    }
+                    (root_ei, pid, det)
+                })
+                .collect();
 
             // Stage 2: sequential tree descent with inner-wave deadline check
             to_encode.clear();
-            for (root_ei, det) in dets {
+            for (root_ei, pid, det) in dets {
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     stats.stop_reason = "deadline";
                     break;
@@ -3179,6 +3312,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                         reg,
                         det,
                         root_ei,
+                        pid,
                         cfg.c_puct,
                         &mut path_scratch,
                         true,
@@ -3308,17 +3442,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 continue;
             }
             let bsz = batch_hashes.len();
-            // Stage 5: GPU-only fixed batch bucketing (16 / 32 / 64) to avoid kernel recompiles.
+            // Stage 5: GPU-only finer batch bucketing (8 / 16 / 24 / 32 / 48 / 64) to cut padding waste.
             let padded_bsz = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
-                if bsz <= 16 {
-                    16
-                } else if bsz <= 32 {
-                    32
-                } else if bsz <= 64 {
-                    64
-                } else {
-                    bsz
-                }
+                gpu_batch_bucket(bsz)
             } else {
                 bsz
             };
@@ -3816,8 +3942,21 @@ mod tests {
         advance_forced_1_action(reg, &mut probe);
         let expected_next_actor = probe.state.current_actor().unwrap_or(0);
         let wrong_actor = expected_next_actor ^ 1;
-        tree.nodes.push(SoNode::new(wrong_actor));
-        tree.edges[root_ei].children[0] = (outcome_bucket_key(&probe.state), 1);
+        let (rkey, _) = child_route_key(
+            outcome_bucket_key(&probe.state),
+            expected_next_actor,
+            root_actor,
+            SHARED_PARTICLE,
+            0,
+        );
+        tree.nodes.push(SoNode::new_with_particle(wrong_actor, 0));
+        let ci = tree.children.len() as i32;
+        tree.children.push(SoChild {
+            route_key: rkey,
+            node_idx: 1,
+            next_child: tree.edges[root_ei].first_child,
+        });
+        tree.edges[root_ei].first_child = ci;
 
         let mut path = Vec::new();
         let (expand_target, _det, leaf_actor, term) =
@@ -4079,9 +4218,10 @@ mod tests {
         // Pre-expand child node 1 with one tiny-prior existing edge so all other legal actions
         // are unseen and we also verify `unseen_prior` stays bounded by existing legal avg prior.
         let child_bits = probe.legal_action_bits(reg);
+        let child_is_opp = child_actor != 0;
         let mut child_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
         let n_child_reps =
-            build_legal_semantic_reps(reg, &probe.state, child_bits, &mut child_reps);
+            build_legal_semantic_reps(reg, &probe.state, child_bits, child_is_opp, &mut child_reps);
         assert!(n_child_reps >= 2, "need at least 2 legal moves at child");
         let existing_key = child_reps[0].0;
         let existing_act = child_reps[0].1;
@@ -4095,18 +4235,31 @@ mod tests {
             in_flight: 0,
             avail_count: 0,
             value_sum: 0.0,
-            children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
+            first_child: -1,
             next_edge: -1,
         });
-        let okey = outcome_bucket_key(&probe.state);
+        let (rkey, child_pid) = child_route_key(
+            outcome_bucket_key(&probe.state),
+            child_actor,
+            0,
+            SHARED_PARTICLE,
+            0,
+        );
         tree.nodes.push(SoNode {
             actor: child_actor,
+            particle_id: child_pid,
             expanded: true,
             in_flight_expand: false,
             eval_value: 0.0,
             first_edge: existing_ei,
         });
-        tree.edges[root_ei].get_or_insert_child(okey, || 1);
+        let ci = tree.children.len() as i32;
+        tree.children.push(SoChild {
+            route_key: rkey,
+            node_idx: 1,
+            next_child: tree.edges[root_ei].first_child,
+        });
+        tree.edges[root_ei].first_child = ci;
 
         let mut path = Vec::new();
         let (expand_target, _det, _leaf_actor, _term) =
@@ -4122,7 +4275,9 @@ mod tests {
             let e = &tree.edges[cur_e as usize];
             if e.action_idx != existing_act {
                 if child_actor != 0 {
-                    let cap = if (57..67).contains(&(e.action_idx as usize)) {
+                    let cap = if e.key == OPP_TUNE_COLLAPSED_KEY
+                        || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(e.action_idx as usize))
+                    {
                         0.005
                     } else {
                         0.04
@@ -4961,7 +5116,7 @@ mod tests {
         let mut path = Vec::new();
         let mut stats = SearchStats::default();
         let first = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
             .expect("first descent creates child and succeeds");
         let child_idx = first.0.expect("must return unexpanded child node");
         assert_eq!(first.2, 0, "tuning keeps turn on observer 0");
@@ -4970,8 +5125,8 @@ mod tests {
 
         // Second descent in the same wave hits the in-flight observer child and is skipped
         // without bumping `avail_count`.
-        let second =
-            tree.descend_from_root_edge_inner(reg, game, root_ei, 1.5, &mut path, true, &mut stats);
+        let second = tree
+            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats);
         assert!(
             second.is_none(),
             "duplicate in-flight observer node must be skipped"
@@ -4984,7 +5139,7 @@ mod tests {
         assert!(!tree.nodes[child_idx].in_flight_expand);
         assert!(tree.nodes[child_idx].expanded);
         let third = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
             .expect("descent after expand must succeed");
         assert!(
             path.len() >= 2,
@@ -5026,11 +5181,12 @@ mod tests {
 
         let child_bits = probe.legal_action_bits(reg);
         let mut child_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
-        let n_reps = build_legal_semantic_reps(reg, &probe.state, child_bits, &mut child_reps);
+        let n_reps =
+            build_legal_semantic_reps(reg, &probe.state, child_bits, true, &mut child_reps);
         assert!(n_reps >= 2);
 
-        // Test high existing avg (0.5) clamps down to 0.15, and heavily visited existing edge
-        // does not suppress an unvisited unseen edge via avail_scale=1.
+        // Test high existing avg (0.5) clamps down under the rare lazy-append fallback, and a
+        // heavily visited existing edge is not suppressed by a 1-world unseen edge under avail_scale.
         let mut tree = SoTree::new(0, 8);
         let lp = [0.0f32; ACTION_SPACE_SIZE];
         tree.expand_node(0, 0, reg, &game.state, &lp, root_bits, 0.0);
@@ -5047,20 +5203,34 @@ mod tests {
             in_flight: 0,
             avail_count: 16,
             value_sum: 0.0,
-            children: [(EMPTY_OUTCOME_KEY, -1); OUTCOME_BUCKETS],
+            first_child: -1,
             next_edge: -1,
         });
+        let (rkey, child_pid) = child_route_key(
+            outcome_bucket_key(&probe.state),
+            child_actor,
+            0,
+            SHARED_PARTICLE,
+            0,
+        );
         tree.nodes.push(SoNode {
             actor: child_actor,
+            particle_id: child_pid,
             expanded: true,
             in_flight_expand: false,
             eval_value: 0.0,
             first_edge: existing_ei,
         });
-        tree.edges[root_ei].get_or_insert_child(outcome_bucket_key(&probe.state), || 1);
+        let ci = tree.children.len() as i32;
+        tree.children.push(SoChild {
+            route_key: rkey,
+            node_idx: 1,
+            next_child: tree.edges[root_ei].first_child,
+        });
+        tree.edges[root_ei].first_child = ci;
 
         let mut path = Vec::new();
-        let _ = tree.descend_from_root_edge(reg, game, root_ei, 1.5, &mut path);
+        let _ = tree.descend_from_root_edge_with_particle(reg, game, root_ei, 0, 1.5, &mut path);
         let mut total_unseen_prior = 0.0f32;
         let mut n_unseen_edges = 0usize;
         let mut cur_e = tree.nodes[1].first_edge;
@@ -5069,7 +5239,9 @@ mod tests {
             if e.action_idx != child_reps[0].1 {
                 n_unseen_edges += 1;
                 total_unseen_prior += e.prior;
-                let max_cap = if (57..67).contains(&(e.action_idx as usize)) {
+                let max_cap = if e.key == OPP_TUNE_COLLAPSED_KEY
+                    || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(e.action_idx as usize))
+                {
                     0.005 + 1e-6
                 } else {
                     0.04 + 1e-6
@@ -5263,5 +5435,402 @@ mod tests {
             vec![false],
             "guard must not peek at raw hidden opponent dice lanes when belief is zero"
         );
+    }
+
+    #[test]
+    fn gpu_batch_bucket_selector_uses_finer_buckets() {
+        let cases = [
+            (1, 8),
+            (8, 8),
+            (9, 16),
+            (16, 16),
+            (17, 24),
+            (24, 24),
+            (25, 32),
+            (32, 32),
+            (33, 48),
+            (48, 48),
+            (49, 64),
+            (64, 64),
+            (65, 65),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                gpu_batch_bucket(input),
+                expected,
+                "gpu_batch_bucket({input}) expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn flat_child_arena_handles_all_16_particles_without_collision() {
+        let mut tree = SoTree::new(0, 8);
+        tree.edges.push(SoEdge {
+            key: SemanticMoveKey::pack(5, 0, 0, 0),
+            action_idx: IDX_DECLARE_END as u8,
+            prior: 1.0,
+            prior_count: 1,
+            visits: 0,
+            in_flight: 0,
+            avail_count: 0,
+            value_sum: 0.0,
+            first_child: -1,
+            next_edge: -1,
+        });
+        tree.nodes[0].first_edge = 0;
+
+        let mut node_ids = HashSet::new();
+        for p in 0..MAX_PARTICLES as u8 {
+            let (rkey, child_pid) = child_route_key(0x0105, 1, 0, SHARED_PARTICLE, p);
+            let (nid, created) = tree.get_or_insert_child(0, rkey, 1, child_pid);
+            assert!(created, "particle {p} must allocate its own child node");
+            assert_eq!(tree.nodes[nid].particle_id, p);
+            assert!(node_ids.insert(nid));
+        }
+        assert_eq!(tree.children.len(), MAX_PARTICLES);
+        assert_eq!(node_ids.len(), MAX_PARTICLES);
+
+        // Re-querying returns the exact same node indices without allocating extra children.
+        for p in 0..MAX_PARTICLES as u8 {
+            let (rkey, child_pid) = child_route_key(0x0105, 1, 0, SHARED_PARTICLE, p);
+            let (nid, created) = tree.get_or_insert_child(0, rkey, 1, child_pid);
+            assert!(!created);
+            assert_eq!(tree.nodes[nid].particle_id, p);
+        }
+        assert_eq!(tree.children.len(), MAX_PARTICLES);
+    }
+
+    #[test]
+    fn particle_partitioned_opp_nodes_have_zero_unseen_and_isolated_priors() {
+        let reg = &REGISTRY_V2;
+        let strat = reg.find_entity(332004).expect("332004 exists");
+        let paimon = reg.find_entity(322001).expect("322001 exists");
+        let cards = [332004u32; 30];
+        let mut base = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            7,
+        )
+        .expect("valid test game");
+        base.state.phase = PhaseKind::Action;
+        base.state.waiting = WaitingV2::Action { who: 0 };
+        base.state.players[0].active_char_uid = base.state.players[0].characters[0].uid;
+        base.state.players[1].active_char_uid = base.state.players[1].characters[0].uid;
+        base.state.players[0].dice = DicePoolV2::EMPTY;
+        base.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        base.state.players[1].dice = DicePoolV2::EMPTY;
+        base.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+
+        let mut g_p0 = base;
+        g_p0.state.players[1].hands.clear();
+        g_p0.state.players[1].hands.push(CardInst {
+            uid: Uid(901),
+            def_idx: strat,
+            ..CardInst::default()
+        });
+        let mut g_p1 = base;
+        g_p1.state.players[1].hands.clear();
+        g_p1.state.players[1].hands.push(CardInst {
+            uid: Uid(902),
+            def_idx: paimon,
+            ..CardInst::default()
+        });
+
+        let root_bits = base.legal_action_bits(reg);
+        let mut tree = SoTree::new(0, 16);
+        let lp = [0.0f32; ACTION_SPACE_SIZE];
+        tree.expand_node(0, 0, reg, &base.state, &lp, root_bits, 0.0);
+        let root_ei = tree
+            .find_root_edge(IDX_DECLARE_END)
+            .expect("DeclareEnd edge exists");
+
+        let mut path = Vec::new();
+        let mut stats = SearchStats::default();
+
+        // Particle 0 creates & expands opponent node O_0 with exact full priors.
+        let r0 = tree
+            .descend_from_root_edge_inner(reg, g_p0, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .expect("p0 first descend");
+        let o0 = r0.0.expect("creates O_0");
+        assert_eq!(r0.2, 1);
+        assert_eq!(tree.nodes[o0].particle_id, 0);
+        tree.expand_node(
+            o0,
+            1,
+            reg,
+            &r0.1.state,
+            &lp,
+            r0.1.legal_action_bits(reg),
+            0.0,
+        );
+
+        // Particle 1 creates & expands a DISTINCT opponent node O_1 with exact full priors.
+        let r1 = tree
+            .descend_from_root_edge_inner(reg, g_p1, root_ei, 1, 1.5, &mut path, true, &mut stats)
+            .expect("p1 first descend");
+        let o1 = r1.0.expect("creates O_1");
+        assert_eq!(r1.2, 1);
+        assert_eq!(tree.nodes[o1].particle_id, 1);
+        assert_ne!(o0, o1, "particles 0 and 1 must NOT share an opponent node");
+        tree.expand_node(
+            o1,
+            1,
+            reg,
+            &r1.1.state,
+            &lp,
+            r1.1.legal_action_bits(reg),
+            0.0,
+        );
+
+        // Verify exact full priors (prior_count == 1, sum == 1.0) and isolation between O_0 and O_1.
+        for &(oidx, exp_def) in &[(o0, strat), (o1, paimon)] {
+            let mut sum_p = 0.0f32;
+            let mut saw_own_card = false;
+            let mut cur_e = tree.nodes[oidx].first_edge;
+            while cur_e >= 0 {
+                let e = &tree.edges[cur_e as usize];
+                assert_eq!(e.prior_count, 1, "partitioned opp edges use exact prior");
+                sum_p += e.prior;
+                if e.key == SemanticMoveKey::pack(3, exp_def, 0, 0) {
+                    saw_own_card = true;
+                }
+                cur_e = e.next_edge;
+            }
+            assert!(
+                (sum_p - 1.0).abs() < 1e-4,
+                "opp priors sum to 1.0 ({sum_p})"
+            );
+            assert!(
+                saw_own_card,
+                "expected particle's own hand card in opp node"
+            );
+        }
+        let paimon_key = SemanticMoveKey::pack(3, paimon, 0, 0);
+        let strat_key = SemanticMoveKey::pack(3, strat, 0, 0);
+        assert!(!tree.has_edge_key(o0, paimon_key));
+        assert!(!tree.has_edge_key(o1, strat_key));
+
+        // Re-descending both particles yields strictly zero unseen opponent appends.
+        let _ = tree
+            .descend_from_root_edge_inner(reg, g_p0, root_ei, 0, 1.5, &mut path, true, &mut stats);
+        let _ = tree
+            .descend_from_root_edge_inner(reg, g_p1, root_ei, 1, 1.5, &mut path, true, &mut stats);
+        assert_eq!(stats.opp_unseen_appended, 0);
+    }
+
+    #[test]
+    fn observer_nodes_aggregate_across_particles_before_splitting_at_opp() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::Pyro, 4);
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 4);
+
+        let root_bits = game.legal_action_bits(reg);
+        let tune_act = (IDX_TUNE_BASE..IDX_DECLARE_END)
+            .find(|&a| (root_bits >> a) & 1 != 0)
+            .expect("tuning action must be legal");
+
+        let mut tree = SoTree::new(0, 16);
+        let lp = [0.0f32; ACTION_SPACE_SIZE];
+        tree.expand_node(0, 0, reg, &game.state, &lp, root_bits, 0.0);
+        let root_ei = tree.find_root_edge(tune_act).expect("tune edge exists");
+
+        let mut path = Vec::new();
+        let mut stats = SearchStats::default();
+        let r0 = tree
+            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .expect("p0 creates shared observer node");
+        let obs_child = r0.0.expect("shared observer child");
+        assert_eq!(tree.nodes[obs_child].particle_id, SHARED_PARTICLE);
+        tree.expand_node(
+            obs_child,
+            0,
+            reg,
+            &r0.1.state,
+            &lp,
+            r0.1.legal_action_bits(reg),
+            0.0,
+        );
+        tree.backup(&path, r0.2, 0.5);
+
+        // Particle 1 traverses the exact SAME shared observer node (accumulating visits on root_ei).
+        let r1 = tree
+            .descend_from_root_edge_inner(reg, game, root_ei, 1, 1.5, &mut path, true, &mut stats)
+            .expect("p1 reuses shared observer node");
+        assert_eq!(path[0].1, root_ei);
+        assert_eq!(path[1].0, obs_child);
+        tree.backup(&path, r1.2, 0.25);
+        assert_eq!(tree.edges[root_ei].visits, 2);
+
+        // Force both particles to take DeclareEnd from the shared observer node -> splits into 2 opp nodes.
+        let end_ei = {
+            let mut cur = tree.nodes[obs_child].first_edge;
+            let mut found = None;
+            while cur >= 0 {
+                if tree.edges[cur as usize].action_idx as usize == IDX_DECLARE_END {
+                    found = Some(cur as usize);
+                    break;
+                }
+                cur = tree.edges[cur as usize].next_edge;
+            }
+            found.expect("DeclareEnd exists on shared observer node")
+        };
+        let (rkey0, pid0) = child_route_key(0x0105, 1, 0, SHARED_PARTICLE, 0);
+        let (rkey1, pid1) = child_route_key(0x0105, 1, 0, SHARED_PARTICLE, 1);
+        let (o0, c0) = tree.get_or_insert_child(end_ei, rkey0, 1, pid0);
+        let (o1, c1) = tree.get_or_insert_child(end_ei, rkey1, 1, pid1);
+        assert!(c0 && c1 && o0 != o1);
+        assert_eq!(tree.nodes[o0].particle_id, 0);
+        assert_eq!(tree.nodes[o1].particle_id, 1);
+    }
+
+    #[test]
+    fn opp_tuning_collapses_to_single_edge_while_observer_tuning_stays_split() {
+        let reg = &REGISTRY_V2;
+        let strat = reg.find_entity(332004).expect("332004 exists");
+        let paimon = reg.find_entity(322001).expect("322001 exists");
+        let liben = reg.find_entity(322008).expect("322008 exists");
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 1 };
+        game.state.players[1].hands.clear();
+        for (i, d) in [strat, paimon, liben].into_iter().enumerate() {
+            game.state.players[1].hands.push(CardInst {
+                uid: Uid(200 + i as u16),
+                def_idx: d,
+                ..CardInst::default()
+            });
+        }
+
+        let mut lp = [-10.0f32; ACTION_SPACE_SIZE];
+        lp[IDX_TUNE_BASE] = -3.0;
+        lp[IDX_TUNE_BASE + 1] = -0.5; // highest-prior tuning card!
+        lp[IDX_TUNE_BASE + 2] = -2.0;
+        let bits = (1u128 << IDX_TUNE_BASE)
+            | (1u128 << (IDX_TUNE_BASE + 1))
+            | (1u128 << (IDX_TUNE_BASE + 2));
+
+        // Opponent node (actor 1 != root actor 0): collapses all 3 tuning bits into 1 edge.
+        let mut tree_opp = SoTree::new(0, 4);
+        tree_opp.nodes.push(SoNode::new_with_particle(1, 0));
+        tree_opp.expand_node(1, 1, reg, &game.state, &lp, bits, 0.0);
+        let mut opp_edges = Vec::new();
+        let mut cur = tree_opp.nodes[1].first_edge;
+        while cur >= 0 {
+            opp_edges.push(tree_opp.edges[cur as usize]);
+            cur = tree_opp.edges[cur as usize].next_edge;
+        }
+        assert_eq!(
+            opp_edges.len(),
+            1,
+            "all opp tuning must collapse into 1 edge"
+        );
+        assert_eq!(opp_edges[0].key, OPP_TUNE_COLLAPSED_KEY);
+        assert_eq!(
+            opp_edges[0].action_idx as usize,
+            IDX_TUNE_BASE + 1,
+            "collapsed opp tuning must retain highest-prior legal action index"
+        );
+        assert!((opp_edges[0].prior - 1.0).abs() < 1e-5);
+
+        // Observer node (actor 0 == root actor 0): keeps distinct tuning cards separate!
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].hands.clear();
+        for (i, d) in [strat, paimon, liben].into_iter().enumerate() {
+            game.state.players[0].hands.push(CardInst {
+                uid: Uid(300 + i as u16),
+                def_idx: d,
+                ..CardInst::default()
+            });
+        }
+        let mut tree_obs = SoTree::new(0, 4);
+        tree_obs.expand_node(0, 0, reg, &game.state, &lp, bits, 0.0);
+        let mut obs_count = 0usize;
+        let mut cur = tree_obs.nodes[0].first_edge;
+        while cur >= 0 {
+            obs_count += 1;
+            cur = tree_obs.edges[cur as usize].next_edge;
+        }
+        assert_eq!(
+            obs_count, 3,
+            "observer tuning must NOT collapse distinct cards"
+        );
+    }
+
+    #[test]
+    fn multi_particle_search_reports_zero_opp_unseen_appended() {
+        use crate::model::RetaimNetConfig;
+
+        let reg = &REGISTRY_V2;
+        let cards: Vec<u32> = (0..30).map(|i| 332001 + (i % 10)).collect();
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            19,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+
+        let device = Device::default();
+        let net = RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let cfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 8,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_detailed(reg, &game, &net, &device, cfg, 23, None);
+        assert_eq!(
+            dec.stats.opp_unseen_appended, 0,
+            "persistent K-particle search on Action root must have 0 opp_unseen_appended"
+        );
+        assert_eq!(dec.stats.opp_unseen_visits, 0);
+        assert_eq!(dec.stats.opp_unseen_picks, 0);
     }
 }

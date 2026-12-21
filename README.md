@@ -4,7 +4,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 - **License**: **AGPL-3.0-or-later** ([LICENSE](./LICENSE))
 - **Agent / Automation Guide**: see [AGENTS.md](./AGENTS.md) for the complete operational handbook covering CLI flags, backends, `xtask` sync/verify workflows, and invariants.
-- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.6** roadmap grounded in Blackwell `sm_120` profiling, 8-subagent Red-Team live-match audit (`122` non-forfeit games, `4,395` RPCs), `474921e` & `14621c2` (`v5.1` + Observability v2, `112/112` tests), the 7-subagent MLP vs. Transformer study ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3), adopting `Alt-A1+H3+SlicedMuon` for `v6.0` & distilled MLP Fast Leaf), the split PyTorch Blackwell training stack (`train/` + `crates/retaim-py` + pure-Rust `SafetensorsStore` serving), and the `blackwell-384-l6` Universal Foundation run (`u5100` `vsSearch(d=2)`: `meta=95.3% pool=98.4% unseen=98.4%`).
+- **Engineering Roadmap**: see [ROADMAP.md](./ROADMAP.md) for the living **v2.8** roadmap covering `pt_bw_d384_l6_univ` Stage 1 completion (`u5725`, `1.5008B` steps), the 9-subagent frontier audit (`118` live `v5.1` matches & code/SVD diagnostics), `v5.2` zero-retrain hardening (in progress), and the revised `v6.0` design (**`Alt-A1-Fixed` + `GLOBAL_FEAT_DIM=144`**, dropping `Context 64→96`; [Issue #3](https://github.com/piovium/retaim-invokation/issues/3)).
 
 ---
 

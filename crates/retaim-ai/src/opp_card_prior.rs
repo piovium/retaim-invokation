@@ -9,11 +9,19 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use retaim_core::deck_pool::DeckPool;
+use retaim_core::deck_pool::{DeckPool, card_max_copies};
+use retaim_core::rng::MinStdRng;
 use retaim_core::types::OfficialId;
 use retaim_core::v2::generated::registry::REGISTRY_V2;
+use retaim_core::v2::types::tag_bit;
 
 const UNKNOWN_CARD_PRIOR: f32 = 0.05;
+const POSTERIOR_TOP_K: usize = 32;
+const MIN_EXACT_TEMPLATES: usize = 4;
+/// Prior log-weight bonus favoring exact 3-character team matches over 2-character pair fallbacks (~12x).
+const EXACT_TEAM_LOG_BONUS: f32 = 2.5;
+/// Laplace tech-card swap tolerance per excess seen copy (`ln(0.08)`).
+const TECH_SWAP_LOG_PENALTY: f32 = -2.525_728_7;
 
 /// Sorted ascending by `OfficialId` for branch-predictable binary search.
 static CARD_COND_RATE_X10K: &[(OfficialId, u16)] = &[
@@ -541,14 +549,41 @@ struct TeamEntry {
     card_rates: Vec<(OfficialId, f32)>,
 }
 
-struct TeamMarginalIndex {
-    teams: HashMap<[u32; 3], TeamEntry>,
+/// Compact universal deck library loaded once from `decks/universal.toml`:
+/// - `templates`: flat `Vec<[OfficialId; 30]>` (each sorted ascending)
+/// - `team_ranges` / `team_tmpls`: flat CSR slice index keyed by canonical sorted 3-char team
+/// - `pair_ranges` / `pair_tmpls`: flat CSR slice index keyed by sorted 2-char pair (3 pairs/deck)
+/// - `team_marginals`: unweighted team-marginal card priors for `TeamDeckPrior`
+struct UniversalDeckLibrary {
+    templates: Vec<[OfficialId; 30]>,
+    team_tmpls: Vec<u32>,
+    team_ranges: HashMap<[u32; 3], (u32, u32)>,
+    pair_tmpls: Vec<u32>,
+    pair_ranges: HashMap<[u32; 2], (u32, u32)>,
+    team_marginals: HashMap<[u32; 3], TeamEntry>,
 }
 
 #[inline]
 fn canonical_team_key(mut team_char_ids: [u32; 3]) -> [u32; 3] {
     team_char_ids.sort_unstable();
     team_char_ids
+}
+
+#[inline]
+fn canonical_pair_keys(team_char_ids: [u32; 3]) -> [[u32; 2]; 3] {
+    let k = canonical_team_key(team_char_ids);
+    [[k[0], k[1]], [k[0], k[2]], [k[1], k[2]]]
+}
+
+#[inline]
+fn count_in_template(tmpl: &[OfficialId; 30], oid: OfficialId) -> u8 {
+    let mut cnt = 0u8;
+    for &c in tmpl {
+        if c == oid {
+            cnt = cnt.saturating_add(1);
+        }
+    }
+    cnt
 }
 
 fn load_universal_pool() -> DeckPool {
@@ -566,29 +601,69 @@ fn load_universal_pool() -> DeckPool {
     DeckPool::builtin_v73()
 }
 
-fn global_team_index() -> &'static TeamMarginalIndex {
-    static IDX: OnceLock<TeamMarginalIndex> = OnceLock::new();
-    IDX.get_or_init(|| {
+fn flatten_index<K: Eq + std::hash::Hash>(
+    map: HashMap<K, Vec<u32>>,
+) -> (Vec<u32>, HashMap<K, (u32, u32)>) {
+    let total: usize = map.values().map(Vec::len).sum();
+    let mut flat = Vec::with_capacity(total);
+    let mut ranges = HashMap::with_capacity(map.len());
+    for (k, v) in map {
+        let start = flat.len() as u32;
+        flat.extend_from_slice(&v);
+        ranges.insert(k, (start, v.len() as u32));
+    }
+    (flat, ranges)
+}
+
+fn global_library() -> &'static UniversalDeckLibrary {
+    static LIB: OnceLock<UniversalDeckLibrary> = OnceLock::new();
+    LIB.get_or_init(|| {
         let pool = load_universal_pool();
-        let mut raw: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
+        let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
+        let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
+        let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
+        let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
+
         for deck in &pool.decks {
+            let ti = templates.len() as u32;
+            let mut sorted_cards = deck.cards;
+            sorted_cards.sort_unstable();
+            templates.push(sorted_cards);
+
             let key = canonical_team_key(deck.characters);
-            let slot = raw.entry(key).or_insert_with(|| (0, HashMap::new()));
+            raw_team_idx.entry(key).or_default().push(ti);
+
+            let pairs = canonical_pair_keys(key);
+            for (pi, &pair) in pairs.iter().enumerate() {
+                // Skip duplicate pair entries if a synthetic deck repeats a character.
+                if pairs[..pi].contains(&pair) {
+                    continue;
+                }
+                raw_pair_idx.entry(pair).or_default().push(ti);
+            }
+
+            let slot = raw_marginals
+                .entry(key)
+                .or_insert_with(|| (0, HashMap::new()));
             slot.0 = slot.0.saturating_add(1);
             for &cid in &deck.cards {
                 let e = slot.1.entry(cid).or_insert(0);
                 *e = e.saturating_add(1);
             }
         }
-        let mut teams = HashMap::with_capacity(raw.len());
-        for (key, (n_decks, counts)) in raw {
+
+        let (team_tmpls, team_ranges) = flatten_index(raw_team_idx);
+        let (pair_tmpls, pair_ranges) = flatten_index(raw_pair_idx);
+
+        let mut team_marginals = HashMap::with_capacity(raw_marginals.len());
+        for (key, (n_decks, counts)) in raw_marginals {
             let denom = (n_decks.max(1)) as f32;
             let mut card_rates: Vec<(OfficialId, f32)> = counts
                 .into_iter()
                 .map(|(oid, c)| (oid, (c as f32) / denom))
                 .collect();
             card_rates.sort_unstable_by_key(|&(oid, _)| oid);
-            teams.insert(
+            team_marginals.insert(
                 key,
                 TeamEntry {
                     n_decks: n_decks.min(u16::MAX as u32) as u16,
@@ -596,8 +671,344 @@ fn global_team_index() -> &'static TeamMarginalIndex {
                 },
             );
         }
-        TeamMarginalIndex { teams }
+
+        UniversalDeckLibrary {
+            templates,
+            team_tmpls,
+            team_ranges,
+            pair_tmpls,
+            pair_ranges,
+            team_marginals,
+        }
     })
+}
+
+/// Entry describing remaining legal copies of one obtainable action card for coherent sampling.
+#[derive(Clone, Copy, Debug)]
+pub struct LegalCardSlot {
+    pub official_id: OfficialId,
+    pub rem_copies: u8,
+    pub is_legend: bool,
+    pub weight: f32,
+}
+
+/// Whole-deck Bayesian posterior over `decks/universal.toml` 30-card templates.
+/// Strictly public: depends ONLY on the 3 visible opponent characters and publicly observed cards.
+/// Keeps the top-32 templates by Laplace-smoothed log-posterior and supports coherent sampling
+/// that respects max-copy limits, the Arcane Legend cap, and exact `remaining_budget`.
+#[derive(Clone, Debug)]
+pub struct OppDeckPosterior {
+    /// Top-K `(template_idx, normalized_prob)` pairs summing to `1.0` (empty if no template matched).
+    candidates: Vec<(u32, f32)>,
+    /// Publicly seen initial-deck card counts, sorted ascending by `OfficialId`.
+    seen_counts: Vec<(OfficialId, u8)>,
+    legend_already_seen: bool,
+    n_exact_templates: u16,
+    #[cfg_attr(not(test), allow(dead_code))]
+    used_pair_fallback: bool,
+}
+
+impl OppDeckPosterior {
+    /// Construct a posterior from visible opponent characters and publicly observed card counts.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn from_evidence(opp_chars: [u32; 3], seen_counts: &[(u32, u8)]) -> Self {
+        Self::from_evidence_with_legend(opp_chars, seen_counts, false)
+    }
+
+    /// Construct a posterior while also honoring an externally observed `legend_used` flag.
+    pub fn from_evidence_with_legend(
+        opp_chars: [u32; 3],
+        seen_counts: &[(u32, u8)],
+        legend_used: bool,
+    ) -> Self {
+        let lib = global_library();
+        let team_key = canonical_team_key(opp_chars);
+
+        let mut merged_seen: Vec<(OfficialId, u8)> = Vec::with_capacity(seen_counts.len());
+        let mut legend_already_seen = legend_used;
+        for &(oid, cnt) in seen_counts {
+            if oid == 0 || cnt == 0 {
+                continue;
+            }
+            if let Some(existing) = merged_seen.iter_mut().find(|e| e.0 == oid) {
+                existing.1 = existing.1.saturating_add(cnt);
+            } else {
+                merged_seen.push((oid, cnt));
+            }
+        }
+        merged_seen.sort_unstable_by_key(|&(oid, _)| oid);
+        for (oid, cnt) in &mut merged_seen {
+            let max_c = if let Some(di) = REGISTRY_V2.find_entity(*oid) {
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                if (ed.tags & tag_bit::LEGEND) != 0 && *cnt > 0 {
+                    legend_already_seen = true;
+                }
+                card_max_copies(ed) as u8
+            } else {
+                2
+            };
+            *cnt = (*cnt).min(max_c);
+        }
+
+        let exact_slice: &[u32] = lib.team_ranges.get(&team_key).map_or(&[], |&(s, len)| {
+            let start = s as usize;
+            &lib.team_tmpls[start..start + len as usize]
+        });
+        let n_exact_templates = exact_slice.len().min(u16::MAX as usize) as u16;
+        let used_pair_fallback = exact_slice.len() < MIN_EXACT_TEMPLATES;
+
+        let mut scored: Vec<(f32, u32)> = Vec::with_capacity(exact_slice.len().max(16));
+        let score_template = |ti: u32, is_exact: bool| -> f32 {
+            let tmpl = &lib.templates[ti as usize];
+            let mut ll = if is_exact { EXACT_TEAM_LOG_BONUS } else { 0.0 };
+            for &(oid, s) in &merged_seen {
+                let c = count_in_template(tmpl, oid);
+                if s <= c {
+                    if s == 1 && c >= 2 {
+                        ll += std::f32::consts::LN_2;
+                    }
+                } else {
+                    ll += f32::from(s - c) * TECH_SWAP_LOG_PENALTY;
+                }
+            }
+            ll
+        };
+
+        for &ti in exact_slice {
+            scored.push((score_template(ti, true), ti));
+        }
+
+        if used_pair_fallback {
+            let pairs = canonical_pair_keys(team_key);
+            for (pi, &pair) in pairs.iter().enumerate() {
+                if pairs[..pi].contains(&pair) {
+                    continue;
+                }
+                let Some(&(s, len)) = lib.pair_ranges.get(&pair) else {
+                    continue;
+                };
+                let start = s as usize;
+                for &ti in &lib.pair_tmpls[start..start + len as usize] {
+                    // Any template matching >=2 pairs contains all 3 chars and is already in `exact_slice`.
+                    if exact_slice.contains(&ti) {
+                        continue;
+                    }
+                    scored.push((score_template(ti, false), ti));
+                }
+            }
+        }
+
+        if scored.is_empty() {
+            return Self {
+                candidates: Vec::new(),
+                seen_counts: merged_seen,
+                legend_already_seen,
+                n_exact_templates,
+                used_pair_fallback,
+            };
+        }
+
+        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.truncate(POSTERIOR_TOP_K);
+
+        let max_ll = scored
+            .iter()
+            .map(|&(ll, _)| ll)
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut weights: Vec<(u32, f32)> = Vec::with_capacity(scored.len());
+        let mut sum_w = 0.0f32;
+        for &(ll, ti) in &scored {
+            let w = if ll.is_finite() && max_ll.is_finite() {
+                (ll - max_ll).exp()
+            } else {
+                0.0
+            };
+            weights.push((ti, w));
+            sum_w += w;
+        }
+        if sum_w.is_finite() && sum_w > 0.0 {
+            let inv = 1.0 / sum_w;
+            for entry in &mut weights {
+                entry.1 *= inv;
+            }
+        } else {
+            let uni = 1.0 / (weights.len() as f32);
+            for entry in &mut weights {
+                entry.1 = uni;
+            }
+        }
+
+        Self {
+            candidates: weights,
+            seen_counts: merged_seen,
+            legend_already_seen,
+            n_exact_templates,
+            used_pair_fallback,
+        }
+    }
+
+    #[inline]
+    pub fn n_exact_templates(&self) -> u16 {
+        self.n_exact_templates
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn n_candidates(&self) -> usize {
+        self.candidates.len()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn used_pair_fallback(&self) -> bool {
+        self.used_pair_fallback
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn fallback_used(&self) -> bool {
+        self.candidates.is_empty()
+    }
+
+    /// Expected copies of `official_id` under the top-K posterior (`None` if no template matched).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn posterior_card_weight(&self, official_id: OfficialId) -> Option<f32> {
+        if self.candidates.is_empty() {
+            return None;
+        }
+        let lib = global_library();
+        let mut exp_copies = 0.0f32;
+        for &(ti, prob) in &self.candidates {
+            let c = count_in_template(&lib.templates[ti as usize], official_id);
+            exp_copies += prob * f32::from(c);
+        }
+        Some(exp_copies)
+    }
+
+    /// Sample a coherent remaining action-deck slice of length `<= remaining_budget`
+    /// (`== remaining_budget` whenever `legal_pool` contains enough legal non-legend copies).
+    /// Strictly enforces remaining copy limits, Arcane Legend cap (`<= 1` total, `0` when
+    /// `legend_used` or already seen), deterministic ordering given `rng`, and zero hidden-info peeking.
+    pub fn sample_coherent_deck(
+        &self,
+        remaining_budget: usize,
+        legal_pool: &[LegalCardSlot],
+        legend_used: bool,
+        rng: &mut MinStdRng,
+    ) -> Vec<OfficialId> {
+        let mut out = Vec::with_capacity(remaining_budget);
+        if remaining_budget == 0 || legal_pool.is_empty() {
+            return out;
+        }
+        let mut legend_taken = self.legend_already_seen || legend_used;
+
+        let mut avail: Vec<LegalCardSlot> = legal_pool.to_vec();
+        let mut avail_idx: HashMap<OfficialId, usize> = HashMap::with_capacity(avail.len());
+        for (i, slot) in avail.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+
+        if !self.candidates.is_empty() {
+            let u = (rng.next_u32() as f32) / 2_147_483_647.0;
+            let mut cdf = 0.0f32;
+            let mut chosen_ti = self.candidates[self.candidates.len() - 1].0;
+            for &(ti, p) in &self.candidates {
+                cdf += p;
+                if u <= cdf {
+                    chosen_ti = ti;
+                    break;
+                }
+            }
+
+            let tmpl = &global_library().templates[chosen_ti as usize];
+            let mut tmpl_rem: Vec<(OfficialId, usize)> = Vec::with_capacity(30);
+            let mut prev_oid = 0u32;
+            let mut skipped_for_prev = 0u8;
+            let mut seen_for_prev = 0u8;
+            for &oid in tmpl {
+                if oid != prev_oid {
+                    prev_oid = oid;
+                    skipped_for_prev = 0;
+                    seen_for_prev = self
+                        .seen_counts
+                        .binary_search_by_key(&oid, |&(id, _)| id)
+                        .map_or(0, |i| self.seen_counts[i].1);
+                }
+                if skipped_for_prev < seen_for_prev {
+                    skipped_for_prev = skipped_for_prev.saturating_add(1);
+                    continue;
+                }
+                if let Some(&ai) = avail_idx.get(&oid) {
+                    let slot = avail[ai];
+                    if slot.rem_copies > 0 && !(slot.is_legend && legend_taken) {
+                        tmpl_rem.push((oid, ai));
+                    }
+                }
+            }
+
+            // Shuffle template remainder before truncating so every unseen copy has equal chance.
+            rng.shuffle(&mut tmpl_rem);
+            for (oid, ai) in tmpl_rem {
+                if out.len() >= remaining_budget {
+                    break;
+                }
+                let slot = &mut avail[ai];
+                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                    continue;
+                }
+                slot.rem_copies -= 1;
+                if slot.is_legend {
+                    legend_taken = true;
+                }
+                out.push(oid);
+            }
+        }
+
+        if out.len() < remaining_budget {
+            let mut keyed: Vec<(f32, OfficialId, bool)> = Vec::new();
+            for slot in &avail {
+                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                    continue;
+                }
+                let w = if slot.weight.is_finite() {
+                    slot.weight.max(1e-4)
+                } else {
+                    1e-4
+                };
+                for _ in 0..slot.rem_copies {
+                    let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
+                    keyed.push((-u.ln() / w, slot.official_id, slot.is_legend));
+                }
+            }
+            keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, oid, is_leg) in keyed {
+                if out.len() >= remaining_budget {
+                    break;
+                }
+                if is_leg {
+                    if legend_taken {
+                        continue;
+                    }
+                    legend_taken = true;
+                }
+                out.push(oid);
+            }
+        }
+
+        out
+    }
+
+    #[cfg(test)]
+    fn top_candidate_prob(&self) -> f32 {
+        self.candidates.first().map_or(0.0, |&(_, p)| p)
+    }
+
+    #[cfg(test)]
+    fn candidate_probs_sum(&self) -> f32 {
+        self.candidates.iter().map(|&(_, p)| p).sum()
+    }
 }
 
 /// Pre-looked-up smoothed unweighted team-marginal card prior for one opponent team.
@@ -610,7 +1021,7 @@ impl TeamDeckPrior {
     #[inline]
     pub fn lookup(team_char_ids: [u32; 3]) -> Self {
         let key = canonical_team_key(team_char_ids);
-        let entry = global_team_index().teams.get(&key);
+        let entry = global_library().team_marginals.get(&key);
         Self { entry }
     }
 
@@ -669,5 +1080,237 @@ mod tests {
         // Even an unseen card keeps strictly positive mass via the 0.15 global fallback.
         let p_tech = tp.card_prior(312011);
         assert!(p_tech >= 1e-4);
+    }
+
+    fn build_test_legal_pool(
+        team_char_ids: [u32; 3],
+        seen: &[(OfficialId, u8)],
+        legend_used: bool,
+    ) -> Vec<LegalCardSlot> {
+        use retaim_core::deck_pool::{
+            card_required_char_tag, card_required_element, is_obtainable_action_card,
+            talent_required_char_id,
+        };
+        let mut elem_counts = [0u8; 8];
+        let mut weapon_mask = 0u64;
+        let mut team_tags = [0u64; 3];
+        for (i, &cid) in team_char_ids.iter().enumerate() {
+            if let Some(ci) = REGISTRY_V2.find_char(cid) {
+                let cdef = &REGISTRY_V2.characters[usize::from(ci)];
+                team_tags[i] = cdef.tags;
+                let elem = tag_bit::element_from_tags(cdef.tags) as usize;
+                if (1..=7).contains(&elem) {
+                    elem_counts[elem] = elem_counts[elem].saturating_add(1);
+                }
+                weapon_mask |= cdef.tags & tag_bit::WEAPON_MASK;
+            }
+        }
+        let mut legend_seen = legend_used;
+        for &(oid, cnt) in seen {
+            if cnt > 0
+                && let Some(di) = REGISTRY_V2.find_entity(oid)
+                && (REGISTRY_V2.entities[usize::from(di)].tags & tag_bit::LEGEND) != 0
+            {
+                legend_seen = true;
+            }
+        }
+        let tp = TeamDeckPrior::lookup(team_char_ids);
+        let mut slots = Vec::new();
+        for ed in REGISTRY_V2.entities {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            if let Some(req_char) = talent_required_char_id(ed)
+                && !team_char_ids.contains(&req_char)
+            {
+                continue;
+            }
+            if let Some(re) = card_required_element(ed.official_id) {
+                let ei = re as usize;
+                if !(1..=7).contains(&ei) || elem_counts[ei] < 2 {
+                    continue;
+                }
+            }
+            if let Some((rt, _)) = card_required_char_tag(ed.official_id) {
+                let match_cnt = team_tags.iter().filter(|&&t| (t & rt) != 0).count();
+                if match_cnt < 2 {
+                    continue;
+                }
+            }
+            if (ed.tags & tag_bit::WEAPON) != 0
+                && (ed.tags & tag_bit::WEAPON_MASK & weapon_mask) == 0
+            {
+                continue;
+            }
+            let is_legend = (ed.tags & tag_bit::LEGEND) != 0;
+            if is_legend && legend_seen {
+                continue;
+            }
+            let seen_c = seen
+                .iter()
+                .filter(|&&(id, _)| id == ed.official_id)
+                .map(|&(_, c)| c)
+                .fold(0u8, u8::saturating_add);
+            let rem_copies = (card_max_copies(ed) as u8).saturating_sub(seen_c);
+            if rem_copies == 0 {
+                continue;
+            }
+            slots.push(LegalCardSlot {
+                official_id: ed.official_id,
+                rem_copies,
+                is_legend,
+                weight: tp.card_prior(ed.official_id),
+            });
+        }
+        slots
+    }
+
+    #[test]
+    fn posterior_sharpens_as_more_cards_are_observed_for_exact_team() {
+        let lib = global_library();
+        // Pick a team with multiple distinct templates to verify sharpening.
+        let (team_key, tmpl_range) = lib
+            .team_ranges
+            .iter()
+            .find(|&(_, &(_, len))| len >= 2)
+            .map(|(&k, &r)| (k, r))
+            .expect("universal pool has at least one team with >= 2 templates");
+        let start = tmpl_range.0 as usize;
+        let first_ti = lib.team_tmpls[start] as usize;
+        let first_tmpl = &lib.templates[first_ti];
+
+        let mut seen_counts_map: HashMap<OfficialId, u8> = HashMap::new();
+        for &cid in first_tmpl {
+            *seen_counts_map.entry(cid).or_insert(0) += 1;
+        }
+        let mut all_seen: Vec<(OfficialId, u8)> = seen_counts_map.into_iter().collect();
+        all_seen.sort_unstable();
+
+        let p_empty = OppDeckPosterior::from_evidence(team_key, &[]);
+        assert!(p_empty.n_exact_templates() >= 2);
+        assert!(p_empty.n_candidates() >= 2);
+        assert!((p_empty.candidate_probs_sum() - 1.0).abs() < 1e-4);
+
+        let p_full = OppDeckPosterior::from_evidence(team_key, &all_seen);
+        assert!((p_full.candidate_probs_sum() - 1.0).abs() < 1e-4);
+        assert!(
+            p_full.top_candidate_prob() >= p_empty.top_candidate_prob() - 1e-6,
+            "observing all cards from a real template must sharpen or maintain top probability ({} vs {})",
+            p_full.top_candidate_prob(),
+            p_empty.top_candidate_prob()
+        );
+        // The exact deck's cards must have high posterior expected copy count.
+        let sample_card = all_seen[0].0;
+        let w = p_full
+            .posterior_card_weight(sample_card)
+            .expect("non-empty posterior");
+        assert!(w >= f32::from(all_seen[0].1) - 0.1);
+    }
+
+    #[test]
+    fn posterior_falls_back_to_two_char_pair_templates_for_unseen_triple() {
+        let lib = global_library();
+        // Find a 3-char team not present as an exact triple whose first two chars share a pair template.
+        let sample_pair = lib
+            .pair_ranges
+            .keys()
+            .copied()
+            .next()
+            .expect("pair index populated");
+        let mut unseen_team: Option<[u32; 3]> = None;
+        for cdef in REGISTRY_V2.characters {
+            let cid = cdef.official_id;
+            if cid == sample_pair[0] || cid == sample_pair[1] {
+                continue;
+            }
+            let cand = canonical_team_key([sample_pair[0], sample_pair[1], cid]);
+            if !lib.team_ranges.contains_key(&cand) {
+                unseen_team = Some(cand);
+                break;
+            }
+        }
+        let team = unseen_team.expect("found unseen 3-char triple sharing an existing pair");
+        let post = OppDeckPosterior::from_evidence(team, &[]);
+        assert_eq!(post.n_exact_templates(), 0);
+        assert!(post.used_pair_fallback());
+        assert!(
+            !post.fallback_used(),
+            "2-char pair fallback must yield candidates"
+        );
+        assert!(post.n_candidates() >= 1);
+        assert!((post.candidate_probs_sum() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn posterior_tolerates_tech_card_absent_from_template() {
+        let pool = load_universal_pool();
+        let d = &pool.decks[0];
+        // Include a legal/rare card ID guaranteed unlikely/absent from most templates (`312011`).
+        let tech_oid = 312011u32;
+        let seen = [(d.cards[0], 1u8), (tech_oid, 1u8)];
+        let post = OppDeckPosterior::from_evidence(d.characters, &seen);
+        assert!(!post.fallback_used());
+        assert!(post.top_candidate_prob().is_finite() && post.top_candidate_prob() > 0.0);
+        assert!((post.candidate_probs_sum() - 1.0).abs() < 1e-4);
+
+        let legal_pool = build_test_legal_pool(d.characters, &seen, false);
+        let mut rng = MinStdRng::new(77);
+        let sample = post.sample_coherent_deck(28, &legal_pool, false, &mut rng);
+        assert_eq!(sample.len(), 28);
+    }
+
+    #[test]
+    fn coherent_deck_sampling_respects_budget_copy_limit_legend_cap_and_determinism() {
+        let pool = load_universal_pool();
+        let d = &pool.decks[0];
+        // Case 1: no legend seen or used -> <= 1 legend total, <= max copies per card, exact budget.
+        let seen_open = [(d.cards[0], 1u8)];
+        let post_open = OppDeckPosterior::from_evidence(d.characters, &seen_open);
+        let legal_open = build_test_legal_pool(d.characters, &seen_open, false);
+
+        let mut rng_a = MinStdRng::new(2026);
+        let mut rng_b = MinStdRng::new(2026);
+        let s_a = post_open.sample_coherent_deck(29, &legal_open, false, &mut rng_a);
+        let s_b = post_open.sample_coherent_deck(29, &legal_open, false, &mut rng_b);
+        assert_eq!(
+            s_a, s_b,
+            "sampling must be deterministic for identical seed"
+        );
+        assert_eq!(s_a.len(), 29);
+
+        let mut counts: HashMap<OfficialId, u8> = HashMap::new();
+        counts.insert(d.cards[0], 1);
+        let mut legends = 0usize;
+        for &oid in &s_a {
+            let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+            let ed = &REGISTRY_V2.entities[usize::from(di)];
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                legends += 1;
+            }
+            let c = counts.entry(oid).or_insert(0);
+            *c += 1;
+            assert!(
+                usize::from(*c) <= card_max_copies(ed),
+                "card {oid} exceeded max copies ({c} > {})",
+                card_max_copies(ed)
+            );
+        }
+        assert!(legends <= 1, "expected <= 1 Arcane Legend, got {legends}");
+
+        // Case 2: legend_used == true -> 0 legends sampled even when pool still contains legends.
+        for seed in 1..16u32 {
+            let mut rng = MinStdRng::new(seed * 97);
+            let s = post_open.sample_coherent_deck(29, &legal_open, true, &mut rng);
+            assert_eq!(s.len(), 29);
+            for &oid in &s {
+                let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                assert_eq!(
+                    ed.tags & tag_bit::LEGEND,
+                    0,
+                    "0 Arcane Legends allowed when legend_used=true (got {oid})"
+                );
+            }
+        }
     }
 }

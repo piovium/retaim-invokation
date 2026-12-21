@@ -59,6 +59,8 @@ const SELECT_CANDS_LEN: usize = 5;
 const EMB_DIM: usize = 32;
 const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM;
 const PTR_DIM: usize = 32;
+const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START;
+const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1;
 const HEAD_META_DIM: usize = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CANDS_LEN; // 23
 
 const MY_SUMMONS_CTX_START: usize = MY_SUMMONS_TOK_START - CORE_TOKENS;
@@ -66,7 +68,12 @@ const SELECT_CANDS_CTX_START: usize = SELECT_CANDS_TOK_START - CORE_TOKENS;
 
 const _: () = assert!(MY_SUMMONS_TOK_START >= CORE_TOKENS);
 const _: () = assert!(SELECT_CANDS_TOK_START == CORE_TOKENS);
-const _: () = assert!(HAND_BANK_FEAT_END - HAND_BANK_FEAT_START == 5);
+const _: () = assert!(PTR_BANKS == 5);
+const _: () = assert!(PTR_TARGET_SLOTS == 4);
+const _: () = assert!(
+    MY_CHARS_LEN + 1 + OPP_CHARS_LEN + 1 + MY_SUPPORTS_LEN + MY_SUMMONS_LEN + OPP_SUMMONS_LEN
+        == PTR_BANKS * PTR_TARGET_SLOTS
+);
 const _: () = assert!(TOKEN_IN_DIM == 88);
 const _: () = assert!(HEAD_META_DIM == 23);
 const _: () = assert!(ACTION_SPACE_SIZE == 122);
@@ -709,6 +716,47 @@ fn safe_attn_softmax(scores: Tensor<4>, w_dtype: FloatDType) -> Tensor<4> {
     } else {
         softmax(scores, 3)
     }
+}
+
+/// Fused 5-bank card-to-target pointer scoring:
+/// concatenates `[my_char(3), 0(1), opp_char(3), 0(1), my_supp(4), my_summ(4), opp_summ(4)]`
+/// directly into `[B, 20, PTR_DIM]`, executes a single BMM `[B, 10, 32] @ [B, 32, 20]`,
+/// then selects each card's active bank via `hand_bank_oh [B, 10, 5]`.
+#[inline]
+fn fused_5bank_pointer_scores(
+    q_card: Tensor<3>,
+    k_banks: [Tensor<3>; PTR_BANKS],
+    hand_bank_oh: Tensor<3>,
+    ptr_scale: f32,
+    w_dtype: FloatDType,
+) -> Tensor<3> {
+    let [k_my_char, k_opp_char, k_my_supp, k_my_summ, k_opp_summ] = k_banks;
+    let [bsz, n_cards, _] = q_card.dims();
+    debug_assert_eq!(k_my_char.dims(), [bsz, MY_CHARS_LEN, PTR_DIM]);
+    debug_assert_eq!(k_opp_char.dims(), [bsz, OPP_CHARS_LEN, PTR_DIM]);
+    debug_assert_eq!(k_my_supp.dims(), [bsz, MY_SUPPORTS_LEN, PTR_DIM]);
+    debug_assert_eq!(k_my_summ.dims(), [bsz, MY_SUMMONS_LEN, PTR_DIM]);
+    debug_assert_eq!(k_opp_summ.dims(), [bsz, OPP_SUMMONS_LEN, PTR_DIM]);
+    debug_assert_eq!(hand_bank_oh.dims(), [bsz, n_cards, PTR_BANKS]);
+
+    let zeros_1 = Tensor::<3>::zeros([bsz, 1, PTR_DIM], &q_card.device()).cast(w_dtype);
+    let k_all = Tensor::cat(
+        vec![
+            k_my_char,
+            zeros_1.clone(),
+            k_opp_char,
+            zeros_1,
+            k_my_supp,
+            k_my_summ,
+            k_opp_summ,
+        ],
+        1,
+    ); // [B, 20, 32]
+    let all_scores = q_card.matmul(k_all.swap_dims(1, 2)).mul_scalar(ptr_scale); // [B, 10, 20]
+    (all_scores.reshape([bsz, n_cards, PTR_BANKS, PTR_TARGET_SLOTS])
+        * hand_bank_oh.unsqueeze_dim::<4>(3))
+    .sum_dim(2)
+    .reshape([bsz, n_cards, PTR_TARGET_SLOTS])
 }
 
 #[derive(Config, Debug)]
@@ -1685,49 +1733,19 @@ impl RetaimNet {
             .reshape([bsz, MY_HANDS_LEN]); // [B, 10]
 
         let q_card = linear_3d(&self.ptr_card_q, my_hands.clone(), split_k); // [B, 10, 32]
-        let zeros_1 = Tensor::<3>::zeros([bsz, 1, PTR_DIM], &q_card.device()).cast(w_dtype);
-        let k_my_char = Tensor::cat(
-            vec![
+        let target_scores = fused_5bank_pointer_scores(
+            q_card,
+            [
                 linear_3d(&self.ptr_my_char_k, my_chars, split_k),
-                zeros_1.clone(),
+                linear_3d(&self.ptr_opp_char_k, opp_chars, split_k),
+                linear_3d(&self.ptr_my_supp_k, my_supports, split_k),
+                linear_3d(&self.ptr_my_summ_k, my_summons, split_k),
+                linear_3d(&self.ptr_opp_summ_k, opp_summons, split_k),
             ],
-            1,
-        ); // [B, 4, 32]
-        let k_opp_char = Tensor::cat(
-            vec![linear_3d(&self.ptr_opp_char_k, opp_chars, split_k), zeros_1],
-            1,
-        ); // [B, 4, 32]
-        let k_my_supp = linear_3d(&self.ptr_my_supp_k, my_supports, split_k); // [B, 4, 32]
-        let k_my_summ = linear_3d(&self.ptr_my_summ_k, my_summons, split_k); // [B, 4, 32]
-        let k_opp_summ = linear_3d(&self.ptr_opp_summ_k, opp_summons, split_k); // [B, 4, 32]
-
-        let s_my_char = q_card
-            .clone()
-            .matmul(k_my_char.swap_dims(1, 2))
-            .mul_scalar(self.ptr_scale);
-        let s_opp_char = q_card
-            .clone()
-            .matmul(k_opp_char.swap_dims(1, 2))
-            .mul_scalar(self.ptr_scale);
-        let s_my_supp = q_card
-            .clone()
-            .matmul(k_my_supp.swap_dims(1, 2))
-            .mul_scalar(self.ptr_scale);
-        let s_my_summ = q_card
-            .clone()
-            .matmul(k_my_summ.swap_dims(1, 2))
-            .mul_scalar(self.ptr_scale);
-        let s_opp_summ = q_card
-            .matmul(k_opp_summ.swap_dims(1, 2))
-            .mul_scalar(self.ptr_scale);
-
-        let b0 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 0..1]);
-        let b1 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 1..2]);
-        let b2 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 2..3]);
-        let b3 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 3..4]);
-        let b4 = hand_bank_oh.slice([0..bsz, 0..MY_HANDS_LEN, 4..5]);
-        let target_scores =
-            s_my_char * b0 + s_opp_char * b1 + s_my_supp * b2 + s_my_summ * b3 + s_opp_summ * b4;
+            hand_bank_oh,
+            self.ptr_scale,
+            w_dtype,
+        );
         let play_logits = Tensor::cat(vec![play_notarget, target_scores], 2)
             .reshape([bsz, MY_HANDS_LEN * PLAY_TARGETS_PER_CARD]); // [B, 50]
 
@@ -2108,6 +2126,146 @@ mod tests {
                 "fast_rms_norm_swap12 mismatch: {x} vs {y}"
             );
         }
+    }
+
+    #[test]
+    fn fused_5bank_pointer_scores_matches_explicit_reference() {
+        let device = Device::default();
+        let bsz = 3usize;
+        let ptr_scale = (PTR_DIM as f32).sqrt().recip();
+
+        let mk_vec = |len: usize, freq: f32, phase: f32| -> Vec<f32> {
+            (0..len)
+                .map(|i| ((i as f32 * freq + phase).sin()) * 1.3 + 0.17)
+                .collect()
+        };
+        let q_card = Tensor::<1>::from_data(
+            mk_vec(bsz * MY_HANDS_LEN * PTR_DIM, 0.213, 0.3).as_slice(),
+            &device,
+        )
+        .reshape([bsz, MY_HANDS_LEN, PTR_DIM]);
+        let k_my_char = Tensor::<1>::from_data(
+            mk_vec(bsz * MY_CHARS_LEN * PTR_DIM, 0.317, 1.1).as_slice(),
+            &device,
+        )
+        .reshape([bsz, MY_CHARS_LEN, PTR_DIM]);
+        let k_opp_char = Tensor::<1>::from_data(
+            mk_vec(bsz * OPP_CHARS_LEN * PTR_DIM, 0.419, 2.3).as_slice(),
+            &device,
+        )
+        .reshape([bsz, OPP_CHARS_LEN, PTR_DIM]);
+        let k_my_supp = Tensor::<1>::from_data(
+            mk_vec(bsz * MY_SUPPORTS_LEN * PTR_DIM, 0.523, 0.7).as_slice(),
+            &device,
+        )
+        .reshape([bsz, MY_SUPPORTS_LEN, PTR_DIM]);
+        let k_my_summ = Tensor::<1>::from_data(
+            mk_vec(bsz * MY_SUMMONS_LEN * PTR_DIM, 0.631, 1.9).as_slice(),
+            &device,
+        )
+        .reshape([bsz, MY_SUMMONS_LEN, PTR_DIM]);
+        let k_opp_summ = Tensor::<1>::from_data(
+            mk_vec(bsz * OPP_SUMMONS_LEN * PTR_DIM, 0.739, 2.9).as_slice(),
+            &device,
+        )
+        .reshape([bsz, OPP_SUMMONS_LEN, PTR_DIM]);
+
+        // Every batch exercises all 5 banks across the 10 hand slots (twice per bank).
+        let mut bank_oh_data = vec![0.0f32; bsz * MY_HANDS_LEN * PTR_BANKS];
+        for b in 0..bsz {
+            for h in 0..MY_HANDS_LEN {
+                let bank = (b * 2 + h) % PTR_BANKS;
+                bank_oh_data[(b * MY_HANDS_LEN + h) * PTR_BANKS + bank] = 1.0;
+            }
+        }
+        let hand_bank_oh = Tensor::<1>::from_data(bank_oh_data.as_slice(), &device).reshape([
+            bsz,
+            MY_HANDS_LEN,
+            PTR_BANKS,
+        ]);
+
+        let fused = fused_5bank_pointer_scores(
+            q_card.clone(),
+            [
+                k_my_char.clone(),
+                k_opp_char.clone(),
+                k_my_supp.clone(),
+                k_my_summ.clone(),
+                k_opp_summ.clone(),
+            ],
+            hand_bank_oh.clone(),
+            ptr_scale,
+            FloatDType::F32,
+        );
+        assert_eq!(fused.dims(), [bsz, MY_HANDS_LEN, PTR_TARGET_SLOTS]);
+
+        // Explicit 5-bank reference formula
+        let zeros_1 = Tensor::<3>::zeros([bsz, 1, PTR_DIM], &device);
+        let k_my_char_pad = Tensor::cat(vec![k_my_char, zeros_1.clone()], 1);
+        let k_opp_char_pad = Tensor::cat(vec![k_opp_char, zeros_1], 1);
+        let s_my_char = q_card
+            .clone()
+            .matmul(k_my_char_pad.swap_dims(1, 2))
+            .mul_scalar(ptr_scale);
+        let s_opp_char = q_card
+            .clone()
+            .matmul(k_opp_char_pad.swap_dims(1, 2))
+            .mul_scalar(ptr_scale);
+        let s_my_supp = q_card
+            .clone()
+            .matmul(k_my_supp.swap_dims(1, 2))
+            .mul_scalar(ptr_scale);
+        let s_my_summ = q_card
+            .clone()
+            .matmul(k_my_summ.swap_dims(1, 2))
+            .mul_scalar(ptr_scale);
+        let s_opp_summ = q_card
+            .matmul(k_opp_summ.swap_dims(1, 2))
+            .mul_scalar(ptr_scale);
+
+        let b0 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 0..1]);
+        let b1 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 1..2]);
+        let b2 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 2..3]);
+        let b3 = hand_bank_oh.clone().slice([0..bsz, 0..MY_HANDS_LEN, 3..4]);
+        let b4 = hand_bank_oh.slice([0..bsz, 0..MY_HANDS_LEN, 4..5]);
+        let ref_out =
+            s_my_char * b0 + s_opp_char * b1 + s_my_supp * b2 + s_my_summ * b3 + s_opp_summ * b4;
+
+        let fused_vec: Vec<f32> = fused.into_data().try_to_vec().unwrap();
+        let ref_vec: Vec<f32> = ref_out.into_data().try_to_vec().unwrap();
+        assert_eq!(fused_vec.len(), ref_vec.len());
+
+        let mut max_diff = 0.0f32;
+        let mut nonchar_slot3_nonzero = 0usize;
+        for b in 0..bsz {
+            for h in 0..MY_HANDS_LEN {
+                let bank = (b * 2 + h) % PTR_BANKS;
+                for s in 0..PTR_TARGET_SLOTS {
+                    let idx = (b * MY_HANDS_LEN + h) * PTR_TARGET_SLOTS + s;
+                    let f = fused_vec[idx];
+                    let r = ref_vec[idx];
+                    let diff = (f - r).abs();
+                    if diff > max_diff {
+                        max_diff = diff;
+                    }
+                    if s == 3 {
+                        if bank < 2 {
+                            assert_eq!(f, 0.0, "char bank {bank} slot 3 must be 0");
+                        } else if f.abs() > 1e-4 {
+                            nonchar_slot3_nonzero += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            nonchar_slot3_nonzero > 0,
+            "expected non-zero slot-3 scores for non-char banks"
+        );
+        assert!(
+            max_diff < 1e-5,
+            "fused_5bank_pointer_scores max_diff={max_diff} >= 1e-5"
+        );
     }
 
     #[test]

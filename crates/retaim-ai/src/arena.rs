@@ -1,0 +1,886 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Paired-mirror local evaluation arena for comparing two `RetaimNet` checkpoints (with optional
+// independent Gumbel SO-ISMCTS search budgets, strictly `blind_opp_deck = true`):
+// - Identical `(deck0, deck1, game_seed)` played with swapped seats `(A=0, B=1)` and `(B=0, A=1)`
+// - Wilson 95% CI, Elo delta + 95% CI, pair outcomes (`2-0 / 1-1 / 0-2`), exact two-sided McNemar
+// - Per-side mean move latency and terminal MC `V_pub` calibration (Brier score & 10-bin ECE)
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use burn::prelude::*;
+use retaim_core::REGISTRY_V2;
+use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
+use retaim_core::deck_pool::DeckPool;
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_f32_mask, expand_bits_to_bool,
+};
+use retaim_core::rng::MinStdRng;
+use retaim_core::v2::game::GameV2;
+use retaim_core::v2::state::GameConfigV2;
+use serde_json::json;
+
+use crate::model::RetaimNet;
+use crate::ppo::argmax_masked;
+use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence};
+
+const MAX_STEPS_PER_GAME: u32 = 1200;
+const ECE_BINS: usize = 10;
+const WILSON_Z_95: f64 = 1.959_963_984_540_054;
+const ELO_PROB_EPS: f64 = 1e-4;
+
+/// Per-side search configuration (`sims_per_world == 0` uses raw 0-sim argmax policy).
+#[derive(Clone, Copy, Debug)]
+pub struct ArenaSideConfig {
+    pub num_worlds: usize,
+    pub sims_per_world: usize,
+    pub max_considered_actions: usize,
+    pub c_puct: f32,
+    /// `None` = deterministic sim-capped search (no wall-clock cutoff).
+    pub deadline_ms: Option<u64>,
+}
+
+impl ArenaSideConfig {
+    pub fn to_belief_search_config(self) -> Option<BeliefSearchConfig> {
+        (self.sims_per_world > 0).then_some(BeliefSearchConfig {
+            num_worlds: self.num_worlds.max(1),
+            sims_per_world: self.sims_per_world,
+            c_puct: self.c_puct,
+            max_considered_actions: self.max_considered_actions.max(1),
+            deadline_ms: self.deadline_ms,
+            blind_opp_deck: true,
+        })
+    }
+
+    pub fn label(self) -> String {
+        if self.sims_per_world == 0 {
+            "policy(0-sim)".to_string()
+        } else {
+            let dl = match self.deadline_ms {
+                Some(ms) => format!("{ms}ms"),
+                None => "nodl".to_string(),
+            };
+            format!(
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind)",
+                self.num_worlds.max(1),
+                self.sims_per_world,
+                self.max_considered_actions.max(1),
+                self.c_puct,
+            )
+        }
+    }
+}
+
+/// Top-level configuration for a paired-mirror arena match.
+#[derive(Clone, Debug)]
+pub struct ArenaConfig {
+    pub ckpt_a: String,
+    pub ckpt_b: String,
+    pub side_a: ArenaSideConfig,
+    pub side_b: ArenaSideConfig,
+    pub num_games: usize,
+    pub seed: u64,
+    pub out_path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameOutcome {
+    WinA,
+    LossA,
+    Draw,
+}
+
+impl GameOutcome {
+    pub fn score_a(self) -> f64 {
+        match self {
+            Self::WinA => 1.0,
+            Self::Draw => 0.5,
+            Self::LossA => 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PairStats {
+    pub a_2_0: usize,
+    pub split_1_1: usize,
+    pub a_0_2: usize,
+    /// Pairs where A strictly outperformed B (`score_a_pair > 1.0`, i.e. `2-0` or `1.5-0.5`).
+    pub mcnemar_n10: usize,
+    /// Pairs where B strictly outperformed A (`score_a_pair < 1.0`, i.e. `0-2` or `0.5-1.5`).
+    pub mcnemar_n01: usize,
+}
+
+impl PairStats {
+    pub fn record_pair(&mut self, seat0_outcome: GameOutcome, seat1_outcome: GameOutcome) {
+        match (seat0_outcome, seat1_outcome) {
+            (GameOutcome::WinA, GameOutcome::WinA) => self.a_2_0 += 1,
+            (GameOutcome::LossA, GameOutcome::LossA) => self.a_0_2 += 1,
+            _ => self.split_1_1 += 1,
+        }
+        let pair_score = seat0_outcome.score_a() + seat1_outcome.score_a();
+        if pair_score > 1.0 {
+            self.mcnemar_n10 += 1;
+        } else if pair_score < 1.0 {
+            self.mcnemar_n01 += 1;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CalibrationAccum {
+    count: u64,
+    brier_sum: f64,
+    bin_count: [u64; ECE_BINS],
+    bin_pred_sum: [f64; ECE_BINS],
+    bin_obs_sum: [f64; ECE_BINS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalibrationReport {
+    pub count: u64,
+    pub brier: Option<f64>,
+    pub ece: Option<f64>,
+}
+
+impl CalibrationAccum {
+    pub fn record(&mut self, p_win: f32, outcome: f32) {
+        if !p_win.is_finite() || !outcome.is_finite() {
+            return;
+        }
+        let p = f64::from(p_win).clamp(0.0, 1.0);
+        let y = f64::from(outcome).clamp(0.0, 1.0);
+        let diff = p - y;
+        self.count += 1;
+        self.brier_sum += diff * diff;
+        let bin = ((p * (ECE_BINS as f64)) as usize).min(ECE_BINS - 1);
+        self.bin_count[bin] += 1;
+        self.bin_pred_sum[bin] += p;
+        self.bin_obs_sum[bin] += y;
+    }
+
+    pub fn flush_game(&mut self, preds: &[f32], outcome: f32) {
+        for &p in preds {
+            self.record(p, outcome);
+        }
+    }
+
+    pub fn report(&self) -> CalibrationReport {
+        if self.count == 0 {
+            return CalibrationReport {
+                count: 0,
+                brier: None,
+                ece: None,
+            };
+        }
+        let nf = self.count as f64;
+        let brier = self.brier_sum / nf;
+        let mut ece = 0.0f64;
+        for b in 0..ECE_BINS {
+            let bc = self.bin_count[b];
+            if bc > 0 {
+                let bcf = bc as f64;
+                let avg_p = self.bin_pred_sum[b] / bcf;
+                let avg_y = self.bin_obs_sum[b] / bcf;
+                ece += (bcf / nf) * (avg_p - avg_y).abs();
+            }
+        }
+        CalibrationReport {
+            count: self.count,
+            brier: Some(brier),
+            ece: Some(ece),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct ArenaReport {
+    pub num_pairs: usize,
+    pub total_games: usize,
+    pub a_wins: usize,
+    pub a_losses: usize,
+    pub draws: usize,
+    pub a_score: f64,
+    pub wilson_ci_95: (f64, f64),
+    pub elo_delta: f64,
+    pub elo_ci_95: (f64, f64),
+    pub a_seat0_score: f64,
+    pub a_seat1_score: f64,
+    pub pairs: PairStats,
+    pub mcnemar_p_two_sided: f64,
+    pub mean_rounds: f64,
+    pub moves_a: u64,
+    pub moves_b: u64,
+    pub mean_ms_per_move_a: f64,
+    pub mean_ms_per_move_b: f64,
+    pub cal_a: CalibrationReport,
+    pub cal_b: CalibrationReport,
+}
+
+#[inline]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Wilson score 95% confidence interval for a score sum in `[0, n]`.
+pub fn wilson_ci_95(score_sum: f64, n: usize) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
+    let nf = n as f64;
+    let p = (score_sum / nf).clamp(0.0, 1.0);
+    let z2 = WILSON_Z_95 * WILSON_Z_95;
+    let denom = 1.0 + z2 / nf;
+    let center = (p + z2 / (2.0 * nf)) / denom;
+    let half = (WILSON_Z_95 / denom)
+        * ((p * (1.0 - p) / nf) + z2 / (4.0 * nf * nf))
+            .max(0.0)
+            .sqrt();
+    (
+        (center - half).clamp(0.0, 1.0),
+        (center + half).clamp(0.0, 1.0),
+    )
+}
+
+/// Convert expected score `p in [0, 1]` to Elo difference, clamping extremes to `±1e-4`.
+pub fn elo_delta_from_score(p: f64) -> f64 {
+    let pc = p.clamp(ELO_PROB_EPS, 1.0 - ELO_PROB_EPS);
+    400.0 * (pc / (1.0 - pc)).log10()
+}
+
+/// Lanczos approximation for `ln(Gamma(z))`, `z > 0`.
+fn ln_gamma(z: f64) -> f64 {
+    const COEFFS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if z < 0.5 {
+        std::f64::consts::PI.ln() - (std::f64::consts::PI * z).sin().ln() - ln_gamma(1.0 - z)
+    } else {
+        let z1 = z - 1.0;
+        let mut x = COEFFS[0];
+        for (i, &c) in COEFFS.iter().enumerate().skip(1) {
+            x += c / (z1 + i as f64);
+        }
+        let t = z1 + 7.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z1 + 0.5) * t.ln() - t + x.ln()
+    }
+}
+
+/// Exact two-sided McNemar / sign-test p-value (`H0: p = 0.5`) computed in log-space.
+pub fn mcnemar_exact_two_sided_p(n10: usize, n01: usize) -> f64 {
+    let n = n10 + n01;
+    if n == 0 {
+        return 1.0;
+    }
+    let k = n10.min(n01);
+    let nf = n as f64;
+    let ln_n_fact = ln_gamma(nf + 1.0);
+    let ln_half_pow_n = nf * std::f64::consts::LN_2;
+    let ln_pmf = |i: usize| -> f64 {
+        ln_n_fact - ln_gamma(i as f64 + 1.0) - ln_gamma((n - i) as f64 + 1.0) - ln_half_pow_n
+    };
+    let max_ln = ln_pmf(k);
+    let mut sum_scaled = 0.0f64;
+    for i in 0..=k {
+        sum_scaled += (ln_pmf(i) - max_ln).exp();
+    }
+    (2.0 * (max_ln + sum_scaled.ln()).exp()).clamp(0.0, 1.0)
+}
+
+struct MoveScratch {
+    actor_obs: [f32; ACTOR_OBS_DIM],
+    token_ids: [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids: [i32; CHAR_EQUIP_SLOTS],
+    mask_f32: [f32; ACTION_SPACE_SIZE],
+    mask_bool: [bool; ACTION_SPACE_SIZE],
+}
+
+impl MoveScratch {
+    fn new() -> Self {
+        Self {
+            actor_obs: [0.0; ACTOR_OBS_DIM],
+            token_ids: [0; NUM_ENTITY_TOKENS],
+            char_equip_ids: [0; CHAR_EQUIP_SLOTS],
+            mask_f32: [0.0; ACTION_SPACE_SIZE],
+            mask_bool: [false; ACTION_SPACE_SIZE],
+        }
+    }
+}
+
+/// Choose a strictly legal action and optional NN `p_win = 0.5 * (V_pub + 1)` prediction.
+fn choose_action(
+    game: &GameV2,
+    net: &RetaimNet,
+    device: &Device,
+    search_cfg: Option<BeliefSearchConfig>,
+    move_seed: u32,
+    scratch: &mut MoveScratch,
+) -> (usize, Option<f32>) {
+    if let Some(scfg) = search_cfg {
+        let deadline = scfg
+            .deadline_ms
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
+        let dec = belief_puct_search_detailed_masked_with_evidence(
+            &REGISTRY_V2,
+            game,
+            net,
+            device,
+            scfg,
+            move_seed,
+            deadline,
+            None,
+            None,
+        );
+        let bits = game.legal_action_bits(&REGISTRY_V2);
+        expand_bits_to_bool(bits, &mut scratch.mask_bool);
+        let idx = if dec.action_idx < ACTION_SPACE_SIZE && scratch.mask_bool[dec.action_idx] {
+            dec.action_idx
+        } else {
+            scratch
+                .mask_bool
+                .iter()
+                .position(|&m| m)
+                .unwrap_or(IDX_DECLARE_END)
+        };
+        let p_win = (dec.unique_evals > 0 && dec.root_v_pub.is_finite())
+            .then(|| (0.5 * (dec.root_v_pub + 1.0)).clamp(0.0, 1.0));
+        (idx, p_win)
+    } else {
+        let bits = encode_actor_f32_mask(
+            &REGISTRY_V2,
+            game,
+            &mut scratch.actor_obs,
+            &mut scratch.token_ids,
+            &mut scratch.char_equip_ids,
+            &mut scratch.mask_f32,
+        );
+        let obs_t = Tensor::<1>::from_data(scratch.actor_obs.as_slice(), device)
+            .reshape([1, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(scratch.token_ids.as_slice(), device)
+            .reshape([1, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(scratch.char_equip_ids.as_slice(), device)
+            .reshape([1, CHAR_EQUIP_SLOTS]);
+        let msk_t = Tensor::<1>::from_data(scratch.mask_f32.as_slice(), device)
+            .reshape([1, ACTION_SPACE_SIZE]);
+        let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
+        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
+        let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
+        let best = argmax_masked(&lp_vec, &scratch.mask_f32);
+        let v_pub = val_vec[0];
+        let p_win = (bits.count_ones() > 1 && v_pub.is_finite())
+            .then(|| (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0));
+        (best, p_win)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_single_game(
+    net_a: &RetaimNet,
+    net_b: &RetaimNet,
+    device: &Device,
+    scfg_a: Option<BeliefSearchConfig>,
+    scfg_b: Option<BeliefSearchConfig>,
+    d0: &retaim_core::deck_pool::OwnedDeckSpec,
+    d1: &retaim_core::deck_pool::OwnedDeckSpec,
+    game_seed: u32,
+    a_seat: u8,
+    scratch: &mut MoveScratch,
+    preds_a: &mut Vec<f32>,
+    preds_b: &mut Vec<f32>,
+) -> (GameOutcome, u16, u64, u64, u128, u128) {
+    preds_a.clear();
+    preds_b.clear();
+    let mut game = GameV2::new_game(
+        &REGISTRY_V2,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2::default(),
+        game_seed,
+    )
+    .expect("deck pool valid");
+
+    let mut step_i = 0u32;
+    let mut moves_a = 0u64;
+    let mut moves_b = 0u64;
+    let mut ns_a = 0u128;
+    let mut ns_b = 0u128;
+
+    while !game.state.is_terminal() && step_i < MAX_STEPS_PER_GAME {
+        let actor = game.state.current_actor().unwrap_or(0);
+        let is_a = actor == a_seat;
+        let move_seed = game_seed
+            .wrapping_mul(1_009)
+            .wrapping_add(step_i.wrapping_mul(997))
+            .wrapping_add(u32::from(actor).wrapping_mul(31))
+            .wrapping_add(1);
+        let t0 = Instant::now();
+        let (chosen_idx, p_win) = if is_a {
+            choose_action(&game, net_a, device, scfg_a, move_seed, scratch)
+        } else {
+            choose_action(&game, net_b, device, scfg_b, move_seed, scratch)
+        };
+        let dt = t0.elapsed().as_nanos();
+        if is_a {
+            moves_a += 1;
+            ns_a = ns_a.saturating_add(dt);
+            if let Some(p) = p_win {
+                preds_a.push(p);
+            }
+        } else {
+            moves_b += 1;
+            ns_b = ns_b.saturating_add(dt);
+            if let Some(p) = p_win {
+                preds_b.push(p);
+            }
+        }
+        let action = Action::from_index(chosen_idx, game.state.waiting.is_choose_active())
+            .unwrap_or(Action::DeclareEnd);
+        game.step_rl(&REGISTRY_V2, action);
+        step_i += 1;
+    }
+
+    let outcome = match game.state.winner {
+        w if w == a_seat => GameOutcome::WinA,
+        0 | 1 => GameOutcome::LossA,
+        _ => GameOutcome::Draw,
+    };
+    (outcome, game.state.round, moves_a, moves_b, ns_a, ns_b)
+}
+
+fn format_opt_f64(val: Option<f64>) -> String {
+    match val {
+        Some(v) => format!("{v:.4}"),
+        None => "N/A".to_string(),
+    }
+}
+
+/// Run a paired-mirror arena evaluation between `net_a` and `net_b`, print a summary table,
+/// and optionally write a structured JSON report to `cfg.out_path`.
+pub fn run_arena(
+    cfg: &ArenaConfig,
+    net_a: &RetaimNet,
+    net_b: &RetaimNet,
+    device: &Device,
+    deck_pool: &DeckPool,
+) -> ArenaReport {
+    let num_pairs = cfg.num_games.div_ceil(2);
+    let total_games = num_pairs * 2;
+    let scfg_a = cfg.side_a.to_belief_search_config();
+    let scfg_b = cfg.side_b.to_belief_search_config();
+
+    let mut rng_state = cfg.seed;
+    let mut scratch = MoveScratch::new();
+    let mut preds_a = Vec::with_capacity(64);
+    let mut preds_b = Vec::with_capacity(64);
+
+    let mut a_wins = 0usize;
+    let mut a_losses = 0usize;
+    let mut draws = 0usize;
+    let mut seat0_score_sum = 0.0f64;
+    let mut seat1_score_sum = 0.0f64;
+    let mut pairs = PairStats::default();
+    let mut total_rounds = 0u64;
+    let mut moves_a = 0u64;
+    let mut moves_b = 0u64;
+    let mut ns_a = 0u128;
+    let mut ns_b = 0u128;
+    let mut cal_a = CalibrationAccum::default();
+    let mut cal_b = CalibrationAccum::default();
+
+    println!(
+        "[Arena] Starting {total_games} games ({num_pairs} paired mirrors) on decks={} ({} decks) seed={}",
+        deck_pool.source,
+        deck_pool.len(),
+        cfg.seed,
+    );
+    println!("[Arena] Side A: {} | {}", cfg.ckpt_a, cfg.side_a.label());
+    println!("[Arena] Side B: {} | {}", cfg.ckpt_b, cfg.side_b.label());
+
+    let t_start = Instant::now();
+    for pair_idx in 0..num_pairs {
+        let pair_rng_seed = (splitmix64(&mut rng_state) as u32) & 0x7FFF_FFFF;
+        let mut pair_rng = MinStdRng::new(pair_rng_seed);
+        let d0 = deck_pool.sample(&mut pair_rng);
+        let d1 = deck_pool.sample(&mut pair_rng);
+        let game_seed = (splitmix64(&mut rng_state) as u32).max(1);
+
+        let mut pair_outcomes = [GameOutcome::Draw; 2];
+        for (seat_idx, slot) in pair_outcomes.iter_mut().enumerate() {
+            let a_seat = seat_idx as u8;
+            let (outcome, round, ma, mb, tna, tnb) = play_single_game(
+                net_a,
+                net_b,
+                device,
+                scfg_a,
+                scfg_b,
+                d0,
+                d1,
+                game_seed,
+                a_seat,
+                &mut scratch,
+                &mut preds_a,
+                &mut preds_b,
+            );
+            *slot = outcome;
+            match outcome {
+                GameOutcome::WinA => a_wins += 1,
+                GameOutcome::LossA => a_losses += 1,
+                GameOutcome::Draw => draws += 1,
+            }
+            let sa = outcome.score_a();
+            if seat_idx == 0 {
+                seat0_score_sum += sa;
+            } else {
+                seat1_score_sum += sa;
+            }
+            total_rounds = total_rounds.saturating_add(u64::from(round));
+            moves_a = moves_a.saturating_add(ma);
+            moves_b = moves_b.saturating_add(mb);
+            ns_a = ns_a.saturating_add(tna);
+            ns_b = ns_b.saturating_add(tnb);
+            let ya = sa as f32;
+            cal_a.flush_game(&preds_a, ya);
+            cal_b.flush_game(&preds_b, 1.0 - ya);
+        }
+        pairs.record_pair(pair_outcomes[0], pair_outcomes[1]);
+
+        let done_pairs = pair_idx + 1;
+        if done_pairs == num_pairs || done_pairs.is_multiple_of(8) {
+            let done_games = done_pairs * 2;
+            let cur_score = (a_wins as f64 + 0.5 * draws as f64) / (done_games as f64);
+            println!(
+                "[Arena] progress {done_pairs}/{num_pairs} pairs ({done_games} games) | A: {a_wins}W-{a_losses}L-{draws}D ({:.1}%) | pairs {}-{}-{} | {:.1}s",
+                cur_score * 100.0,
+                pairs.a_2_0,
+                pairs.split_1_1,
+                pairs.a_0_2,
+                t_start.elapsed().as_secs_f64(),
+            );
+        }
+    }
+
+    let score_sum = a_wins as f64 + 0.5 * draws as f64;
+    let a_score = if total_games > 0 {
+        score_sum / (total_games as f64)
+    } else {
+        0.5
+    };
+    let wilson = wilson_ci_95(score_sum, total_games);
+    let elo_delta = elo_delta_from_score(a_score);
+    let elo_ci_95 = (
+        elo_delta_from_score(wilson.0),
+        elo_delta_from_score(wilson.1),
+    );
+    let a_seat0_score = if num_pairs > 0 {
+        seat0_score_sum / (num_pairs as f64)
+    } else {
+        0.5
+    };
+    let a_seat1_score = if num_pairs > 0 {
+        seat1_score_sum / (num_pairs as f64)
+    } else {
+        0.5
+    };
+    let mcnemar_p = mcnemar_exact_two_sided_p(pairs.mcnemar_n10, pairs.mcnemar_n01);
+    let mean_rounds = if total_games > 0 {
+        (total_rounds as f64) / (total_games as f64)
+    } else {
+        0.0
+    };
+    let mean_ms_per_move_a = if moves_a > 0 {
+        (ns_a as f64) / 1_000_000.0 / (moves_a as f64)
+    } else {
+        0.0
+    };
+    let mean_ms_per_move_b = if moves_b > 0 {
+        (ns_b as f64) / 1_000_000.0 / (moves_b as f64)
+    } else {
+        0.0
+    };
+    let cal_rep_a = cal_a.report();
+    let cal_rep_b = cal_b.report();
+
+    let report = ArenaReport {
+        num_pairs,
+        total_games,
+        a_wins,
+        a_losses,
+        draws,
+        a_score,
+        wilson_ci_95: wilson,
+        elo_delta,
+        elo_ci_95,
+        a_seat0_score,
+        a_seat1_score,
+        pairs,
+        mcnemar_p_two_sided: mcnemar_p,
+        mean_rounds,
+        moves_a,
+        moves_b,
+        mean_ms_per_move_a,
+        mean_ms_per_move_b,
+        cal_a: cal_rep_a,
+        cal_b: cal_rep_b,
+    };
+
+    println!("============================================================");
+    println!("[Arena Summary] A vs B ({total_games} games, {num_pairs} pairs)");
+    println!(
+        "  Record (A)     : {a_wins}W - {a_losses}L - {draws}D | score = {:.2}% (95% Wilson [{:.2}%, {:.2}%])",
+        report.a_score * 100.0,
+        report.wilson_ci_95.0 * 100.0,
+        report.wilson_ci_95.1 * 100.0,
+    );
+    println!(
+        "  Elo delta (A-B): {:+.1} (95% CI [{:+.1}, {:+.1}])",
+        report.elo_delta, report.elo_ci_95.0, report.elo_ci_95.1,
+    );
+    println!(
+        "  Seat splits (A): Seat 0 = {:.2}% | Seat 1 = {:.2}%",
+        report.a_seat0_score * 100.0,
+        report.a_seat1_score * 100.0,
+    );
+    println!(
+        "  Pair outcomes  : 2-0 = {} | 1-1 = {} | 0-2 = {} | McNemar n10={} n01={} exact p={:.4}",
+        pairs.a_2_0, pairs.split_1_1, pairs.a_0_2, pairs.mcnemar_n10, pairs.mcnemar_n01, mcnemar_p,
+    );
+    println!("  Mean rounds    : {:.2}", report.mean_rounds);
+    println!(
+        "  Mean ms/move   : A = {:.2}ms ({} moves) | B = {:.2}ms ({} moves)",
+        report.mean_ms_per_move_a, report.moves_a, report.mean_ms_per_move_b, report.moves_b,
+    );
+    println!("  V_pub cal (p=0.5*(V+1)=sigmoid(p_win_logit)):");
+    println!(
+        "    Side A       : Brier = {} | 10-bin ECE = {} (n={})",
+        format_opt_f64(cal_rep_a.brier),
+        format_opt_f64(cal_rep_a.ece),
+        cal_rep_a.count,
+    );
+    println!(
+        "    Side B       : Brier = {} | 10-bin ECE = {} (n={})",
+        format_opt_f64(cal_rep_b.brier),
+        format_opt_f64(cal_rep_b.ece),
+        cal_rep_b.count,
+    );
+    println!("============================================================");
+
+    if let Some(ref out_path) = cfg.out_path {
+        let payload = json!({
+            "config": {
+                "ckpt_a": cfg.ckpt_a,
+                "ckpt_b": cfg.ckpt_b,
+                "decks": deck_pool.source,
+                "deck_count": deck_pool.len(),
+                "requested_games": cfg.num_games,
+                "total_games": total_games,
+                "num_pairs": num_pairs,
+                "seed": cfg.seed,
+                "side_a": {
+                    "label": cfg.side_a.label(),
+                    "num_worlds": cfg.side_a.num_worlds,
+                    "sims_per_world": cfg.side_a.sims_per_world,
+                    "max_considered_actions": cfg.side_a.max_considered_actions,
+                    "c_puct": cfg.side_a.c_puct,
+                    "deadline_ms": cfg.side_a.deadline_ms,
+                    "blind_opp_deck": true,
+                },
+                "side_b": {
+                    "label": cfg.side_b.label(),
+                    "num_worlds": cfg.side_b.num_worlds,
+                    "sims_per_world": cfg.side_b.sims_per_world,
+                    "max_considered_actions": cfg.side_b.max_considered_actions,
+                    "c_puct": cfg.side_b.c_puct,
+                    "deadline_ms": cfg.side_b.deadline_ms,
+                    "blind_opp_deck": true,
+                },
+            },
+            "results": {
+                "a_wins": report.a_wins,
+                "a_losses": report.a_losses,
+                "draws": report.draws,
+                "a_score": report.a_score,
+                "wilson_ci_95": [report.wilson_ci_95.0, report.wilson_ci_95.1],
+                "elo_delta": report.elo_delta,
+                "elo_ci_95": [report.elo_ci_95.0, report.elo_ci_95.1],
+                "mean_rounds": report.mean_rounds,
+            },
+            "seat_splits": {
+                "a_seat0_score": report.a_seat0_score,
+                "a_seat1_score": report.a_seat1_score,
+            },
+            "pairs": {
+                "a_2_0": pairs.a_2_0,
+                "split_1_1": pairs.split_1_1,
+                "a_0_2": pairs.a_0_2,
+            },
+            "mcnemar": {
+                "n10": pairs.mcnemar_n10,
+                "n01": pairs.mcnemar_n01,
+                "p_two_sided_exact": report.mcnemar_p_two_sided,
+            },
+            "timing": {
+                "moves_a": report.moves_a,
+                "moves_b": report.moves_b,
+                "mean_ms_per_move_a": report.mean_ms_per_move_a,
+                "mean_ms_per_move_b": report.mean_ms_per_move_b,
+            },
+            "calibration_a": {
+                "metric": "terminal_mc_v_pub",
+                "count": cal_rep_a.count,
+                "brier": cal_rep_a.brier,
+                "ece_10bin": cal_rep_a.ece,
+            },
+            "calibration_b": {
+                "metric": "terminal_mc_v_pub",
+                "count": cal_rep_b.count,
+                "brier": cal_rep_b.brier,
+                "ece_10bin": cal_rep_b.ece,
+            },
+        });
+        let p = Path::new(out_path);
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap_or_else(|e| {
+                panic!(
+                    "failed to create arena output dir {}: {e}",
+                    parent.display()
+                )
+            });
+        }
+        let body = serde_json::to_string_pretty(&payload).expect("serialize arena JSON");
+        fs::write(p, body)
+            .unwrap_or_else(|e| panic!("failed to write arena report {}: {e}", p.display()));
+        println!("[Arena] Wrote JSON report -> {}", p.display());
+    }
+
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CalibrationAccum, GameOutcome, PairStats, elo_delta_from_score, mcnemar_exact_two_sided_p,
+        wilson_ci_95,
+    };
+
+    #[test]
+    fn wilson_ci_95_matches_textbook_values() {
+        let (lo, hi) = wilson_ci_95(50.0, 100);
+        assert!((lo - 0.4038).abs() < 1e-3, "unexpected lo={lo}");
+        assert!((hi - 0.5962).abs() < 1e-3, "unexpected hi={hi}");
+
+        let (lo0, hi0) = wilson_ci_95(0.0, 20);
+        assert!(lo0.abs() < 1e-12, "unexpected lo0={lo0}");
+        assert!((hi0 - 0.1611).abs() < 1e-3, "unexpected hi0={hi0}");
+
+        let (lo1, hi1) = wilson_ci_95(20.0, 20);
+        assert!((lo1 - 0.8389).abs() < 1e-3, "unexpected lo1={lo1}");
+        assert!((hi1 - 1.0).abs() < 1e-12, "unexpected hi1={hi1}");
+
+        assert_eq!(wilson_ci_95(0.0, 0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn elo_delta_conversions_and_clamps() {
+        assert!((elo_delta_from_score(0.5) - 0.0).abs() < 1e-9);
+        let expected_75 = 400.0 * 3.0_f64.log10();
+        assert!((elo_delta_from_score(0.75) - expected_75).abs() < 1e-6);
+        assert!((elo_delta_from_score(0.25) + expected_75).abs() < 1e-6);
+
+        let hi = elo_delta_from_score(1.0);
+        let lo = elo_delta_from_score(0.0);
+        assert!(hi.is_finite() && hi > 1500.0);
+        assert!(lo.is_finite() && lo < -1500.0);
+        assert!((hi + lo).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mcnemar_exact_two_sided_matches_known_binomial_sums() {
+        assert_eq!(mcnemar_exact_two_sided_p(0, 0), 1.0);
+
+        // n=10, k=0 -> 2 * (1 / 1024)
+        let p_10_0 = mcnemar_exact_two_sided_p(10, 0);
+        assert!((p_10_0 - 2.0 / 1024.0).abs() < 1e-12, "got {p_10_0}");
+
+        // Symmetric ordering invariant
+        assert!((p_10_0 - mcnemar_exact_two_sided_p(0, 10)).abs() < 1e-12);
+
+        // n=6, k=1 -> 2 * (1 + 6) / 64 = 14 / 64
+        let p_6_1 = mcnemar_exact_two_sided_p(5, 1);
+        assert!((p_6_1 - 14.0 / 64.0).abs() < 1e-12, "got {p_6_1}");
+
+        // n=10, k=5 -> clamped to 1.0
+        assert!((mcnemar_exact_two_sided_p(5, 5) - 1.0).abs() < 1e-12);
+
+        // Large n stability (no overflow/NaN)
+        let p_large = mcnemar_exact_two_sided_p(600, 500);
+        assert!(p_large.is_finite() && p_large > 0.0 && p_large < 0.005);
+    }
+
+    #[test]
+    fn calibration_brier_and_ece_behave_accurately() {
+        let empty = CalibrationAccum::default().report();
+        assert_eq!(empty.count, 0);
+        assert_eq!(empty.brier, None);
+        assert_eq!(empty.ece, None);
+
+        let mut perfect = CalibrationAccum::default();
+        perfect.record(1.0, 1.0);
+        perfect.record(0.0, 0.0);
+        let rp = perfect.report();
+        assert_eq!(rp.count, 2);
+        assert!((rp.brier.unwrap() - 0.0).abs() < 1e-12);
+        assert!((rp.ece.unwrap() - 0.0).abs() < 1e-12);
+
+        let mut half = CalibrationAccum::default();
+        half.record(0.5, 1.0);
+        half.record(0.5, 0.0);
+        let rh = half.report();
+        assert!((rh.brier.unwrap() - 0.25).abs() < 1e-12);
+        assert!((rh.ece.unwrap() - 0.0).abs() < 1e-12);
+
+        let mut miscal = CalibrationAccum::default();
+        miscal.record(0.8, 1.0);
+        miscal.record(0.8, 0.0);
+        let rm = miscal.report();
+        assert!((rm.brier.unwrap() - 0.34).abs() < 1e-6);
+        assert!((rm.ece.unwrap() - 0.30).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pair_stats_counts_wins_losses_splits_and_draws() {
+        let mut ps = PairStats::default();
+        ps.record_pair(GameOutcome::WinA, GameOutcome::WinA);
+        ps.record_pair(GameOutcome::WinA, GameOutcome::LossA);
+        ps.record_pair(GameOutcome::LossA, GameOutcome::WinA);
+        ps.record_pair(GameOutcome::LossA, GameOutcome::LossA);
+        ps.record_pair(GameOutcome::Draw, GameOutcome::Draw);
+        ps.record_pair(GameOutcome::WinA, GameOutcome::Draw);
+        ps.record_pair(GameOutcome::Draw, GameOutcome::LossA);
+
+        assert_eq!(ps.a_2_0, 1);
+        assert_eq!(ps.a_0_2, 1);
+        assert_eq!(ps.split_1_1, 5);
+        assert_eq!(ps.mcnemar_n10, 2); // (W,W) and (W,D)
+        assert_eq!(ps.mcnemar_n01, 2); // (L,L) and (D,L)
+    }
+}

@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.6 (2026-12-21)**
-> Updated after **`14621c2` (`v5.1` belief/dice/history fixes & Observability v2, `112/112` tests)**, **`pt_bw_d384_l6_univ` progress** (`upd=5150/5725`, `u5100` `vsSearch(d=2)`: `meta=95.3% pool=98.4% unseen=98.4%`, PFSP anchors `u385=82.5% / u1155=73.1% / u2695=61.1%`), and the **7-subagent MLP vs. Transformer study** ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3), prompted by Can Chang) adopting **`Alt-A1` (`3S+2C+6F, d_ff=3d`) + `H3` + `SlicedMuon`** for `v6.0` (replacing `6C all-cross`) and a **distilled `DeepSets + SharedHand W=512 L=4` MLP Fast Leaf** for Phase 4A.
+> **Living Document — v2.8 (2026-12-21)**
+> Updated after **Stage 1 `pt_bw_d384_l6_univ` completion at `u5725` (`1.5008B` steps)**, the **9-subagent frontier audit** (6 blinded Wave-1 + 3 unblinded Wave-2 Red-Team challengers across `118` live `v5.1` matches & code/SVD diagnostics), **`v5.2` zero-retrain** (Part 1 in progress, Part 2 queued), and the **revised `v6.0` design** (**`Alt-A1-Fixed`**, **`GLOBAL_FEAT_DIM = 144`** dropping `Context 64→96`, `0/631` char-skill IR fix, `belief_fc1` `rms_norm`, `N(0,0.02)` init, Qwen per-head sigmoid gate, `STATIC_SEM_V2` 64-dim, Clean RL Core).
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -45,6 +45,19 @@
 - `[x]` **Spot-safe atomic checkpoints & CUDA Split-K foundation (`bc80b1f`, `57365c6`)**: `SIGTERM` graceful checkpoint handler, `ckpt_stem` strips both `.bpk` and `.mpk`, zero-cat 2-phase Ping-Pong, CUDA inference Split-K (`RETAIM_CUDA_INFER_SPLIT_K`), `RETAIM_CUDA_TARGET_M`, 2-stage parallel `bias` + `latent_queries` backward.
 - `[x]` **Phase 1A live-play search fixes**: bounded-prior Gumbel halving + finalist empirical Q-pick, inner-wave deadline checks, `all_placeholder` attachment preservation, `RerollDice` deduplication, adaptive time budget (`[0.4s, 9.0s]`) + early stopping, `rayon` parallel wave descent, GPU-only `F16` inference cast.
 
+### 9-Subagent Frontier Audit (`118` Live `v5.1` Matches + `u5725` Reconciliation + Code/SVD Diagnostics)
+1. **`u5100` vs `u5725` Reconciliation (NO real contradiction)**: `pfsp.py:64` (`w=0.8715`) made the `-1.24..-1.54%` anchor dip 1-batch EMA noise (`0.85–1.0σ`); MH OR = `1.415` (`p=0.4705`) and OOD-controlled Brier (`p=0.525`) confirm `u5100` and `u5725` are statistically indistinguishable. The `u4500..u5725` plateau stemmed from a **`kl/ent = 38.4×` freeze**.
+2. **Live `v5.1` Serving/Search Audit (`118` matches)**:
+   - **Opponent-node lobotomy (`search_nn.rs`)**: `opp_unseen_appended` mean **`16,426`**, `opp_unseen_visits / sims` mean **`0.876`** (p50 `0.937`), `eval_cache` hit rate mean **`1.55%`** (p50 `0.49%`), driving **`+0.13..+0.81` Q–V hallucination**.
+   - **Telemetry bugs (`main.rs`)**: `end_reason` was **`100%` `"concede"` (`197/197`)** and `r1_first_end_who == my_who` was **`0/198`** because state was not observed inside `on_notification`.
+   - **KOTH ops bugs (`ts/src/koth/koth_room.ts`)**: `swap_forfeit` poisoned decks on R0/R1 forfeits; room titles leaked all 3 character names (inviting counter-queuing); `409 Conflict` lacked backoff.
+   - **Metal small-batch waste**: 5 separate pointer BMMs in `model.rs` (fusable to 1 BMM, `0.0 ULP`); coarse `{16, 32, 64}` GPU buckets in `search_nn.rs` wasted **`11.3%`** of GPU evals (p90 **`28.8%`**) → `{8, 16, 24, 32, 48, 64}`.
+3. **Code / SVD Root Causes (feeding `v6.0`)**:
+   - **`emit_registry.ts:2650` `0/631` char-skill lookup miss**: `charById.get(s.mainId)` passed a 5-digit skill ID into a 4-digit char ID map (`Math.floor(s.mainId / 10)` fixes all 631 char skills; `STATIC_SEM` accounts for **`37.4%`** of `token_fc` weight energy).
+   - **`belief_fc1` missing `rms_norm` (`model.py:521-522`, `model.rs:1854`)**: exploded to `s_max = 23.48`, `stable_rank = 8.8/384` (`critic_hl` `s_max = 20.9`).
+   - **Default `N(0, 1)` embedding init (`model.py:276-284`, `wd = 0.0`)**: `core_pos_emb` `row_L2 = 19.36` (`2.8×` token content energy), `id_emb` `5.59`; fix to `N(0, 0.02)` / `N(0, 0.05)`.
+   - **`Context-64` sparsity**: **`71.2%` empty** (`p99 = 32, max = 35` across `8,533` RPCs) — dropping `Context 64 → 96` frees 4 slots for `opp_known_hand[4]` and moves public summaries into `GLOBAL_FEAT_DIM = 144`.
+
 ### Live Human Audit & Red-Team Empirical Reality Check (`122` Non-Forfeit Games, `u400..u4700`, `4,395` RPCs)
 Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-Team subagents:
 1. **Verified Real Ceilings & Code Bugs**:
@@ -86,14 +99,14 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 - `[x]` **Iterative-deepening lethal DFS (`depth 1..=6`)**: FNV-1a TT, `512` nodes, `10 ms` hard cap, `Tune`/`Switch` reachability, `DeclareEnd` end-phase summon kills when `opp.declared_end`, and `∀` universal quantification over alive opponent standbys on `ChooseActive`.
 
 ### 1E. Honest Evaluation & Post-Mortem Tooling
-- `[ ]` **`retaim-ai arena` (offline Elo ladder)**: 5–6 immutable anchor checkpoints per patch + frozen 20-deck stratified pool (top 5 archetypes), **400 paired mirror games** per pairing (95% Wilson CI `≈ ±34 Elo`), **Bradley-Terry / BayesElo**, mandatory **Search-Delta Gate (`Search vs Raw > +50 Elo`)**.
+- `[x]` **`retaim-ai arena` (offline paired-mirror Elo CLI)**: supports independent checkpoint/search/arch configs per side, Seat 0/1 splits, `2-0/1-1/0-2` pairs, Wilson 95% CI, Elo delta + CI, exact two-sided McNemar `p`, mean rounds, mean ms/move, terminal MC `V_pub` Brier/10-bin ECE, and JSON export. Remaining: frozen multi-anchor Bradley-Terry / BayesElo ladder automation (`400` paired games per pairing).
 - `[ ]` **`retaim-ai analyze` blunder CLI + PII sanitizer** & **`retaim-ai eval-replays`** (Brier skill score, 10-bin ECE @ `n ≥ 100` matches, top-1 human agreement).
 - `[ ]` **CI & hygiene leftovers**: widen `tag_bit` `u64 → u128`; add Linux `cuda` release archive & `amx` compile check.
 
 ### Phase 1 Exit Criteria
-- `mise run verify` passes 100% (including new 2-stage Split-K fwd/bwd, BF16 RNE, PFSP persistence, `ShadowSession`, `SemanticMoveKey`, blind determinization, and 6-ply lethal DFS tests).
-- `mise run bridge-parity` passes `0 GiTcgIoError` and `0 parity_errors`.
-- `Search(16w×64s)` beats `Raw` by **`> +50 Elo`** on `retaim-ai arena`.
+- `[x]` `mise run verify` passes 100% (`129/129` workspace tests, `0` warnings, `UPSTREAM.toml` `6f792049`, `11,599` decks).
+- `[x]` `mise run bridge-parity` passes `0 GiTcgIoError` and `0 parity_errors`.
+- `[x]` `Search(16w×64s)` beats `Raw` by **`> +50 Elo`** on `retaim-ai arena` (**`+190.8 Elo`**, 95% CI `[+55.3, +326.4]`, `24W-8L-0D`, `2-0=8 / 1-1=8 / 0-2=0`, McNemar `p=0.0078` on `32` paired mirror games).
 
 ---
 
@@ -112,10 +125,24 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
   - **Training/Eval (`rl_targets.rs`, `retaim-py`, `train.py`, `pfsp.py`, `eval.py`)**: 16-field `GaeTargetsSummary` `PyDict` (`mc_grounded_frac`, `pwin_brier_mc`/`boot`/`r0_2`/`r3p`, `pwin_log_loss_mc`, `adv_mean_s0/s1`, `pwin_bias_s0/s1`, `mc_brier_s0/s1`), PFSP pick/entropy/`focus_games` telemetry + dead `exploiter_ratio` warning, structured `EvalMetrics`, `kl_to_ent_ratio` alert, `hp_shaping_eff`/`rnad_eta_eff`, `round_bins`/`r5p_frac`/`draw_frac`, `sp_s0_wr`.
   - **Audit Pipeline (`publish_audit_batch.ts`)**: mandatory Wilson 95% CIs + Fisher `p`, era/SHA split (`u<2900`, `u2900–3999`, `u4000+`, post-SHA), game-level deduplicated `V_pub >= 0.8`, Top-5 opponent Pareto, seat table, and `INSUFFICIENT_N < 20` gate.
 - `[ ]` **Remaining `v5.1` Search / Serving Items**:
-  - Strictly gated same-turn deterministic fast-action subtree reuse (`47.2%` of consecutive Action RPCs; strict no-draw / no-opp-change gate) + A/B test `W=32` persistent worlds (vs current `3.5%` p50 `eval_cache` hit rate).
+  - Strictly gated same-turn deterministic fast-action subtree reuse (`47.2%` of consecutive Action RPCs; strict no-draw / no-opp-change gate) + A/B test `W=32` persistent worlds (vs current `1.55%` mean / `0.49%` p50 `eval_cache` hit rate in `v5.1` live audit).
   - Optional public-board deterministic `find_defensive_opp_lethal_candidates` bump (`depth=3, 96 nodes, 4ms`; no imaginary hand cards).
 - `[ ]` **Live-only Post-Search Dice-Payment Optimizer**: score legal non-default `used_dice` subsets via 1-step lookahead of remaining playable lines while keeping the RL action space compact.
 - `[ ]` **Multi-Deck Bot Router & Reproducible Model Cards**: manifest mapping deck triple/archetype → specialist or generalist `.safetensors`/`.bpk` + search budget; versioned lobby names; git-tracked `arena` Elo tables per `model/*` release.
+
+### `v5.2` Zero-Retrain Hardening & Search Rescue
+- **Part 1 (`[x]` verified: `129/129` tests, `typecheck`, Metal release + `arena` benchmarks)**:
+  - `[x]` **`OppDeckPosterior`**: exact 30-card templates from `universal.toml` with 2-char fallback (offline Recall **`30.2% → 57.8%`**).
+  - `[x]` **Persistent `K=16` coherent particles + `particle_id`-partitioned opp nodes + 1-edge opp-tuning collapse + flat `Vec<SoChild>` arena** (fixes `opp_unseen_visits/sims = 0.876` lobotomy & `eval_cache` thrash).
+  - `[x]` **`retaim-ai arena`** paired mirror Elo CLI (empirical M4 Metal sanity: `u5725` vs `u5100` raw `64`g = **`32W-32L-0D`, `+0.0 Elo`, Seat0 `59.4%` / Seat1 `40.6%`, `2-0=2 / 1-1=28 / 0-2=2`, McNemar `p=1.0000`**, `u5725` Brier `0.1011` / ECE `0.0439`; `u5725` `v5.2` `16w×64s` vs raw `32`g = **`24W-8L-0D = 75.0%`, `+190.8 Elo` `[+55.3, +326.4]`, Seat0 `62.5%` / Seat1 `87.5%`, `2-0=8 / 1-1=8 / 0-2=0`, McNemar `p=0.0078`**, `540.78 ms/move`).
+  - `[x]` **Telemetry fixes (`main.rs`)**: observe state in `on_notification` to fix `end_reason` (`100%` `"concede"`) & `r1_first_end_who` (`0/198`).
+  - `[x]` **Metal small-batch wins**: fuse 5-bank pointer BMMs into 1 BMM (`model.rs`, `0.0 ULP`) + finer **`{8, 16, 24, 32, 48, 64}`** GPU buckets (`search_nn.rs`, recovering `11.3%` mean / `28.8%` p90 wasted evals).
+  - `[x]` **KOTH supervisor hardening (`ts/src/koth/koth_room.ts`)**: `keep_forfeit` (stop `swap_forfeit` deck poisoning on R0/R1 forfeits), hide deck triple from room title unless `--reveal-deck`, jittered `409 Conflict` backoff.
+- **Part 2 (`[ ]` queued next)**:
+  - `[ ]` **`ST-IBI`**: `opp_min_known_dice` + Arcane Legend slot-0 pinning (verified in `game.ts:156-167`).
+  - `[ ]` **`DiceFlow` + `RerollDP`**: wire-legal reroll/payment optimization with 4 `checkDice` guards.
+  - `[ ]` **Fail-closed `prev_shadow_game` replay** for `SelectCard` (`73.7%–86.7%` of matches) **AND** mid-skill `ChooseActive` (actual root cause of the `213062` mid-skill bug — NOT `303181`).
+  - `[ ]` **Asymmetric `oracle_win_logit`** on opponent leaves + **`ood_tail_penalty` retuning** (`-18.0 → -8.0` after Bug #1 fix, gated on `arena`).
 
 ---
 
@@ -153,7 +180,7 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
   - **Lightweight 1vN Exploiter slot (`--exploiter-ratio 0.20`)** targeting the lowest `ema_focus_wr` PFSP snapshot in 1vN mode.
 
 ### 3C. 3-Stage Blackwell Cloud Training Pipeline (3-Layer Hard Cost Cutoff)
-1. **Stage 1 — Generalist Foundation** (`[~]` **RUNNING** on `retaim-g4-sg`: `blackwell-384-l6` `d=384 h=6 L=6`, `decks/universal.toml` 11,260 decks, **`upd=5150/5725`** (`1.35B / 1.50B` steps, ~90.0%) @ **`25,790–25,862 sps`**; `u5100` `vsSearch(d=2, n=64)`: **`meta=95.3% pool=98.4% unseen=98.4%`**, PFSP anchors `u385=82.5% / u1155=73.1% / u2695=61.1%`, `Muon`, `SDPA`, `compile=default`).
+1. **Stage 1 — Generalist Foundation** (`[x]` **COMPLETE at `u5725` (`1.5008B` steps)**: `blackwell-384-l6` `d=384 h=6 L=6`, `decks/universal.toml` 11,260 decks, `pt_bw_d384_l6_univ_u5725.ema.safetensors` published under `weights/v5.0-gi7.3-bw-d384-l6-univ-1500m`, `Muon`, `SDPA`, `compile=default` @ **`25,790–25,862 sps`**; `u5100` vs `u5725` statistically indistinguishable under MH OR = `1.415, p=0.4705` and OOD-controlled Brier `p=0.525`; `u4500..u5725` stalled due to `kl/ent = 38.4×` freeze — see #4 Entry #4).
    - **Hard Branching Gate**: `≥ +150 Elo` (95% CI lower `> +100`, 400 paired games) over `m4_v4_linnea_1vn`, Linnea H2H parity/win, `≥ 50%` WR both seats on top 5 archetypes, positive Brier skill score & `ECE ≤ 0.06` (`n ≥ 100` matches).
 2. **Stage 2 — 3-Lane 1vN Spoke + Exploiter League**: warm-start focus-deck specialists (`莉邪-5`, etc.) from Foundation with R-NaD KL anchor + cross-specialist PFSP + lightweight Exploiter slot + 25% mirror self-play.
 3. **Stage 3 — Offline Batched Reanalyze-ExIt**: generate batched `64`-sim Gumbel SO-ISMCTS targets on high-entropy/tactical states (`V_pub`/`p_win` calibrated) + short KL+BCE distillation cycle.
@@ -161,23 +188,24 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 
 ---
 
-## 5. Phase 4 — `v6.0` (Red-Team Verified Minimal Architecture & Training Upgrade)
+## 5. Phase 4 — `v6.0` (9-Subagent Verified Minimal Architecture & Clean RL Upgrade)
 
-> **Estimated Blackwell Spot Cost**: **`~$53–$71`** for `1.5B` steps (`1.5×–2.0×` slower than v5.0 baseline `$32.39` @ `$2/hr` Spot).
+> **Estimated Blackwell Spot Cost**: **`$33–$45`** for `1.5B–2.0B` steps (at `~28.5k sps` keeping `NUM_ENTITY_TOKENS = 96`).
 
-### 4A. Minimal Encoder & `Alt-A1 + H3` Backbone Upgrade ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3))
-- `[ ]` **`.gts` IR `STATIC_SEM_V2` + `static_sem` on `char_equip_ids`**: eliminate the `87.9%` skill / `52.5%` entity collision (`1,155/4,897` unique; `1,044` skills sharing 1 bucket) purely from `.gts` IR (`emit_registry.ts`), and wire `static_sem` into `char_equip_ids` (`model.py`, `model.rs`).
-- `[ ]` **`Alt-A1` (`3S + 2C + 6F, d_ff=3d` + reused-KV `[9]×32` ptr cross-attn)**: replaces `6C all-cross` (which added `+36` Metal dispatches / `+25%` latency). Layout `L0[S+C+F] → L1[F] → L2[S+F] → L3[F] → L4[F] → L5[S+C+F]` + reused-KV `[9]×32` pointer cross-attn (`5.75 MFLOPs`, fixing depth-0 `my_summons`/`select_cands`). Before `Context 96`: **`9.61M` (`19.2 MB` FP16)**, **`2.25:1` FFN:Attn** (fixing `v5.0`'s accidental `0.86:1` starvation), iso-FLOP `553.9 MF`, **`121` Metal dispatches (`-22` vs `v5.0`, `-11.4%` est. latency)**, **`~29k sps` Blackwell (`+12%`)**.
-- `[ ]` **`H3` Deep Post-Pooling Residual Heads**: shared 3-block `ResReLU²` (`384→768→384`) on `ctx` feeding widened `p_win(384)`, `head_meta` (upgraded from 0-hidden-layer linear), and `belief`, plus 2-block `ResReLU²(512)` on train-only `critic(ctx ∥ priv)`. Costs only `+0.64%` infer / `+1.40%` train FLOPs; combined **`Alt-A1 + H3` = `133` Metal dispatches (`< v5.0`'s `143`)**.
-- `[ ]` **Status-first `encode_char_statuses` + `GLOBAL_FEAT_DIM: 64 → 112`**: prioritize non-Equipment statuses (fixing `28.6%` R5+ overflow; update `encoder.rs:2638-2655` test); add `is_seat_0`, `round_first_player`, round tempo, and public opp played threat-bucket summary (`SAFETENSORS_DIMS_STR` lockstep bump).
-- `[ ]` **`Context 64 → 96` (`128` tokens, `2C` cross-attn)**: drop-free 32-bucket remaining `my_pile` vector (`threat_bucket_for_def`), dedicated `PlayCard`-commit `opp_public_played` (incl. `EventCardPlayNoEffect`, **excl.** `EquipOverridden`), and singleton-gated `opp_known_hand` (`CardInst.is_revealed` + `generated_hand_cards_for`), parity-verified by `v2-fuzz` + `bridge-parity`.
-- `[ ]` **Distilled `DeepSets + SharedHand W=512 L=4 (2×FF)` MLP Fast Leaf (benchmark first!)**: replaces `d=192 L=4` Transformer (`104` Metal dispatches, `~7.95 ms` Metal / `2.24 ms` AMX `B=16`) with **`32` Metal dispatches** (`5.09M`, `10.2 MB` FP16, est. **`~2.31 ms` Metal / `~0.38 ms` M4 AMX `B=16`** — `3.4× / 5.9×` faster). Run a 2-hour zero-training Metal/AMX micro-benchmark first; if `> 2.5×`, distill via KL+BCE post-`v6.0` (`< $3` Spot, Root & Belief remain on full Transformer). Also note: fix/avoid `train.py`'s `--simba-proj` + Muon + BF16 `ReLU²` hazard (see Section 6) before testing hyperspherical norm or `sigma_v`.
+### 4A. Minimal Encoder & `Alt-A1-Fixed + H3` Backbone Upgrade ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3))
+- `[ ]` **Fix `emit_registry.ts:2650` `0/631` char-skill lookup miss + `STATIC_SEM_V2` (`64`-dim) w/ 1-hop spawn folding + `static_sem` on `char_equip_ids`**: change `charById.get(s.mainId)` → `Math.floor(s.mainId / 10)` to restore element/weapon/faction/region tags to all 631 char skills (`STATIC_SEM` is `37.4%` of `token_fc` weight energy), eliminate the `87.9%` skill / `52.5%` entity collision (`1,155/4,897` unique), add 1-hop spawn folding + `char_slot_idx` (`slot/3`), and wire `static_sem` into `char_equip_ids` (`model.py`, `model.rs`).
+- `[ ]` **`belief_fc1` `rms_norm` + embedding init fixes**: add missing `rms_norm` on `belief_fc1` (`model.py:521-522`, `model.rs:1854`, exploded to `s_max = 23.48, stable_rank = 8.8/384`; `critic_hl` `s_max = 20.9`); replace default `N(0, 1)` init (`model.py:276-284`, `wd = 0.0`, `core_pos_emb` `row_L2 = 19.36` / `id_emb` `5.59`) with `N(0, 0.02)` / `N(0, 0.05)`.
+- `[ ]` **`Alt-A1-Fixed` (`3S + 2C + 6F, d_ff=3d` + reused-KV `[9]×32` ptr cross-attn)**: revises `Alt-A1` from `L0[S+C+F]..L5[S+C+F]` → **`L0[C+S+F] → L1[F] → L2[S+F] → L3[C+F] → L4[F] → L5[S+F]`** (fixes L5 cross-attn dead-end, **0 extra FLOPs/dispatches**; `9.61M`, `19.2 MB` FP16, `2.25:1` FFN:Attn, reused-KV `[9]×32` ptr cross-attn fixing depth-0 `my_summons`/`select_cands`).
+- `[ ]` **Qwen per-head post-SDPA sigmoid gate (`d → 6`, `arXiv:2505.06708` `[UNVERIFIED-AGENT]`)**: `+0.13%` FLOPs, zero SDPA kernel break, suppresses empty-slot attention sinks.
+- `[ ]` **`H3` Deep Post-Pooling Residual Heads**: shared 3-block `ResReLU²` (`384→768→384`) on `ctx` feeding widened `p_win(384)`, `head_meta`, and `belief`, plus 2-block `ResReLU²(512)` on train-only `critic(ctx ∥ priv)`. Combined **`Alt-A1-Fixed + H3` = `133` Metal dispatches (`< v5.0`'s `143`)**, **`~28.5k sps` Blackwell**.
+- `[ ]` **Status-first `encode_char_statuses` + `GLOBAL_FEAT_DIM: 64 → 144` (DROP `Context 64 → 96`!)**: `Context-64` is **`71.2%` empty** (`p99 = 32, max = 35` across `8,533` RPCs). Keep **`NUM_ENTITY_TOKENS = 96` unchanged**; move drop-free `my_pile[32]` + `opp_public_played[32]` (incl. `EventCardPlayNoEffect`, **excl.** `EquipOverridden`) + `is_seat_0` / `round_first_player` / round tempo into **`GLOBAL_FEAT_DIM = 144`**, and tuck **`opp_known_hand[4]`** (`CardInst.is_revealed` + `generated_hand_cards_for`) into 4 reclaimed Context slots (`SAFETENSORS_DIMS_STR` lockstep bump; parity-verified by `v2-fuzz` + `bridge-parity`).
+- `[ ]` **Distilled `DeepSets + SharedHand W=512 L=4 (2×FF)` MLP Fast Leaf (benchmark first!)**: replaces `d=192 L=4` Transformer (`104` Metal dispatches, `~7.95 ms` Metal / `2.24 ms` AMX `B=16`) with **`32` Metal dispatches** (`5.09M`, `10.2 MB` FP16, est. **`~2.31 ms` Metal / `~0.38 ms` M4 AMX `B=16`** — `3.4× / 5.9×` faster). Run a 2-hour zero-training Metal/AMX micro-benchmark first; if `> 2.5×`, distill via KL+BCE post-`v6.0` (`< $3` Spot, Root & Belief remain on full Transformer). Avoid `train.py`'s `--simba-proj` + Muon + BF16 `ReLU²` hazard (see Section 6).
 
-### 4B. RL Training Upgrade (Zero Staleness, Calibrated Horizon)
+### 4B. Clean RL Core (Zero Staleness, Unfrozen Exploration)
 - `[ ]` **`SlicedMuon` optimizer wrapper (`58.6% → 90.2%` total / `94.4%` w/ hidden heads)**: keep fused `qkv`/`cross_kv` weights (0 extra Metal dispatches, 100% checkpoint compatible) and slice gradients along `dim=0` into independent `[d, d]` blocks inside Muon before Newton-Schulz (`ns_steps=5`).
-- `[ ]` **`N=2048, T=128, gamma=1.0, lambda_critic=0.98–0.99`**: same `262,144` batch, cuts self-bootstrap from `55.0% → 27.7%` (mean `L=70`) and `70.3% → 41.8%` (p90 `L=106`) with zero queue complexity or asymmetric staleness.
-- `[ ]` **`0.75 z_t + 0.25 sg(oracle)`** (paired with `T=128`, cutting `p_win -> oracle -> p_win` loop in half) + terminal-only MC Brier logging.
-- `[ ]` **Activate `focus_decks` + `exploiter_ratio` from R0** (fix dead `pfsp.py:223` gate; include stall/anti-aggro + missing trios `1417-1611-1612`, `1503-1516-1712`), rebalance `universal.toml` down from `55%–63%` non-meta matchup noise, and gently decay `rnad_eta` late-run (`lambda_kl / ent_coef` currently `29.7×` at `u4900`).
+- `[ ]` **`N=2048, T=128, gamma=1.0, lambda_critic=0.98–0.99` + `sp`-only value loss masking**: cuts self-bootstrap from `55.0% → 27.7%` (mean `L=70`) / `70.3% → 41.8%` (p90 `L=106`) and fixes **`14.3%` PFSP critic optimism**; pair with `0.75 z_t + 0.25 sg(oracle)` and terminal-only MC Brier logging.
+- `[ ]` **Unfreeze policy plasticity (fixes `kl/ent = 38.4×` stall)**: **WSD LR schedule** + **EMA `reg_net` (`τ = 0.02`)** + **co-decayed `rnad_eta`** keeping **`kl/ent <= 6`**, **`ent_coef: 0.015 → 0.004`**, and `pfsp.py` **EMA `alpha = 0.15`**.
+- `[ ]` **Activate `focus_decks` + `exploiter_ratio` + two-phase meta curriculum**: fix dead `pfsp.py:223` gate; ramp v7.3 top meta share **`40% → 52%`** (incl. stall/anti-aggro + missing trios `1417-1611-1612`, `1503-1516-1712`), cutting `universal.toml` non-meta noise.
 
 ### 4C. Long-Term Horizons
 - `[~]` **Native `Muon` + AdamW hybrid**: already implemented & running in PyTorch `train/` (`torch.optim.Muon` + `AdamW`); **`SlicedMuon`** queued in 4B to cover the remaining `31.65%` `qkv`/`cross_kv` params; legacy Burn `burn_optim::Muon` remains optional/unimplemented.
@@ -224,6 +252,13 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 | `6C all-cross` Transformer (`v6.0` draft) | `[-]` | Adds `+36` Metal dispatches (`143 → 179`, `+25%` worse live latency). Replaced by **`Alt-A1` (`3S+2C+6F, d_ff=3d`) + `H3`** (`133` dispatches). |
 | 30-min / `u175` / `200`-game architecture bake-offs | `[-]` | Confounded by `25M`-step `hp_shaping` (`55%` of `u175`), empty PFSP reservoir (fills `u900`), and `±48.5 Elo` CI. Minimum credible screen: `≥300M` steps + `≥600` paired H2H games. |
 | `--simba-proj` + Muon + BF16 `ReLU²` (as implemented in `train.py`) | `[-]` | Row unit-norm projection cancels 100% of Muon radial `weight_decay`, leaves Nesterov momentum off-manifold, breaks linear EMA unit sphere, and `L2Norm + ReLU²` underflows BF16 (`0.0013 < 0.0078`) without an explicit scaler. |
+| `303181` (*Wind & Freedom*) in `skip_next_turn` | `[-]` | False Wave-1 hypothesis from deprecated `v4.0.0.gts`; v7.3.0 does NOT skip turn. Actual root cause of the `213062` mid-skill bug was dropped pending `onUseSkill` on mid-skill `ChooseActive`. |
+| `RerollDoneEM.count` & `SelectOption` encoding | `[-]` | Server always sends `count = 0` to opponent at `game.ts:1227-1231`; `0` v7.3.0 cards use `selectOption`. |
+| `SymCombat` | `[-]` | Breaks `0.0 ULP` parity on non-visible vars (`123031`/`124032`) and slows encoding `10×`. |
+| `Context-96` & `Core-48` | `[-]` | `Context-64` is `71.2%` empty (`p99 = 32, max = 35` across `8,533` RPCs); move summaries to `GLOBAL_FEAT_DIM = 144` and tuck `opp_known_hand[4]` into 4 reclaimed Context slots (`96` tokens unchanged). |
+| `Smolgen`, `Split-QKV`, `d=192 L=3` Fast Leaf Transformer | `[-]` | `Smolgen` adds overhead without clear payoff here; `Split-QKV` is dominated by `SlicedMuon`; `d=192 L=3` loses `2.5–3×` to distilled `DeepSets+SharedHand W=512 L=4` MLP. |
+| `ASC-ARP` static POR, pure-CPU `ASO` depth-14 beam, `TM-ASS` `MacroKey` | `[-]` | Static POR is unsound vs `94` `OnPlayCard` listeners; depth-14 CPU beam / `MacroKey` add complexity or latency without soundness under hidden info. |
+| `CRB-GAE`, `p_win` HL-Gauss, `aux_init_price`, Shrink-and-Perturb, human-replay BC/seeding | `[-]` | Redundant or harmful vs `N=2048, T=128, γ=1.0`, `sp`-only value masking, clean `N(0,0.02)` init, and WSD LR + EMA `reg_net`; small human replay sets overfit compared to `1.5B–2.0B` RL steps. |
 
 ---
 
@@ -241,3 +276,4 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 | **v2.5** | **2026-12-21** | **`474921e` Hardening, `u4900` Milestone, 8-Subagent Red-Team Audit & Observability v2**: Shipped `474921e` (`-38%` avg / `-42%` max Metal latency on 6 rooms, `108/108` tests). Cloud `pt_bw_d384_l6_univ` reached `upd=4970/5725` (`u4900` `vsSearch(d=2)`: `meta=95.3% pool=96.9% unseen=100.0%`). Completed 4 Wave-1 + 4 Red-Team audits over `122` non-forfeit human games (`4,395` RPCs): debunked R5+ flat-ceiling (`p=1.0`, 10/10 `希夏心`), `V_pub` Simpson's-paradox overconfidence (`u>=2900` `ECE=0.055`), R1 First-End (`p=0.858`), and copycat counter-picking (`p=1.0`); isolated real bugs (`opp_card_prior.rs:514` 45× floor, World-0 opp-node lock, `EquipOverridden` history bug, `STATIC_SEM` 87.9% skill collision, depth-0 `my_summons`/`select_cands`, missing Action-phase seat bit, fake self-bootstrapped `brier=0.035`, dead `exploiter_ratio`, `55–63%` `universal.toml` noise, `29.7×` `lambda_kl/ent_coef`); added **Observability v2** + minimal **`v6.0` (`~$53–$71` Spot)** plan and updated Section 6 rejected traps. |
 | **v2.6** | **2026-12-21** | **`v5.1` + Observability v2 Shipped (`14621c2`), `u5100` Milestone & 7-Subagent MLP vs. Transformer Study ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3))**: Shipped `14621c2` (`112/112` tests, team-marginal prior, multimodal opp dice sampler, World-0 prior fix, `EquipOverridden` history fix, full Observability v2 telemetry). Cloud `pt_bw_d384_l6_univ` reached `upd=5150/5725` (`u5100` `vsSearch(d=2)`: `meta=95.3% pool=98.4% unseen=98.4%`). Evaluated Can Chang's MLP suggestion across 4 Wave-1 + 3 Red-Team subagents: rejected pure flat/`DeepSets+FiLM`, `gMLP-Mixer`, `2×Ent+12×SimBaV2`, `6C all-cross`, 30-min `u175` bake-offs, and `--simba-proj + Muon + BF16 ReLU²`; adopted **`Alt-A1` (`3S+2C+6F, d_ff=3d` + `[9]×32` ptr) + `H3` + `SlicedMuon`** for `v6.0` (`133` Metal dispatches < `143`, `58.6%→90.2%` Muon) and **Distilled `DeepSets + SharedHand W=512 L=4 (2×FF)` MLP Fast Leaf** (`32` dispatches) for Phase 4A. |
 | v2.7 | 2026-12-21 | Backfilled Research Chronicle Entries #2–#4 (`fe87a69..26773c0`) and logged `u5725` (`1.5008B`) completion; see #4 Entry #2, Entry #3, Entry #4. |
+| **v2.8** | **2026-12-21** | **9-Subagent Frontier Audit, `v5.2` Plan & Revised `v6.0` Spec ([Issue #3](https://github.com/piovium/retaim-invokation/issues/3))**: Reconciled `u5100` vs `u5725` (`pfsp.py:64` 1-batch EMA noise; MH OR=`1.415, p=0.4705`; `kl/ent = 38.4×` freeze). Audited `118` live `v5.1` matches (`opp_unseen_visits/sims = 0.876`, `1.55%` `eval_cache`, `100%` `"concede"` telemetry bug, KOTH `swap_forfeit`/title leak, `11.3%` GPU bucket waste). Added **`v5.2`** Part 1 (`[~]` in progress: `OppDeckPosterior`, `K=16` particles, `arena`, telemetry, fused BMM, `{8,16,24,32,48,64}` buckets, KOTH hardening) & Part 2 (`[ ]` queued: `ST-IBI`, `DiceFlow`+`RerollDP`, `prev_shadow_game`, asym `oracle_win_logit`, `ood_tail_penalty`). Revised **`v6.0`** (`$33–$45` Spot): `emit_registry.ts:2650` `0/631` char-skill fix, `belief_fc1` `rms_norm`, `N(0,0.02)` init, **`Alt-A1-Fixed`**, **DROP `Context 64→96`** → **`GLOBAL_FEAT_DIM=144`** (`96` tokens, `~28.5k sps`), Qwen per-head sigmoid gate `[UNVERIFIED-AGENT]`, `STATIC_SEM_V2` (`64`-dim + 1-hop spawn folding), Clean RL Core (`sp`-only critic, WSD+EMA `reg_net`, `kl/ent<=6`, `40%→52%` meta), plus 7 new rejected-trap rows. |

@@ -10,6 +10,7 @@
 //   - `--features cuda`:  GCP NVIDIA Blackwell / L4 / A100 / H100 CUDA + CubeCL Fusion
 //   - `--features wgpu`:  Cross-platform WebGPU / Vulkan / Metal
 
+mod arena;
 mod model;
 mod opp_card_prior;
 mod ppo;
@@ -39,6 +40,7 @@ use retaim_proto::client::{
 use retaim_proto::pb;
 use serde_json::json;
 
+use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena};
 use crate::model::{
     RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
@@ -490,6 +492,36 @@ impl MatchThoughtLogger {
         revealed
     }
 
+    fn observe_notification_state(&mut self, state: &pb::State, my_who: usize) {
+        let round = state.round_number;
+        if round > self.last_round {
+            self.last_round = round;
+        }
+        let opp_who = 1usize.saturating_sub(my_who);
+        if let Some(a) = count_alive_chars(state, my_who) {
+            self.last_my_alive = Some(a);
+        }
+        if let Some(a) = count_alive_chars(state, opp_who) {
+            self.last_opp_alive = Some(a);
+        }
+        if self.r1_first_end_who.is_none()
+            && round == 1
+            && let (Some(mp), Some(op)) = (state.player.get(my_who), state.player.get(opp_who))
+        {
+            if mp.declared_end && !op.declared_end {
+                self.r1_first_end_who = Some(my_who);
+            } else if op.declared_end && !mp.declared_end {
+                self.r1_first_end_who = Some(opp_who);
+            }
+        }
+        if self.opp_chars.is_empty()
+            && let Some(opp) = state.player.get(opp_who)
+            && !opp.character.is_empty()
+        {
+            self.opp_chars = opp.character.iter().map(|c| c.definition_id).collect();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_rpc_stats(
         &mut self,
@@ -722,6 +754,7 @@ impl MatchThoughtLogger {
             ("WIN", _, Some(0)) | ("LOSS", Some(0), _) => "normal",
             ("WIN", _, Some(_)) | ("LOSS", Some(_), _) => "concede",
             ("DRAW", _, _) => "normal",
+            ("DRAW/UNKNOWN", Some(0), _) | ("DRAW/UNKNOWN", _, Some(0)) => "normal",
             _ => "unknown",
         };
         let mean_leaf_depth = (self.total_sims > 0)
@@ -808,7 +841,7 @@ fn warmup_inference_net(net: &RetaimNet, device: &Device) {
     use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
 
     let t0 = Instant::now();
-    for bsz in [1usize, 16, 32] {
+    for bsz in [1usize, 8, 16, 24, 32, 48, 64] {
         let obs = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
         let tok = Tensor::<2, Int>::zeros([bsz, NUM_ENTITY_TOKENS], device);
         let eq = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
@@ -819,7 +852,7 @@ fn warmup_inference_net(net: &RetaimNet, device: &Device) {
         let _ = val.slice(0..1).into_data();
     }
     println!(
-        "[RetaimAI] Inference warmup complete (B=1,16,32) in {}ms.",
+        "[RetaimAI] Inference warmup complete (B=1,8,16,24,32,48,64) in {}ms.",
         t0.elapsed().as_millis()
     );
     let _ = std::io::stdout().flush();
@@ -1346,9 +1379,10 @@ fn run_neural_server_bot(
             },
             |notif, my_who| {
                 last_my_who.set(Some(my_who));
-                if notif.state.is_some() {
+                if let Some(state) = notif.state.as_ref() {
                     in_match.store(true, Ordering::SeqCst);
-                    logger.borrow_mut().ensure_started(
+                    let mut lg = logger.borrow_mut();
+                    lg.ensure_started(
                         cur_room_id,
                         my_who,
                         name,
@@ -1357,6 +1391,7 @@ fn run_neural_server_bot(
                         search_cfg,
                         checkpoint,
                     );
+                    lg.observe_notification_state(state, my_who);
                 }
                 session.borrow_mut().observe_notification(notif, my_who);
             },
@@ -1699,6 +1734,37 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
     );
 }
 
+fn resolve_net_config(
+    ckpt: &str,
+    d_model_arg: Option<usize>,
+    n_heads_arg: Option<usize>,
+    n_layers_arg: Option<usize>,
+    relu_sq_flag: bool,
+    preset_cfg: &PpoConfig,
+) -> RetaimNetConfig {
+    let saved_arch = load_meta_arch_cfg(ckpt);
+    let d_model = d_model_arg
+        .or(saved_arch.map(|a| a.0))
+        .unwrap_or(preset_cfg.d_model);
+    let n_heads = n_heads_arg
+        .or(saved_arch.map(|a| a.1))
+        .unwrap_or(preset_cfg.n_heads);
+    let n_layers = n_layers_arg
+        .or(saved_arch.map(|a| a.2))
+        .unwrap_or(preset_cfg.n_layers);
+    let use_relu_sq = if relu_sq_flag {
+        true
+    } else {
+        saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
+    };
+    validate_model_dims(d_model, n_heads, n_layers);
+    RetaimNetConfig::new()
+        .with_d_model(d_model)
+        .with_n_heads(n_heads)
+        .with_n_layers(n_layers)
+        .with_use_relu_sq(use_relu_sq)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("train");
@@ -2025,6 +2091,75 @@ fn main() {
                 );
             }
         }
+        "arena" => {
+            let preset_cfg = match arg_val(&args, "--preset").as_deref() {
+                Some(p) => PpoConfig::from_preset(p),
+                None => PpoConfig::default(),
+            };
+            let ckpt_a = arg_val(&args, "--ckpt-a").expect("arena requires --ckpt-a <path>");
+            let ckpt_b = arg_val(&args, "--ckpt-b").expect("arena requires --ckpt-b <path>");
+            let decks_spec = arg_val(&args, "--decks").unwrap_or_else(|| "v7.3".to_string());
+            let deck_pool = resolve_deck_pool(Some(decks_spec.as_str()));
+            let num_games: usize = parse_arg(&args, "--games").unwrap_or(64);
+            let seed: u64 = parse_arg(&args, "--seed").unwrap_or(42);
+            let precision_arg = arg_val(&args, "--precision");
+            let c_puct: f32 =
+                parse_arg(&args, "--c-puct").unwrap_or(BeliefSearchConfig::default().c_puct);
+            let deadline_ms: Option<u64> =
+                parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
+            let side_a = ArenaSideConfig {
+                num_worlds: parse_arg(&args, "--search-worlds-a").unwrap_or(16),
+                sims_per_world: parse_arg(&args, "--search-sims-a").unwrap_or(0),
+                max_considered_actions: parse_arg(&args, "--search-max-actions-a").unwrap_or(16),
+                c_puct,
+                deadline_ms,
+            };
+            let side_b = ArenaSideConfig {
+                num_worlds: parse_arg(&args, "--search-worlds-b").unwrap_or(16),
+                sims_per_world: parse_arg(&args, "--search-sims-b").unwrap_or(0),
+                max_considered_actions: parse_arg(&args, "--search-max-actions-b").unwrap_or(16),
+                c_puct,
+                deadline_ms,
+            };
+            let net_cfg_a = resolve_net_config(
+                &ckpt_a,
+                parse_arg(&args, "--d-model-a"),
+                parse_arg(&args, "--heads-a"),
+                parse_arg(&args, "--layers-a"),
+                args.iter().any(|a| a == "--relu-sq-a"),
+                &preset_cfg,
+            );
+            let net_cfg_b = resolve_net_config(
+                &ckpt_b,
+                parse_arg(&args, "--d-model-b"),
+                parse_arg(&args, "--heads-b"),
+                parse_arg(&args, "--layers-b"),
+                args.iter().any(|a| a == "--relu-sq-b"),
+                &preset_cfg,
+            );
+            let net_a = load_checkpoint_for_inference(
+                &net_cfg_a,
+                &ckpt_a,
+                &device,
+                precision_arg.as_deref(),
+            );
+            let net_b = load_checkpoint_for_inference(
+                &net_cfg_b,
+                &ckpt_b,
+                &device,
+                precision_arg.as_deref(),
+            );
+            let arena_cfg = ArenaConfig {
+                ckpt_a,
+                ckpt_b,
+                side_a,
+                side_b,
+                num_games,
+                seed,
+                out_path: arg_val(&args, "--out"),
+            };
+            run_arena(&arena_cfg, &net_a, &net_b, &device, &deck_pool);
+        }
         "verify-parity" => {
             let ckpt = arg_val(&args, "--checkpoint")
                 .expect("verify-parity requires --checkpoint <model.safetensors>");
@@ -2034,7 +2169,7 @@ fn main() {
             run_verify_parity(&ckpt, &golden, tol);
         }
         _ => {
-            eprintln!("Usage: retaim-ai <train|eval|bot|verify-parity> [options]");
+            eprintln!("Usage: retaim-ai <train|eval|bot|arena|verify-parity> [options]");
             std::process::exit(1);
         }
     }
@@ -2922,5 +3057,155 @@ mod tests {
             .with_n_layers(1)
             .init(&device);
         super::warmup_inference_net(&net, &device);
+    }
+
+    #[test]
+    fn observe_notification_state_fixes_end_reason_and_r1_first_end_who() {
+        use retaim_proto::client::DeckPayload;
+        use retaim_proto::pb;
+
+        fn mk_player(chars: &[(i32, bool)], declared_end: bool) -> pb::PlayerState {
+            pb::PlayerState {
+                character: chars
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(def, defeated))| pb::CharacterState {
+                        id: (i as i32) + 1,
+                        definition_id: def,
+                        health: if defeated { 0 } else { 10 },
+                        max_health: 10,
+                        defeated,
+                        ..Default::default()
+                    })
+                    .collect(),
+                declared_end,
+                ..Default::default()
+            }
+        }
+
+        fn run_case(
+            tag: &str,
+            outcome: &str,
+            rpc_state: &pb::State,
+            notif_states: &[pb::State],
+            my_who: usize,
+        ) -> serde_json::Value {
+            let dir = std::env::temp_dir().join(format!(
+                "retaim_logger_notif_test_{}_{tag}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let deck = DeckPayload {
+                characters: vec![1301, 1202, 1303],
+                cards: vec![],
+            };
+            let mut lg = super::MatchThoughtLogger::new(Some(&dir), 1234);
+            lg.ensure_started(1234, my_who, "bot", "http://local", &deck, None, None);
+            lg.record_rpc_stats(
+                1,
+                rpc_state.round_number,
+                rpc_state.phase,
+                10,
+                false,
+                rpc_state,
+                my_who,
+                None,
+                None,
+                None,
+                false,
+                None,
+            );
+            for ns in notif_states {
+                lg.observe_notification_state(ns, my_who);
+            }
+            let winner = match outcome {
+                "WIN" => Some(my_who as i32),
+                "LOSS" => Some(1i32 - my_who as i32),
+                _ => None,
+            };
+            lg.finish(1234, Some(my_who), winner, outcome, 1);
+            let path = dir.join(format!("{}.think.jsonl", lg.stem));
+            let text = std::fs::read_to_string(&path).expect("read think.jsonl");
+            let last = text.lines().last().expect("match_end line");
+            let val: serde_json::Value = serde_json::from_str(last).expect("valid match_end json");
+            let _ = std::fs::remove_dir_all(&dir);
+            val
+        }
+
+        // Case 1: Final RPC had opp alive == 1, but final notification has opp alive == 0 -> "normal".
+        // Also R1 notification shows my_who declared end first (and later opp end must not overwrite).
+        let rpc_r1 = pb::State {
+            round_number: 1,
+            phase: pb::PhaseType::Action as i32,
+            player: vec![
+                mk_player(&[(1301, false), (1202, false), (1303, false)], false),
+                mk_player(&[(1101, false), (1102, false), (1103, false)], false),
+            ],
+            ..Default::default()
+        };
+        let notif_r1_me_end = pb::State {
+            round_number: 1,
+            player: vec![
+                mk_player(&[(1301, false), (1202, false), (1303, false)], true),
+                mk_player(&[(1101, false), (1102, false), (1103, false)], false),
+            ],
+            ..Default::default()
+        };
+        let notif_r1_opp_end = pb::State {
+            round_number: 1,
+            player: vec![
+                mk_player(&[(1301, false), (1202, false), (1303, false)], false),
+                mk_player(&[(1101, false), (1102, false), (1103, false)], true),
+            ],
+            ..Default::default()
+        };
+        let notif_r4_kill = pb::State {
+            round_number: 4,
+            player: vec![
+                mk_player(&[(1301, false), (1202, true), (1303, true)], false),
+                mk_player(&[(1101, true), (1102, true), (1103, true)], false),
+            ],
+            ..Default::default()
+        };
+        let end_normal = run_case(
+            "normal",
+            "WIN",
+            &rpc_r1,
+            &[notif_r1_me_end, notif_r1_opp_end, notif_r4_kill],
+            0,
+        );
+        assert_eq!(end_normal["end_reason"], "normal");
+        assert_eq!(end_normal["my_alive_chars"], 1);
+        assert_eq!(end_normal["opp_alive_chars"], 0);
+        assert_eq!(end_normal["r1_first_end_who"], 0);
+        assert_eq!(end_normal["final_round"], 4);
+
+        // Case 2: Both sides still alive on final notification -> "concede".
+        let end_concede = run_case("concede", "WIN", &rpc_r1, &[], 0);
+        assert_eq!(end_concede["end_reason"], "concede");
+        assert_eq!(end_concede["my_alive_chars"], 3);
+        assert_eq!(end_concede["opp_alive_chars"], 3);
+        assert!(end_concede["r1_first_end_who"].is_null());
+
+        // Case 3: DRAW/UNKNOWN stays "unknown" when both alive, "normal" when a side hit 0 alive.
+        let end_unk = run_case("draw_unk_alive", "DRAW/UNKNOWN", &rpc_r1, &[], 0);
+        assert_eq!(end_unk["end_reason"], "unknown");
+        let notif_r2_opp_dead = pb::State {
+            round_number: 2,
+            player: vec![
+                mk_player(&[(1301, false)], false),
+                mk_player(&[(1101, true)], false),
+            ],
+            ..Default::default()
+        };
+        let end_unk_ko = run_case(
+            "draw_unk_ko",
+            "DRAW/UNKNOWN",
+            &rpc_r1,
+            &[notif_r2_opp_dead],
+            0,
+        );
+        assert_eq!(end_unk_ko["end_reason"], "normal");
+        assert_eq!(end_unk_ko["opp_alive_chars"], 0);
     }
 }

@@ -1,16 +1,18 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// King-of-the-Hill ("擂台") + Instant-Surrender Swap room supervisor
-// (native Node v26 TypeScript): keeps one live play.piovium.org room open.
-// - Instant forfeit (R0, or R1 with rpc<=8 and opp 3 alive / HP>=24): swaps
-//   immediately to the opponent's deck (win_streak reset to 0).
+// King-of-the-Hill ("擂台") room supervisor (native Node v26 TypeScript):
+// keeps one live play.piovium.org room open.
+// - Instant forfeit (R0, or R1 with rpc<=8 and opp 3 alive / HP>=24):
+//   keep_forfeit — keeps the current deck and preserves win_streak.
 // - Normal WIN: keeps the current deck and increments win_streak.
 // - LOSS / DRAW: swaps to the opponent's deck (win_streak reset to 0).
 // - UNKNOWN outcome: keeps the current deck unchanged.
-// Always logs extracted opponent decks to <runs-dir>/stolen_decks.jsonl and
-// picks up new checkpoints gracefully when <runs-dir>/current_deployed_upd.txt
-// changes and the child receives a single SIGINT.
+// Hides exact deck names from the public room title by default (--reveal-deck
+// to opt in), applies jittered exponential backoff (15s->30s->60s + 0..3s) on
+// no-room / 409 Conflict exits, logs extracted opponent decks to
+// <runs-dir>/stolen_decks.jsonl, and picks up new checkpoints gracefully when
+// <runs-dir>/current_deployed_upd.txt changes and the child receives SIGINT.
 
 import console from "node:console";
 import fs from "node:fs";
@@ -36,6 +38,7 @@ interface CliConfig {
   searchMaxActions: number;
   preset: string | null;
   precision: string | null;
+  revealDeck: boolean;
 }
 
 interface SlotDeckConfig {
@@ -68,6 +71,7 @@ Options:
   --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
   --preset <name>              Optional preset passed through to retaim-ai bot
   --precision <f16|bf16|f32>   Optional precision override passed through to retaim-ai bot
+  --reveal-deck                Include deck character names in the public room title (default: hidden)
   -h, --help                   Show this help message and exit`);
 }
 
@@ -107,6 +111,7 @@ function parseArgs(argv: readonly string[]): CliConfig {
     searchMaxActions: 16,
     preset: null,
     precision: null,
+    revealDeck: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -180,6 +185,9 @@ function parseArgs(argv: readonly string[]): CliConfig {
         i++;
         break;
       }
+      case "--reveal-deck":
+        cfg.revealDeck = true;
+        break;
       default:
         console.error(`Unknown option: ${arg}`);
         printUsage();
@@ -206,9 +214,10 @@ function shortDeckTag(baseLabel: string): string {
   return truncateChars(baseLabel, 3);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const BACKOFF_BASE_MS = 15_000;
+const BACKOFF_MAX_MS = 60_000;
+const BACKOFF_JITTER_MS = 3_000;
+const HEALTHY_SESSION_MS = 60_000;
 
 function findGameLogForRoom(
   matchesDir: string,
@@ -292,12 +301,29 @@ ensureSeedDeck(cfg, slotDeckPath);
 
 let stopping = false;
 let activeChild: ChildProcess | null = null;
+const stopController = new AbortController();
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.on(sig, () => {
     stopping = true;
+    stopController.abort();
     if (activeChild && !activeChild.killed) {
       activeChild.kill("SIGINT");
     }
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  if (stopping || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      stopController.signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    stopController.signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -312,9 +338,12 @@ function log(line: string): void {
 async function waitForServer(): Promise<boolean> {
   while (!stopping) {
     try {
-      await fetch(`${cfg.serverUrl}/api/rooms`, { signal: AbortSignal.timeout(5000) });
+      await fetch(`${cfg.serverUrl}/api/rooms`, {
+        signal: AbortSignal.any([AbortSignal.timeout(5000), stopController.signal]),
+      });
       return true;
     } catch (err) {
+      if (stopping) return false;
       const msg = err instanceof Error ? err.message : String(err);
       log(`Server unreachable (${msg}); retrying in 15s (zero GPU churn)...`);
       await sleep(15_000);
@@ -325,15 +354,23 @@ async function waitForServer(): Promise<boolean> {
 
 log("King-of-the-Hill room supervisor (TypeScript) started.");
 
+let noRoomBackoffAttempts = 0;
+
 while (!stopping) {
   if (!(await waitForServer())) break;
   const { ckpt, tag, updNum } = resolveCheckpointAndTag(cfg, updPath);
   const deck = readSlotDeck(slotDeckPath);
   const baseLabel = (deck.label || "通用").replace(/^克隆:/, "");
   const streak = Math.max(0, Math.floor(deck.win_streak ?? 0));
-  const shortTag = shortDeckTag(baseLabel);
-  const front = streak >= 1 ? `🤖🔥${streak} ${shortTag}` : `🤖${shortTag}`;
-  const rawRoomName = `${front} · Retaim ${tag} ${baseLabel}`;
+  let rawRoomName: string;
+  if (cfg.revealDeck) {
+    const shortTag = shortDeckTag(baseLabel);
+    const front = streak >= 1 ? `🤖🔥${streak} ${shortTag}` : `🤖${shortTag}`;
+    rawRoomName = `${front} · Retaim ${tag} ${baseLabel}`;
+  } else {
+    const front = streak >= 1 ? `🤖🔥${streak}` : "🤖";
+    rawRoomName = `${front} · Retaim ${tag}`;
+  }
   const roomName = truncateChars(rawRoomName, 60);
 
   const args = [
@@ -354,11 +391,19 @@ while (!stopping) {
     args.push("--precision", cfg.precision);
   }
 
-  log(`Spawning: ${roomName} (ckpt=${path.basename(ckpt)}, deck=${deck.share_code})`);
+  log(
+    `Spawning: ${roomName} (ckpt=${path.basename(ckpt)}, label=${baseLabel}, streak=${streak}, reveal_deck=${cfg.revealDeck}, deck=${deck.share_code})`,
+  );
   const startedAtMs = Date.now();
-  let createdRoomId: string | null = null;
 
-  const exitCode = await new Promise<number>((resolve) => {
+  const { exitCode, createdRoomId, sawConflict409 } = await new Promise<{
+    exitCode: number;
+    createdRoomId: string | null;
+    sawConflict409: boolean;
+  }>((resolve) => {
+    let roomId: string | null = null;
+    let conflict409 = false;
+    let outputTail = "";
     const child = spawn(cfg.botBin, args, {
       cwd: REPO_ROOT,
       stdio: ["ignore", "pipe", "pipe"],
@@ -371,30 +416,39 @@ while (!stopping) {
     const onChunk = (chunk: Buffer): void => {
       const text = chunk.toString("utf8");
       logStream.write(text);
-      const m = text.match(/created room (\d+)/);
-      if (m && m[1]) {
-        createdRoomId = m[1];
-        log(`Live room active: #${createdRoomId} (${roomName})`);
+      const combined = outputTail + text;
+      outputTail = combined.slice(-128);
+      if (!roomId) {
+        const m = text.match(/created room (\d+)/);
+        if (m && m[1]) {
+          roomId = m[1];
+          log(`Live room active: #${roomId} (${roomName})`);
+        }
+      }
+      if (/409\s*Conflict|HTTP\s+409|status[:=\s]+409/i.test(combined)) {
+        conflict409 = true;
       }
     };
     child.stdout?.on("data", onChunk);
     child.stderr?.on("data", onChunk);
     child.on("close", (code, signal) => {
       activeChild = null;
-      log(`Child exited (code=${code}, signal=${signal}, room=${createdRoomId ?? "none"})`);
-      resolve(code ?? 1);
+      log(`Child exited (code=${code}, signal=${signal}, room=${roomId ?? "none"})`);
+      resolve({ exitCode: code ?? 1, createdRoomId: roomId, sawConflict409: conflict409 });
     });
     child.on("error", (err) => {
       activeChild = null;
       log(`Child spawn error: ${err.message}`);
-      resolve(1);
+      resolve({ exitCode: 1, createdRoomId: roomId, sawConflict409: conflict409 });
     });
   });
 
   // Always check for a finished gameLog (works for normal finish AND instant forfeit/concede!)
+  let gameLogFound = false;
   if (createdRoomId) {
     const gameLog = findGameLogForRoom(matchesDir, createdRoomId, startedAtMs);
     if (gameLog) {
+      gameLogFound = true;
       const thinkPath = gameLog.replace(/\.json$/, ".think.jsonl");
       try {
         const extracted = extractOpponentDeckFromGameLog(
@@ -402,7 +456,7 @@ while (!stopping) {
           fs.existsSync(thinkPath) ? thinkPath : null,
         );
         const nowIso = new Date().toISOString();
-        let decision: "swap_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
+        let decision: "keep_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
         let swapped = false;
         let resultingStreak = streak;
 
@@ -410,21 +464,10 @@ while (!stopping) {
         const prevAge = Math.max(0, Math.floor(deck.deck_age_matches ?? 0));
         let resultingAge = prevAge;
         if (extracted.is_instant_forfeit) {
-          decision = "swap_forfeit";
-          swapped = true;
-          resultingStreak = 0;
-          resultingAge = 0;
-          writeJsonAtomic(slotDeckPath, {
-            share_code: extracted.share_code,
-            label: extracted.label,
-            win_streak: 0,
-            deck_source: "stolen",
-            deck_age_matches: 0,
-            parent_room_id: Number(createdRoomId),
-            source_room: Number(createdRoomId),
-            source_opp: extracted.opp_name,
-            updated_at: nowIso,
-          });
+          decision = "keep_forfeit";
+          swapped = false;
+          resultingStreak = streak;
+          resultingAge = prevAge;
         } else if (extracted.outcome === "WIN") {
           decision = "keep_win";
           swapped = false;
@@ -485,9 +528,9 @@ while (!stopping) {
           }) + "\n",
         );
 
-        if (decision === "swap_forfeit") {
+        if (decision === "keep_forfeit") {
           log(
-            `Instant forfeit (R${extracted.final_round}, rpc=${extracted.rpc_count}, opp=${extracted.opp_alive_count}c/${extracted.opp_total_hp}hp) from ${extracted.opp_name} -> swapped to ${extracted.label} (${extracted.share_code})`,
+            `Instant forfeit (R${extracted.final_round}, rpc=${extracted.rpc_count}, opp=${extracted.opp_alive_count}c/${extracted.opp_total_hp}hp) from ${extracted.opp_name} -> keep_forfeit, keeping ${baseLabel} (streak=${resultingStreak})`,
           );
         } else if (decision === "keep_win") {
           log(
@@ -510,7 +553,30 @@ while (!stopping) {
   }
 
   if (stopping) break;
-  await sleep(exitCode === 0 ? 1500 : 3000);
+
+  const sessionDurationMs = Date.now() - startedAtMs;
+  const healthySession =
+    createdRoomId !== null &&
+    (gameLogFound || (!sawConflict409 && exitCode === 0 && sessionDurationMs >= HEALTHY_SESSION_MS));
+  const hadRoomFailure = createdRoomId === null || (sawConflict409 && !gameLogFound && exitCode !== 0);
+
+  if (healthySession) {
+    noRoomBackoffAttempts = 0;
+    await sleep(exitCode === 0 ? 1500 : 3000);
+  } else if (hadRoomFailure) {
+    const exponent = Math.min(noRoomBackoffAttempts, 2); // 15s -> 30s -> 60s cap
+    const baseDelayMs = Math.min(BACKOFF_BASE_MS * 2 ** exponent, BACKOFF_MAX_MS);
+    const jitterMs = Math.floor(Math.random() * (BACKOFF_JITTER_MS + 1));
+    const delayMs = baseDelayMs + jitterMs;
+    noRoomBackoffAttempts += 1;
+    const reason = sawConflict409 ? "409 Conflict" : "no room created";
+    log(
+      `Backing off ${(delayMs / 1000).toFixed(1)}s (${reason}, attempt=${noRoomBackoffAttempts}, exit=${exitCode})`,
+    );
+    await sleep(delayMs);
+  } else {
+    await sleep(exitCode === 0 ? 1500 : 3000);
+  }
 }
 log("King-of-the-Hill room supervisor exited cleanly.");
 logStream.end();
