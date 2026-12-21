@@ -1746,8 +1746,12 @@ pub fn hook_1722(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1730(ctx: &mut EngineCtx<'_>) {
-    let mut l_longing = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") };
-    let _ = { let _val = (HVal::Int((HVal::Int(({ let a = (l_longing.clone()).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }).as_i32())).as_i32().saturating_add((if (HVal::Bool((l_longing.clone()).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy() { HVal::Int(1i32) } else { HVal::Int(0i32) }).as_i32()))).as_i32(); let _kind = HealKind::Normal; let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+    let mut l_healValue = HVal::Int((HVal::Int(({ let a = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }).as_i32())).as_i32().saturating_add((if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy() { HVal::Int(1i32) } else { HVal::Int(0i32) }).as_i32()));
+    if (HVal::Bool((l_healValue.clone()).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy() {
+{
+let _ = { let _val = (l_healValue.clone()).as_i32(); let _kind = HealKind::Normal; let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+}
+}
 }
 #[inline(never)]
 pub fn hook_1738(ctx: &mut EngineCtx<'_>) {

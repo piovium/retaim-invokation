@@ -640,7 +640,7 @@ pub fn hook_500(ctx: &mut EngineCtx<'_>) {
       }; let _arg_0 = HVal::Int(0i32); let _arg_1 = HVal::Int(3i32); h_call_method(ctx, &r, "slice", &[_arg_0, _arg_1]) };
     let _ = { let us = (l_blocks.clone()).to_uids(); for u in us { ctx.discard(u); } HVal::Null };
     let mut l_target = { let l = ctx.query(203, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };
-    if (l_target.clone()).is_truthy() {
+    if ({ let lv = l_target.clone(); if lv.is_truthy() { HVal::Bool(({ let o = l_blocks.clone(); h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy() {
 {
 let _ = { let _val = ({ let o = l_blocks.clone(); h_get_prop(ctx, &o, "length") }).as_i32(); let _kind = HealKind::Normal; let ts = (l_target.clone()).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
 let _ = { let us = (l_target.clone()).to_uids(); for u in us { ctx.increase_max_health(u, ({ let o = l_blocks.clone(); h_get_prop(ctx, &o, "length") }).as_i32()); } HVal::Null };

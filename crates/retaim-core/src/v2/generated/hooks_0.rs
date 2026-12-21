@@ -1961,8 +1961,12 @@ pub fn hook_1720(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1728(ctx: &mut EngineCtx<'_>) {
-    let mut l_longing = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") };
-    let _ = { let _val = (HVal::Int(({ let a = (l_longing.clone()).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }).as_i32())).as_i32(); let _kind = HealKind::Normal; let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+    let mut l_healValue = HVal::Int(({ let a = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }).as_i32());
+    if (HVal::Bool((l_healValue.clone()).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy() {
+{
+let _ = { let _val = (l_healValue.clone()).as_i32(); let _kind = HealKind::Normal; let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+}
+}
 }
 #[inline(never)]
 pub fn hook_1736(ctx: &mut EngineCtx<'_>) {

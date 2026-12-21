@@ -1062,19 +1062,6 @@ pub fn step_resolver_frame(
     stack: &mut ContStack,
 ) -> ResolverStep {
     if state.is_terminal() {
-        for frame in stack.active_frames() {
-            if let ContFrame::IterTriggers {
-                post_clear_plunging_who,
-                ..
-            } = *frame
-                && post_clear_plunging_who < 2
-            {
-                let p = &mut state.players[post_clear_plunging_who as usize];
-                if p.plunging == PlungingKind::Consumed {
-                    p.plunging = PlungingKind::None;
-                }
-            }
-        }
         stack.clear();
         state.waiting = WaitingV2::GameOver;
         return ResolverStep::Paused;
@@ -1124,10 +1111,8 @@ pub fn step_resolver_frame(
                 stack.pop_frame();
                 stack.triggers_len = trig_start;
                 if post_clear_plunging_who < 2 {
-                    let p = &mut state.players[post_clear_plunging_who as usize];
-                    if p.plunging == PlungingKind::Consumed {
-                        p.plunging = PlungingKind::None;
-                    }
+                    state.players[post_clear_plunging_who as usize].plunging =
+                        PlungingKind::Eligible;
                 }
                 return ResolverStep::Continue;
             }
@@ -1563,11 +1548,7 @@ fn dispatch_queued_event(
                 return ResolverStep::Continue;
             };
             let post_clear = match event {
-                QueuedEventV2::UseSkill {
-                    trigger: TriggerOn::OnUseSkill,
-                    who,
-                    ..
-                } => who,
+                QueuedEventV2::SwitchActive { who, .. } => who,
                 _ => 255,
             };
             let triggers = collect_triggered_skills(reg, state, &event, trigger);

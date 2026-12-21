@@ -2636,7 +2636,7 @@ impl<'a> EngineCtx<'a> {
                 def_idx,
                 entry_status: EntryStatusKind::Settled,
                 not_initial: true,
-                uninit_vars: true,
+                uninit_vars: false,
                 vars,
             });
         }
@@ -2877,7 +2877,6 @@ impl<'a> EngineCtx<'a> {
         }
         let p = &mut self.state.players[who as usize];
         p.active_char_uid = target_uid;
-        p.plunging = PlungingKind::Eligible;
         self.batch.pending_events.push(QueuedEventV2::SwitchActive {
             who,
             from_uid,
