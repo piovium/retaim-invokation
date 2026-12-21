@@ -47,6 +47,10 @@ pub struct ArenaSideConfig {
     pub ood_tail_threshold: f32,
     /// Minimum number of top-prior root candidates preserved by Action-root nucleus pruning.
     pub root_min_keep: usize,
+    /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled).
+    pub opp_burst_tilt: f32,
+    /// Opt-in dynamic early-stopping based on live inter-world `world_q_std` variance.
+    pub adaptive_budget: bool,
 }
 
 impl ArenaSideConfig {
@@ -61,6 +65,8 @@ impl ArenaSideConfig {
             use_opp_oracle_leaf: self.use_opp_oracle_leaf,
             ood_tail_threshold: self.ood_tail_threshold,
             root_min_keep: self.root_min_keep.max(2),
+            opp_burst_tilt: self.opp_burst_tilt,
+            adaptive_budget: self.adaptive_budget,
         })
     }
 
@@ -87,8 +93,14 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let bt_tag = if self.opp_burst_tilt.is_finite() && self.opp_burst_tilt > 0.0 {
+                format!(", bt={:.2}", self.opp_burst_tilt.min(3.0))
+            } else {
+                String::new()
+            };
+            let ab_tag = if self.adaptive_budget { ", ab" } else { "" };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -728,6 +740,8 @@ pub fn run_arena(
                     "use_opp_oracle_leaf": cfg.side_a.use_opp_oracle_leaf,
                     "ood_tail_threshold": cfg.side_a.ood_tail_threshold,
                     "root_min_keep": cfg.side_a.root_min_keep.max(2),
+                    "opp_burst_tilt": cfg.side_a.opp_burst_tilt,
+                    "adaptive_budget": cfg.side_a.adaptive_budget,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -740,6 +754,8 @@ pub fn run_arena(
                     "use_opp_oracle_leaf": cfg.side_b.use_opp_oracle_leaf,
                     "ood_tail_threshold": cfg.side_b.ood_tail_threshold,
                     "root_min_keep": cfg.side_b.root_min_keep.max(2),
+                    "opp_burst_tilt": cfg.side_b.opp_burst_tilt,
+                    "adaptive_budget": cfg.side_b.adaptive_budget,
                 },
             },
             "results": {
