@@ -913,8 +913,8 @@ def _compute_ppo_loss(
     clip_coef: float,
     vf_coef: float,
     belief_coef: float,
-    cur_ent_coef: float,
-    lambda_kl: float,
+    cur_ent_coef: float | torch.Tensor,
+    lambda_kl: float | torch.Tensor,
     amp_dtype: torch.dtype | None,
     sp_only_value_loss: bool = False,
     pwin_z_weight: float = 0.50,
@@ -1554,6 +1554,9 @@ def run_training(cfg: TrainConfig) -> None:
         return metrics.clone()
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
+    # Static 0-D GPU tensors prevent Dynamo recompiles/guards as schedules vary `ent_coef`/`lambda_kl`.
+    ent_c_t = torch.zeros((), device=device, dtype=torch.float32)
+    lam_kl_t = torch.zeros((), device=device, dtype=torch.float32)
 
     mark_step = (
         torch.compiler.cudagraph_mark_step_begin
@@ -2154,6 +2157,8 @@ def run_training(cfg: TrainConfig) -> None:
 
             # ---- 4. PPO + R-NaD + HL-Gauss + EOR + Belief Optimization ----
             t_opt0 = time.perf_counter()
+            ent_c_t.fill_(cur_ent_coef)
+            lam_kl_t.fill_(lambda_kl)
             metrics_acc = torch.zeros((13,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
@@ -2184,8 +2189,8 @@ def run_training(cfg: TrainConfig) -> None:
                         all_ko.index_select(0, idx),
                         all_surv.index_select(0, idx),
                         reg_slice,
-                        cur_ent_coef,
-                        lambda_kl,
+                        ent_c_t,
+                        lam_kl_t,
                     )
                     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                     if not bool(torch.isfinite(gn).item()):

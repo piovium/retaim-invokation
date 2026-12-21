@@ -219,6 +219,13 @@ def _self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, backend: 
 
         with sdpa_kernel(SDPBackend.MATH):
             return F.scaled_dot_product_attention(q, k, v)
+    if backend == "sdpa" and q.is_cuda:
+        # Measured on Blackwell sm_120 (B=16384, h=6, hd=64, BF16): cuDNN SDPA beats Flash/auto
+        # by 14% on unmasked 32x32 (8.96 vs 10.41 ms) and 19% on 9x32 (6.54 vs 8.08 ms).
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+            return F.scaled_dot_product_attention(q, k, v)
     if backend == "efficient" and q.is_cuda:
         return F.scaled_dot_product_attention(q, k, v)
     return F.scaled_dot_product_attention(q, k, v)
