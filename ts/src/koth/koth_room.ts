@@ -1,0 +1,516 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// King-of-the-Hill ("擂台") + Instant-Surrender Swap room supervisor
+// (native Node v26 TypeScript): keeps one live play.piovium.org room open.
+// - Instant forfeit (R0, or R1 with rpc<=8 and opp 3 alive / HP>=24): swaps
+//   immediately to the opponent's deck (win_streak reset to 0).
+// - Normal WIN: keeps the current deck and increments win_streak.
+// - LOSS / DRAW: swaps to the opponent's deck (win_streak reset to 0).
+// - UNKNOWN outcome: keeps the current deck unchanged.
+// Always logs extracted opponent decks to <runs-dir>/stolen_decks.jsonl and
+// picks up new checkpoints gracefully when <runs-dir>/current_deployed_upd.txt
+// changes and the child receives a single SIGINT.
+
+import console from "node:console";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { extractOpponentDeckFromGameLog } from "./extract_opp_deck.ts";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+
+interface CliConfig {
+  slot: number;
+  checkpoint: string | null;
+  checkpointTemplate: string;
+  tag: string | null;
+  deckCode: string | null;
+  deckLabel: string | null;
+  serverUrl: string;
+  botBin: string;
+  runsDir: string;
+  searchWorlds: number;
+  searchSims: number;
+  searchMaxActions: number;
+  preset: string | null;
+  precision: string | null;
+}
+
+interface SlotDeckConfig {
+  share_code: string;
+  label?: string;
+  win_streak?: number;
+  deck_source?: "seed" | "stolen";
+  deck_age_matches?: number;
+  parent_room_id?: number;
+  source_room?: number;
+  source_opp?: string;
+  updated_at?: string;
+}
+
+function printUsage(): void {
+  console.log(`Usage: node ts/src/koth/koth_room.ts [OPTIONS]
+
+Options:
+  --slot <N>                   Room slot number (positive integer, default: 1)
+  --checkpoint <path>          Direct checkpoint path (overrides template & current_deployed_upd.txt)
+  --checkpoint-template <path> Template with {upd} placeholder (default: checkpoints/pt_bw_d384_l6_univ_u{upd}.ema.safetensors)
+  --tag <str>                  Room label tag (e.g. v5-u5725; auto-derived from checkpoint if omitted)
+  --deck-code <68-char>        Optional seed share code used when slot<N>_deck.json does not exist yet
+  --deck-label <str>           Optional label for the seed deck (default: 种子卡组)
+  --server <url>               Game server URL (default: https://play.piovium.org)
+  --bin <path>                 Path to retaim-ai binary (default: <repo>/target/release/retaim-ai)
+  --runs-dir <path>            State/log directory (default: <repo>/runs)
+  --search-worlds <n>          SO-ISMCTS worlds (default: 32)
+  --search-sims <n>            SO-ISMCTS sims per world (default: 128)
+  --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
+  --preset <name>              Optional preset passed through to retaim-ai bot
+  --precision <f16|bf16|f32>   Optional precision override passed through to retaim-ai bot
+  -h, --help                   Show this help message and exit`);
+}
+
+function parsePositiveInt(flag: string, raw: string | undefined): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    console.error(`Invalid value for ${flag}: ${raw ?? "(missing)"}`);
+    process.exit(1);
+  }
+  return n;
+}
+
+function requireValue(flag: string, raw: string | undefined): string {
+  if (raw === undefined || raw.length === 0) {
+    console.error(`Missing value for ${flag}`);
+    process.exit(1);
+  }
+  return raw;
+}
+
+function parseArgs(argv: readonly string[]): CliConfig {
+  const cfg: CliConfig = {
+    slot: 1,
+    checkpoint: null,
+    checkpointTemplate: path.join(
+      REPO_ROOT,
+      "checkpoints/pt_bw_d384_l6_univ_u{upd}.ema.safetensors",
+    ),
+    tag: null,
+    deckCode: null,
+    deckLabel: null,
+    serverUrl: "https://play.piovium.org",
+    botBin: path.join(REPO_ROOT, "target/release/retaim-ai"),
+    runsDir: path.join(REPO_ROOT, "runs"),
+    searchWorlds: 32,
+    searchSims: 128,
+    searchMaxActions: 16,
+    preset: null,
+    precision: null,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    switch (arg) {
+      case "-h":
+      case "--help":
+        printUsage();
+        process.exit(0);
+        break;
+      case "--slot":
+        cfg.slot = parsePositiveInt(arg, next);
+        i++;
+        break;
+      case "--checkpoint":
+        cfg.checkpoint = path.resolve(requireValue(arg, next));
+        i++;
+        break;
+      case "--checkpoint-template":
+        cfg.checkpointTemplate = path.resolve(requireValue(arg, next));
+        i++;
+        break;
+      case "--tag":
+        cfg.tag = requireValue(arg, next);
+        i++;
+        break;
+      case "--deck-code":
+        cfg.deckCode = requireValue(arg, next).trim();
+        i++;
+        break;
+      case "--deck-label":
+        cfg.deckLabel = requireValue(arg, next);
+        i++;
+        break;
+      case "--server":
+        cfg.serverUrl = requireValue(arg, next).replace(/\/+$/, "");
+        i++;
+        break;
+      case "--bin":
+        cfg.botBin = path.resolve(requireValue(arg, next));
+        i++;
+        break;
+      case "--runs-dir":
+        cfg.runsDir = path.resolve(requireValue(arg, next));
+        i++;
+        break;
+      case "--search-worlds":
+        cfg.searchWorlds = parsePositiveInt(arg, next);
+        i++;
+        break;
+      case "--search-sims":
+        cfg.searchSims = parsePositiveInt(arg, next);
+        i++;
+        break;
+      case "--search-max-actions":
+        cfg.searchMaxActions = parsePositiveInt(arg, next);
+        i++;
+        break;
+      case "--preset":
+        cfg.preset = requireValue(arg, next);
+        i++;
+        break;
+      case "--precision": {
+        const prec = requireValue(arg, next);
+        if (prec !== "f16" && prec !== "bf16" && prec !== "f32") {
+          console.error(`Invalid value for --precision: ${prec} (expected f16, bf16, or f32)`);
+          process.exit(1);
+        }
+        cfg.precision = prec;
+        i++;
+        break;
+      }
+      default:
+        console.error(`Unknown option: ${arg}`);
+        printUsage();
+        process.exit(1);
+    }
+  }
+
+  return cfg;
+}
+
+function truncateChars(str: string, maxLen: number): string {
+  const chars = Array.from(str);
+  return chars.length <= maxLen ? str : chars.slice(0, maxLen).join("");
+}
+
+function shortDeckTag(baseLabel: string): string {
+  const parts = baseLabel
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return parts.map((p) => Array.from(p)[0] ?? "").join("");
+  }
+  return truncateChars(baseLabel, 3);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function findGameLogForRoom(
+  matchesDir: string,
+  roomId: string | null,
+  startedAtMs: number,
+): string | null {
+  if (!roomId || !fs.existsSync(matchesDir)) return null;
+  const suffix = `_room${roomId}.json`;
+  const candidates = fs
+    .readdirSync(matchesDir)
+    .filter((f) => f.endsWith(suffix))
+    .map((f) => {
+      const full = path.join(matchesDir, f);
+      return { full, mtimeMs: fs.statSync(full).mtimeMs };
+    })
+    .filter((x) => x.mtimeMs >= startedAtMs - 2000)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.full ?? null;
+}
+
+function readSlotDeck(slotPath: string): SlotDeckConfig {
+  return JSON.parse(fs.readFileSync(slotPath, "utf8")) as SlotDeckConfig;
+}
+
+function writeJsonAtomic(filePath: string, data: SlotDeckConfig): void {
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  fs.renameSync(tmp, filePath);
+}
+
+function resolveCheckpointAndTag(
+  cfg: CliConfig,
+  updPath: string,
+): { ckpt: string; tag: string; updNum: number | null } {
+  if (cfg.checkpoint) {
+    const match = path.basename(cfg.checkpoint).match(/u(\d+)/);
+    const updNum = match && match[1] ? Number(match[1]) : null;
+    const tag = cfg.tag ?? (updNum !== null ? `v5-u${updNum}` : "v5");
+    return { ckpt: cfg.checkpoint, tag, updNum };
+  }
+  if (!fs.existsSync(updPath)) {
+    throw new Error(
+      `Neither --checkpoint nor ${updPath} exists. Pass --checkpoint <path> or create current_deployed_upd.txt.`,
+    );
+  }
+  const upd = fs.readFileSync(updPath, "utf8").trim();
+  const ckpt = cfg.checkpointTemplate.replaceAll("{upd}", upd);
+  const parsedUpd = /^\d+$/.test(upd) ? Number(upd) : null;
+  const tag = cfg.tag ?? `v5-u${upd}`;
+  return { ckpt, tag, updNum: parsedUpd };
+}
+
+function ensureSeedDeck(cfg: CliConfig, slotDeckPath: string): void {
+  if (fs.existsSync(slotDeckPath)) return;
+  if (!cfg.deckCode) {
+    console.error(
+      `Missing ${slotDeckPath} and no --deck-code provided. Pass --deck-code <68-char> [--deck-label <str>] to seed slot ${cfg.slot}.`,
+    );
+    process.exit(1);
+  }
+  writeJsonAtomic(slotDeckPath, {
+    share_code: cfg.deckCode,
+    label: cfg.deckLabel ?? "种子卡组",
+    win_streak: 0,
+    deck_source: "seed",
+    deck_age_matches: 0,
+    updated_at: new Date().toISOString(),
+  });
+}
+
+const cfg = parseArgs(process.argv.slice(2));
+const matchesDir = path.join(cfg.runsDir, "matches");
+const slotDeckPath = path.join(cfg.runsDir, `slot${cfg.slot}_deck.json`);
+const pidPath = path.join(cfg.runsDir, `bot_room${cfg.slot}.pid`);
+const logPath = path.join(cfg.runsDir, `bot_room${cfg.slot}.log`);
+const updPath = path.join(cfg.runsDir, "current_deployed_upd.txt");
+const stolenPath = path.join(cfg.runsDir, "stolen_decks.jsonl");
+
+fs.mkdirSync(matchesDir, { recursive: true });
+ensureSeedDeck(cfg, slotDeckPath);
+
+let stopping = false;
+let activeChild: ChildProcess | null = null;
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.on(sig, () => {
+    stopping = true;
+    if (activeChild && !activeChild.killed) {
+      activeChild.kill("SIGINT");
+    }
+  });
+}
+
+const logStream = fs.createWriteStream(logPath, { flags: "a" });
+function log(line: string): void {
+  const ts = new Date().toISOString();
+  const msg = `[${ts}] [slot${cfg.slot}] ${line}\n`;
+  logStream.write(msg);
+  process.stdout.write(msg);
+}
+
+async function waitForServer(): Promise<boolean> {
+  while (!stopping) {
+    try {
+      await fetch(`${cfg.serverUrl}/api/rooms`, { signal: AbortSignal.timeout(5000) });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log(`Server unreachable (${msg}); retrying in 15s (zero GPU churn)...`);
+      await sleep(15_000);
+    }
+  }
+  return false;
+}
+
+log("King-of-the-Hill room supervisor (TypeScript) started.");
+
+while (!stopping) {
+  if (!(await waitForServer())) break;
+  const { ckpt, tag, updNum } = resolveCheckpointAndTag(cfg, updPath);
+  const deck = readSlotDeck(slotDeckPath);
+  const baseLabel = (deck.label || "通用").replace(/^克隆:/, "");
+  const streak = Math.max(0, Math.floor(deck.win_streak ?? 0));
+  const shortTag = shortDeckTag(baseLabel);
+  const front = streak >= 1 ? `🤖🔥${streak} ${shortTag}` : `🤖${shortTag}`;
+  const rawRoomName = `${front} · Retaim ${tag} ${baseLabel}`;
+  const roomName = truncateChars(rawRoomName, 60);
+
+  const args = [
+    "bot",
+    "--server", cfg.serverUrl,
+    "--name", roomName,
+    "--deck-code", deck.share_code,
+    "--checkpoint", ckpt,
+    "--search-worlds", String(cfg.searchWorlds),
+    "--search-sims", String(cfg.searchSims),
+    "--search-max-actions", String(cfg.searchMaxActions),
+    "--log-dir", matchesDir,
+  ];
+  if (cfg.preset) {
+    args.push("--preset", cfg.preset);
+  }
+  if (cfg.precision) {
+    args.push("--precision", cfg.precision);
+  }
+
+  log(`Spawning: ${roomName} (ckpt=${path.basename(ckpt)}, deck=${deck.share_code})`);
+  const startedAtMs = Date.now();
+  let createdRoomId: string | null = null;
+
+  const exitCode = await new Promise<number>((resolve) => {
+    const child = spawn(cfg.botBin, args, {
+      cwd: REPO_ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    activeChild = child;
+    if (child.pid !== undefined) {
+      fs.writeFileSync(pidPath, `${child.pid}\n`);
+    }
+
+    const onChunk = (chunk: Buffer): void => {
+      const text = chunk.toString("utf8");
+      logStream.write(text);
+      const m = text.match(/created room (\d+)/);
+      if (m && m[1]) {
+        createdRoomId = m[1];
+        log(`Live room active: #${createdRoomId} (${roomName})`);
+      }
+    };
+    child.stdout?.on("data", onChunk);
+    child.stderr?.on("data", onChunk);
+    child.on("close", (code, signal) => {
+      activeChild = null;
+      log(`Child exited (code=${code}, signal=${signal}, room=${createdRoomId ?? "none"})`);
+      resolve(code ?? 1);
+    });
+    child.on("error", (err) => {
+      activeChild = null;
+      log(`Child spawn error: ${err.message}`);
+      resolve(1);
+    });
+  });
+
+  // Always check for a finished gameLog (works for normal finish AND instant forfeit/concede!)
+  if (createdRoomId) {
+    const gameLog = findGameLogForRoom(matchesDir, createdRoomId, startedAtMs);
+    if (gameLog) {
+      const thinkPath = gameLog.replace(/\.json$/, ".think.jsonl");
+      try {
+        const extracted = extractOpponentDeckFromGameLog(
+          gameLog,
+          fs.existsSync(thinkPath) ? thinkPath : null,
+        );
+        const nowIso = new Date().toISOString();
+        let decision: "swap_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
+        let swapped = false;
+        let resultingStreak = streak;
+
+        const decisionSource: "seed" | "stolen" = deck.deck_source ?? "seed";
+        const prevAge = Math.max(0, Math.floor(deck.deck_age_matches ?? 0));
+        let resultingAge = prevAge;
+        if (extracted.is_instant_forfeit) {
+          decision = "swap_forfeit";
+          swapped = true;
+          resultingStreak = 0;
+          resultingAge = 0;
+          writeJsonAtomic(slotDeckPath, {
+            share_code: extracted.share_code,
+            label: extracted.label,
+            win_streak: 0,
+            deck_source: "stolen",
+            deck_age_matches: 0,
+            parent_room_id: Number(createdRoomId),
+            source_room: Number(createdRoomId),
+            source_opp: extracted.opp_name,
+            updated_at: nowIso,
+          });
+        } else if (extracted.outcome === "WIN") {
+          decision = "keep_win";
+          swapped = false;
+          resultingStreak = streak + 1;
+          resultingAge = prevAge + 1;
+          writeJsonAtomic(slotDeckPath, {
+            ...deck,
+            label: baseLabel,
+            win_streak: resultingStreak,
+            deck_source: decisionSource,
+            deck_age_matches: resultingAge,
+            updated_at: nowIso,
+          });
+        } else if (extracted.outcome === "LOSS" || extracted.outcome === "DRAW") {
+          decision = "swap_loss";
+          swapped = true;
+          resultingStreak = 0;
+          resultingAge = 0;
+          writeJsonAtomic(slotDeckPath, {
+            share_code: extracted.share_code,
+            label: extracted.label,
+            win_streak: 0,
+            deck_source: "stolen",
+            deck_age_matches: 0,
+            parent_room_id: Number(createdRoomId),
+            source_room: Number(createdRoomId),
+            source_opp: extracted.opp_name,
+            updated_at: nowIso,
+          });
+        } else {
+          decision = "keep_unknown";
+          swapped = false;
+          resultingAge = prevAge + 1;
+        }
+
+        fs.appendFileSync(
+          stolenPath,
+          JSON.stringify({
+            ts: nowIso,
+            slot: cfg.slot,
+            room_id: Number(createdRoomId),
+            parent_room_id: deck.parent_room_id ?? null,
+            deck_source: decisionSource,
+            deck_age_matches: prevAge,
+            opp_name: extracted.opp_name,
+            label: extracted.label,
+            characters: extracted.characters,
+            share_code: extracted.share_code,
+            checkpoint_upd: updNum,
+            game_log: path.basename(gameLog),
+            outcome: extracted.outcome,
+            final_round: extracted.final_round,
+            rpc_count: extracted.rpc_count,
+            is_instant_forfeit: extracted.is_instant_forfeit,
+            swapped,
+            decision,
+            win_streak: resultingStreak,
+          }) + "\n",
+        );
+
+        if (decision === "swap_forfeit") {
+          log(
+            `Instant forfeit (R${extracted.final_round}, rpc=${extracted.rpc_count}, opp=${extracted.opp_alive_count}c/${extracted.opp_total_hp}hp) from ${extracted.opp_name} -> swapped to ${extracted.label} (${extracted.share_code})`,
+          );
+        } else if (decision === "keep_win") {
+          log(
+            `Defended title (WIN R${extracted.final_round}, rpc=${extracted.rpc_count}, streak=${resultingStreak}) vs ${extracted.opp_name} (${extracted.label}) -> keeping ${baseLabel}`,
+          );
+        } else if (decision === "swap_loss") {
+          log(
+            `Dethroned (${extracted.outcome} R${extracted.final_round}, rpc=${extracted.rpc_count}) by ${extracted.opp_name} -> swapped to ${extracted.label} (${extracted.share_code})`,
+          );
+        } else {
+          log(
+            `Unknown outcome (R${extracted.final_round}, rpc=${extracted.rpc_count}) vs ${extracted.opp_name} -> keeping ${baseLabel}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(`Deck extraction skipped/failed for ${path.basename(gameLog)}: ${msg}`);
+      }
+    }
+  }
+
+  if (stopping) break;
+  await sleep(exitCode === 0 ? 1500 : 3000);
+}
+log("King-of-the-Hill room supervisor exited cleanly.");
+logStream.end();

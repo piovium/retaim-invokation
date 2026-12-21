@@ -139,6 +139,11 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --server https://play.piovium.org --name "Retaim v4.0-1vN" \
   --checkpoint checkpoints/m4_strong --loop \
   --search-worlds 64 --search-sims 256 --search-max-actions 20
+
+# King-of-the-Hill ("擂台") live arena: defends title on WIN (🤖🔥N), swaps to opponent's deck on LOSS/DRAW or instant forfeit
+node ts/src/koth/koth_room.ts --slot 1 \
+  --checkpoint checkpoints/pt_bw_d384_l6_univ_u5725.ema.safetensors \
+  --deck-code "<68-char-seed-code>" --deck-label "绮良良/妮露/莫娜"
 ```
 
 ### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)
@@ -206,6 +211,7 @@ Retaim Invokation would not be possible without the help, work, and feedback of 
   - **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N), Piovium) for curating and sharing the multi-source tiered S/A/D deck dataset powering `decks/universal.toml` (11,260 verified decks covering 149/149 starting characters and 493/493 action cards).
   - **严傀** ([Bilibili](https://space.bilibili.com/287866398)) for curating top GI v7.3 competitive meta decks (莉邪, 月绽放, 卡维, 冰草, 冻结).
   - **就是艺术派大星** ([米游社](https://www.miyoushe.com/ys/accountCenter/postList?id=359009211)) for sharing his multi-version pre-built deck collection and strategy guides (v5.2–v7.3).
+- **King-of-the-Hill (KOTH) Live Arena Mode**: Thanks to **枫番手** for proposing the defend-the-title ("擂台") + opponent-deck-swap live gameplay mode (`ts/src/koth/koth_room.ts`) and extensive live playtesting.
 - **Live Playtesting & Feedback**: Thanks to **飞翔的蒲公英** ([@nana-nahida](https://github.com/nana-nahida)), **橘远是真的** ([@CherryC9H13N](https://github.com/CherryC9H13N)), **[@Meowrium](https://github.com/Meowrium)**, **自古二楼君** ([Bilibili](https://space.bilibili.com/8322668)), **严傀**, **就是艺术派大星**, and all fellow community players who battled the AI live and provided invaluable replays and feedback.
 - **Project Name**: Thanks to **taim** ([@Taimevraiment](https://github.com/Taimevraiment)) for inspiring the name "Retaim".
 - **AI Engineering Collaborator**: **Antigravity (Google DeepMind)** for collaborating on the v2 GTS AOT compiler, v4.0/v5.0 Compact Core-32 + Context-64 Hybrid Transformer + PyTorch Blackwell RL stack, 4-layer zero-diff parity harness, live server integration, and engineering roadmap.
