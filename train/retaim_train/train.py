@@ -2280,6 +2280,23 @@ def run_training(cfg: TrainConfig) -> None:
                     f"brier={pwin_brier:.3f} mc_b={mc_b:.3f} g={mc_g:.2f} kl/ent={kl_to_ent_ratio:.1f}{kl_flag} "
                     f"r={avg_r:.1f} r>=5={r5p_frac * 100:.1f}% pool={len(pfsp_pool)} t={elapsed:.0f}s"
                 )
+                with torch.no_grad():
+                    all_p = [p.detach() for p in raw_model.parameters() if p.numel() > 0]
+                    if all_p:
+                        p_norms = torch._foreach_norm(all_p, 2.0)
+                        p_norms_f = torch.stack([n.float() for n in p_norms])
+                        param_l2_norm = float(torch.linalg.vector_norm(p_norms_f).item())
+                        max_param_norm = float(p_norms_f.max().item())
+                    else:
+                        param_l2_norm = 0.0
+                        max_param_norm = 0.0
+                    trunk_p = [p.detach() for p in trunk_2d if p.numel() > 0]
+                    if trunk_p:
+                        t_norms = torch._foreach_norm(trunk_p, 2.0)
+                        t_norms_f = torch.stack([n.float() for n in t_norms])
+                        trunk_weight_norm = float(torch.linalg.vector_norm(t_norms_f).item())
+                    else:
+                        trunk_weight_norm = 0.0
                 row = {
                     "type": "train",
                     "update": done_upd,
@@ -2303,6 +2320,9 @@ def run_training(cfg: TrainConfig) -> None:
                     "clip_frac": m[8],
                     "rnad_kl": m[9],
                     "grad_norm": gn_val,
+                    "param_l2_norm": param_l2_norm,
+                    "max_param_norm": max_param_norm,
+                    "trunk_weight_norm": trunk_weight_norm,
                     "v_oracle_ev": m[10],
                     "v_pub_ev": m[11],
                     "pwin_brier": pwin_brier,
