@@ -6,8 +6,8 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 
 - **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`) runtime, inference & RL engine, TypeScript AOT compiler & TS-oracle verification harness (`ts/`, Node `26.15.1`, pnpm `12.30.1`) pinned in [mise.toml](./mise.toml), plus an **isolated optional PyTorch 2.9+ Blackwell trainer** (`train/` + `crates/retaim-py/`, with `python 3.12` + `uv 0.11` pinned in [train/mise.toml](./train/mise.toml), excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python).
 - **RL & Deep Learning**:
-  - **Training (Blackwell `sm_120` / Cloud)**: `train/` (**PyTorch 2.9+ `cu128` + `torch.compile` + CUDA Graphs + SDPA/`FlexAttention` + native `torch.optim.Muon` + optional `torchao` FP8**) backed by zero-copy GIL-free `PyO3` (`crates/retaim-py` → `crates/retaim-env`), exporting FP32 `.safetensors` with fail-closed `__metadata__`.
-  - **Serving & Legacy Training**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `amx` Apple AMX / `cuda` NVIDIA / `wgpu`) loading PyTorch `.safetensors` directly via `burn::store::SafetensorsStore` + `PyTorchToBurnAdapter` (gated by `retaim-ai verify-parity`, `< 1e-4`).
+  - **Training (Blackwell `sm_120` / Cloud)**: `train/` (**PyTorch 2.9+ `cu128` + `torch.compile` + CUDA Graphs + SDPA/`FlexAttention` + `SlicedMuon` + optional `torchao` FP8**) backed by zero-copy GIL-free `PyO3` (`crates/retaim-py` → `crates/retaim-env`), exporting FP32 `.safetensors` with fail-closed `__metadata__`.
+  - **Serving & Parity**: **Burn 0.22.1** + **CubeCL** (`flex` CPU / `metal` Apple Silicon / `amx` Apple AMX / `cuda` NVIDIA / `wgpu`) — pure inference/search/eval/arena/koth/verify-parity engine (no `burn/autodiff`, no `burn/optim`, no `retaim-ai train`), loading PyTorch `.safetensors` directly via `burn::store::SafetensorsStore` + `PyTorchToBurnAdapter` (gated by `retaim-ai verify-parity`, `< 1e-4`).
 - **License**: **AGPL-3.0-or-later**. Every `.rs`, `.ts`, and `.py` file MUST start with the SPDX header (`//` or `#`).
 - **Server Compatibility**: Connects directly as a Guest client to [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server` (`/api/rooms`, SSE, Base64 Protobuf) with **zero server modifications**. Never modify tracked files in `vendor/genius-invokation` or a sibling `genius-invokation` checkout.
 
@@ -21,7 +21,7 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv`, stack-local L1d BF16 packing into caller-owned pinned slices), deck pool resolver (`decks.rs`), and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math (`rl_targets.rs`) reused verbatim by both `retaim-ai` and `retaim-py` | `src/vec_env.rs`, `src/rl_targets.rs`, `src/decks.rs` |
 | `crates/retaim-py` | Standalone PyO3 (`abi3-py311`) extension (excluded from root Cargo workspace) exposing zero-copy `py.detach()` GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, static LUTs (`dense_to_vocab`, `static_sem`), and `Search(d=2)` evals to `train/` | `src/lib.rs`, `Cargo.toml` |
 | `train/` | `uv` + `maturin` PyTorch 2.9+ (`cu128` on Linux) Blackwell trainer: bit-exact `RetaimNet` v5.0 (`model.py`), static-shape single-opp Stratified PFSP (`pfsp.py`), lean double-buffered ping-pong `torch.compile` loop + native `Muon` + optional `SimBaV2`/`torchao` FP8 (`train.py`), paired-seat evals (`eval.py`), and automated golden-vector parity verifier (`verify_parity.py`) | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/{model,train,pfsp,eval,verify_parity}.py` |
-| `crates/retaim-ai` | Burn 0.22 **SOTA v5.0 `RetaimNet`** (Compact Core 32 + Context 64 Hybrid Transformer, 2-hop cross-attn, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM [8192, 32]`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, 32-bucket Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims` check + `verify-parity` CLI + `--precision` override + startup warmup**, legacy Burn trainer, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + blind Bayesian determinization (with AOT generated-hand pinning) + 6-ply lethal DFS**, hardened SIGINT/duration `SeqCst` + in-process idle room recreation | `src/main.rs`, `src/model.rs`, `src/ppo.rs`, `src/search_nn.rs`, `src/opp_card_prior.rs` |
+| `crates/retaim-ai` | Pure-inference Burn 0.22 **`RetaimNet`** (`Alt-A1-Fixed` + `Qwen Gate` + configurable `ffn_mult` / `actor_h3_blocks` / `critic_h3_blocks`, Compact Core 32 + Context 64 Hybrid Transformer, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims`/`ffn_mult`/`*_h3_blocks` check + `verify-parity` CLI + `--precision` override + startup warmup**, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + blind Bayesian determinization (with AOT generated-hand pinning) + 6-ply lethal DFS**, `arena` & `koth` servers, hardened SIGINT/duration `SeqCst` + in-process idle room recreation | `src/main.rs`, `src/model.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/koth.rs`, `src/search_nn.rs`, `src/opp_card_prior.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
 | `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (190/190 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
 | `crates/xtask` | Workspace automation (`verify`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync [--apply]`) | `src/main.rs` |
@@ -36,12 +36,12 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Target Hardware | Cargo Flags | Notes |
 | --- | --- | --- |
 | Linux/macOS CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex pure-Rust SIMD CPU (`burn/simd`, `burn/rayon`) |
-| **Apple Silicon (M4 Mac — Train)** | `--no-default-features --features metal` | Native Metal + CubeCL fusion + persistent autotune cache + default FP16 rollout/R-NaD |
+| **Apple Silicon (M4 Mac — Metal Inference/Eval)** | `--no-default-features --features metal` | Native Metal + CubeCL fusion + persistent autotune cache + default FP16 inference |
 | **Apple Silicon (M4 Mac — Low-Latency Bot/Search)** | `--no-default-features --features amx` | Apple Silicon AMX/SME matrix coprocessor (`burn/flex,burn/simd,burn/rayon,burn/apple-amx`), zero Metal dispatch overhead |
-| **GCP NVIDIA RTX PRO 6000 Blackwell / L4 / A100 / H100** | `--no-default-features --features cuda` | CUDA + CubeCL kernel fusion + 2-stage Split-K (`sm_120` default BF16 rollout/R-NaD + CPU BF16 H2D packing; requires CUDA toolkit installed) |
+| **GCP NVIDIA RTX PRO 6000 Blackwell / L4 / A100 / H100** | `--no-default-features --features cuda` | CUDA + CubeCL kernel fusion + inference Split-K (default BF16 inference; requires CUDA toolkit installed). Training runs in `train/` (PyTorch CUDA). |
 | Vulkan / WebGPU | `--no-default-features --features wgpu` | Cross-platform GPU + CubeCL fusion |
 
-- Always build and run training/benchmarks with **`--release`** (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`).
+- Always build and run inference/benchmarks with **`--release`** (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`).
 - Device auto-selection picks the enabled GPU before CPU; override explicitly with `BURN_DEVICE` if multiple GPUs exist.
 
 ---
@@ -49,22 +49,24 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 ## 3. Exact `retaim-ai` CLI Reference
 
 ```bash
-cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <train|eval|bot|verify-parity> [OPTIONS]
+cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-parity> [OPTIONS]
 ```
 
-### Shared Architecture & Preset Flags (MUST match across `train`, `eval`, and `bot`!)
+> Training is 100% PyTorch (`train/` on CUDA). Invoking `retaim-ai train` exits non-zero with a pointer to `train/`.
 
-| Preset | `envs × T` | `minibatch` | Model (`d / h / L`) | Default Save Stem |
-| --- | --- | --- | --- | --- |
-| `m4` | `128 × 64` | `1024` | `128 / 4 / 3` | `checkpoints/m4_sota_v35` |
-| `m4-pro` | `256 × 64` | `2048` | `192 / 6 / 4` | `checkpoints/m4_pro_sota_v35` |
-| `l4` | `2048 × 128` | `8192` | `256 / 8 / 4` | `checkpoints/gcp_l4_sota_v50` (`mutate_ratio=0.15, gamma=0.999, rnad_sync=50`) |
-| `cpu` | `32 × 32` | `256` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
+### Shared Architecture & Preset Flags (`eval`, `bot`, `arena`, `koth`)
 
-- `train`: `--preset`, `--precision <f16|bf16|f32>`, `--decks <v7.3|classic|path.toml>`, `--focus-decks <v7.3|classic|path.toml|codes>`, `--focus-ratio 0.85`, `--mix-random 0.30`, `--mutate-ratio 0.0`, `--relu-sq`, `--grad-checkpoint`, `--ema-decay 0.995`, `--exploiter-ratio 0.20`, `--num-envs 64`, `--rollout-steps 64`, `--updates 100`, `--minibatch 512`, `--epochs 2`, `--lr 3e-4`, `--seed 42`, `--d-model 128`, `--heads 4`, `--layers 3`, `--rnad-eta 0.02`, `--rnad-sync 50`, `--log-every 5`, `--eval-every 20`, `--save-every 20`, `--save checkpoints/burn_latest`, `--resume <path>`
-- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--relu-sq` (auto-loaded from `.state.json`/`.meta.json`; CLI overrides), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`
-- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`
-- `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--tol 1e-4]` (auto-loads arch, verifies fail-closed metadata, asserts `< tol` on all heads & 100% argmax match)
+| Preset | Model (`d / h / L`) | Default Save Stem |
+| --- | --- | --- |
+| `m4` | `128 / 4 / 3` | `checkpoints/m4_sota_v35` |
+| `m4-pro` | `192 / 6 / 4` | `checkpoints/m4_pro_sota_v35` |
+| `l4` | `256 / 8 / 4` | `checkpoints/gcp_l4_sota_v50` |
+| `cpu` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
+
+- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq` (auto-loaded from `.safetensors`/`.state.json`/`.meta.json`; CLI overrides fail fast on mismatch), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-oracle-leaf`
+- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-oracle-leaf`
+- `arena`: `--ckpt-a`, `--ckpt-b`, `--decks`, `--games 64`, `--seed 42`, `--precision`, `--c-puct`, `--deadline-ms`, per-side `--search-worlds-{a,b}` (`1..=32`), `--search-sims-{a,b}`, `--search-max-actions-{a,b}`, `--ood-tail-thresh-{a,b}`, `--root-min-keep-{a,b}`, `--opp-oracle-leaf-{a,b}`, arch flags `--d-model-{a,b}`, `--heads-{a,b}`, `--layers-{a,b}`, `--ffn-mult-{a,b}`, `--actor-h3-blocks-{a,b}`, `--critic-h3-blocks-{a,b}`, `--relu-sq-{a,b}`
+- `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--tol 1e-4]` (auto-loads arch, verifies fail-closed metadata, asserts `< tol` on all heads including oracle search values & 100% argmax match)
 
 ### PyTorch Blackwell Trainer (`train/`, isolated via `train/mise.toml` + `uv` + `maturin`)
 ```bash

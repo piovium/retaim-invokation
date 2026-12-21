@@ -23,8 +23,8 @@ use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use serde_json::json;
 
+use crate::checkpoint::argmax_masked;
 use crate::model::RetaimNet;
-use crate::ppo::argmax_masked;
 use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence};
 
 const MAX_STEPS_PER_GAME: u32 = 1200;

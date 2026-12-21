@@ -6,4 +6,4 @@
 from . import _retaim_native as native
 from .model import RetaimNet, RetaimNetConfig
 
-__all__ = ["native", "RetaimNet", "RetaimNetConfig"]
+__all__ = ["RetaimNet", "RetaimNetConfig", "native"]

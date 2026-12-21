@@ -40,9 +40,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from safetensors import safe_open
 from safetensors.torch import save_file as st_save_file
+from torch import nn
 
 from . import _retaim_native as native
 
@@ -81,7 +82,7 @@ CHAR_EQUIP_IN_DIM = EMB_DIM + STATIC_SEM_DIM
 PTR_DIM = 32
 PTR_CTX_LEN = SELECT_CANDS_LEN + MY_SUMMONS_LEN  # 9
 HEAD_META_DIM = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CANDS_LEN
-REGISTER_TOK_IDX = 31  # matches encoder::REGISTER_TOK_IDX (`CORE_TOKENS - 1`)
+REGISTER_TOK_IDX = int(getattr(native, "REGISTER_TOK_IDX", 31))  # matches encoder::REGISTER_TOK_IDX (`CORE_TOKENS - 1`)
 
 MY_CHARS_TOK_START = native.MY_CHARS_TOK_START
 OPP_CHARS_TOK_START = native.OPP_CHARS_TOK_START
@@ -100,11 +101,11 @@ assert SELECT_CANDS_CTX_START == 0
 assert MY_SUMMONS_CTX_START == SELECT_CANDS_LEN
 assert PTR_CTX_LEN == 9
 
-SAFETENSORS_DIMS_STR = "2436,96,24,122,64,64"
-assert (
-    SAFETENSORS_DIMS_STR
-    == f"{ACTOR_OBS_DIM},{NUM_ENTITY_TOKENS},{TOKEN_FEAT_DIM},{ACTION_SPACE_SIZE},{PRIVILEGED_DIM},{STATIC_SEM_DIM}"
+_DEFAULT_DIMS_STR = (
+    f"{ACTOR_OBS_DIM},{NUM_ENTITY_TOKENS},{TOKEN_FEAT_DIM},{ACTION_SPACE_SIZE},{PRIVILEGED_DIM},{STATIC_SEM_DIM}"
 )
+SAFETENSORS_DIMS_STR = str(getattr(native, "SAFETENSORS_DIMS_STR", _DEFAULT_DIMS_STR))
+assert SAFETENSORS_DIMS_STR == _DEFAULT_DIMS_STR
 RMS_EPS = 1e-5
 
 
@@ -467,6 +468,11 @@ class RetaimNet(nn.Module):
         w_dtype = _compute_dtype(actor_obs, self.token_fc.weight)
         obs = actor_obs.to(w_dtype) if actor_obs.dtype != w_dtype else actor_obs
 
+        # Compute equipment slot occupancy BEFORE ID dropout so `slot_vec * eq_present_4d`
+        # preserves slot presence while `eq_vec`/`eq_sem` drop to 0 during training.
+        eq_present_4d = (char_equip_ids > 0).to(w_dtype).view(bsz, TOTAL_CHARS_LEN, 4, 1)
+        eq_keep_4d: torch.Tensor | None = None
+
         # PyTorch train-only ID dropout on non-char tokens [6..96] & char_equip_ids [0..24],
         # preserving 0 padding. Strict no-op in `.eval()` and Burn inference.
         if self.training and self.cfg.id_dropout > 0.0:
@@ -481,6 +487,7 @@ class RetaimNet(nn.Module):
             tok_non_char = torch.where(tok_keep, token_ids[:, TOTAL_CHARS_LEN:], 0)
             token_ids = torch.cat((token_ids[:, :TOTAL_CHARS_LEN], tok_non_char), dim=1)
             eq_keep = torch.rand(char_equip_ids.shape, device=char_equip_ids.device) < keep_prob
+            eq_keep_4d = eq_keep.to(w_dtype).view(bsz, TOTAL_CHARS_LEN, 4, 1)
             char_equip_ids = torch.where(eq_keep, char_equip_ids, 0)
 
         g_feat = obs[:, :GLOBAL_FEAT_DIM]
@@ -514,13 +521,15 @@ class RetaimNet(nn.Module):
         t_in = torch.cat((t_feat, id_vec, sem_vec), dim=2)  # [B, 96, 120]
         e_tok_raw = F.silu(rms_norm(self.token_fc(t_in)))  # [B, 96, D]
 
-        eq_present_4d = (char_equip_ids > 0).to(w_dtype).view(bsz, TOTAL_CHARS_LEN, 4, 1)
         eq_vec = emb_all[:, NUM_ENTITY_TOKENS : NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS, :].view(
             bsz, TOTAL_CHARS_LEN, 4, EMB_DIM
         )
         eq_sem = sem_all[:, NUM_ENTITY_TOKENS : NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS, :].view(
             bsz, TOTAL_CHARS_LEN, 4, STATIC_SEM_DIM
         )
+        if eq_keep_4d is not None:
+            eq_vec = eq_vec * eq_keep_4d
+            eq_sem = eq_sem * eq_keep_4d
         slot_vec = self.equip_slot_emb.weight.to(w_dtype).view(1, 1, 4, EMB_DIM)
         char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d).sum(dim=2)
         char_eq_sem_sum = (eq_sem * eq_present_4d).sum(dim=2)
@@ -744,6 +753,23 @@ class RetaimNet(nn.Module):
         p_win_prob = torch.sigmoid(self._pwin_logit(ctx_h3))
         return lp, v_oracle, p_win_prob
 
+    def forward_search(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        action_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(log_probs [B, 122], value [B])` where `value = 2 * sigmoid(p_win_logit) - 1`."""
+        ctx, core_out, ptr_ctx, hand_bank_oh = self.encode_backbone(
+            actor_obs, token_ids, char_equip_ids, True
+        )
+        assert core_out is not None and ptr_ctx is not None and hand_bank_oh is not None
+        ctx_h3 = self._apply_actor_h3(ctx)
+        lp = self.policy_from_backbone(ctx_h3, core_out, ptr_ctx, hand_bank_oh, action_mask)
+        value = torch.sigmoid(self._pwin_logit(ctx_h3)) * 2.0 - 1.0
+        return lp, value
+
     def forward_search_with_belief(
         self,
         actor_obs: torch.Tensor,
@@ -829,6 +855,59 @@ def export_safetensors(
     }
     st_save_file(clean, str(tmp), metadata=cfg.metadata_dict())
     os.replace(tmp, p)
+
+
+def load_and_verify_safetensors(
+    path: str | Path,
+    cfg: RetaimNetConfig,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype | None = None,
+    *,
+    allow_legacy_arch: bool = False,
+) -> dict[str, torch.Tensor]:
+    """Load a `.safetensors` checkpoint and fail-closed validate its header metadata.
+
+    Always validates `arch`, `vocab_hash`, `dims`, `d_model`, `n_heads`, `n_layers`, and
+    `use_relu_sq`. When `meta["arch"] == native.ARCH_NAME`, also strictly validates
+    `ffn_mult`, `actor_h3_blocks`, and `critic_h3_blocks`. Set `allow_legacy_arch=True`
+    to read legacy checkpoints whose `arch` differs from `native.ARCH_NAME`.
+    """
+    expected = cfg.metadata_dict()
+    p = Path(path)
+    with safe_open(str(p), framework="pt", device=str(device)) as f:
+        meta = f.metadata() or {}
+        file_arch = meta.get("arch")
+        if file_arch is None:
+            raise ValueError(f"Safetensors {p} is missing required metadata key `arch`")
+        if file_arch != expected["arch"] and not allow_legacy_arch:
+            raise ValueError(
+                f"Safetensors metadata mismatch for `arch` in {p}: "
+                f"got={file_arch!r} expected={expected['arch']!r}"
+            )
+        required_keys: tuple[str, ...] = (
+            "vocab_hash",
+            "dims",
+            "d_model",
+            "n_heads",
+            "n_layers",
+            "use_relu_sq",
+        )
+        if file_arch == native.ARCH_NAME:
+            required_keys = (*required_keys, "ffn_mult", "actor_h3_blocks", "critic_h3_blocks")
+        for key in required_keys:
+            got = meta.get(key)
+            exp = expected[key]
+            if got != exp:
+                raise ValueError(
+                    f"Safetensors metadata mismatch for `{key}` in {p}: got={got!r} expected={exp!r}"
+                )
+        state_dict: dict[str, torch.Tensor] = {}
+        for k in f.keys():  # noqa: SIM118  # safetensors.safe_open is not directly iterable
+            t = f.get_tensor(k)
+            if dtype is not None and t.is_floating_point() and t.dtype != dtype:
+                t = t.to(dtype=dtype)
+            state_dict[k] = t
+    return state_dict
 
 
 def verify_attention_backward(cfg: RetaimNetConfig, device: torch.device, amp_dtype: torch.dtype | None) -> None:

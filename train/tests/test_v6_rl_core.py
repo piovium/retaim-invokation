@@ -24,7 +24,7 @@ if str(_TRAIN_ROOT) not in sys.path:
 
 try:
     import torch
-    import torch.nn as nn
+    from torch import nn
 
     HAS_TORCH = True
 except ImportError:
@@ -34,7 +34,7 @@ except ImportError:
 
 
 def _ensure_native_stub_if_missing() -> None:
-    """Allow importing `pfsp` and `train` on CPU dev hosts without `_retaim_native`."""
+    """Allow importing `pfsp`, `eval`, and `train` on CPU dev hosts without `_retaim_native`."""
     if "retaim_train" in sys.modules:
         return
     if importlib.util.find_spec("retaim_train._retaim_native") is not None:
@@ -45,10 +45,10 @@ def _ensure_native_stub_if_missing() -> None:
     sys.modules["retaim_train"] = pkg
 
     native_stub = types.ModuleType("retaim_train._retaim_native")
-    native_stub.ARCH_NAME = "v5_compact_core32_ctx64"
+    native_stub.ARCH_NAME = "v6.0-final-alt-a1-qwen-g132"
     native_stub.VOCAB_HASH_HEX = "0" * 16
-    native_stub.ACTOR_OBS_DIM = 2368
-    native_stub.GLOBAL_FEAT_DIM = 64
+    native_stub.ACTOR_OBS_DIM = 2436
+    native_stub.GLOBAL_FEAT_DIM = 132
     native_stub.NUM_ENTITY_TOKENS = 96
     native_stub.CORE_TOKENS = 32
     native_stub.CONTEXT_TOKENS = 64
@@ -60,7 +60,7 @@ def _ensure_native_stub_if_missing() -> None:
     native_stub.PLAY_TARGETS_PER_CARD = 5
     native_stub.VOCAB_SIZE = 8192
     native_stub.DENSE_VOCAB_SIZE = 5400
-    native_stub.STATIC_SEM_DIM = 32
+    native_stub.STATIC_SEM_DIM = 64
     native_stub.HL_NUM_BINS = 31
     native_stub.HL_VMIN = -1.5
     native_stub.HL_VMAX = 1.5
@@ -70,37 +70,36 @@ def _ensure_native_stub_if_missing() -> None:
     native_stub.ACTIVE_SKILLS_TOK_START = 16
     native_stub.MY_SUPPORTS_TOK_START = 21
     native_stub.OPP_SUMMONS_TOK_START = 25
-    native_stub.GLOBAL_CLS_TOK_IDX = 31
+    native_stub.GLOBAL_CLS_TOK_IDX = 29
+    native_stub.REGISTER_TOK_IDX = 31
     native_stub.HAND_BANK_FEAT_START = 14
     native_stub.HAND_BANK_FEAT_END = 19
-    native_stub.MY_SUMMONS_TOK_START = 32
-    native_stub.SELECT_CANDS_TOK_START = 36
+    native_stub.SELECT_CANDS_TOK_START = 32
+    native_stub.MY_SUMMONS_TOK_START = 37
+    native_stub.OPP_KNOWN_HAND_TOK_START = 83
+    native_stub.MAX_OPP_KNOWN_HAND = 4
+    native_stub.OPP_DECK_TOK_IDX = 95
+    native_stub.SAFETENSORS_DIMS_STR = "2436,96,24,122,64,64"
     native_stub.upstream_info = lambda: ("stub", "stub")
     native_stub.hl_bin_centers = lambda: [0.0] * 31
+    native_stub.dense_to_vocab_lut = lambda: [0] * 5400
+    native_stub.static_sem_table = lambda: [0.0] * (8192 * 64)
     sys.modules["retaim_train._retaim_native"] = native_stub
 
     if importlib.util.find_spec("safetensors") is None:
         st_pkg = types.ModuleType("safetensors")
+        st_pkg.safe_open = lambda *_a, **_kw: None
         st_torch = types.ModuleType("safetensors.torch")
         st_torch.load_file = lambda *_a, **_kw: {}
         st_torch.save_file = lambda *_a, **_kw: None
         sys.modules["safetensors"] = st_pkg
         sys.modules["safetensors.torch"] = st_torch
 
-    eval_stub = types.ModuleType("retaim_train.eval")
-    for fn_name in (
-        "evaluate_focus_vs_pool",
-        "evaluate_generalization_suite",
-        "evaluate_pool",
-        "evaluate_pool_detailed",
-    ):
-        setattr(eval_stub, fn_name, lambda *_a, **_kw: None)
-    sys.modules["retaim_train.eval"] = eval_stub
-
 
 def _load_modules():
     _ensure_native_stub_if_missing()
-    from retaim_train import pfsp, sliced_muon, train as train_mod
+    from retaim_train import pfsp, sliced_muon
+    from retaim_train import train as train_mod
 
     return sliced_muon, pfsp, train_mod
 
@@ -283,7 +282,7 @@ class TestSlicedMuon(unittest.TestCase):
         muon_groups, adam_groups = self.sm.build_sliced_muon_param_groups(
             net, lr=2.5e-4, momentum=0.95, weight_decay=1e-3, adamw_lr=2.5e-4, adamw_wd=1e-3
         )
-        by_slice = {g["slice_dim0"]: set(id(p) for p in g["params"]) for g in muon_groups}
+        by_slice = {g["slice_dim0"]: {id(p) for p in g["params"]} for g in muon_groups}
         self.assertIn(id(net.blocks[0].qkv.weight), by_slice[3])
         self.assertIn(id(net.cross_kv.weight), by_slice[2])
         self.assertIn(id(net.blocks[0].o_proj.weight), by_slice[1])

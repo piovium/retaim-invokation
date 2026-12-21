@@ -27,8 +27,8 @@ use retaim_core::share_code::{decode_share_code, encode_raw_share_ids_clean, enc
 use retaim_proto::client::{DeckPayload, DeleteRoomOutcome, RoomCleanupHandle, ServerBotClient};
 use serde_json::{Value, json};
 
+use crate::checkpoint::{PresetConfig, try_load_meta_arch_cfg};
 use crate::inference::{InferenceClient, InferenceServer, try_load_checkpoint_on_device};
-use crate::ppo::{PpoConfig, try_load_meta_arch_cfg};
 use crate::search_nn::BeliefSearchConfig;
 use crate::{LiveRoomConfig, civil_from_days, init_optimal_device, run_live_room_once};
 
@@ -908,8 +908,13 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.search_worlds = raw
                     .parse()
                     .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| format!("invalid --search-worlds: `{raw}`"))?;
+                    .filter(|&n| (1..=crate::search_nn::MAX_PARTICLES).contains(&n))
+                    .ok_or_else(|| {
+                        format!(
+                            "invalid --search-worlds: `{raw}` (expected 1..={})",
+                            crate::search_nn::MAX_PARTICLES
+                        )
+                    })?;
             }
             "--search-sims" => {
                 let raw = require_flag_val(args, &mut i, arg)?;
@@ -1025,7 +1030,7 @@ fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<Resol
 
 fn resolve_arch_for_checkpoint(
     ckpt_path: &str,
-    preset_cfg: &PpoConfig,
+    preset_cfg: &PresetConfig,
 ) -> Result<(usize, usize, usize, bool), String> {
     let saved = try_load_meta_arch_cfg(ckpt_path)?;
     let d_model = saved.map_or(preset_cfg.d_model, |a| a.0);
@@ -1295,7 +1300,7 @@ fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Res
 fn maybe_hot_reload(
     cfg: &KothConfig,
     upd_path: &Path,
-    preset_cfg: &PpoConfig,
+    preset_cfg: &PresetConfig,
     shared: &SharedState,
     client: &InferenceClient,
     logger: &SlotLogger,
@@ -1396,7 +1401,7 @@ fn maybe_hot_reload(
 fn run_slot_loop(
     slot: usize,
     cfg: &KothConfig,
-    preset_cfg: &PpoConfig,
+    preset_cfg: &PresetConfig,
     shared: &Arc<SharedState>,
     client: &InferenceClient,
     in_match: &Arc<AtomicBool>,
@@ -1772,8 +1777,8 @@ pub fn run_koth_server(args: &[String]) {
         }
     };
     let preset_cfg = match cfg.preset.as_deref() {
-        Some(p) => PpoConfig::from_preset(p),
-        None => PpoConfig::default(),
+        Some(p) => PresetConfig::from_preset(p),
+        None => PresetConfig::default(),
     };
     let init_arch = match resolve_arch_for_checkpoint(&initial_model.ckpt_path, &preset_cfg) {
         Ok(a) => a,

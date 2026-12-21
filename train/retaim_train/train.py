@@ -19,13 +19,13 @@ Architecture:
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import math
 import os
 import random
 import signal
+import subprocess
 import tempfile
 import time
 import tomllib
@@ -36,11 +36,16 @@ from pathlib import Path
 from typing import Any
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 from . import _retaim_native as native
-from .eval import evaluate_focus_vs_pool, evaluate_generalization_suite, evaluate_pool, evaluate_pool_detailed
+from .eval import (
+    evaluate_focus_vs_pool,
+    evaluate_generalization_suite,
+    evaluate_pool,
+    evaluate_pool_detailed,
+)
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -51,6 +56,7 @@ from .model import (
     RetaimNet,
     RetaimNetConfig,
     export_safetensors,
+    load_and_verify_safetensors,
     verify_attention_backward,
 )
 from .pfsp import (
@@ -61,6 +67,7 @@ from .pfsp import (
 from .sliced_muon import (
     SlicedMuon,
     build_sliced_muon_param_groups,
+    classify_param_for_muon,
     sliced_muon_coverage,
 )
 
@@ -155,7 +162,7 @@ def _build_blended_deck_toml(
     b_scale = target_total * blend_ratio / b_sum
 
     digest_h = hashlib.sha256()
-    digest_h.update(f"ratio={blend_ratio:.8f}\n".encode("utf-8"))
+    digest_h.update(f"ratio={blend_ratio:.8f}\n".encode())
     digest_h.update(b"primary:\n")
     digest_h.update(p_raw)
     digest_h.update(b"\nblend:\n")
@@ -209,10 +216,92 @@ def _build_blended_deck_toml(
             f"tags = [{tags_str}]\n\n"
         )
 
-    tmp_path = out_path.with_suffix(".toml.tmp")
-    tmp_path.write_text("".join(lines), encoding="utf-8")
-    os.replace(tmp_path, out_path)
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out_dir,
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_f:
+            tmp_name = tmp_f.name
+            tmp_f.write("".join(lines))
+        os.replace(tmp_name, out_path)
+    except BaseException:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
     return str(out_path)
+
+
+def _get_git_sha() -> str | None:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return res.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _summarize_deck_pool_contract(decks_spec: str | None) -> dict[str, Any] | None:
+    """Compute effective sample size, clamping count, and meta-20 mass share for a TOML pool."""
+    try:
+        pool_path = _resolve_deck_toml_path(decks_spec)
+        decks = tomllib.loads(pool_path.read_text(encoding="utf-8")).get("deck", [])
+    except (FileNotFoundError, OSError, tomllib.TOMLDecodeError):
+        return None
+    if not decks:
+        return None
+
+    raw_weights: list[float] = []
+    eff_weights: list[float] = []
+    codes: list[str] = []
+    clamped = 0
+    for d in decks:
+        raw_w = float(d.get("weight", 1.0))
+        if math.isfinite(raw_w) and raw_w < 0.01:
+            clamped += 1
+        eff_w = max(0.01, raw_w) if math.isfinite(raw_w) else 1.0
+        raw_weights.append(raw_w)
+        eff_weights.append(eff_w)
+        codes.append(str(d.get("share_code", "")))
+
+    w_sum = sum(eff_weights)
+    w_sq_sum = sum(w * w for w in eff_weights)
+    ess = (w_sum * w_sum / w_sq_sum) if w_sq_sum > 0.0 else 0.0
+    n_decks = len(eff_weights)
+
+    meta20_share_pct = 0.0
+    meta_path = _REPO_ROOT / "decks" / "meta.toml"
+    if meta_path.exists() and w_sum > 0.0:
+        try:
+            meta_decks = tomllib.loads(meta_path.read_text(encoding="utf-8")).get("deck", [])
+            meta_codes = {str(d.get("share_code", "")) for d in meta_decks if d.get("share_code")}
+            meta_mass = sum(w for c, w in zip(codes, eff_weights) if c in meta_codes)
+            meta20_share_pct = 100.0 * meta_mass / w_sum
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+
+    return {
+        "path": str(pool_path),
+        "n": n_decks,
+        "ess": ess,
+        "ess_pct": (100.0 * ess / n_decks) if n_decks > 0 else 0.0,
+        "w_min": min(eff_weights),
+        "w_max": max(eff_weights),
+        "clamped": clamped,
+        "meta20_share_pct": meta20_share_pct,
+    }
 
 
 def _same_deck_pool(a: str | None, b: str | None) -> bool:
@@ -228,6 +317,47 @@ Z_LOSS_COEF = 1e-4
 AUX_EOR_HP_COEF = 0.10
 AUX_EOR_SURV_COEF = 0.05
 AUX_EOR_KO_COEF = 0.05
+
+
+def compute_schedule_progress(
+    update_idx: int,
+    total_updates: int,
+    schedule: str = "cosine",
+    warmup_updates: int = 0,
+) -> float:
+    """Return decay progress in `[0.0, 1.0]` for 0-based `update_idx`.
+
+    - `"cosine"`: `idx / total` over the whole run.
+    - `"wsd"`: stays at `0.0` during the plateau (`idx < decay_start`), then ramps
+      smoothly `0.0 -> 1.0` across the final 15% decay phase.
+    """
+    total = max(1, total_updates)
+    idx = max(0, min(update_idx, total - 1))
+    if schedule == "cosine":
+        return idx / total
+    if schedule == "wsd":
+        decay_steps = max(1, round(total * 0.15))
+        decay_start = max(warmup_updates, total - decay_steps)
+        if idx < decay_start:
+            return 0.0
+        if total - 1 <= decay_start:
+            return 1.0
+        return max(0.0, min(1.0, (idx - decay_start) / (total - 1 - decay_start)))
+    raise ValueError(f"Unknown lr schedule: {schedule}")
+
+
+def compute_ent_coef(
+    update_idx: int,
+    total_updates: int,
+    ent_start: float,
+    ent_end: float,
+    schedule: str = "cosine",
+    warmup_updates: int = 0,
+) -> float:
+    """Compute per-update entropy coefficient synchronized with the active schedule."""
+    progress = compute_schedule_progress(update_idx, total_updates, schedule, warmup_updates=warmup_updates)
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return float(ent_end + (ent_start - ent_end) * cosine)
 
 
 def compute_lr(
@@ -249,23 +379,9 @@ def compute_lr(
     step = idx + 1
     if warmup_updates > 0 and step <= warmup_updates:
         return float(peak_lr * (step / warmup_updates))
-    if schedule == "cosine":
-        progress = idx / total
-        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
-        return float(peak_lr * (min_lr_frac + (1.0 - min_lr_frac) * cosine))
-    if schedule == "wsd":
-        decay_steps = max(1, int(round(total * 0.15)))
-        decay_start = max(warmup_updates, total - decay_steps)
-        if idx < decay_start:
-            return float(peak_lr)
-        if total - 1 <= decay_start:
-            decay_prog = 1.0
-        else:
-            decay_prog = (idx - decay_start) / (total - 1 - decay_start)
-        decay_prog = max(0.0, min(1.0, decay_prog))
-        cosine = 0.5 * (1.0 + math.cos(math.pi * decay_prog))
-        return float(peak_lr * (min_lr_frac + (1.0 - min_lr_frac) * cosine))
-    raise ValueError(f"Unknown lr schedule: {schedule}")
+    progress = compute_schedule_progress(idx, total, schedule, warmup_updates=warmup_updates)
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return float(peak_lr * (min_lr_frac + (1.0 - min_lr_frac) * cosine))
 
 
 def compute_rnad_eta(
@@ -275,13 +391,13 @@ def compute_rnad_eta(
     eta_end: float | None,
     ent_start: float,
     ent_end: float,
+    schedule: str = "cosine",
+    warmup_updates: int = 0,
 ) -> float:
     """Compute R-NaD regularization eta, optionally co-decaying with the entropy schedule."""
     if eta_end is None:
         return float(eta_start)
-    total = max(1, total_updates)
-    idx = max(0, min(update_idx, total - 1))
-    progress = idx / total
+    progress = compute_schedule_progress(update_idx, total_updates, schedule, warmup_updates=warmup_updates)
     cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
     ent_cur = ent_end + (ent_start - ent_end) * cosine
     ent_span = ent_start - ent_end
@@ -345,6 +461,11 @@ class TrainConfig:
     save_every: int = 20
     save_path: str = "checkpoints/pt_latest"
     resume_path: str | None = None
+    init_from_path: str | None = None
+    keep_pfsp_from: str | None = None
+    allow_resume_override: bool = False
+    explicit_weight_decay: bool = False
+    explicit_muon_momentum: bool = False
     decks_path: str | None = None
     blend_decks_path: str | None = None
     blend_ratio: float = 0.0
@@ -354,6 +475,57 @@ class TrainConfig:
     mutate_ratio: float = 0.15
     seed: int = 42
     profile: bool = False
+
+
+def validate_train_cfg(cfg: TrainConfig) -> None:
+    """Fail-fast validation of training configuration invariants."""
+    if cfg.resume_path is not None and cfg.init_from_path is not None:
+        raise ValueError("--resume and --init-from are mutually exclusive")
+    if cfg.keep_pfsp_from is not None and cfg.init_from_path is None:
+        raise ValueError("--keep-pfsp-from requires --init-from")
+    if cfg.blend_decks_path is not None:
+        if not (0.0 < cfg.blend_ratio < 1.0):
+            raise ValueError(
+                f"--blend-decks requires --blend-ratio strictly in (0.0, 1.0), got {cfg.blend_ratio}"
+            )
+    elif cfg.blend_ratio != 0.0:
+        raise ValueError(
+            f"--blend-ratio={cfg.blend_ratio} requires --blend-decks to be set"
+        )
+    for name, val in (
+        ("focus_ratio", cfg.focus_ratio),
+        ("mix_random", cfg.mix_random),
+        ("mutate_ratio", cfg.mutate_ratio),
+        ("exploiter_ratio", cfg.exploiter_ratio),
+        ("ema_decay", cfg.ema_decay),
+        ("reg_ema_tau", cfg.reg_ema_tau),
+        ("pwin_z_weight", cfg.pwin_z_weight),
+        ("gae_lambda", cfg.gae_lambda),
+    ):
+        if not (0.0 <= val <= 1.0):
+            raise ValueError(f"{name} must be in [0.0, 1.0], got {val}")
+    if not (0.0 <= cfg.id_dropout < 1.0):
+        raise ValueError(f"id_dropout must be in [0.0, 1.0), got {cfg.id_dropout}")
+    if not (0.0 < cfg.gamma <= 1.0):
+        raise ValueError(f"gamma must be in (0.0, 1.0], got {cfg.gamma}")
+    if cfg.ffn_mult < 1:
+        raise ValueError(f"ffn_mult must be >= 1, got {cfg.ffn_mult}")
+    if cfg.d_model <= 0 or cfg.n_heads <= 0 or cfg.d_model % cfg.n_heads != 0:
+        raise ValueError(
+            f"d_model ({cfg.d_model}) must be positive and divisible by n_heads ({cfg.n_heads})"
+        )
+    if cfg.num_envs <= 0 or cfg.rollout_steps <= 0 or cfg.minibatch_size <= 0:
+        raise ValueError(
+            f"num_envs ({cfg.num_envs}), rollout_steps ({cfg.rollout_steps}), and "
+            f"minibatch_size ({cfg.minibatch_size}) must be positive"
+        )
+    if cfg.total_updates < 1:
+        raise ValueError(f"total_updates must be >= 1, got {cfg.total_updates}")
+    batch_total = cfg.num_envs * cfg.rollout_steps
+    if batch_total % cfg.minibatch_size != 0:
+        raise ValueError(
+            f"(num_envs * rollout_steps) = {batch_total} must be divisible by minibatch_size ({cfg.minibatch_size})"
+        )
 
 
 def preset_config(preset: str) -> TrainConfig:
@@ -586,21 +758,6 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
     return buf, ptrs
 
 
-def is_trunk_2d_param(name: str, p: torch.Tensor, include_qkv: bool = False) -> bool:
-    """Select clean hidden 2D weight matrices suitable for Muon orthogonalization.
-
-    Excludes heterogeneous input projections (`token_fc`, `global_fc`, `char_equip_fc`)
-    and (unless `include_qkv=True`) fused `qkv` / `cross_kv` matrices to avoid Q/K/V coupling.
-    """
-    if p.ndim != 2:
-        return False
-    if not include_qkv and (name.endswith(".qkv.weight") or name.endswith("cross_kv.weight")):
-        return False
-    if name.startswith("blocks.") and name.endswith(".weight"):
-        return True
-    return name in ("cross_kv.weight", "ctx_fc.weight")
-
-
 def build_optimizers(
     model: RetaimNet, cfg: TrainConfig, device: torch.device
 ) -> tuple[list[torch.optim.Optimizer], list[torch.Tensor]]:
@@ -611,12 +768,14 @@ def build_optimizers(
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        if is_trunk_2d_param(name, p, include_qkv=cfg.muon_include_qkv):
+        if classify_param_for_muon(name, p, include_qkv=cfg.muon_include_qkv) > 0:
             trunk_2d.append(p)
-        elif p.ndim >= 2 and "emb" not in name:
-            adam_decay.append(p)
         else:
-            adam_nodecay.append(p)
+            lname = name.lower()
+            if p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname:
+                adam_decay.append(p)
+            else:
+                adam_nodecay.append(p)
 
     if cfg.optimizer == "sliced-muon":
         muon_groups, adam_groups = build_sliced_muon_param_groups(
@@ -909,6 +1068,9 @@ def _save_full_checkpoint(
     updates_done: int,
     global_steps: int,
     ema_adv_std: float,
+    *,
+    raw_decks_spec: str | None = None,
+    git_sha: str | None = None,
 ) -> None:
     stem = ckpt_stem(cfg.save_path)
     save_p = Path(f"{stem}.safetensors")
@@ -922,12 +1084,19 @@ def _save_full_checkpoint(
         }
         export_safetensors(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
 
+    opt_classes = [type(o).__name__ for o in optimizers]
+    eff_decks_spec = raw_decks_spec if raw_decks_spec is not None else (cfg.decks_path or "v7.3")
+    eff_git_sha = git_sha if git_sha is not None else _get_git_sha()
+
     pfsp_state = pfsp_pool.save_to_dir(stem, net_cfg)
     raw_reg = reg_net._orig_mod if hasattr(reg_net, "_orig_mod") else reg_net
     train_pt_path = Path(f"{stem}.train.pt")
     train_tmp = Path(f"{stem}.train.pt.tmp")
     torch.save(
         {
+            "optimizer_classes": opt_classes,
+            "git_sha": eff_git_sha,
+            "decks_spec": eff_decks_spec,
             "optimizers": [o.state_dict() for o in optimizers],
             "reg_state": {k: v.detach().cpu() for k, v in raw_reg.state_dict().items()},
             "reg_ema_params": (
@@ -944,6 +1113,9 @@ def _save_full_checkpoint(
         "arch": native.ARCH_NAME,
         "vocab_hash": native.VOCAB_HASH_HEX,
         "framework": "pytorch",
+        "git_sha": eff_git_sha,
+        "decks_spec": eff_decks_spec,
+        "optimizer_classes": opt_classes,
         "update": updates_done,
         "global_steps": global_steps,
         "ema_adv_std": ema_adv_std,
@@ -996,6 +1168,12 @@ def _save_full_checkpoint(
 
 
 def run_training(cfg: TrainConfig) -> None:
+    validate_train_cfg(cfg)
+    git_sha = _get_git_sha()
+    raw_decks_spec = cfg.decks_path or "v7.3"
+    if cfg.blend_decks_path is not None:
+        raw_decks_spec = f"{raw_decks_spec}@{1.0 - cfg.blend_ratio:.4f}+{cfg.blend_decks_path}@{cfg.blend_ratio:.4f}"
+
     torch.manual_seed(cfg.seed)
     py_rng = random.Random(cfg.seed)
     if torch.cuda.is_available():
@@ -1070,28 +1248,109 @@ def run_training(cfg: TrainConfig) -> None:
     global_steps = 0
     ema_adv_std = 0.5
 
-    if cfg.resume_path is not None:
-        from safetensors.torch import load_file as st_load_file
-
+    cur_opt_classes = [type(o).__name__ for o in optimizers]
+    if cfg.init_from_path is not None:
+        init_path = Path(cfg.init_from_path)
+        if not init_path.exists():
+            raise FileNotFoundError(f"--init-from checkpoint not found: {init_path}")
+        sd = load_and_verify_safetensors(init_path, net_cfg, device=device)
+        model.load_state_dict(sd, strict=True)
+        copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
+        if reg_ema_params is not None:
+            for dst, src in zip(reg_ema_params, reg_net.parameters()):
+                dst.copy_(src.detach().float())
+        if ema_params is not None:
+            for dst, src in zip(ema_params, model.parameters()):
+                dst.copy_(src.detach().float())
+        if cfg.keep_pfsp_from is not None:
+            pfsp_stem = ckpt_stem(cfg.keep_pfsp_from)
+            pfsp_state_p = Path(f"{pfsp_stem}.state.json")
+            if not pfsp_state_p.exists():
+                raise FileNotFoundError(f"--keep-pfsp-from state.json not found: {pfsp_state_p}")
+            pfsp_st = json.loads(pfsp_state_p.read_text(encoding="utf-8"))
+            loaded_n = pfsp_pool.load_from_state(pfsp_stem, pfsp_st.get("pfsp_pool", {}), net_cfg)
+            print(f"[Retaim-PT] Loaded {loaded_n} PFSP snapshots from {pfsp_stem} (--keep-pfsp-from)")
+        print(
+            f"[Retaim-PT] Initialized weights from {init_path} "
+            f"(fresh upd=0, fresh optimizers={cur_opt_classes}, hp_shaping={cfg.hp_shaping})"
+        )
+    elif cfg.resume_path is not None:
         stem = ckpt_stem(cfg.resume_path)
         st_path = Path(f"{stem}.safetensors")
-        sd = st_load_file(str(st_path), device=str(device))
+        sd = load_and_verify_safetensors(st_path, net_cfg, device=device)
         model.load_state_dict(sd, strict=True)
         state_p = Path(f"{stem}.state.json")
         if state_p.exists():
             st = json.loads(state_p.read_text(encoding="utf-8"))
+            for warn_key in ("git_sha", "decks_spec", "optimizer_classes"):
+                if warn_key not in st:
+                    print(f"[warn] Legacy resume checkpoint {state_p} missing `{warn_key}`")
+            ckpt_decks = st.get("decks_spec")
+            if ckpt_decks is not None and ckpt_decks != raw_decks_spec:
+                print(
+                    f"[warn] Resume decks_spec changed: checkpoint={ckpt_decks!r} current={raw_decks_spec!r}"
+                )
+            ckpt_opt_classes = st.get("optimizer_classes")
+            if ckpt_opt_classes is not None and list(ckpt_opt_classes) != cur_opt_classes:
+                raise ValueError(
+                    f"Resume optimizer_classes mismatch in {state_p}: "
+                    f"checkpoint={list(ckpt_opt_classes)} current={cur_opt_classes}"
+                )
             start_update = int(st.get("update", 0))
             global_steps = int(st.get("global_steps", 0))
             ema_adv_std = float(st.get("ema_adv_std", 0.5))
             if "pfsp_pool" in st:
-                pfsp_pool.load_from_state(stem, st["pfsp_pool"])
+                pfsp_pool.load_from_state(stem, st["pfsp_pool"], net_cfg)
         train_pt = Path(f"{stem}.train.pt")
         ema_restored = False
         reg_ema_restored = False
         if train_pt.exists():
             ck = torch.load(train_pt, map_location=device, weights_only=False)
-            for opt, osd in zip(optimizers, ck["optimizers"]):
+            pt_opt_classes = ck.get("optimizer_classes")
+            if pt_opt_classes is None:
+                print(f"[warn] Legacy resume checkpoint {train_pt} missing `optimizer_classes`")
+            elif list(pt_opt_classes) != cur_opt_classes:
+                raise ValueError(
+                    f"Resume optimizer_classes mismatch in {train_pt}: "
+                    f"checkpoint={list(pt_opt_classes)} current={cur_opt_classes}"
+                )
+            saved_opts = ck["optimizers"]
+            if len(saved_opts) != len(optimizers):
+                raise ValueError(
+                    f"Resume optimizer count mismatch in {train_pt}: "
+                    f"checkpoint={len(saved_opts)} current={len(optimizers)}"
+                )
+            for opt, osd in zip(optimizers, saved_opts):
+                orig_has_wd = [pg.get("weight_decay", 0.0) != 0.0 for pg in opt.param_groups]
+                orig_has_mom = ["momentum" in pg for pg in opt.param_groups]
                 opt.load_state_dict(osd)
+                for pg, has_wd, has_mom in zip(opt.param_groups, orig_has_wd, orig_has_mom):
+                    if cfg.explicit_weight_decay and has_wd:
+                        loaded_wd = float(pg.get("weight_decay", 0.0))
+                        if not math.isclose(loaded_wd, cfg.weight_decay, rel_tol=1e-6, abs_tol=1e-12):
+                            if not cfg.allow_resume_override:
+                                raise ValueError(
+                                    f"Refusing to silently override {type(opt).__name__} weight_decay on --resume "
+                                    f"(loaded={loaded_wd}, cli={cfg.weight_decay}). Pass --allow-resume-override."
+                                )
+                            pg["weight_decay"] = cfg.weight_decay
+                            print(
+                                f"[Retaim-PT] --allow-resume-override: {type(opt).__name__} weight_decay "
+                                f"{loaded_wd} -> {cfg.weight_decay}"
+                            )
+                    if cfg.explicit_muon_momentum and has_mom:
+                        loaded_mom = float(pg["momentum"])
+                        if not math.isclose(loaded_mom, cfg.muon_momentum, rel_tol=1e-6, abs_tol=1e-12):
+                            if not cfg.allow_resume_override:
+                                raise ValueError(
+                                    f"Refusing to silently override {type(opt).__name__} momentum on --resume "
+                                    f"(loaded={loaded_mom}, cli={cfg.muon_momentum}). Pass --allow-resume-override."
+                                )
+                            pg["momentum"] = cfg.muon_momentum
+                            print(
+                                f"[Retaim-PT] --allow-resume-override: {type(opt).__name__} momentum "
+                                f"{loaded_mom} -> {cfg.muon_momentum}"
+                            )
             reg_net.load_state_dict(ck["reg_state"], strict=True)
             if reg_ema_params is not None and ck.get("reg_ema_params") is not None:
                 for dst, src in zip(reg_ema_params, ck["reg_ema_params"]):
@@ -1318,7 +1577,31 @@ def run_training(cfg: TrainConfig) -> None:
     metrics_path = Path(f"{save_stem}.metrics.jsonl")
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     with metrics_path.open("a", encoding="utf-8") as mf:
-        mf.write(json.dumps({"type": "config", "arch": native.ARCH_NAME, **asdict(cfg)}) + "\n")
+        mf.write(
+            json.dumps(
+                {
+                    "type": "config",
+                    "arch": native.ARCH_NAME,
+                    "git_sha": git_sha,
+                    "raw_decks_spec": raw_decks_spec,
+                    **asdict(cfg),
+                }
+            )
+            + "\n"
+        )
+
+    deck_contract = _summarize_deck_pool_contract(cfg.decks_path)
+    if deck_contract is not None:
+        print(
+            f"[Retaim-PT] DeckPool: n={deck_contract['n']} ESS={deck_contract['ess']:.1f} "
+            f"({deck_contract['ess_pct']:.1f}%) w={deck_contract['w_min']:.4g}..{deck_contract['w_max']:.4g} "
+            f"clamped(<0.01)={deck_contract['clamped']} meta20_share={deck_contract['meta20_share_pct']:.1f}%"
+        )
+        if deck_contract["clamped"] > 0:
+            print(
+                f"[warn] DeckPool {deck_contract['path']} has {deck_contract['clamped']} deck(s) "
+                "with weight < 0.01 that Rust DeckPool will floor to 0.01!"
+            )
 
     if cfg.exploiter_ratio > 0.0 and cfg.focus_decks_path is None and cfg.pfsp_pool_size > 0:
         print(
@@ -1343,6 +1626,41 @@ def run_training(cfg: TrainConfig) -> None:
 
     total_target_updates = start_update + cfg.total_updates
     total_target_steps = total_target_updates * batch_total
+    ent_end_eff_init = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
+    eff_warmup_init = (
+        cfg.warmup_updates
+        if (start_update == 0 and cfg.total_updates >= max(50, cfg.warmup_updates * 2))
+        else 0
+    )
+    milestone_idxs = [
+        0,
+        min(1, total_target_updates - 1),
+        total_target_updates // 2,
+        min(total_target_updates - 1, int(total_target_updates * 0.85)),
+        total_target_updates - 1,
+    ]
+    milestone_strs = []
+    seen_m: set[int] = set()
+    for m_idx in milestone_idxs:
+        if m_idx in seen_m:
+            continue
+        seen_m.add(m_idx)
+        m_lr = compute_lr(m_idx, total_target_updates, cfg.lr, eff_warmup_init, 0.10, cfg.lr_schedule)
+        m_ent = compute_ent_coef(
+            m_idx, total_target_updates, cfg.ent_coef, ent_end_eff_init, cfg.lr_schedule, eff_warmup_init
+        )
+        m_eta = compute_rnad_eta(
+            m_idx,
+            total_target_updates,
+            cfg.rnad_eta,
+            cfg.rnad_eta_end,
+            cfg.ent_coef,
+            ent_end_eff_init,
+            schedule=cfg.lr_schedule,
+            warmup_updates=eff_warmup_init,
+        )
+        milestone_strs.append(f"u{m_idx}(lr={m_lr:.2e},ent={m_ent:.4f},eta={m_eta:.4f})")
+    print(f"[Retaim-PT] Schedule({cfg.lr_schedule}) milestones: " + " | ".join(milestone_strs))
     start_time = time.perf_counter()
     opp_mask_a = torch.zeros((pfsp_half_lim,), device=device, dtype=torch.bool)
 
@@ -1457,8 +1775,6 @@ def run_training(cfg: TrainConfig) -> None:
                 break
             t_upd0 = time.perf_counter()
             update = upd + 1
-            progress = upd / max(1, total_target_updates)
-            cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
             eff_warmup = (
                 cfg.warmup_updates
                 if (start_update == 0 and cfg.total_updates >= max(50, cfg.warmup_updates * 2))
@@ -1476,7 +1792,14 @@ def run_training(cfg: TrainConfig) -> None:
                 for pg in opt.param_groups:
                     pg["lr"] = cur_lr
             ent_end_eff = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
-            cur_ent_coef = ent_end_eff + (cfg.ent_coef - ent_end_eff) * cosine
+            cur_ent_coef = compute_ent_coef(
+                upd,
+                total_target_updates,
+                cfg.ent_coef,
+                ent_end_eff,
+                schedule=cfg.lr_schedule,
+                warmup_updates=eff_warmup,
+            )
             cur_rnad_eta = compute_rnad_eta(
                 upd,
                 total_target_updates,
@@ -1484,6 +1807,8 @@ def run_training(cfg: TrainConfig) -> None:
                 cfg.rnad_eta_end,
                 cfg.ent_coef,
                 ent_end_eff,
+                schedule=cfg.lr_schedule,
+                warmup_updates=eff_warmup,
             )
 
             # Linearly anneal potential-based `hp_shaping` -> 0.0 over first 25M absolute steps
@@ -1540,8 +1865,8 @@ def run_training(cfg: TrainConfig) -> None:
             sl_a = slice(0, half)
             sl_b = slice(half, n)
 
-            def _make_opp_mask(buf: dict[str, torch.Tensor], dst_gpu: torch.Tensor):
-                if opp_idx is None or pfsp_half_lim == 0:
+            def _make_opp_mask(buf: dict[str, torch.Tensor], dst_gpu: torch.Tensor, cur_opp_idx: int | None):
+                if cur_opp_idx is None or pfsp_half_lim == 0:
                     return None
                 na = buf["next_actors"][:pfsp_half_lim]
                 dst_gpu.copy_(na == pfsp_opp_seats_cpu, non_blocking=use_cuda)
@@ -1574,7 +1899,7 @@ def run_training(cfg: TrainConfig) -> None:
                 fut_b = None
                 for t in range(t_steps):
                     mark_step()
-                    om_a = _make_opp_mask(buf_a, opp_mask_a)
+                    om_a = _make_opp_mask(buf_a, opp_mask_a, opp_idx)
                     act_a, lp_a, v_a, pw_a = _run_half_infer(t, sl_a, om_a)
                     gpu_act[t, sl_a].copy_(act_a)
                     gpu_logp[t, sl_a].copy_(lp_a)
@@ -1654,7 +1979,7 @@ def run_training(cfg: TrainConfig) -> None:
                 for t in range(t_steps):
                     _copy_obs_to_gpu(t, sl_a, buf_a)
                     _store_step_meta(t, sl_a, buf_a, opp_idx)
-                    om_a = _make_opp_mask(buf_a, opp_mask_a)
+                    om_a = _make_opp_mask(buf_a, opp_mask_a, opp_idx)
                     act_a, lp_a, v_a, pw_a = _run_half_infer(t, sl_a, om_a)
                     gpu_act[t, sl_a].copy_(act_a)
                     gpu_logp[t, sl_a].copy_(lp_a)
@@ -1832,6 +2157,7 @@ def run_training(cfg: TrainConfig) -> None:
             metrics_acc = torch.zeros((13,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
+            upd_nan_skips = 0
             epochs_run = 0
             early_stopped = False
             mb = cfg.minibatch_size
@@ -1862,6 +2188,19 @@ def run_training(cfg: TrainConfig) -> None:
                         lambda_kl,
                     )
                     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    if not bool(torch.isfinite(gn).item()):
+                        upd_nan_skips += 1
+                        for opt in optimizers:
+                            opt.zero_grad(set_to_none=True)
+                        print(
+                            f"[warn] upd={update} epoch={epochs_run} non-finite grad_norm={gn.item()} "
+                            f"(skip {upd_nan_skips}/5 in this update)"
+                        )
+                        if upd_nan_skips >= 5:
+                            raise RuntimeError(
+                                f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                            )
+                        continue
                     for opt in optimizers:
                         opt.step()
                     if cfg.simba_proj:
@@ -1998,6 +2337,11 @@ def run_training(cfg: TrainConfig) -> None:
                     "pfsp_priority_entropy": pfsp_m["priority_entropy"],
                     "pfsp_picks_exploiter": pfsp_m["picks_exploiter"],
                     "pfsp_total_focus_games": pfsp_m["total_focus_games"],
+                    "sp_frac": float(h_sp.mean().item()),
+                    "val_mask_scope": "sp" if cfg.sp_only_value_loss else "lm",
+                    "brier_scope": "lm",
+                    "nan_grad_skips": upd_nan_skips,
+                    "raw_decks_spec": raw_decks_spec,
                 }
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(row) + "\n")
@@ -2008,7 +2352,7 @@ def run_training(cfg: TrainConfig) -> None:
                     sd_eval = {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)}
                 else:
                     sd_eval = {name: p.detach() for name, p in raw_model.named_parameters()}
-                eval_net.load_state_dict(sd_eval, strict=False)
+                eval_net.load_state_dict(sd_eval, strict=True)
                 meta_cand = _resolve_deck_spec("decks/meta.toml")
                 meta_eval_path = meta_cand if (meta_cand is not None and Path(meta_cand).exists()) else "v7.3"
                 rep = evaluate_generalization_suite(eval_net, device, meta_eval_path, 16, amp_dtype)
@@ -2069,6 +2413,7 @@ def run_training(cfg: TrainConfig) -> None:
                 _save_full_checkpoint(
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                     done_upd, global_steps, ema_adv_std,
+                    raw_decks_spec=raw_decks_spec, git_sha=git_sha,
                 )
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,train.pt,state.json,meta.json}}")
     finally:
@@ -2078,6 +2423,7 @@ def run_training(cfg: TrainConfig) -> None:
             _save_full_checkpoint(
                 model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                 last_done_upd, global_steps, ema_adv_std,
+                raw_decks_spec=raw_decks_spec, git_sha=git_sha,
             )
 
 
@@ -2108,7 +2454,12 @@ def main() -> None:
     parser.add_argument("--warmup-updates", type=int)
     parser.add_argument("--ent-coef", type=float)
     parser.add_argument("--ent-coef-end", type=float)
-    parser.add_argument("--sp-only-value-loss", action="store_true")
+    parser.add_argument(
+        "--sp-only-value-loss",
+        default=None,
+        action=argparse.BooleanOptionalAction,
+        help="Restrict value losses and EV metrics to self-play transitions (pass --no-sp-only-value-loss to disable)",
+    )
     parser.add_argument("--pwin-z-weight", type=float)
     parser.add_argument("--hp-shaping", type=float)
     parser.add_argument("--gamma", type=float)
@@ -2151,6 +2502,9 @@ def main() -> None:
     parser.add_argument("--save-every", type=int)
     parser.add_argument("--save", type=str)
     parser.add_argument("--resume", type=str)
+    parser.add_argument("--init-from", type=str, help="Initialize weights from a .safetensors checkpoint and start fresh at upd=0")
+    parser.add_argument("--keep-pfsp-from", type=str, help="When used with --init-from, load PFSP snapshots from this checkpoint stem")
+    parser.add_argument("--allow-resume-override", action="store_true", help="Allow --weight-decay / --muon-momentum CLI flags to override resumed optimizer state")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
@@ -2205,15 +2559,23 @@ def main() -> None:
         ("save_every", "save_every"),
         ("save_path", "save"),
         ("resume_path", "resume"),
+        ("init_from_path", "init_from"),
+        ("keep_pfsp_from", "keep_pfsp_from"),
         ("seed", "seed"),
     ):
         val = getattr(args, cli)
         if val is not None:
             setattr(cfg, attr, val)
+    if args.weight_decay is not None:
+        cfg.explicit_weight_decay = True
+    if args.muon_momentum is not None:
+        cfg.explicit_muon_momentum = True
+    if args.allow_resume_override:
+        cfg.allow_resume_override = True
     if args.muon_include_qkv:
         cfg.muon_include_qkv = True
-    if args.sp_only_value_loss:
-        cfg.sp_only_value_loss = True
+    if args.sp_only_value_loss is not None:
+        cfg.sp_only_value_loss = bool(args.sp_only_value_loss)
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

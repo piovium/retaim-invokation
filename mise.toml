@@ -39,3 +39,7 @@ run = [
   "cargo build --release -p retaim-proto --example proto_stdio_bot",
   "node ts/src/e2e_proto/run_e2e.ts --games 28 --verify-parity --bot target/release/examples/proto_stdio_bot",
 ]
+
+[tasks.verify-py]
+description = "Run isolated Python trainer lint & unit tests (train/mise.toml)"
+run = "cd train && mise run verify-py"

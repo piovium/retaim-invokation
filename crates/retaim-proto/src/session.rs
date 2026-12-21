@@ -425,7 +425,9 @@ struct EventFrame {
     queued_play_cards: VecDeque<PlayCardInfo>,
     queued_use_skills: VecDeque<(usize, u32)>,
     queued_reactions: VecDeque<(usize, i32)>,
+    queued_switch_actives: VecDeque<usize>,
     active_dispose: Option<ActiveDispose>,
+    active_switch_who: Option<usize>,
 }
 
 #[derive(Default)]
@@ -541,7 +543,6 @@ pub struct ShadowSession {
     last_skill_caller_def: [u32; 2],
     active_gen_skill: [(u32, u32); 2],
     pending_play_for_on_action: Option<PlayCardInfo>,
-    pending_skill_plunging: Option<usize>,
     pending_action_is_fast: bool,
     own_pending_action_is_fast: Option<bool>,
     pending_own_play_target: VecDeque<(i32, u8)>,
@@ -603,7 +604,6 @@ impl ShadowSession {
             last_skill_caller_def: [0; 2],
             active_gen_skill: [(0, 0); 2],
             pending_play_for_on_action: None,
-            pending_skill_plunging: None,
             pending_action_is_fast: false,
             own_pending_action_is_fast: None,
             pending_own_play_target: VecDeque::new(),
@@ -1159,9 +1159,9 @@ impl ShadowSession {
     }
 
     fn sync_state_tail(&mut self, st: &pb::State) {
-        if st.round_number > self.last_round
-            || (st.phase == pb::PhaseType::Roll as i32 && st.round_number >= 1)
-        {
+        // Only latch `round_first_player` during Roll phase (or via `StepRound`).
+        // Joining/syncing mid-round in Action phase has `current_turn` = active player, not first player.
+        if st.phase == pb::PhaseType::Roll as i32 && st.round_number >= 1 {
             self.round_first_player = st.current_turn.clamp(0, 1) as u8;
         }
         if st.round_number > self.last_round {
@@ -1332,7 +1332,7 @@ impl ShadowSession {
                     // current top frame BEFORE opening/closing this event frame.
                     seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
                     if he.is_close {
-                        let popped = if self.event_stack.len() > 1 {
+                        let mut popped = if self.event_stack.len() > 1 {
                             self.event_stack.pop()
                         } else {
                             None
@@ -1355,31 +1355,27 @@ impl ShadowSession {
                                 self.can_charged[cur] =
                                     self.tracked_dice_len[cur].is_multiple_of(2);
                             }
-                        } else if he.event_name == "onUseSkill" {
-                            if let Some(pw) = self.pending_skill_plunging.take() {
-                                self.plunging[pw] = if self.plunging[pw] == PlungingKind::Eligible {
-                                    PlungingKind::Consumed
-                                } else {
-                                    PlungingKind::None
-                                };
-                            }
-                            let cur = (self.tracked_turn as usize) & 1;
-                            if self.plunging[cur] == PlungingKind::Consumed {
-                                self.plunging[cur] = PlungingKind::None;
-                            }
+                        } else if he.event_name == "onSwitchActive"
+                            && let Some(ref mut frame) = popped
+                            && let Some(who) = frame.active_switch_who.take()
+                        {
+                            // Exact upstream `skill_resolver.ts:583-589` & `resolver.rs:1113-1116`:
+                            // plunging becomes `Eligible` only when `onSwitchActive` closes.
+                            self.plunging[who & 1] = PlungingKind::Eligible;
                         } else if he.event_name == "onRoundEnd" {
                             self.plunging = [PlungingKind::None; 2];
                         } else if matches!(he.event_name.as_str(), "onActionPhase" | "onAction") {
                             self.pending_action_is_fast = false;
                             self.own_pending_action_is_fast = None;
                         } else if he.event_name == "onDispose"
-                            && let Some(mut frame) = popped
+                            && let Some(ref mut frame) = popped
                             && let Some(mut act) = frame.active_dispose.take()
                         {
                             act.apply_ext(&mut self.extensions);
                         }
                     } else {
                         let mut active_dispose: Option<ActiveDispose> = None;
+                        let mut active_switch_who: Option<usize> = None;
                         match he.event_name.as_str() {
                             "onActionPhase" => {
                                 self.pending_action_is_fast = true;
@@ -1400,14 +1396,6 @@ impl ShadowSession {
                                 self.own_pending_action_is_fast = None;
                             }
                             "onUseSkill" => {
-                                if let Some(pw) = self.pending_skill_plunging.take() {
-                                    self.plunging[pw] =
-                                        if self.plunging[pw] == PlungingKind::Eligible {
-                                            PlungingKind::Consumed
-                                        } else {
-                                            PlungingKind::None
-                                        };
-                                }
                                 if let Some((w, sid)) =
                                     self.top_frame_mut().queued_use_skills.pop_front()
                                     && sid == 21052
@@ -1437,12 +1425,13 @@ impl ShadowSession {
                                 }
                             }
                             "onAction" => {
-                                if let Some(pw) = self.pending_skill_plunging.take() {
-                                    self.plunging[pw] = PlungingKind::None;
-                                }
                                 if let Some(pc) = self.pending_play_for_on_action.take() {
                                     self.record_on_action_play_card_ext(pc.who, pc.def_id);
                                 }
+                            }
+                            "onSwitchActive" => {
+                                active_switch_who =
+                                    self.top_frame_mut().queued_switch_actives.pop_front();
                             }
                             "onDispose" => {
                                 active_dispose =
@@ -1490,6 +1479,7 @@ impl ShadowSession {
                         self.event_stack.push(EventFrame {
                             event_name: he.event_name.clone(),
                             active_dispose,
+                            active_switch_who,
                             ..EventFrame::default()
                         });
                     }
@@ -1499,16 +1489,10 @@ impl ShadowSession {
                     self.clear_phase_logs();
                     self.reset_event_stack();
                     self.pending_play_for_on_action = None;
-                    self.pending_skill_plunging = None;
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.pending_own_play_target.clear();
                     self.active_gen_skill = [(0, 0); 2];
-                    for pl in &mut self.plunging {
-                        if *pl == PlungingKind::Consumed {
-                            *pl = PlungingKind::None;
-                        }
-                    }
                     // Note: `skip_next_turn` MUST survive `End -> StepRound -> Roll -> Action`
                     // (upstream `game.ts:951`, `fresh_wind_of_freedom.test.tsx:142`).
                     if cp.new_phase == pb::PhaseType::Roll as i32
@@ -1534,9 +1518,6 @@ impl ShadowSession {
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
-                    if let Some(pw) = self.pending_skill_plunging.take() {
-                        self.plunging[pw] = PlungingKind::None;
-                    }
                     // Upstream `game.ts:682-695` clears `skipNextTurn` when that player's turn
                     // is skipped in `actionPhase` (only when `!declaredEnd`).
                     if self.last_phase == pb::PhaseType::Action as i32
@@ -1641,7 +1622,8 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::CreateEntity(ce) => {
                     if let Some(ref ent) = ce.entity {
-                        let uninit_vars = ce.r#where == pb::EntityArea::Pile as i32;
+                        // Upstream `eaf24efe` / `context.rs:2640`: pile-created cards initialize vars.
+                        let uninit_vars = false;
                         let rec = self.entities.entry(ent.id).or_default();
                         if ent.definition_id != 0 {
                             rec.def_id = ent.definition_id as u32;
@@ -1842,10 +1824,15 @@ impl ShadowSession {
                             });
                         }
                         if !is_tech {
-                            // Upstream `skill_resolver.ts:115-124` updates `plungingStatus` AFTER
-                            // committing the skill's own mutations (so a `SwitchActiveEM` inside the
-                            // skill, e.g. Sethos 14132, does not stay stuck as `Eligible`).
-                            self.pending_skill_plunging = Some(w);
+                            // Upstream `skill_resolver.ts:115-124` updates `plungingStatus`
+                            // immediately after committing `skillUsedMutation` (BEFORE `onUseSkill`
+                            // and `onSwitchActive` listeners run, so Sethos `14132`'s internal
+                            // `SwitchActive` still leaves `plungingStatus = Eligible`).
+                            self.plunging[w] = if self.plunging[w] == PlungingKind::Eligible {
+                                PlungingKind::Consumed
+                            } else {
+                                PlungingKind::None
+                            };
                         }
                         let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
                         let active_cidx = st_ref
@@ -1903,7 +1890,8 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::SwitchActive(sw) => {
                     let w = (sw.who as usize) & 1;
-                    self.plunging[w] = PlungingKind::Eligible;
+                    // Deferred to closing `onSwitchActive` frame (`skill_resolver.ts:583-589`).
+                    self.top_frame_mut().queued_switch_actives.push_back(w);
                     if sw.from_action != pb::SwitchActiveFromAction::None as i32 {
                         if self.event_depth() == 0 {
                             let own_fast = if w == me {
@@ -1987,6 +1975,10 @@ impl ShadowSession {
                         && rem.r#where == pb::EntityArea::Hand as i32
                         && !inserted_to_hand_in_notif.contains(&ent_id)
                         && (ent_kind_opt.is_none() || ent_kind_opt == Some(EntityKind::Support));
+                    if is_support_play_overflow {
+                        let def_idx = reg.find_entity(eff_def_id).unwrap_or(INVALID_DEF);
+                        self.record_public_played_bucket(w, def_idx);
+                    }
                     let enqueues_on_dispose = matches!(
                         rem.reason,
                         x if x == pb::RemoveEntityReason::Unspecified as i32
@@ -2098,6 +2090,24 @@ impl ShadowSession {
                             });
                             self.pending_dice_spent[w] = 0;
                         }
+                    } else if rem.reason == pb::RemoveEntityReason::EquipOverridden as i32
+                        && rem.r#where == pb::EntityArea::Hand as i32
+                    {
+                        // Upstream `primitive_operations.ts:814-819`: same-def equipment override
+                        // discards the NEW card from Hand via `EquipOverridden` (committed PlayCard).
+                        // `EquipmentReplaced` on Character is the OLD equipment and MUST NOT count.
+                        if w == me && did != 0 && !is_non_initial {
+                            self.legacy_my_spent_cards.push(did);
+                            self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                        } else if w != me && !is_non_initial {
+                            if did != 0 {
+                                self.record_opp_initial_seen(ent_id, did);
+                            } else {
+                                self.record_opp_hidden_removed(ent_id, prev_origin);
+                            }
+                        }
+                        let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
+                        self.record_public_played_bucket(w, def_idx);
                     } else if w == me
                         && did != 0
                         && !is_non_initial
@@ -2457,9 +2467,8 @@ impl ShadowSession {
         if next.player.len() < 2 {
             return;
         }
-        if next.round_number > self.last_round
-            || (next.phase == pb::PhaseType::Roll as i32 && next.round_number >= 1)
-        {
+        // Only latch `round_first_player` during Roll phase (or via `StepRound`).
+        if next.phase == pb::PhaseType::Roll as i32 && next.round_number >= 1 {
             self.round_first_player = next.current_turn.clamp(0, 1) as u8;
         }
         if next.round_number > self.last_round {
@@ -2565,7 +2574,11 @@ impl ShadowSession {
                     if dice_spent > 0
                         && (opp_hp1 < opp_hp0 || energy_changed || summon_or_status_added)
                     {
-                        self.plunging[who] = PlungingKind::None;
+                        self.plunging[who] = if self.plunging[who] == PlungingKind::Eligible {
+                            PlungingKind::Consumed
+                        } else {
+                            PlungingKind::None
+                        };
                         self.push_entry(HistoryEntry {
                             kind: history_kind::USE_SKILL,
                             actor: who as u8,
@@ -2998,15 +3011,7 @@ impl ShadowSession {
             } else {
                 self.can_charged[p_idx]
             };
-            ps.plunging = if self.pending_skill_plunging == Some(p_idx) {
-                if self.plunging(p_idx) == PlungingKind::Eligible {
-                    PlungingKind::Consumed
-                } else {
-                    PlungingKind::None
-                }
-            } else {
-                self.plunging(p_idx)
-            };
+            ps.plunging = self.plunging(p_idx);
             ps.has_defeated = self.has_defeated_this_round(p_idx);
             ps.skip_next_turn = self.skip_next_turn(p_idx);
             ps.round_skill_log = self.round_skill_log[p_idx];

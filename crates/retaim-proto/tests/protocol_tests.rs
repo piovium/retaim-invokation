@@ -1383,6 +1383,22 @@ fn mutation_tracker_shadow_fixes_and_technique_skill_slot_ordering() {
                 )),
             },
             pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onSwitchActive".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onSwitchActive".into(),
+                    },
+                )),
+            },
+            pb::ExposedMutation {
                 mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
                     pb::RemoveEntityEm {
                         who: 1,
@@ -2105,6 +2121,22 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
                     )),
                 },
                 pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
                     mutation: Some(pb::exposed_mutation::Mutation::StepRound(
                         pb::StepRoundEm {},
                     )),
@@ -2157,7 +2189,7 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
     let mid = retaim_proto::bridge::reconstruct_shadow_game_state(&st_consume, 0, &req, &tracker)
         .expect("shadow mid-skill");
     assert_eq!(mid.state.players[0].plunging, PlungingKind::Consumed);
-    // Closing `onUseSkill` transitions Consumed -> None.
+    // Closing `onUseSkill` preserves `Consumed` (exact upstream `3987dd1` / `resolver.rs:801-812`).
     tracker.observe_notification(
         &pb::Notification {
             state: Some(st_consume),
@@ -2172,7 +2204,7 @@ fn history_tracker_handles_initiative_trigger_persistent_cost_and_rpc_timer_null
         },
         0,
     );
-    assert_eq!(tracker.plunging(0), PlungingKind::None);
+    assert_eq!(tracker.plunging(0), PlungingKind::Consumed);
     assert!(!tracker.newest_first().is_empty());
     let top = tracker.newest_first()[0];
     assert_eq!(top.kind, history_kind::USE_SKILL);
@@ -5321,7 +5353,7 @@ fn equip_overridden_does_not_pollute_play_card_history() {
         },
         0,
     );
-    // Replace old artifact 312001 (pb_id=777, EquipOverridden) with new artifact 312004 (pb_id=801, Equip).
+    // Replace old artifact 312001 (pb_id=777, EquipmentReplaced on Character) with new artifact 312004 (pb_id=801, Equip).
     let reg = &REGISTRY_V2;
     let old_def = reg.find_entity(312001).expect("312001 exists");
     let new_def = reg.find_entity(312004).expect("312004 exists");
@@ -5334,7 +5366,7 @@ fn equip_overridden_does_not_pollute_play_card_history() {
                         pb::RemoveEntityEm {
                             who: 1,
                             r#where: pb::EntityArea::Character as i32,
-                            reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                            reason: pb::RemoveEntityReason::EquipmentReplaced as i32,
                             entity: Some(pb::EntityState {
                                 id: 777,
                                 definition_id: 312001,
@@ -6331,8 +6363,9 @@ fn v6_final_shadow_session_tracks_first_player_public_played_and_revealed_opp_ha
         0,
     );
 
-    // Opponent commits: EventCardPlayNoEffect (strategize), EquipOverridden (artifact_old, must NOT count),
-    // Equip (artifact_new, MUST count), CreateSupport (paimon, MUST count), ElementalTuning (must NOT count).
+    // Opponent commits: EventCardPlayNoEffect (strategize), EquipmentReplaced on Character (artifact_old, must NOT count),
+    // EquipOverridden on Hand (artifact_new, MUST count), Equip (artifact_new, MUST count), CreateSupport (paimon, MUST count),
+    // ElementalTuning (must NOT count).
     st.phase = pb::PhaseType::Action as i32;
     st.current_turn = 0;
     session.observe_notification(
@@ -6361,6 +6394,20 @@ fn v6_final_shadow_session_tracks_first_player_public_played_and_revealed_opp_ha
                             entity: Some(pb::EntityState {
                                 id: 9602,
                                 definition_id: artifact_old as i32,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::EquipmentReplaced as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9606,
+                                definition_id: artifact_new as i32,
                                 ..Default::default()
                             }),
                             reason: pb::RemoveEntityReason::EquipOverridden as i32,
@@ -6443,7 +6490,7 @@ fn v6_final_shadow_session_tracks_first_player_public_played_and_revealed_opp_ha
 
     let mut expected_buckets = [0u8; 32];
     expected_buckets[strat_bucket] += 1;
-    expected_buckets[art_new_bucket] += 1;
+    expected_buckets[art_new_bucket] += 2; // EquipOverridden(Hand) + Equip
     expected_buckets[paimon_bucket] += 1;
     assert_eq!(shadow.state.public_played_buckets[1], expected_buckets);
     if art_old_bucket != art_new_bucket
@@ -6474,4 +6521,378 @@ fn v6_final_shadow_session_tracks_first_player_public_played_and_revealed_opp_ha
         ENTITY_ID_BASE + i32::from(paimon_idx)
     );
     assert_eq!(tok[OPP_KNOWN_HAND_TOK_START + 1], 0);
+}
+
+#[test]
+fn v6_final_regression_plunging_uninit_overflow_round_first_and_steal_swap() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::encoder::threat_bucket_for_def;
+    use retaim_core::v2::game::GameV2;
+    use retaim_core::v2::types::PlungingKind;
+    use retaim_proto::bridge::ShadowSession;
+
+    let reg = &REGISTRY_V2;
+    let paimon = 322001u32;
+    let paimon_idx = reg.find_entity(paimon).expect("paimon exists");
+    let paimon_bucket = threat_bucket_for_def(reg, paimon_idx).expect("paimon bucket");
+    let artifact_new = 312004u32;
+    let art_new_idx = reg.find_entity(artifact_new).expect("artifact exists");
+    let art_new_bucket = threat_bucket_for_def(reg, art_new_idx).expect("artifact bucket");
+
+    // 1. P2-2: Joining/syncing mid-round in Action phase MUST NOT overwrite round_first_player
+    //    with st.current_turn; only Roll phase or StepRound latches it.
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Roll as i32;
+    st.current_turn = 1;
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let s1 = session.prepare_decision(&st, &req).shadow_game.unwrap();
+    assert_eq!(s1.state.round_first_player, 1);
+
+    // Advance to round 2 directly in Action phase with current_turn=0 (no Roll or StepRound).
+    st.round_number = 2;
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    let s2 = session.prepare_decision(&st, &req).shadow_game.unwrap();
+    assert_eq!(
+        s2.state.round_first_player, 1,
+        "Action-phase snapshot must not overwrite round_first_player"
+    );
+
+    // 2. P0-5: PlungingStatus deferred to closing `onSwitchActive` frame and NOT cleared by
+    //    ChangePhase/SwitchTurn/onAction/onUseSkill close; pile-created card sets uninit_vars=false.
+    let mut st_pl = sample_pb_state();
+    st_pl.round_number = 1;
+    st_pl.phase = pb::PhaseType::Action as i32;
+    st_pl.current_turn = 0;
+    st_pl.player[0].pile_card.push(pb::EntityState {
+        id: 8801,
+        definition_id: 0,
+        ..Default::default()
+    });
+    let own_deck = retaim_proto::client::DeckPayload {
+        characters: vec![1301, 1202, 1417],
+        cards: vec![332001u32; 30],
+    };
+    let mut sess_pl = ShadowSession::new(0, Some(own_deck));
+    sess_pl.observe_notification(
+        &pb::Notification {
+            state: Some(st_pl.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchActive(
+                        pb::SwitchActiveEm {
+                            who: 0,
+                            character_id: 101,
+                            character_definition_id: 1301,
+                            from_action: pb::SwitchActiveFromAction::Fast as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 0,
+                            r#where: pb::EntityArea::Pile as i32,
+                            entity: Some(pb::EntityState {
+                                id: 8801,
+                                definition_id: paimon as i32,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    // Before `onSwitchActive` closes, plunging is NOT yet Eligible.
+    assert_eq!(
+        sess_pl
+            .prepare_decision(&st_pl, &req)
+            .shadow_game
+            .unwrap()
+            .state
+            .players[0]
+            .plunging,
+        PlungingKind::None
+    );
+    sess_pl.observe_notification(
+        &pb::Notification {
+            state: Some(st_pl.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onSwitchActive".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let sg_elig = sess_pl.prepare_decision(&st_pl, &req).shadow_game.unwrap();
+    assert_eq!(sg_elig.state.players[0].plunging, PlungingKind::Eligible);
+    assert!(
+        sg_elig.state.players[0]
+            .pile
+            .as_slice()
+            .iter()
+            .any(|c| c.def_idx == paimon_idx && c.not_initial && !c.uninit_vars),
+        "CreateEntity(Pile) must keep uninit_vars=false"
+    );
+    // Use initiative skill -> Consumed; SwitchTurn + ChangePhase + onAction + onUseSkill close keep Consumed.
+    sess_pl.observe_notification(
+        &pb::Notification {
+            state: Some(st_pl.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 13012,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        triggered_on: Some("initiative".into()),
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onUseSkill".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            new_phase: pb::PhaseType::End as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        sess_pl
+            .prepare_decision(&st_pl, &req)
+            .shadow_game
+            .unwrap()
+            .state
+            .players[0]
+            .plunging,
+        PlungingKind::Consumed
+    );
+    // StepRound clears plunging back to None.
+    sess_pl.observe_notification(
+        &pb::Notification {
+            state: Some(st_pl.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                    pb::StepRoundEm {},
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        sess_pl
+            .prepare_decision(&st_pl, &req)
+            .shadow_game
+            .unwrap()
+            .state
+            .players[0]
+            .plunging,
+        PlungingKind::None
+    );
+
+    // 3. P2-1 + P0-4: support play overflow and EquipOverridden(Hand) count in public_played_buckets,
+    //    and EquipOverridden(Hand) records opp_seen_initial_by_pb_id for non-generated cards.
+    let mut sess_ov = ShadowSession::new(0, None);
+    sess_ov.observe_notification(
+        &pb::Notification {
+            state: Some(st_pl.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::Overflow as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9901,
+                                definition_id: paimon as i32,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9902,
+                                definition_id: artifact_new as i32,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Character as i32,
+                            reason: pb::RemoveEntityReason::EquipmentReplaced as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9903,
+                                definition_id: 312001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let sg_ov = sess_ov.prepare_decision(&st_pl, &req).shadow_game.unwrap();
+    let mut expected = [0u8; 32];
+    expected[paimon_bucket] += 1;
+    expected[art_new_bucket] += 1;
+    assert_eq!(sg_ov.state.public_played_buckets[1], expected);
+    assert_eq!(
+        sess_ov
+            .opp_seen_initial_counts()
+            .0
+            .iter()
+            .find(|&&(d, _)| d == artifact_new)
+            .map(|&(_, c)| c),
+        Some(1),
+        "EquipOverridden(Hand) should record opp_initial_seen"
+    );
+
+    // 4. P1-2: GameV2 steal_hand_card / swap_player_hand_cards mark moved cards is_revealed=true.
+    let cards = [332001u32; 30];
+    let mut g = GameV2::new_game(
+        reg,
+        [1101, 1103, 1501],
+        &cards,
+        [1201, 1401, 1601],
+        &cards,
+        retaim_core::v2::state::GameConfigV2::default(),
+        42,
+    )
+    .unwrap();
+    let stolen_uid = g.state.players[0].hands.as_slice()[0].uid;
+    assert!(!g.state.players[0].hands.as_slice()[0].is_revealed);
+    let mut batch = retaim_core::v2::events::EventBatchV2::default();
+    let mut ctx = retaim_core::v2::context::EngineCtx {
+        reg,
+        state: &mut g.state,
+        batch: &mut batch,
+        skill_ref: retaim_core::v2::events::SkillRef::default(),
+        self_uid: retaim_core::v2::types::Uid::NONE,
+        self_who: 1,
+        targets: [retaim_core::v2::types::Uid::NONE; 2],
+        target_len: 0,
+        event: retaim_core::v2::context::CurrentEvent::None,
+        from_reaction: None,
+        is_charged_use: false,
+        is_plunging_use: false,
+        is_preview: false,
+        preview_aborted: false,
+    };
+    ctx.steal_hand_card(0, 1, stolen_uid);
+    assert!(
+        ctx.state.players[1]
+            .hands
+            .as_slice()
+            .iter()
+            .any(|c| c.uid == stolen_uid && c.is_revealed),
+        "stolen hand card must be marked is_revealed=true"
+    );
+    ctx.swap_player_hand_cards();
+    assert!(
+        ctx.state.players[0]
+            .hands
+            .as_slice()
+            .iter()
+            .all(|c| c.is_revealed)
+            && ctx.state.players[1]
+                .hands
+                .as_slice()
+                .iter()
+                .all(|c| c.is_revealed),
+        "swapped hand cards must all be marked is_revealed=true"
+    );
 }

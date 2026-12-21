@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from safetensors.torch import load_file as st_load_file
 
-from .model import RetaimNet, RetaimNetConfig, export_safetensors
+from .model import RetaimNet, RetaimNetConfig, export_safetensors, load_and_verify_safetensors
 
 MAX_ACTIVE_PFSP_OPPS = 1
 PFSP_ANCHOR_SLOTS = 4
@@ -310,7 +309,14 @@ class StratifiedPfspPool:
             "entries": entries_json,
         }
 
-    def load_from_state(self, stem: str, pfsp_state: dict[str, Any]) -> int:
+    def load_from_state(
+        self,
+        stem: str,
+        pfsp_state: dict[str, Any],
+        cfg: RetaimNetConfig,
+        *,
+        allow_legacy_arch: bool = False,
+    ) -> int:
         if self.max_total == 0:
             return 0
         pdir = Path(f"{stem}.pfsp")
@@ -325,8 +331,14 @@ class StratifiedPfspPool:
             fpath = pdir / f"{eid}.safetensors"
             if not fpath.exists():
                 continue
-            raw = st_load_file(str(fpath), device="cpu")
-            cpu_state = {k: v.to(dtype=self.snap_dtype) for k, v in raw.items()}
+            raw = load_and_verify_safetensors(
+                fpath,
+                cfg,
+                device="cpu",
+                dtype=self.snap_dtype,
+                allow_legacy_arch=allow_legacy_arch,
+            )
+            cpu_state = raw
             entry = PfspEntry(
                 entry_id=eid,
                 global_steps=int(item.get("global_steps", 0)),

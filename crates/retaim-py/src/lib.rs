@@ -15,11 +15,11 @@ use retaim_core::encoder::{
     HAND_BANK_FEAT_START, MAX_OPP_KNOWN_HAND, MY_CHARS_TOK_START, MY_HANDS_TOK_START,
     MY_SUMMONS_TOK_START, MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START,
     OPP_DECK_TOK_IDX, OPP_KNOWN_HAND_TOK_START, OPP_SUMMONS_TOK_START, PRIVILEGED_DIM,
-    SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
-    build_static_sem_table,
+    REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE,
+    build_dense_to_vocab_lut, build_static_sem_table,
 };
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
-use retaim_env::ARCH_NAME;
+use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 use retaim_env::decks::{
     build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
 };
@@ -597,6 +597,7 @@ fn upstream_info() -> (String, String) {
 #[pymodule]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
+    m.add("SAFETENSORS_DIMS_STR", SAFETENSORS_DIMS_STR)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
     m.add("ACTOR_OBS_DIM", ACTOR_OBS_DIM)?;
     m.add("GLOBAL_FEAT_DIM", GLOBAL_FEAT_DIM)?;
@@ -622,6 +623,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OPP_SUMMONS_TOK_START", OPP_SUMMONS_TOK_START)?;
     m.add("SELECT_CANDS_TOK_START", SELECT_CANDS_TOK_START)?;
     m.add("OPP_DECK_TOK_IDX", OPP_DECK_TOK_IDX)?;
+    m.add("REGISTER_TOK_IDX", REGISTER_TOK_IDX)?;
     m.add("OPP_KNOWN_HAND_TOK_START", OPP_KNOWN_HAND_TOK_START)?;
     m.add("MAX_OPP_KNOWN_HAND", MAX_OPP_KNOWN_HAND)?;
     m.add("HAND_BANK_FEAT_START", HAND_BANK_FEAT_START)?;

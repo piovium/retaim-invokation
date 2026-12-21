@@ -1036,7 +1036,7 @@ pub fn encode_actor_features(
         actor_out[68 + b] = (cnt.min(8) as f32) * 0.25;
     }
 
-    // [100..132]: 32-bucket `opp_public_played` counts (strictly PlayCard commits, excl. EquipOverridden).
+    // [100..132]: 32-bucket `opp_public_played` counts (strictly PlayCard commits, incl. `EquipOverridden` from hand, excl. `EquipmentReplaced`).
     for (b, &cnt) in state.public_played_buckets[opp].iter().enumerate() {
         actor_out[100 + b] = (cnt.min(8) as f32) * 0.25;
     }
@@ -3230,5 +3230,149 @@ mod tests {
             encode(&vis_ns, &[]).0,
             "Citlali Nightsoul visible_var (vars[1]) must be encoded"
         );
+    }
+
+    #[test]
+    fn hidden_info_mutation_fuzz_is_bit_identical() {
+        use crate::v2::generated::registry::REGISTRY_V2;
+        use crate::v2::rl::{HistoryEntry, history_kind};
+        use crate::v2::state::{
+            CardInst, CharEntityInst, CombatStatusInst, GameConfigV2, SupportInst,
+        };
+        use crate::v2::types::{EntryStatusKind, PhaseKind, Uid};
+
+        let reg = &REGISTRY_V2;
+        let alt_card_defs: Vec<u16> = (0..reg.entities.len() as u16)
+            .filter(|&d| reg.entities[d as usize].kind == EntityKind::EventCard)
+            .take(16)
+            .collect();
+        assert!(alt_card_defs.len() >= 4);
+        let cards = [332001u32; 30];
+        let support_def = reg.find_entity(321004).expect("Dawn Winery exists");
+        let citlali_ns = reg.find_entity(111141).expect("Citlali Nightsoul exists");
+        let status_def = (0..reg.entities.len() as u16)
+            .find(|&d| {
+                let ed = &reg.entities[d as usize];
+                ed.kind == EntityKind::CombatStatus && ed.visible_var == u8::MAX
+            })
+            .expect("combat status without visible var exists");
+        let encode_bits = |st: &GameStateV2, hist: &[HistoryEntry]| {
+            let mut obs = [0.0f32; ACTOR_OBS_DIM];
+            let mut tok = [0i32; NUM_ENTITY_TOKENS];
+            let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+            encode_actor_features(reg, st, hist, 0u128, &mut obs, &mut tok, &mut eq);
+            let bits: Vec<u32> = obs.into_iter().map(f32::to_bits).collect();
+            (bits, tok, eq)
+        };
+
+        for seed in 0u32..8 {
+            let base = GameV2::new_game(
+                reg,
+                [1101, 1103, 1501],
+                &cards,
+                [1201, 1401, 1601],
+                &cards,
+                GameConfigV2::default(),
+                0xA5A5_0000 ^ (seed.wrapping_mul(0x9E37_79B9)),
+            )
+            .unwrap();
+            let mut st = base.state;
+            st.phase = PhaseKind::Action;
+            st.waiting = WaitingV2::RerollDice {
+                who: 0,
+                remaining: 1,
+            };
+            st.players[1].hands.clear();
+            for (i, &def_idx) in alt_card_defs.iter().enumerate().take(3) {
+                st.players[1].hands.push(CardInst {
+                    uid: Uid(900 + i as u16),
+                    def_idx,
+                    entry_status: EntryStatusKind::Settled,
+                    not_initial: false,
+                    uninit_vars: false,
+                    is_revealed: false,
+                    vars: [i as i32, (i + 1) as i32, (i + 2) as i32],
+                });
+            }
+            st.players[1].supports.push(SupportInst {
+                uid: Uid(920),
+                def_idx: support_def,
+                entry_status: EntryStatusKind::Settled,
+                vars: [1, 2, 3, 4],
+            });
+            st.players[1].combat_statuses.push(CombatStatusInst {
+                uid: Uid(921),
+                def_idx: status_def,
+                entry_status: EntryStatusKind::Settled,
+                vars: [1, 2, 3, 4, 5, 6],
+            });
+            st.players[1].characters[0].entities.push(CharEntityInst {
+                uid: Uid(922),
+                def_idx: citlali_ns,
+                entry_status: EntryStatusKind::Settled,
+                vars: [2, 1, 0],
+            });
+            let hist_base = [HistoryEntry {
+                kind: history_kind::ELEMENTAL_TUNING,
+                actor: 1,
+                def_idx: alt_card_defs[0],
+                param: 2,
+                dice_spent: 1,
+            }];
+            let ref_enc = encode_bits(&st, &hist_base);
+
+            // Mutate hidden opp hand IDs/vars, opp pile order/IDs, opp tuning card ID,
+            // RerollDice.remaining, and unrevealed non-char vars[1..2] (keeping visible vars intact).
+            let mut mut_st = st;
+            for (i, hc) in mut_st.players[1]
+                .hands
+                .as_mut_slice()
+                .iter_mut()
+                .enumerate()
+            {
+                if !hc.is_revealed {
+                    let pick = ((seed as usize) + i * 3 + 5) % alt_card_defs.len();
+                    hc.def_idx = alt_card_defs[pick];
+                    hc.vars = [99 + i as i32, -42, 777];
+                }
+            }
+            let pile = mut_st.players[1].pile.as_mut_slice();
+            if pile.len() >= 2 {
+                pile.reverse();
+                pile[0].def_idx = alt_card_defs[((seed as usize) + 7) % alt_card_defs.len()];
+                pile[0].vars = [12, 34, 56];
+            }
+            mut_st.waiting = WaitingV2::RerollDice {
+                who: 0,
+                remaining: ((seed as u8) % 5).saturating_add(2),
+            };
+            if let Some(sup) = mut_st.players[1].supports.as_mut_slice().last_mut() {
+                sup.vars[1] = 88;
+                sup.vars[2] = 99;
+            }
+            if let Some(cs) = mut_st.players[1].combat_statuses.as_mut_slice().last_mut() {
+                cs.vars[1] = 66;
+                cs.vars[2] = 77;
+            }
+            if let Some(ce) = mut_st.players[1].characters[0]
+                .entities
+                .as_mut_slice()
+                .last_mut()
+            {
+                ce.vars[2] = 55;
+            }
+            let hist_mut = [HistoryEntry {
+                kind: history_kind::ELEMENTAL_TUNING,
+                actor: 1,
+                def_idx: alt_card_defs[((seed as usize) + 11) % alt_card_defs.len()],
+                param: 2,
+                dice_spent: 1,
+            }];
+            let mut_enc = encode_bits(&mut_st, &hist_mut);
+            assert_eq!(
+                ref_enc, mut_enc,
+                "hidden-info mutation leaked into encoded obs/tok/eq for seed={seed}"
+            );
+        }
     }
 }

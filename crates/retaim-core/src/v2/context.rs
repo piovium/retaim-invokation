@@ -2795,7 +2795,9 @@ impl<'a> EngineCtx<'a> {
             .hands
             .iter()
             .position(|c| c.uid == card_uid)?;
-        let card = self.state.players[from_who as usize].hands.remove(pos);
+        let mut card = self.state.players[from_who as usize].hands.remove(pos);
+        // Stolen hand cards are publicly known to both players (exact ShadowSession parity).
+        card.is_revealed = true;
         // Move card's attachments to new owner too
         let mut moved_atts = FixedVec::<AttachmentInst, 8>::new();
         let mut i = 0;
@@ -2821,8 +2823,15 @@ impl<'a> EngineCtx<'a> {
     }
 
     pub fn swap_player_hand_cards(&mut self) {
-        let h0 = self.state.players[0].hands;
-        let h1 = self.state.players[1].hands;
+        let mut h0 = self.state.players[0].hands;
+        let mut h1 = self.state.players[1].hands;
+        // Swapped hand cards were previously held by the opponent, so mark publicly revealed.
+        for c in h0.as_mut_slice() {
+            c.is_revealed = true;
+        }
+        for c in h1.as_mut_slice() {
+            c.is_revealed = true;
+        }
         let a0 = self.state.players[0].attachments;
         let a1 = self.state.players[1].attachments;
         self.state.players[0].hands = h1;

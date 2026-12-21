@@ -4,7 +4,7 @@
 // SOTA v5.2 Gumbel Sequential Halving (`g = 0` at test time) + Coherent-Particle SO-ISMCTS:
 // - Iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, 512 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
 // - Shared observer prefix + `particle_id`-partitioned opponent nodes over a flat `Vec<SoChild>` arena
-// - Persistent `K = num_worlds.clamp(1, 16)` coherent particles sampled from `OppDeckPosterior` (whole-deck Bayesian template posterior)
+// - Persistent `K = num_worlds.clamp(1, 32)` coherent particles sampled from `OppDeckPosterior` (whole-deck Bayesian template posterior)
 // - 1-edge opponent tuning collapse (`SemanticMoveKey::pack(4, 0, 0, 0)`) keeping observer tuning uncollapsed
 // - Duplicate unattached hand-card prior summing + lowest legal `action_idx` stepping per world
 // - Root evaluated ONCE via `forward_search_with_belief` -> `(prior, V_pub, belief[64])`
@@ -62,7 +62,7 @@ const DEFENSIVE_LETHAL_PER_CAND_US: u64 = 1_500;
 const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 12;
 const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
-const MAX_PARTICLES: usize = 32;
+pub(crate) const MAX_PARTICLES: usize = 32;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
 
 // Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.

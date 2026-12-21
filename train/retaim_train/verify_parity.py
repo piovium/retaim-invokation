@@ -23,6 +23,7 @@ from .model import (
     RetaimNet,
     RetaimNetConfig,
     export_safetensors,
+    load_and_verify_safetensors,
 )
 
 
@@ -223,6 +224,15 @@ def verify_one(
         lp, val, bel = model.forward_search_with_belief(
             states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
         )
+        fs_lp, fs_val = model.forward_search(
+            states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
+        )
+        assert torch.allclose(fs_lp, lp, atol=1e-6), "PyTorch forward_search log_probs mismatch"
+        assert torch.allclose(fs_val, val, atol=1e-6), "PyTorch forward_search value mismatch"
+        print(
+            f"[parity] forward_search OK (max_lp_diff={(fs_lp - lp).abs().max().item():.2e}, "
+            f"max_val_diff={(fs_val - val).abs().max().item():.2e})"
+        )
         lp_nd, val_nd, bel_nd = model_nodrop.forward_search_with_belief(
             states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
         )
@@ -255,6 +265,10 @@ def verify_one(
         golden_path = Path(td) / "golden.safetensors"
         export_safetensors(model.state_dict(), ckpt_path, cfg, dtype=torch.float32)
         _check_exported_metadata(ckpt_path, cfg)
+        reloaded = load_and_verify_safetensors(ckpt_path, cfg, device="cpu", dtype=torch.float32)
+        assert set(reloaded.keys()) == set(model.state_dict().keys()), (
+            "load_and_verify_safetensors key mismatch"
+        )
         st_save_file(
             {
                 **states,

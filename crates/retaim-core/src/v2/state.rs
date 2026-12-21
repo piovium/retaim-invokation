@@ -688,7 +688,7 @@ pub struct GameStateV2 {
     pub round_first_player: u8,
     pub first_end_player: u8,
     /// Publicly committed PlayCard counts per player across the 32 universal threat buckets
-    /// (incl. `EventCardPlayNoEffect`, excl. `EquipOverridden`). Wire-safe and zero-alloc.
+    /// (incl. `EventCardPlayNoEffect` and `EquipOverridden` from hand, excl. `EquipmentReplaced`). Wire-safe and zero-alloc.
     pub public_played_buckets: [[u8; 32]; 2],
     pub winner: u8, // 0, 1, or 255 (none/draw)
     pub waiting: WaitingV2,

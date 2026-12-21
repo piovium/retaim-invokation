@@ -14,7 +14,8 @@ decoupled weight decay and the step update.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 import torch
 
@@ -29,6 +30,10 @@ _EXCLUDED_NAME_SUBSTRS = (
     "bias",
     "vocab",
     "lm_head",
+    # Qwen per-head attention gates (do NOT exclude bare "gate": SwiGLU `gate_up` stays in Muon!)
+    "cross_gate",
+    "self_gate",
+    "ptr_ctx_gate",
     # Heterogeneous input projections
     "token_fc",
     "global_fc",
@@ -116,15 +121,15 @@ class SlicedMuon(torch.optim.Optimizer):
         if eps <= 0.0:
             raise ValueError(f"Invalid eps value: {eps}")
 
-        defaults = dict(
-            lr=lr,
-            momentum=momentum,
-            weight_decay=weight_decay,
-            nesterov=nesterov,
-            ns_steps=ns_steps,
-            slice_dim0=slice_dim0,
-            eps=eps,
-        )
+        defaults = {
+            "lr": lr,
+            "momentum": momentum,
+            "weight_decay": weight_decay,
+            "nesterov": nesterov,
+            "ns_steps": ns_steps,
+            "slice_dim0": slice_dim0,
+            "eps": eps,
+        }
         super().__init__(params, defaults)
 
     @torch.no_grad()
@@ -184,6 +189,36 @@ class SlicedMuon(torch.optim.Optimizer):
         return loss
 
 
+def classify_param_for_muon(
+    name: str,
+    p: torch.Tensor,
+    *,
+    include_qkv: bool = True,
+) -> int:
+    """Single SSOT classifier routing a parameter to AdamW vs Muon / SlicedMuon.
+
+    Returns:
+        0: AdamW (non-2D, `min(shape) < 32`, excluded name including Qwen gates
+           `cross_gate`/`self_gate`/`ptr_ctx_gate`, or fused QKV/KV when `include_qkv=False`)
+        1: Un-sliced Muon (`slice_dim0=1`; keeps SwiGLU `gate_up` in Muon)
+        2: Sliced Muon for fused `cross_kv` / `kv` (`slice_dim0=2`, `rows == 2 * cols`)
+        3: Sliced Muon for fused `qkv` (`slice_dim0=3`, `rows == 3 * cols`)
+    """
+    if p.ndim != 2:
+        return 0
+    rows, cols = p.shape
+    if min(rows, cols) < 32:
+        return 0
+    lname = name.lower()
+    if any(tok in lname for tok in _EXCLUDED_NAME_SUBSTRS):
+        return 0
+    if "qkv" in lname and rows == 3 * cols:
+        return 3 if include_qkv else 0
+    if "kv" in lname and rows == 2 * cols:
+        return 2 if include_qkv else 0
+    return 1
+
+
 def build_sliced_muon_param_groups(
     model: torch.nn.Module,
     lr: float,
@@ -216,25 +251,19 @@ def build_sliced_muon_param_groups(
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        lname = name.lower()
-        is_excluded_name = any(tok in lname for tok in _EXCLUDED_NAME_SUBSTRS)
-
-        if p.ndim != 2 or is_excluded_name:
+        cls = classify_param_for_muon(name, p, include_qkv=True)
+        if cls == 3:
+            slice3.append(p)
+        elif cls == 2:
+            slice2.append(p)
+        elif cls == 1:
+            slice1.append(p)
+        else:
+            lname = name.lower()
             if p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname:
                 adamw_decay.append(p)
             else:
                 adamw_nodecay.append(p)
-            continue
-
-        rows, cols = p.shape
-        if min(rows, cols) < 32:
-            adamw_decay.append(p)
-        elif "qkv" in lname and rows == 3 * cols:
-            slice3.append(p)
-        elif "kv" in lname and rows == 2 * cols:
-            slice2.append(p)
-        else:
-            slice1.append(p)
 
     muon_groups: list[dict[str, Any]] = []
     for slice_dim0, params in ((3, slice3), (2, slice2), (1, slice1)):
