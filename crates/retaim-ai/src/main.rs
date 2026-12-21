@@ -2091,6 +2091,9 @@ fn main() {
             let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
             let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
                 .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
+            let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
+                .unwrap_or(BeliefSearchConfig::default().root_min_keep)
+                .max(2);
             let net_cfg = RetaimNetConfig::new()
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
@@ -2108,6 +2111,7 @@ fn main() {
                     max_considered_actions: search_max_actions,
                     use_opp_oracle_leaf,
                     ood_tail_threshold,
+                    root_min_keep,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -2261,12 +2265,16 @@ fn main() {
                 let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
                 let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
                     .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
+                let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
+                    .unwrap_or(BeliefSearchConfig::default().root_min_keep)
+                    .max(2);
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
                     max_considered_actions: search_max_actions,
                     use_opp_oracle_leaf,
                     ood_tail_threshold,
+                    root_min_keep,
                     ..BeliefSearchConfig::default()
                 });
                 let is_private = args.iter().any(|a| a == "--private");
@@ -2305,6 +2313,7 @@ fn main() {
             let deadline_ms: Option<u64> =
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
             let default_ood_thresh = BeliefSearchConfig::default().ood_tail_threshold;
+            let default_min_keep = BeliefSearchConfig::default().root_min_keep;
             let side_a = ArenaSideConfig {
                 num_worlds: parse_arg(&args, "--search-worlds-a").unwrap_or(16),
                 sims_per_world: parse_arg(&args, "--search-sims-a").unwrap_or(0),
@@ -2314,6 +2323,9 @@ fn main() {
                 use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-a"),
                 ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-a")
                     .unwrap_or(default_ood_thresh),
+                root_min_keep: parse_arg(&args, "--root-min-keep-a")
+                    .unwrap_or(default_min_keep)
+                    .max(2),
             };
             let side_b = ArenaSideConfig {
                 num_worlds: parse_arg(&args, "--search-worlds-b").unwrap_or(16),
@@ -2324,6 +2336,9 @@ fn main() {
                 use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-b"),
                 ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-b")
                     .unwrap_or(default_ood_thresh),
+                root_min_keep: parse_arg(&args, "--root-min-keep-b")
+                    .unwrap_or(default_min_keep)
+                    .max(2),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,

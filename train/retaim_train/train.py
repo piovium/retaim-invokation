@@ -658,7 +658,8 @@ def _compute_ppo_loss(
     # 6. Exact single-counted Rao-Blackwellized R-NaD KL (self-play only, masked by `sp`)
     if reg_lp is not None:
         kl_per_state = (probs * (safe_lp - reg_lp.float())).sum(dim=1)
-        rnad_kl = (kl_per_state * sp).sum() / lm_denom
+        sp_denom = sp.sum().clamp_min(1.0)
+        rnad_kl = (kl_per_state * sp).sum() / sp_denom
         total_loss = total_loss + rnad_kl * lambda_kl
     else:
         rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)

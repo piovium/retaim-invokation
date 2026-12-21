@@ -45,6 +45,8 @@ pub struct ArenaSideConfig {
     pub use_opp_oracle_leaf: bool,
     /// Threshold on pre-halving `root_rel_lp` below which Action roots incur linear OOD tail penalty.
     pub ood_tail_threshold: f32,
+    /// Minimum number of top-prior root candidates preserved by Action-root nucleus pruning.
+    pub root_min_keep: usize,
 }
 
 impl ArenaSideConfig {
@@ -58,6 +60,7 @@ impl ArenaSideConfig {
             blind_opp_deck: true,
             use_opp_oracle_leaf: self.use_opp_oracle_leaf,
             ood_tail_threshold: self.ood_tail_threshold,
+            root_min_keep: self.root_min_keep.max(2),
         })
     }
 
@@ -79,8 +82,13 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let mk_tag = if self.root_min_keep.max(2) != 2 {
+                format!(", mk={}", self.root_min_keep.max(2))
+            } else {
+                String::new()
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -719,6 +727,7 @@ pub fn run_arena(
                     "blind_opp_deck": true,
                     "use_opp_oracle_leaf": cfg.side_a.use_opp_oracle_leaf,
                     "ood_tail_threshold": cfg.side_a.ood_tail_threshold,
+                    "root_min_keep": cfg.side_a.root_min_keep.max(2),
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -730,6 +739,7 @@ pub fn run_arena(
                     "blind_opp_deck": true,
                     "use_opp_oracle_leaf": cfg.side_b.use_opp_oracle_leaf,
                     "ood_tail_threshold": cfg.side_b.ood_tail_threshold,
+                    "root_min_keep": cfg.side_b.root_min_keep.max(2),
                 },
             },
             "results": {

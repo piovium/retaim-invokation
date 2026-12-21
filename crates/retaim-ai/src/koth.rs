@@ -788,6 +788,7 @@ struct KothConfig {
     keep_forfeit: bool,
     opp_oracle_leaf: bool,
     ood_tail_threshold: f32,
+    root_min_keep: usize,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -853,6 +854,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         keep_forfeit: false,
         opp_oracle_leaf: false,
         ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
+        root_min_keep: BeliefSearchConfig::default().root_min_keep,
         names_json: None,
         share_id_json: None,
     };
@@ -944,6 +946,13 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.ood_tail_threshold = raw
                     .parse()
                     .map_err(|_| format!("invalid --ood-tail-thresh: `{raw}`"))?;
+            }
+            "--root-min-keep" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.root_min_keep = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --root-min-keep: `{raw}`"))?
+                    .max(2);
             }
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
@@ -1406,6 +1415,7 @@ fn run_slot_loop(
         max_considered_actions: cfg.search_max_actions,
         use_opp_oracle_leaf: cfg.opp_oracle_leaf,
         ood_tail_threshold: cfg.ood_tail_threshold,
+        root_min_keep: cfg.root_min_keep,
         ..BeliefSearchConfig::default()
     });
 

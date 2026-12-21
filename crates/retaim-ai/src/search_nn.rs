@@ -62,7 +62,7 @@ const DEFENSIVE_LETHAL_PER_CAND_US: u64 = 1_500;
 const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 12;
 const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
-const MAX_PARTICLES: usize = 16;
+const MAX_PARTICLES: usize = 32;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
 
 // Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
@@ -92,6 +92,8 @@ pub struct BeliefSearchConfig {
     pub use_opp_oracle_leaf: bool,
     /// Threshold on pre-halving `root_rel_lp` below which Action roots incur linear OOD tail penalty.
     pub ood_tail_threshold: f32,
+    /// Minimum number of top-prior root candidates preserved by Action-root nucleus pruning.
+    pub root_min_keep: usize,
 }
 
 impl Default for BeliefSearchConfig {
@@ -105,6 +107,7 @@ impl Default for BeliefSearchConfig {
             blind_opp_deck: true,
             use_opp_oracle_leaf: false,
             ood_tail_threshold: DEFAULT_OOD_TAIL_THRESHOLD,
+            root_min_keep: 2,
         }
     }
 }
@@ -3368,6 +3371,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             .sum();
         let mut cum_prob = 0.0f32;
         let mut keep = 0usize;
+        let min_keep = cfg.root_min_keep.max(2).min(max_m);
         for &(a, _) in &candidates {
             if keep >= max_m {
                 break;
@@ -3381,14 +3385,14 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             } else {
                 0.0
             };
-            if keep < 2 || prob >= 0.005 || cum_prob < 0.99 {
+            if keep < min_keep || prob >= 0.005 || cum_prob < 0.99 {
                 keep += 1;
                 cum_prob += prob;
             } else {
                 break;
             }
         }
-        candidates.truncate(keep.max(2.min(candidates.len())));
+        candidates.truncate(keep.max(min_keep.min(candidates.len())));
     } else {
         let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
         candidates.truncate(m_init);
