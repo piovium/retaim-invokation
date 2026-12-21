@@ -2638,9 +2638,19 @@ fn room_cleanup_handle_deletes_waiting_and_tolerates_conflict_and_404() {
     let handle = client.cleanup_handle();
     assert_eq!(handle.room_id(), 77);
 
-    assert!(handle.delete_if_waiting().expect("200 ok"));
-    assert!(!handle.delete_if_waiting().expect("409 ok"));
-    assert!(!handle.delete_if_waiting().expect("404 ok"));
+    use retaim_proto::client::DeleteRoomOutcome;
+    assert_eq!(
+        handle.delete_if_waiting().expect("200 ok"),
+        DeleteRoomOutcome::Deleted
+    );
+    assert_eq!(
+        handle.delete_if_waiting().expect("409 ok"),
+        DeleteRoomOutcome::NotWaiting
+    );
+    assert_eq!(
+        handle.delete_if_waiting().expect("404 ok"),
+        DeleteRoomOutcome::NotFound
+    );
 
     let reqs = srv.join().expect("server thread");
     for r in reqs {
@@ -5182,4 +5192,98 @@ fn shadow_session_tracks_kusava_hidden_card_played_across_play_and_action_phase(
         .build_shadow_game(&st, 0, Some(&req), None, false)
         .expect("shadow");
     assert_eq!(s2.state.players[0].supports.as_slice()[0].vars[k_slot], 0);
+}
+
+#[test]
+fn action_response_retries_transient_502_and_accepts_duplicate_404() {
+    use base64::Engine;
+    use prost::Message;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let end_state = pb::State {
+        phase: pb::PhaseType::GameEnd as i32,
+        winner: Some(0),
+        ..pb::State::default()
+    };
+    let end_notif = pb::Notification {
+        state: Some(end_state),
+        mutation: vec![],
+    };
+    let end_b64 = base64::engine::general_purpose::STANDARD.encode(end_notif.encode_to_vec());
+    let req = pb::Request {
+        request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
+    };
+    let req_b64 = base64::engine::general_purpose::STANDARD.encode(req.encode_to_vec());
+
+    let srv = thread::spawn(move || {
+        // 1. POST /api/rooms
+        let (mut s, _) = listener.accept().expect("create");
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf);
+        let body = r#"{"room":{"id":91},"playerId":"p0","accessToken":"tok-retry"}"#;
+        let _ = write!(
+            s,
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        // 2. GET SSE stream sending Init + Rpc(id=1) + wait for retry completion -> GameEnd
+        let (mut sse, _) = listener.accept().expect("sse");
+        let _ = sse.read(&mut buf);
+        let _ = write!(
+            sse,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        );
+        let _ = write!(
+            sse,
+            "data: {{\"type\":\"initialized\",\"who\":0}}\n\ndata: {{\"type\":\"rpc\",\"data\":{{\"id\":1,\"request\":\"{req_b64}\"}}}}\n\n"
+        );
+        let _ = sse.flush();
+
+        // 3. First actionResponse -> HTTP 502 Bad Gateway (triggers retry)
+        let mut seen_action_posts = 0usize;
+        let (mut p1, _) = listener.accept().expect("post1");
+        let _ = p1.read(&mut buf);
+        seen_action_posts += 1;
+        let _ = write!(
+            p1,
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        // 4. Second actionResponse -> HTTP 404 (idempotent duplicate accepted)
+        let (mut p2, _) = listener.accept().expect("post2");
+        let _ = p2.read(&mut buf);
+        seen_action_posts += 1;
+        let _ = write!(
+            p2,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = write!(
+            sse,
+            "data: {{\"type\":\"notification\",\"data\":\"{end_b64}\"}}\n\n"
+        );
+        let _ = sse.flush();
+        seen_action_posts
+    });
+
+    let deck = DeckPayload {
+        characters: vec![1301, 1103, 1501],
+        cards: vec![332004; 30],
+    };
+    let (client, _) =
+        ServerBotClient::create_room(&format!("http://{addr}"), "RetryBot", &deck).expect("create");
+    let winner = client
+        .run_match(|_, _, _| pb::Response {
+            response: Some(pb::response::Response::SwitchHands(
+                pb::SwitchHandsResponse {
+                    removed_hand_ids: vec![],
+                },
+            )),
+        })
+        .expect("match recovers after 502->404 retry");
+    assert_eq!(winner, Some(0));
+    assert_eq!(srv.join().expect("server"), 2);
 }

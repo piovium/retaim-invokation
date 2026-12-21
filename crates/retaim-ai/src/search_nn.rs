@@ -47,7 +47,6 @@ use crate::model::RetaimNet;
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
 const MAX_WAVE_LEAVES: usize = 32;
-const BELIEF_EPS: f32 = 0.02;
 const LETHAL_DFS_MAX_DEPTH: usize = 6;
 const LETHAL_DFS_MAX_NODES: usize = 512;
 const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
@@ -460,7 +459,11 @@ impl SoTree {
         eval_value: f32,
     ) {
         let was_expanded = self.nodes[node_idx].expanded;
-        if was_expanded && self.nodes[node_idx].actor != actor {
+        if was_expanded && (self.nodes[node_idx].actor != actor || actor != self.nodes[0].actor) {
+            // Never merge a second unnormalized softmax onto an already-expanded opponent node;
+            // unseen opponent cards from later worlds enter via the bounded `unseen_budget` path
+            // in `descend_from_root_edge_inner`.
+            self.nodes[node_idx].in_flight_expand = false;
             return;
         }
         let mut groups = [(SemanticMoveKey(0), 0u8, 0.0f32); ACTION_SPACE_SIZE];
@@ -632,27 +635,45 @@ impl SoTree {
                 e_cursor = edge.next_edge;
             }
             let is_opp_node = cur_actor != root_actor;
-            let unseen_prior = if is_opp_node {
-                if n_existing_legal > 0 && existing_legal_prior_sum > 0.0 {
-                    (existing_legal_prior_sum / (n_existing_legal as f32)).clamp(0.02, 0.15)
+            let n_unseen = legal_reps[..n_reps]
+                .iter()
+                .enumerate()
+                .filter(|&(r, _)| matched[r] < 0)
+                .count();
+            let (opp_base_unseen, non_opp_unseen) = if is_opp_node {
+                let unseen_budget = if n_existing_legal > 0 && existing_legal_prior_sum > 0.0 {
+                    (existing_legal_prior_sum * 0.15).clamp(0.005, 0.05)
                 } else {
                     0.05
-                }
+                };
+                ((unseen_budget / (n_unseen.max(1) as f32)).min(0.015), 0.0)
             } else if n_existing_legal > 0 && existing_legal_prior_sum > 0.0 {
-                (existing_legal_prior_sum / (n_existing_legal as f32)).clamp(1e-6, 0.01)
+                (
+                    0.0,
+                    (existing_legal_prior_sum / (n_existing_legal as f32)).clamp(1e-6, 0.01),
+                )
             } else {
-                0.01
+                (0.0, 0.01)
             };
             let mut legal_prior_sum = existing_legal_prior_sum;
             let mut head = self.nodes[cur].first_edge;
             let mut appended = false;
             for (r, &(key, rep_a)) in legal_reps[..n_reps].iter().enumerate() {
                 if matched[r] < 0 {
+                    let edge_unseen_prior = if is_opp_node {
+                        if (57..67).contains(&(rep_a as usize)) {
+                            (opp_base_unseen * 0.3).min(0.004)
+                        } else {
+                            opp_base_unseen
+                        }
+                    } else {
+                        non_opp_unseen
+                    };
                     let ei = self.edges.len() as i32;
                     self.edges.push(SoEdge {
                         key,
                         action_idx: rep_a,
-                        prior: unseen_prior,
+                        prior: edge_unseen_prior,
                         visits: 0,
                         in_flight: 0,
                         avail_count: 1,
@@ -662,7 +683,7 @@ impl SoTree {
                     });
                     head = ei;
                     matched[r] = ei;
-                    legal_prior_sum += unseen_prior;
+                    legal_prior_sum += edge_unseen_prior;
                     appended = true;
                 }
             }
@@ -692,11 +713,9 @@ impl SoTree {
                 } else {
                     1.0 / (n_reps.max(1) as f32)
                 };
-                let avail_scale = if edge.visits == 0 {
-                    sqrt_n
-                } else {
-                    ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n)
-                };
+                // True SO-ISMCTS availability scaling (prevents 1-world unseen random cards
+                // from receiving full global `sqrt_n` exploration blowup).
+                let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
                 let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
                 let score = q + u;
                 if score > best_score {
@@ -840,7 +859,7 @@ struct OppCandidate {
     def_idx: DefIdx,
     is_legend: bool,
     threat_bucket: Option<u8>,
-    synergy_mult: f32,
+    prior_w: f32,
 }
 
 /// Rules-legal universal Bayesian opponent deck completion pool built strictly from public info.
@@ -991,23 +1010,13 @@ impl OppLegalCardPool {
                 continue;
             }
             let threat_bucket = threat_bucket_for_def(reg, di as u16).map(|b| b as u8);
-            let synergy_mult = if req_elem.is_some() {
-                1.45
-            } else if is_talent.is_some() {
-                1.35
-            } else if req_tag.is_some() {
-                1.30
-            } else if is_legend {
-                1.25
-            } else {
-                1.0
-            };
+            let prior_w = crate::opp_card_prior::card_empirical_prior(ed.official_id);
             for _ in 0..rem_c {
                 candidates.push(OppCandidate {
                     def_idx: di as DefIdx,
                     is_legend,
                     threat_bucket,
-                    synergy_mult,
+                    prior_w,
                 });
             }
         }
@@ -1088,7 +1097,7 @@ fn sample_belief_determinization_with_pool(
         let mut w_sum = 0.0f32;
         for (dst, &raw) in weights.iter_mut().zip(root_belief[..8].iter()) {
             let w = if raw.is_finite() {
-                raw.clamp(0.0, 4.0) * 4.0 + 0.05
+                raw.clamp(0.0, 4.0) * 4.0 + 0.005 * (total_dice as f32)
             } else {
                 0.125
             };
@@ -1137,12 +1146,12 @@ fn sample_belief_determinization_with_pool(
         }
         let unpinned_slots = (hand_len - pinned_count) + pile_len;
 
-        // Precompute universal functional threat-bucket weights once per world.
-        let mut bucket_w = [BELIEF_EPS; NUM_THREAT_BUCKETS];
+        // Precompute universal functional threat-bucket modulation once per world.
+        let mut bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
         for (bi, dst) in bucket_w.iter_mut().enumerate() {
             let raw = root_belief[32 + bi];
             let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
-            *dst = BELIEF_EPS + 3.0 * sig;
+            *dst = 0.25 + 2.5 * sig;
         }
 
         let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unpinned_slots);
@@ -1151,8 +1160,8 @@ fn sample_belief_determinization_with_pool(
             for (ci, cand) in pool.candidates.iter().enumerate() {
                 let base_w = cand
                     .threat_bucket
-                    .map_or(BELIEF_EPS, |bi| bucket_w[usize::from(bi)]);
-                let w = (base_w * cand.synergy_mult).max(1e-4);
+                    .map_or(1.0, |bi| bucket_w[usize::from(bi)]);
+                let w = (base_w * cand.prior_w).max(1e-4);
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
                 keyed.push((-u.ln() / w, ci));
             }
@@ -1366,7 +1375,7 @@ fn halving_score_with_phase(
     if visits == 0 {
         return q + 0.1 * bounded_lp + ood_tail;
     }
-    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 4.0);
+    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 8.0);
     let prior_w = base_prior_w.max(prior_floor);
     let lcb = 0.12 / (visits as f32).sqrt();
     q - lcb + prior_w * bounded_lp + ood_tail
@@ -2392,7 +2401,21 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         .blind_opp_deck
         .then(|| OppLegalCardPool::build(reg, game, observer, evidence));
 
-    let total_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
+    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
+    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
+    let is_init_active = matches!(
+        game.state.waiting,
+        WaitingV2::ChooseActive { is_init: true, .. }
+    );
+    let is_stochastic_root = is_mulligan || is_reroll;
+    let raw_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
+    let total_budget = if is_stochastic_root {
+        raw_budget.min(1024)
+    } else if is_init_active {
+        raw_budget.min(1536)
+    } else {
+        raw_budget
+    };
     let mut rng = MinStdRng::new(seed.max(1));
 
     let mut tmp_obs = [0.0f32; ACTOR_OBS_DIM];
@@ -2532,19 +2555,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         };
         l2.total_cmp(&l1)
     });
-    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
-    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
-    let is_init_active = matches!(
-        game.state.waiting,
-        WaitingV2::ChooseActive { is_init: true, .. }
-    );
-    let is_stochastic_root = is_mulligan || is_reroll;
     let prior_floor: f32 = if is_stochastic_root {
         0.022
     } else if is_init_active {
         0.010
     } else {
-        0.0
+        0.006
     };
     if is_stochastic_root {
         let max_lp = candidates
@@ -2773,18 +2789,29 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         let rem_budget = total_budget.saturating_sub(sims_used);
         let phase_sims = sims_per_phase_budget.min(rem_budget);
         let visits_per_cand = (phase_sims / m_cur).max(1);
-        let max_reps = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
-            4usize
-        } else {
-            2usize
-        };
         let mut first_wave = phase == 0;
+        let mut wave_seeds = [0u32; 8];
 
         let mut cand_done = 0usize;
         while cand_done < visits_per_cand {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
+            let max_reps = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
+                if cand_done < 8 {
+                    2usize
+                } else if cand_done < 32 {
+                    4usize
+                } else {
+                    match m_cur {
+                        2 => 8,
+                        3 | 5 | 6 => 5,
+                        _ => 4,
+                    }
+                }
+            } else {
+                2usize
+            };
             let reps = if first_wave {
                 first_wave = false;
                 1
@@ -2793,11 +2820,15 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             };
             cand_done += reps;
 
-            // Stage 1: build task seeds & sample determinizations (rayon-parallel for >= 16 leaves)
+            // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
+            // cuts Sequential Halving comparison variance without sacrificing world diversity.
+            for ws in &mut wave_seeds[..reps] {
+                *ws = rng.next_u32().max(1);
+            }
             tasks.clear();
             for &(_act_idx, root_ei) in &candidates {
-                for _ in 0..reps {
-                    tasks.push((root_ei, rng.next_u32().max(1)));
+                for &ws in &wave_seeds[..reps] {
+                    tasks.push((root_ei, ws));
                 }
             }
             let dets: Vec<(usize, GameV2)> = if tasks.len() >= 16 {
@@ -3030,6 +3061,48 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 tree.revert_virtual_loss(&p.path);
                 tree.backup(&p.path, p.leaf_actor, val);
             }
+
+            // Safe intra-phase early stopping (fixes dead post-truncate check on m_cur == 2).
+            if deadline.is_some()
+                && total_budget >= 512
+                && m_cur >= 2
+                && cand_done >= 128
+                && (cand_done % 128) < reps
+            {
+                let mut best_a = candidates[0].0;
+                let mut best_q = f32::NEG_INFINITY;
+                let mut best_v = 0u32;
+                let mut second_q = f32::NEG_INFINITY;
+                let mut second_v = 0u32;
+                for &(a, ei) in &candidates {
+                    let e = &tree.edges[ei];
+                    let q = if e.visits > 0 {
+                        e.value_sum / (e.visits as f32)
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    if q > best_q {
+                        second_q = best_q;
+                        second_v = best_v;
+                        best_q = q;
+                        best_v = e.visits;
+                        best_a = a;
+                    } else if q > second_q {
+                        second_q = q;
+                        second_v = e.visits;
+                    }
+                }
+                let q_gap = best_q - second_q;
+                let high_conf = best_v >= 128
+                    && second_v >= 128
+                    && q_gap > 0.25
+                    && p_max > 0.92
+                    && best_a == top_prior_action;
+                let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
+                if high_conf || blowout {
+                    break 'phase_loop;
+                }
+            }
         }
 
         // Halve surviving root candidates with bounded-prior score (prevents collapsed-prior veto).
@@ -3096,11 +3169,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             );
             s2.total_cmp(&s1)
         });
-        let keep = m_cur.div_ceil(2).max(1);
-        candidates.truncate(keep);
-
-        // Live-deadline early stopping when top-1 decisively leads top-2.
-        if deadline.is_some() && candidates.len() >= 2 {
+        // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
+        if deadline.is_some()
+            && total_budget >= 512
+            && phase + 1 < num_phases
+            && candidates.len() >= 2
+        {
             let (a0, ei0) = candidates[0];
             let (_a1, ei1) = candidates[1];
             let e0 = &tree.edges[ei0];
@@ -3109,17 +3183,19 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 let q0 = e0.value_sum / (e0.visits as f32);
                 let q1 = e1.value_sum / (e1.visits as f32);
                 let q_gap = q0 - q1;
-                let high_conf = e0.visits >= 8
-                    && e1.visits >= 4
+                let high_conf = e0.visits >= 128
+                    && e1.visits >= 128
                     && q_gap > 0.25
                     && p_max > 0.92
                     && a0 == top_prior_action;
-                let blowout = e0.visits >= 32 && e1.visits >= 16 && q_gap > 0.40;
+                let blowout = e0.visits >= 256 && e1.visits >= 256 && q_gap > 0.40;
                 if high_conf || blowout {
                     break;
                 }
             }
         }
+        let keep = m_cur.div_ceil(2).max(1);
+        candidates.truncate(keep);
     }
 
     // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
@@ -3136,14 +3212,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             .map(|&(a, _)| root_lp[a])
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
-        let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 4.0);
-        let final_prior_w = if prior_floor > 0.0 {
-            base_prior_w.max(prior_floor)
-        } else if surv_max_v >= 64 {
-            1e-4
-        } else {
-            base_prior_w
-        };
+        let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 8.0);
+        let final_prior_w = base_prior_w.max(prior_floor);
         let mut best_finalist: Option<(usize, f32, f32)> = None;
         for &(a, ei) in &candidates {
             let e = &tree.edges[ei];
@@ -4579,22 +4649,53 @@ mod tests {
 
         let mut path = Vec::new();
         let _ = tree.descend_from_root_edge(reg, game, root_ei, 1.5, &mut path);
+        let mut total_unseen_prior = 0.0f32;
+        let mut n_unseen_edges = 0usize;
         let mut cur_e = tree.nodes[1].first_edge;
         while cur_e >= 0 {
             let e = &tree.edges[cur_e as usize];
             if e.action_idx != child_reps[0].1 {
+                n_unseen_edges += 1;
+                total_unseen_prior += e.prior;
+                let max_cap = if (57..67).contains(&(e.action_idx as usize)) {
+                    0.004 + 1e-6
+                } else {
+                    0.015 + 1e-6
+                };
                 assert!(
-                    (e.prior - 0.15).abs() < 1e-6,
-                    "expected high opp unseen prior clamped to 0.15, got {}",
-                    e.prior
+                    e.prior <= max_cap,
+                    "unseen opp edge prior {} exceeded cap {max_cap} (action={})",
+                    e.prior,
+                    e.action_idx
                 );
             }
             cur_e = e.next_edge;
         }
+        assert!(n_unseen_edges > 0);
+        assert!(
+            total_unseen_prior <= 0.05 + 1e-5,
+            "total unseen opp prior budget {total_unseen_prior} exceeded 0.05"
+        );
         assert!(path.len() >= 2);
-        assert_ne!(
+        assert_eq!(
             path[1].1, existing_ei as usize,
-            "unvisited unseen opp edge with avail_scale=sqrt_n should be explored over 16-visit edge"
+            "16-visit existing opp edge must not be hijacked by 1-world unseen edge under true avail_scale"
+        );
+    }
+
+    #[test]
+    fn action_root_prior_floor_filters_noise_but_allows_tactical_rescue() {
+        // At v=2048, prior_floor=0.006 with bounded_lp clamped to [-4, 0] -> max prior margin = 0.024 Q.
+        let top_prior = halving_score_with_phase(0.0, 0.0, 0.40, 2048, 2048, false, 0.006);
+        let noise_override = halving_score_with_phase(-6.0, -6.0, 0.415, 2048, 2048, false, 0.006);
+        assert!(
+            top_prior > noise_override,
+            "expected prior_floor=0.006 to block +0.015 noise override from p~0.002"
+        );
+        let tactical_rescue = halving_score_with_phase(-6.0, -6.0, 0.48, 2048, 2048, false, 0.006);
+        assert!(
+            tactical_rescue > top_prior,
+            "expected prior_floor=0.006 to still permit genuine +0.08 tactical rescue"
         );
     }
 

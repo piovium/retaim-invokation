@@ -11,6 +11,7 @@
 //   - `--features wgpu`:  Cross-platform WebGPU / Vulkan / Metal
 
 mod model;
+mod opp_card_prior;
 mod ppo;
 mod search_nn;
 
@@ -33,7 +34,7 @@ use retaim_core::v2::state::GameConfigV2;
 use retaim_core::v2::types::PhaseKind;
 use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
 use retaim_proto::client::{
-    CreateRoomOptions, DeckPayload, RoomCleanupHandle, RpcTimer, ServerBotClient,
+    CreateRoomOptions, DeckPayload, DeleteRoomOutcome, RoomCleanupHandle, RpcTimer, ServerBotClient,
 };
 use retaim_proto::pb;
 use serde_json::json;
@@ -97,23 +98,39 @@ fn resolve_bot_deck(deck_code: Option<&str>, decks_arg: Option<&str>) -> DeckPay
     }
 }
 
-fn try_reclaim_empty_room(active_room: &Arc<Mutex<Option<RoomCleanupHandle>>>, reason: &str) {
+/// Returns `true` when it is safe to exit immediately (no active room or room was deleted/404),
+/// and `false` when the room is already playing/finished (`409`) or cleanup failed transiently.
+fn try_reclaim_empty_room(
+    active_room: &Arc<Mutex<Option<RoomCleanupHandle>>>,
+    reason: &str,
+) -> bool {
     let handle = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(h) = handle {
-        let rid = h.room_id();
-        match h.delete_if_waiting() {
-            Ok(true) => {
-                println!("[RetaimAI] {reason}; deleted empty waiting room {rid}.");
-            }
-            Ok(false) => {
-                println!("[RetaimAI] {reason}; room {rid} already closed or playing.");
-            }
-            Err(e) => {
-                println!("[RetaimAI] {reason}; failed to delete room {rid}: {e}");
-            }
+    let Some(h) = handle else {
+        return true;
+    };
+    let rid = h.room_id();
+    let safe_to_exit = match h.delete_if_waiting() {
+        Ok(DeleteRoomOutcome::Deleted) => {
+            println!("[RetaimAI] {reason}; deleted empty waiting room {rid}.");
+            true
         }
-        let _ = std::io::stdout().flush();
-    }
+        Ok(DeleteRoomOutcome::NotFound) => {
+            println!("[RetaimAI] {reason}; room {rid} already closed.");
+            true
+        }
+        Ok(DeleteRoomOutcome::NotWaiting) => {
+            println!(
+                "[RetaimAI] {reason}; room {rid} already playing or finished; letting match conclude."
+            );
+            false
+        }
+        Err(e) => {
+            println!("[RetaimAI] {reason}; failed to delete room {rid}: {e}");
+            false
+        }
+    };
+    let _ = std::io::stdout().flush();
+    safe_to_exit
 }
 
 fn install_room_cleanup_handler(
@@ -125,9 +142,15 @@ fn install_room_cleanup_handler(
         if shutdown_requested.swap(true, Ordering::SeqCst) {
             std::process::exit(130);
         }
-        if !in_match.load(Ordering::Relaxed) {
-            try_reclaim_empty_room(&active_room, "Shutdown signal received");
-            std::process::exit(0);
+        if !in_match.load(Ordering::SeqCst) {
+            let safe_to_exit = try_reclaim_empty_room(&active_room, "Shutdown signal received");
+            if safe_to_exit && !in_match.load(Ordering::SeqCst) {
+                std::process::exit(0);
+            }
+            println!(
+                "[RetaimAI] Match already starting/active; will exit after match ends (signal again to force exit)."
+            );
+            let _ = std::io::stdout().flush();
         } else {
             println!(
                 "[RetaimAI] Shutdown signal received during active match; will exit after match ends (signal again to force exit)."
@@ -559,6 +582,7 @@ fn compute_adaptive_move_cap(
     };
     let phase_mul = match phase {
         PhaseKind::Roll | PhaseKind::InitHands => 0.45,
+        PhaseKind::InitActives => 0.55,
         PhaseKind::Action if round >= 2 => 1.2,
         _ => 1.0,
     };
@@ -625,24 +649,30 @@ fn run_neural_server_bot(
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs));
             shutdown_bg.store(true, Ordering::SeqCst);
-            while in_match_bg.load(Ordering::Relaxed) {
+            while in_match_bg.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(5));
             }
-            try_reclaim_empty_room(
+            let safe_to_exit = try_reclaim_empty_room(
                 &active_room_bg,
                 &format!("Reached {mins}m duration while idle"),
             );
-            println!("[RetaimAI] Reached {mins}m duration while idle; exiting cleanly.");
+            if safe_to_exit && !in_match_bg.load(Ordering::SeqCst) {
+                println!("[RetaimAI] Reached {mins}m duration while idle; exiting cleanly.");
+                let _ = std::io::stdout().flush();
+                std::thread::sleep(Duration::from_millis(200));
+                std::process::exit(0);
+            }
+            println!(
+                "[RetaimAI] Reached {mins}m duration while match starting/active; will exit after match ends."
+            );
             let _ = std::io::stdout().flush();
-            std::thread::sleep(Duration::from_millis(200));
-            std::process::exit(0);
         });
         deadline
     });
 
     let mut match_no = 0usize;
     loop {
-        if shutdown_requested.load(Ordering::Relaxed) {
+        if shutdown_requested.load(Ordering::SeqCst) {
             println!("[RetaimAI] Shutdown requested; stopping.");
             let _ = std::io::stdout().flush();
             break;
@@ -657,8 +687,13 @@ fn run_neural_server_bot(
             Some(rid) => {
                 println!("[RetaimAI] Joining room {rid} on {server_url}...");
                 let _ = std::io::stdout().flush();
-                ServerBotClient::join_room(server_url, rid, name, deck)
-                    .expect("failed to join room")
+                match ServerBotClient::join_room(server_url, rid, name, deck) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("[RetaimAI] failed to join room: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
             None => {
                 let opts = CreateRoomOptions {
@@ -670,6 +705,13 @@ fn run_neural_server_bot(
                     Ok((c, rid)) => {
                         *active_room.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(c.cleanup_handle());
+                        if shutdown_requested.load(Ordering::SeqCst) {
+                            let _ = try_reclaim_empty_room(
+                                &active_room,
+                                "Shutdown requested during room creation",
+                            );
+                            break;
+                        }
                         let vis = if is_private {
                             "private+watchable"
                         } else {
@@ -687,12 +729,15 @@ fn run_neural_server_bot(
                         std::thread::sleep(Duration::from_secs(5));
                         continue;
                     }
-                    Err(e) => panic!("failed to create room: {e}"),
+                    Err(e) => {
+                        eprintln!("[RetaimAI] failed to create room: {e}");
+                        std::process::exit(1);
+                    }
                 }
             }
         };
 
-        in_match.store(false, Ordering::Relaxed);
+        in_match.store(false, Ordering::SeqCst);
         let mut rpc_count = 0usize;
         let last_my_who = std::cell::Cell::new(None::<usize>);
         let session = std::cell::RefCell::new(ShadowSession::new(0, Some(deck.clone())));
@@ -700,7 +745,7 @@ fn run_neural_server_bot(
         let cur_room_id = client.room_id();
         let match_res = client.run_match_full(
             |state, my_who, req, timer| {
-                in_match.store(true, Ordering::Relaxed);
+                in_match.store(true, Ordering::SeqCst);
                 last_my_who.set(Some(my_who));
                 logger.borrow_mut().ensure_started(
                     cur_room_id,
@@ -1038,7 +1083,7 @@ fn run_neural_server_bot(
             |notif, my_who| {
                 last_my_who.set(Some(my_who));
                 if notif.state.is_some() {
-                    in_match.store(true, Ordering::Relaxed);
+                    in_match.store(true, Ordering::SeqCst);
                     logger.borrow_mut().ensure_started(
                         cur_room_id,
                         my_who,
@@ -1053,7 +1098,7 @@ fn run_neural_server_bot(
             },
         );
 
-        let was_in_match = in_match.swap(false, Ordering::Relaxed);
+        let was_in_match = in_match.swap(false, Ordering::SeqCst);
         let stale_handle = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();
         match match_res {
             Ok(winner) => {
@@ -1076,16 +1121,16 @@ fn run_neural_server_bot(
                     save_official_game_log(&client, dir, &stem);
                 }
             }
-            Err(e) if loop_rooms && room_id.is_none() => {
+            Err(e) if room_id.is_none() && (loop_rooms || !was_in_match) => {
                 if !was_in_match && let Some(h) = stale_handle {
                     let rid = h.room_id();
                     match h.delete_if_waiting() {
-                        Ok(true) => {
+                        Ok(DeleteRoomOutcome::Deleted) => {
                             println!(
                                 "[RetaimAI] Idle SSE drop; deleted old waiting room {rid} before recreating."
                             );
                         }
-                        Ok(false) => {}
+                        Ok(DeleteRoomOutcome::NotFound | DeleteRoomOutcome::NotWaiting) => {}
                         Err(de) => {
                             println!(
                                 "[RetaimAI] Idle SSE drop; failed to delete old room {rid}: {de}"
@@ -1093,7 +1138,7 @@ fn run_neural_server_bot(
                         }
                     }
                 }
-                if shutdown_requested.load(Ordering::Relaxed)
+                if shutdown_requested.load(Ordering::SeqCst)
                     || stop_at.is_some_and(|t| Instant::now() >= t)
                 {
                     println!("[RetaimAI] Stopping after room disconnect ({e}).");
@@ -1105,9 +1150,12 @@ fn run_neural_server_bot(
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             }
-            Err(e) => panic!("match error: {e}"),
+            Err(e) => {
+                eprintln!("[RetaimAI] match error: {e}");
+                std::process::exit(1);
+            }
         }
-        if !loop_rooms || room_id.is_some() || shutdown_requested.load(Ordering::Relaxed) {
+        if !loop_rooms || room_id.is_some() || shutdown_requested.load(Ordering::SeqCst) {
             break;
         }
         if stop_at.is_some_and(|t| Instant::now() >= t) {
@@ -1640,19 +1688,23 @@ fn main() {
                         c
                     }
                 };
-                let winner = client
-                    .run_match_full(
-                        |st, who, req, _timer| {
-                            in_match.store(true, Ordering::Relaxed);
-                            choose_heuristic_response(st, who, req)
-                        },
-                        |notif, _| {
-                            if notif.state.is_some() {
-                                in_match.store(true, Ordering::Relaxed);
-                            }
-                        },
-                    )
-                    .expect("match error");
+                let winner = match client.run_match_full(
+                    |st, who, req, _timer| {
+                        in_match.store(true, Ordering::SeqCst);
+                        choose_heuristic_response(st, who, req)
+                    },
+                    |notif, _| {
+                        if notif.state.is_some() {
+                            in_match.store(true, Ordering::SeqCst);
+                        }
+                    },
+                ) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("[RetaimAI] match error: {e}");
+                        std::process::exit(1);
+                    }
+                };
                 *active_room.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 println!("[RetaimAI] Match finished! Winner: {winner:?}");
                 if let Some(dir) = log_dir.as_deref() {

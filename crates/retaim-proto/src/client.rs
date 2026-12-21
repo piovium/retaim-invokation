@@ -7,7 +7,7 @@
 // recovery, automatic SSE reconnect on transient drops, `CreateRoomOptions`, `give_up`, and `delete_room`.
 
 use std::io::{BufRead, BufReader};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
@@ -16,7 +16,20 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{decode_notification_b64, decode_request_b64, encode_response_b64};
 use crate::pb;
 
-const MAX_SSE_RECONNECTS: usize = 5;
+const SSE_RETRY_DELAYS_MS: [u64; 6] = [250, 500, 1000, 2000, 4000, 5000];
+const ACTION_RESPONSE_RETRY_DELAYS_MS: [u64; 3] = [150, 400, 800];
+const ACTION_RESPONSE_MAX_ELAPSED: Duration = Duration::from_secs(15);
+
+/// Result of attempting to delete a waiting room via `DELETE /api/rooms/:id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteRoomOutcome {
+    /// HTTP 2xx: empty waiting room was deleted.
+    Deleted,
+    /// HTTP 404: room no longer exists on the server.
+    NotFound,
+    /// HTTP 409: room is no longer waiting (already playing or finished).
+    NotWaiting,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeckPayload {
@@ -159,10 +172,11 @@ impl RoomCleanupHandle {
     }
 
     /// Delete the room only if it is still in `waiting` state and owned by our guest host.
-    /// Returns `Ok(true)` if deleted, `Ok(false)` if already closed (`404`) or already playing (`409`).
-    pub fn delete_if_waiting(&self) -> Result<bool, String> {
+    /// Distinguishes `Deleted` (2xx), `NotFound` (404), and `NotWaiting` (409: playing/finished).
+    pub fn delete_if_waiting(&self) -> Result<DeleteRoomOutcome, String> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(3))
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(4))
             .build()
             .map_err(|e| format!("failed to build cleanup HTTP client: {e}"))?;
         let url = format!("{}/rooms/{}", self.base_url, self.room_id);
@@ -173,9 +187,11 @@ impl RoomCleanupHandle {
             .map_err(|e| e.to_string())?;
         let status = resp.status();
         if status.is_success() {
-            Ok(true)
-        } else if matches!(status, StatusCode::NOT_FOUND | StatusCode::CONFLICT) {
-            Ok(false)
+            Ok(DeleteRoomOutcome::Deleted)
+        } else if status == StatusCode::NOT_FOUND {
+            Ok(DeleteRoomOutcome::NotFound)
+        } else if status == StatusCode::CONFLICT {
+            Ok(DeleteRoomOutcome::NotWaiting)
         } else {
             Err(format!("DELETE {url} returned HTTP {status}"))
         }
@@ -192,8 +208,22 @@ pub struct ServerBotClient {
     player_id: String,
 }
 
-fn build_sse_client() -> Result<Client, String> {
+fn build_http_client() -> Result<Client, String> {
+    // Server `keepAliveTimeout` is 65s; keep idle pool well below that so POSTs avoid stale sockets.
     Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .pool_idle_timeout(Duration::from_secs(20))
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))
+}
+
+fn build_sse_client() -> Result<Client, String> {
+    // Keep SSE timeout-free (`timeout(None)`); `tcp_keepalive` detects dead half-open peers.
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Some(Duration::from_secs(15)))
         .timeout(None)
         .build()
         .map_err(|e| format!("failed to build SSE HTTP client: {e}"))
@@ -226,7 +256,7 @@ impl ServerBotClient {
         deck: &DeckPayload,
         options: &CreateRoomOptions,
     ) -> Result<(Self, i64), String> {
-        let http = Client::new();
+        let http = build_http_client()?;
         let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms");
@@ -264,7 +294,7 @@ impl ServerBotClient {
         name: &str,
         deck: &DeckPayload,
     ) -> Result<Self, String> {
-        let http = Client::new();
+        let http = build_http_client()?;
         let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms/{room_id}/players");
@@ -417,9 +447,11 @@ impl ServerBotClient {
         let mut last_err = "SSE stream closed before GameEnd".to_string();
         let mut consecutive_failures = 0usize;
 
-        while consecutive_failures <= MAX_SSE_RECONNECTS {
+        while consecutive_failures <= SSE_RETRY_DELAYS_MS.len() {
             if consecutive_failures > 0 {
-                std::thread::sleep(Duration::from_millis(50 * consecutive_failures as u64));
+                std::thread::sleep(Duration::from_millis(
+                    SSE_RETRY_DELAYS_MS[consecutive_failures - 1],
+                ));
             }
             let response = match self
                 .sse_http
@@ -448,6 +480,7 @@ impl ServerBotClient {
                 }
             };
 
+            let stream_opened = Instant::now();
             let reader = BufReader::new(response);
             let mut stream_had_io_err = false;
             for line_res in reader.lines() {
@@ -475,7 +508,16 @@ impl ServerBotClient {
                         continue;
                     }
                 };
-                consecutive_failures = 0;
+                if stream_opened.elapsed() >= Duration::from_secs(5)
+                    || matches!(
+                        ev,
+                        SseEvent::Initialized { .. }
+                            | SseEvent::Notification { .. }
+                            | SseEvent::Rpc { data: Some(_) }
+                    )
+                {
+                    consecutive_failures = 0;
+                }
                 match ev {
                     SseEvent::Initialized { who } => {
                         my_who = who;
@@ -530,19 +572,63 @@ impl ServerBotClient {
             id: rpc_id,
             response: encode_response_b64(resp),
         };
-        let http_resp = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.access_token)
-            .json(&body)
-            .send()
-            .map_err(|e| e.to_string())?;
-        // Stale/expired RPCs return HTTP 404 on packages/server — log and resume SSE instead of crashing
-        if http_resp.status() == StatusCode::NOT_FOUND {
-            eprintln!("[retaim-proto] stale RPC {rpc_id} returned HTTP 404; resuming SSE stream");
-            return Ok(());
+        let started = Instant::now();
+        let mut last_err = String::new();
+        for attempt in 0..=ACTION_RESPONSE_RETRY_DELAYS_MS.len() {
+            if attempt > 0 {
+                if started.elapsed() >= ACTION_RESPONSE_MAX_ELAPSED {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(
+                    ACTION_RESPONSE_RETRY_DELAYS_MS[attempt - 1],
+                ));
+            }
+            match self
+                .http
+                .post(&url)
+                .bearer_auth(&self.access_token)
+                .json(&body)
+                .send()
+            {
+                Ok(http_resp) => {
+                    let status = http_resp.status();
+                    // Stale/expired/already-answered RPCs return HTTP 404 on packages/server.
+                    if status == StatusCode::NOT_FOUND {
+                        eprintln!(
+                            "[retaim-proto] stale RPC {rpc_id} returned HTTP 404; resuming SSE stream"
+                        );
+                        return Ok(());
+                    }
+                    if status.is_success() {
+                        return Ok(());
+                    }
+                    if status.is_server_error()
+                        || status == StatusCode::REQUEST_TIMEOUT
+                        || status == StatusCode::TOO_MANY_REQUESTS
+                    {
+                        last_err =
+                            format!("POST actionResponse (rpc {rpc_id}) returned HTTP {status}");
+                        eprintln!(
+                            "[retaim-proto] transient {last_err} (attempt {}/{}); retrying",
+                            attempt + 1,
+                            ACTION_RESPONSE_RETRY_DELAYS_MS.len() + 1
+                        );
+                        continue;
+                    }
+                    return Err(format!(
+                        "POST actionResponse (rpc {rpc_id}) returned HTTP {status}"
+                    ));
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    eprintln!(
+                        "[retaim-proto] transient POST actionResponse error for rpc {rpc_id} (attempt {}/{}): {last_err}",
+                        attempt + 1,
+                        ACTION_RESPONSE_RETRY_DELAYS_MS.len() + 1
+                    );
+                }
+            }
         }
-        http_resp.error_for_status().map_err(|e| e.to_string())?;
-        Ok(())
+        Err(last_err)
     }
 }
