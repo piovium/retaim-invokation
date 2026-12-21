@@ -198,7 +198,9 @@ impl GameV2 {
             prev_phase: None,
             round: 0,
             current_turn: 0,
+            round_first_player: 0,
             first_end_player: 255,
+            public_played_buckets: [[0; 32]; 2],
             winner: 255,
             waiting: WaitingV2::SwitchHands { who: 0 },
             step_count: 0,
@@ -268,6 +270,7 @@ impl GameV2 {
                     entry_status: EntryStatusKind::Pending,
                     not_initial: false,
                     uninit_vars: false,
+                    is_revealed: false,
                     vars,
                 });
                 if initial_pile_defs.len() < MAX_INITIAL_PILE {
@@ -2148,6 +2151,10 @@ impl GameV2 {
                         };
                         let target_area = find_entity_info(reg, &self.state, target_uid)
                             .map_or(EntityArea::NONE, |i| i.area);
+                        if let Some(bucket) = crate::encoder::threat_bucket_for_def(reg, card_def) {
+                            let cnt = &mut self.state.public_played_buckets[who as usize][bucket];
+                            *cnt = cnt.saturating_add(1);
+                        }
                         self.stack.push_deferred(DeferredStep::EmitSingleEvent(
                             QueuedEventV2::PlayCard {
                                 trigger: TriggerOn::OnPlayCard,
@@ -2193,6 +2200,7 @@ impl GameV2 {
                     }
                     DeferredStep::AfterInitActivesSwitch => {
                         self.state.round = self.state.round.saturating_add(1);
+                        self.state.round_first_player = self.state.current_turn & 1;
                         self.change_phase(PhaseKind::Roll);
                         self.enter_roll_phase(reg);
                     }
@@ -2302,6 +2310,7 @@ impl GameV2 {
                     self.state.phase = PhaseKind::GameEnd;
                     self.state.waiting = WaitingV2::GameOver;
                 } else {
+                    self.state.round_first_player = self.state.current_turn & 1;
                     self.change_phase(PhaseKind::Roll);
                     self.enter_roll_phase(reg);
                 }

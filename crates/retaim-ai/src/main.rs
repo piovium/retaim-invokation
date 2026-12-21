@@ -49,8 +49,8 @@ use crate::model::{
     read_safetensors_tensor_i32, safetensors_metadata,
 };
 use crate::ppo::{
-    PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool,
-    load_checkpoint_for_inference, load_meta_arch_cfg, parse_precision_dtype, resolve_deck_pool,
+    PpoConfig, SavedArchCfg, evaluate_generalization_suite, evaluate_net_with_pool,
+    load_checkpoint_for_inference, load_meta_net_cfg, parse_precision_dtype, resolve_deck_pool,
     run_ppo_training,
 };
 use crate::search_nn::{
@@ -1786,12 +1786,30 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
     let use_relu_sq = meta
         .get("use_relu_sq")
         .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
+    let ffn_mult: usize = meta
+        .get("ffn_mult")
+        .expect("checkpoint metadata missing ffn_mult")
+        .parse()
+        .expect("invalid ffn_mult");
+    let actor_h3_blocks: usize = meta
+        .get("actor_h3_blocks")
+        .expect("checkpoint metadata missing actor_h3_blocks")
+        .parse()
+        .expect("invalid actor_h3_blocks");
+    let critic_h3_blocks: usize = meta
+        .get("critic_h3_blocks")
+        .expect("checkpoint metadata missing critic_h3_blocks")
+        .parse()
+        .expect("invalid critic_h3_blocks");
 
     let net_cfg = RetaimNetConfig::new()
         .with_d_model(d_model)
         .with_n_heads(n_heads)
         .with_n_layers(n_layers)
-        .with_use_relu_sq(use_relu_sq);
+        .with_use_relu_sq(use_relu_sq)
+        .with_ffn_mult(ffn_mult)
+        .with_actor_h3_blocks(actor_h3_blocks)
+        .with_critic_h3_blocks(critic_h3_blocks);
     let net = net_cfg
         .init(&cpu_device)
         .load_safetensors(ckpt_path, FloatDType::F32)
@@ -1913,39 +1931,81 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
     }
 
     println!(
-        "[verify-parity] PASS ckpt={ckpt_path} d={d_model} h={n_heads} L={n_layers} relu_sq={use_relu_sq} B={bsz} tol={tol:.1e} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax=100%"
+        "[verify-parity] PASS ckpt={ckpt_path} d={d_model} h={n_heads} L={n_layers} relu_sq={use_relu_sq} ffn_mult={ffn_mult} a_h3={actor_h3_blocks} c_h3={critic_h3_blocks} B={bsz} tol={tol:.1e} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax=100%"
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_net_config(
     ckpt: &str,
     d_model_arg: Option<usize>,
     n_heads_arg: Option<usize>,
     n_layers_arg: Option<usize>,
     relu_sq_flag: bool,
+    ffn_mult_arg: Option<usize>,
+    actor_h3_arg: Option<usize>,
+    critic_h3_arg: Option<usize>,
     preset_cfg: &PpoConfig,
 ) -> RetaimNetConfig {
-    let saved_arch = load_meta_arch_cfg(ckpt);
+    let saved_arch: Option<SavedArchCfg> = load_meta_net_cfg(ckpt);
     let d_model = d_model_arg
-        .or(saved_arch.map(|a| a.0))
+        .or(saved_arch.map(|a| a.d_model))
         .unwrap_or(preset_cfg.d_model);
     let n_heads = n_heads_arg
-        .or(saved_arch.map(|a| a.1))
+        .or(saved_arch.map(|a| a.n_heads))
         .unwrap_or(preset_cfg.n_heads);
     let n_layers = n_layers_arg
-        .or(saved_arch.map(|a| a.2))
+        .or(saved_arch.map(|a| a.n_layers))
         .unwrap_or(preset_cfg.n_layers);
     let use_relu_sq = if relu_sq_flag {
         true
     } else {
-        saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
+        saved_arch
+            .map(|a| a.use_relu_sq)
+            .unwrap_or(preset_cfg.use_relu_sq)
     };
+    let ffn_mult = ffn_mult_arg
+        .or(saved_arch.map(|a| a.ffn_mult))
+        .unwrap_or(preset_cfg.ffn_mult);
+    let actor_h3_blocks = actor_h3_arg
+        .or(saved_arch.map(|a| a.actor_h3_blocks))
+        .unwrap_or(preset_cfg.actor_h3_blocks);
+    let critic_h3_blocks = critic_h3_arg
+        .or(saved_arch.map(|a| a.critic_h3_blocks))
+        .unwrap_or(preset_cfg.critic_h3_blocks);
+    if let Some(saved) = saved_arch {
+        if let Some(fm) = ffn_mult_arg {
+            assert_eq!(
+                fm, saved.ffn_mult,
+                "CLI --ffn-mult={fm} disagrees with checkpoint metadata ffn_mult={} for {ckpt}",
+                saved.ffn_mult
+            );
+        }
+        if let Some(ah3) = actor_h3_arg {
+            assert_eq!(
+                ah3, saved.actor_h3_blocks,
+                "CLI --actor-h3-blocks={ah3} disagrees with checkpoint metadata actor_h3_blocks={} for {ckpt}",
+                saved.actor_h3_blocks
+            );
+        }
+        if let Some(ch3) = critic_h3_arg {
+            assert_eq!(
+                ch3, saved.critic_h3_blocks,
+                "CLI --critic-h3-blocks={ch3} disagrees with checkpoint metadata critic_h3_blocks={} for {ckpt}",
+                saved.critic_h3_blocks
+            );
+        }
+    }
     validate_model_dims(d_model, n_heads, n_layers);
+    assert!(ffn_mult >= 1, "--ffn-mult must be >= 1, got {ffn_mult}");
     RetaimNetConfig::new()
         .with_d_model(d_model)
         .with_n_heads(n_heads)
         .with_n_layers(n_layers)
         .with_use_relu_sq(use_relu_sq)
+        .with_ffn_mult(ffn_mult)
+        .with_actor_h3_blocks(actor_h3_blocks)
+        .with_critic_h3_blocks(critic_h3_blocks)
 }
 
 fn main() {
@@ -1961,6 +2021,9 @@ fn main() {
     let n_heads_arg: Option<usize> = parse_arg(&args, "--heads");
     let n_layers_arg: Option<usize> = parse_arg(&args, "--layers");
     let relu_sq_flag = args.iter().any(|a| a == "--relu-sq");
+    let ffn_mult_arg: Option<usize> = parse_arg(&args, "--ffn-mult");
+    let actor_h3_arg: Option<usize> = parse_arg(&args, "--actor-h3-blocks");
+    let critic_h3_arg: Option<usize> = parse_arg(&args, "--critic-h3-blocks");
 
     match cmd {
         "train" => {
@@ -2038,6 +2101,16 @@ fn main() {
             if relu_sq_flag {
                 cfg.use_relu_sq = true;
             }
+            if let Some(v) = ffn_mult_arg {
+                assert!(v >= 1, "--ffn-mult must be >= 1, got {v}");
+                cfg.ffn_mult = v;
+            }
+            if let Some(v) = actor_h3_arg {
+                cfg.actor_h3_blocks = v;
+            }
+            if let Some(v) = critic_h3_arg {
+                cfg.critic_h3_blocks = v;
+            }
             if args.iter().any(|a| a == "--grad-checkpoint") {
                 cfg.grad_checkpoint = true;
             }
@@ -2060,22 +2133,17 @@ fn main() {
             let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
             let ckpt =
                 arg_val(&args, "--checkpoint").unwrap_or_else(|| preset_cfg.save_path.clone());
-            let saved_arch = load_meta_arch_cfg(&ckpt);
-            let d_model = d_model_arg
-                .or(saved_arch.map(|a| a.0))
-                .unwrap_or(preset_cfg.d_model);
-            let n_heads = n_heads_arg
-                .or(saved_arch.map(|a| a.1))
-                .unwrap_or(preset_cfg.n_heads);
-            let n_layers = n_layers_arg
-                .or(saved_arch.map(|a| a.2))
-                .unwrap_or(preset_cfg.n_layers);
-            let use_relu_sq = if relu_sq_flag {
-                true
-            } else {
-                saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
-            };
-            validate_model_dims(d_model, n_heads, n_layers);
+            let net_cfg = resolve_net_config(
+                &ckpt,
+                d_model_arg,
+                n_heads_arg,
+                n_layers_arg,
+                relu_sq_flag,
+                ffn_mult_arg,
+                actor_h3_arg,
+                critic_h3_arg,
+                &preset_cfg,
+            );
             let games = arg_val(&args, "--games")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(32usize);
@@ -2094,11 +2162,6 @@ fn main() {
             let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
                 .unwrap_or(BeliefSearchConfig::default().root_min_keep)
                 .max(2);
-            let net_cfg = RetaimNetConfig::new()
-                .with_d_model(d_model)
-                .with_n_heads(n_heads)
-                .with_n_layers(n_layers)
-                .with_use_relu_sq(use_relu_sq);
             let precision_arg = arg_val(&args, "--precision");
             let net =
                 load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
@@ -2150,22 +2213,42 @@ fn main() {
                 None => PpoConfig::default(),
             };
             let ckpt_arg = arg_val(&args, "--checkpoint");
-            let saved_arch = ckpt_arg.as_deref().and_then(load_meta_arch_cfg);
-            let d_model = d_model_arg
-                .or(saved_arch.map(|a| a.0))
-                .unwrap_or(preset_cfg.d_model);
-            let n_heads = n_heads_arg
-                .or(saved_arch.map(|a| a.1))
-                .unwrap_or(preset_cfg.n_heads);
-            let n_layers = n_layers_arg
-                .or(saved_arch.map(|a| a.2))
-                .unwrap_or(preset_cfg.n_layers);
-            let use_relu_sq = if relu_sq_flag {
-                true
-            } else {
-                saved_arch.map(|a| a.3).unwrap_or(preset_cfg.use_relu_sq)
+            let bot_net_cfg = match ckpt_arg.as_deref() {
+                Some(ckpt) => resolve_net_config(
+                    ckpt,
+                    d_model_arg,
+                    n_heads_arg,
+                    n_layers_arg,
+                    relu_sq_flag,
+                    ffn_mult_arg,
+                    actor_h3_arg,
+                    critic_h3_arg,
+                    &preset_cfg,
+                ),
+                None => {
+                    let d_model = d_model_arg.unwrap_or(preset_cfg.d_model);
+                    let n_heads = n_heads_arg.unwrap_or(preset_cfg.n_heads);
+                    let n_layers = n_layers_arg.unwrap_or(preset_cfg.n_layers);
+                    let use_relu_sq = if relu_sq_flag {
+                        true
+                    } else {
+                        preset_cfg.use_relu_sq
+                    };
+                    let ffn_mult = ffn_mult_arg.unwrap_or(preset_cfg.ffn_mult);
+                    let actor_h3_blocks = actor_h3_arg.unwrap_or(preset_cfg.actor_h3_blocks);
+                    let critic_h3_blocks = critic_h3_arg.unwrap_or(preset_cfg.critic_h3_blocks);
+                    validate_model_dims(d_model, n_heads, n_layers);
+                    assert!(ffn_mult >= 1, "--ffn-mult must be >= 1, got {ffn_mult}");
+                    RetaimNetConfig::new()
+                        .with_d_model(d_model)
+                        .with_n_heads(n_heads)
+                        .with_n_layers(n_layers)
+                        .with_use_relu_sq(use_relu_sq)
+                        .with_ffn_mult(ffn_mult)
+                        .with_actor_h3_blocks(actor_h3_blocks)
+                        .with_critic_h3_blocks(critic_h3_blocks)
+                }
             };
-            validate_model_dims(d_model, n_heads, n_layers);
             let server =
                 arg_val(&args, "--server").unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
             let room_id = arg_val(&args, "--room").and_then(|s| s.parse::<i64>().ok());
@@ -2238,11 +2321,7 @@ fn main() {
                     save_official_game_log(&client, dir, &stem);
                 }
             } else {
-                let net_cfg = RetaimNetConfig::new()
-                    .with_d_model(d_model)
-                    .with_n_heads(n_heads)
-                    .with_n_layers(n_layers)
-                    .with_use_relu_sq(use_relu_sq);
+                let net_cfg = bot_net_cfg;
                 let precision_arg = arg_val(&args, "--precision");
                 let net = match ckpt_arg.as_deref() {
                     Some(ckpt) => load_checkpoint_for_inference(
@@ -2346,6 +2425,9 @@ fn main() {
                 parse_arg(&args, "--heads-a"),
                 parse_arg(&args, "--layers-a"),
                 args.iter().any(|a| a == "--relu-sq-a"),
+                parse_arg(&args, "--ffn-mult-a"),
+                parse_arg(&args, "--actor-h3-blocks-a"),
+                parse_arg(&args, "--critic-h3-blocks-a"),
                 &preset_cfg,
             );
             let net_cfg_b = resolve_net_config(
@@ -2354,6 +2436,9 @@ fn main() {
                 parse_arg(&args, "--heads-b"),
                 parse_arg(&args, "--layers-b"),
                 args.iter().any(|a| a == "--relu-sq-b"),
+                parse_arg(&args, "--ffn-mult-b"),
+                parse_arg(&args, "--actor-h3-blocks-b"),
+                parse_arg(&args, "--critic-h3-blocks-b"),
                 &preset_cfg,
             );
             let net_a = load_checkpoint_for_inference(
@@ -2884,7 +2969,7 @@ mod tests {
             .collect();
         assert!(lines.len() >= 3, "expected config + 2 train lines");
         assert_eq!(lines[0]["type"], "config");
-        assert_eq!(lines[0]["arch"], "v5.0-compact-core32-ctx64");
+        assert_eq!(lines[0]["arch"], retaim_env::ARCH_NAME);
         let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
         for key in [
             "loss",

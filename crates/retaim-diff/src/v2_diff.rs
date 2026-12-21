@@ -276,7 +276,9 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
         prev_phase,
         round,
         current_turn,
+        round_first_player: current_turn,
         first_end_player: 255,
+        public_played_buckets: [[0; 32]; 2],
         winner,
         waiting: WaitingV2::GameOver,
         step_count: 0,
@@ -474,6 +476,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
                     entry_status: EntryStatusKind::Settled,
                     not_initial,
                     uninit_vars: false,
+                    is_revealed: false,
                     vars,
                 });
                 if let Some(atts) = cj["attachments"].as_array() {
@@ -522,6 +525,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
                     entry_status: EntryStatusKind::Settled,
                     not_initial,
                     uninit_vars: false,
+                    is_revealed: false,
                     vars,
                 });
                 if let Some(atts) = cj["attachments"].as_array() {

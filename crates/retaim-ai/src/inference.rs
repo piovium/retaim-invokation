@@ -367,11 +367,18 @@ pub(crate) fn try_load_checkpoint_on_device(
             "invalid model dimensions d_model={d_model} n_heads={n_heads} n_layers={n_layers}"
         ));
     }
+    let saved_meta = crate::ppo::try_load_meta_net_cfg(ckpt_path)?;
+    let (ffn_mult, actor_h3_blocks, critic_h3_blocks) = saved_meta
+        .map(|a| (a.ffn_mult, a.actor_h3_blocks, a.critic_h3_blocks))
+        .unwrap_or((2, 0, 1));
     let cfg = RetaimNetConfig::new()
         .with_d_model(d_model)
         .with_n_heads(n_heads)
         .with_n_layers(n_layers)
-        .with_use_relu_sq(use_relu_sq);
+        .with_use_relu_sq(use_relu_sq)
+        .with_ffn_mult(ffn_mult)
+        .with_actor_h3_blocks(actor_h3_blocks)
+        .with_critic_h3_blocks(critic_h3_blocks);
 
     let target_dtype = match precision {
         Some(spec) => {

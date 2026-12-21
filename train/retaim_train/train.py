@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v5.0` Compact Core-32 + Context-64).
+"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v6.0` Compact Core-32 + Context-64).
 
 Architecture:
 - Zero-copy GIL-free PyO3 `PyBatchEnv` writing directly into double-buffered pinned host tensors.
@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
 import random
 import signal
+import tempfile
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
@@ -66,13 +69,150 @@ GLOBAL_GRAD_CLIP_NORM = 0.5
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+_DECK_ALIASES: dict[str, str] = {
+    "v7.3": "decks/meta.toml",
+    "latest": "decks/meta.toml",
+    "meta": "decks/meta.toml",
+    "classic": "decks/classic.toml",
+    "v6": "decks/v6_curriculum.toml",
+    "v6-curriculum": "decks/v6_curriculum.toml",
+    "universal": "decks/universal.toml",
+    "universal_v6": "decks/universal_v6.toml",
+}
+
+
 def _resolve_deck_spec(spec: str | None) -> str | None:
-    if spec is None or spec in ("v7.3", "latest", "classic", "meta"):
+    if spec is None or spec in ("v7.3", "latest", "classic", "meta", "v6", "v6-curriculum", "universal_v6"):
         return spec
     if Path(spec).exists():
         return spec
     cand = _REPO_ROOT / spec
     return str(cand) if cand.exists() else spec
+
+
+def _resolve_deck_toml_path(spec: str | None) -> Path:
+    effective = "v7.3" if spec is None else spec
+    if effective in _DECK_ALIASES:
+        cand = _REPO_ROOT / _DECK_ALIASES[effective]
+        if cand.exists():
+            return cand
+        raise FileNotFoundError(f"Deck alias `{effective}` resolved to missing file: {cand}")
+    p = Path(effective)
+    if p.exists():
+        return p
+    cand = _REPO_ROOT / effective
+    if cand.exists():
+        return cand
+    raise FileNotFoundError(f"Deck TOML not found: {effective}")
+
+
+def _escape_toml_str(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _build_blended_deck_toml(
+    primary_spec: str | None,
+    blend_spec: str,
+    blend_ratio: float,
+    cache_dir: Path | None = None,
+) -> str:
+    """Merge two TOML deck pools into a deterministic weight-scaled TOML file.
+
+    The primary pool receives `(1 - blend_ratio)` of total mass (10000.0) and the blend pool
+    receives `blend_ratio`. Duplicate exact `share_code` entries sum their scaled weights and
+    union tags so sampling probabilities match the exact convex mixture.
+    """
+    if not (0.0 <= blend_ratio <= 1.0):
+        raise ValueError(f"--blend-ratio must be in [0.0, 1.0], got {blend_ratio}")
+    if blend_ratio == 0.0:
+        resolved = _resolve_deck_spec(primary_spec)
+        return "v7.3" if resolved is None else resolved
+    if blend_ratio == 1.0:
+        resolved = _resolve_deck_spec(blend_spec)
+        assert resolved is not None
+        return resolved
+
+    p_path = _resolve_deck_toml_path(primary_spec)
+    b_path = _resolve_deck_toml_path(blend_spec)
+    p_raw = p_path.read_bytes()
+    b_raw = b_path.read_bytes()
+    p_decks = tomllib.loads(p_raw.decode("utf-8")).get("deck", [])
+    b_decks = tomllib.loads(b_raw.decode("utf-8")).get("deck", [])
+    if not p_decks:
+        raise ValueError(f"Primary deck pool has no [[deck]] entries: {p_path}")
+    if not b_decks:
+        raise ValueError(f"Blend deck pool has no [[deck]] entries: {b_path}")
+
+    p_sum = sum(max(0.0, float(d.get("weight", 1.0))) for d in p_decks)
+    b_sum = sum(max(0.0, float(d.get("weight", 1.0))) for d in b_decks)
+    if p_sum <= 0.0:
+        raise ValueError(f"Primary deck pool has non-positive total weight: {p_path}")
+    if b_sum <= 0.0:
+        raise ValueError(f"Blend deck pool has non-positive total weight: {b_path}")
+
+    target_total = 10000.0
+    p_scale = target_total * (1.0 - blend_ratio) / p_sum
+    b_scale = target_total * blend_ratio / b_sum
+
+    digest_h = hashlib.sha256()
+    digest_h.update(f"ratio={blend_ratio:.8f}\n".encode("utf-8"))
+    digest_h.update(b"primary:\n")
+    digest_h.update(p_raw)
+    digest_h.update(b"\nblend:\n")
+    digest_h.update(b_raw)
+    digest = digest_h.hexdigest()[:16]
+
+    out_dir = cache_dir if cache_dir is not None else (_REPO_ROOT / "runs" / "blended_decks")
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        out_dir = Path(tempfile.gettempdir()) / "retaim_blended_decks"
+        out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"blend_{digest}.toml"
+    if out_path.exists():
+        return str(out_path)
+
+    merged: dict[str, dict[str, Any]] = {}
+    for decks, scale in ((p_decks, p_scale), (b_decks, b_scale)):
+        for d in decks:
+            code = str(d["share_code"])
+            w = max(0.0, float(d.get("weight", 1.0))) * scale
+            if w <= 0.0:
+                continue
+            tags = [str(t) for t in d.get("tags", [])]
+            if code in merged:
+                merged[code]["weight"] += w
+                existing_tags = merged[code]["tags"]
+                for t in tags:
+                    if t not in existing_tags:
+                        existing_tags.append(t)
+            else:
+                merged[code] = {
+                    "name": str(d.get("name", "deck")),
+                    "share_code": code,
+                    "weight": w,
+                    "tags": tags,
+                }
+
+    lines = [
+        "# Auto-generated blended deck pool (deterministic weight-scaled convex mixture)\n",
+        f"# primary={p_path.name} ({(1.0 - blend_ratio) * 100:.2f}%) | blend={b_path.name} ({blend_ratio * 100:.2f}%)\n",
+        f"# unique_decks={len(merged)} | target_total_weight={target_total:.1f}\n\n",
+    ]
+    for rec in merged.values():
+        tags_str = ", ".join(_escape_toml_str(t) for t in rec["tags"])
+        lines.append(
+            "[[deck]]\n"
+            f"name = {_escape_toml_str(rec['name'])}\n"
+            f"share_code = {_escape_toml_str(rec['share_code'])}\n"
+            f"weight = {rec['weight']:.6f}\n"
+            f"tags = [{tags_str}]\n\n"
+        )
+
+    tmp_path = out_path.with_suffix(".toml.tmp")
+    tmp_path.write_text("".join(lines), encoding="utf-8")
+    os.replace(tmp_path, out_path)
+    return str(out_path)
 
 
 def _same_deck_pool(a: str | None, b: str | None) -> bool:
@@ -180,6 +320,10 @@ class TrainConfig:
     n_heads: int = 8
     n_layers: int = 4
     use_relu_sq: bool = True
+    ffn_mult: int = 2
+    actor_h3_blocks: int = 0
+    critic_h3_blocks: int = 1
+    id_dropout: float = 0.0
     attn_backend: str = "efficient"
     compile_mode: str = "default"  # "none" | "default" | "reduce-overhead" | "max-autotune-no-cudagraphs"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
@@ -202,6 +346,8 @@ class TrainConfig:
     save_path: str = "checkpoints/pt_latest"
     resume_path: str | None = None
     decks_path: str | None = None
+    blend_decks_path: str | None = None
+    blend_ratio: float = 0.0
     focus_decks_path: str | None = None
     focus_ratio: float = 0.85
     mix_random: float = 0.30
@@ -333,6 +479,46 @@ def preset_config(preset: str) -> TrainConfig:
             mix_random=0.05,
             mutate_ratio=0.15,
             save_path="checkpoints/pt_bw_d384_l6_v6_prep",
+        )
+    if preset == "blackwell-v6":
+        return TrainConfig(
+            preset="blackwell-v6",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=5725,
+            minibatch_size=16384,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-2,
+            warmup_updates=50,
+            gamma=1.0,
+            ent_coef=0.015,
+            ent_coef_end=None,
+            rnad_eta=0.025,
+            rnad_eta_end=None,
+            rnad_sync_every=50,
+            reg_ema_tau=0.0,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.50,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            use_relu_sq=True,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            id_dropout=0.0,
+            optimizer="adamw",
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal_v6.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_v6",
         )
     raise ValueError(f"Unknown preset: {preset}")
 
@@ -664,22 +850,26 @@ def _compute_ppo_loss(
     else:
         rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
 
-    # Detached metrics vector (12 scalars, zero mid-loop sync)
+    # Detached metrics vector (13 scalars, zero mid-loop sync)
     with torch.no_grad():
+        dec_mask = lm * ((mask > 0.5).sum(dim=1) >= 6).float()
+        dec_denom = dec_mask.sum().clamp_min(1.0)
+        ent_dec = (ent_per_state * dec_mask).sum() / dec_denom
+
         akl = (((ratio - 1.0) - log_ratio) * lm).sum() / lm_denom
         clipped = ((ratio - 1.0).abs() > clip_coef).float()
         clip_frac = (clipped * lm).sum() / lm_denom
 
-        ret_mean = (ret * lm).sum() / lm_denom
-        ret_var = (((ret - ret_mean) ** 2) * lm).sum().div(lm_denom).clamp_min(1e-6)
+        ret_mean = (ret * val_mask).sum() / val_denom
+        ret_var = (((ret - ret_mean) ** 2) * val_mask).sum().div(val_denom).clamp_min(1e-6)
         v_oracle = (F.softmax(out.v_oracle_logits.detach(), dim=1) * hl_bin_centers).sum(dim=1)
         v_pub = torch.sigmoid(out.p_win_logit.detach()) * 2.0 - 1.0
         vo_err = v_oracle - ret
-        vo_err_mean = (vo_err * lm).sum() / lm_denom
-        vo_ev = (1.0 - (((vo_err - vo_err_mean) ** 2) * lm).sum() / lm_denom / ret_var).clamp(-5.0, 1.0)
+        vo_err_mean = (vo_err * val_mask).sum() / val_denom
+        vo_ev = (1.0 - (((vo_err - vo_err_mean) ** 2) * val_mask).sum() / val_denom / ret_var).clamp(-5.0, 1.0)
         vp_err = v_pub - ret
-        vp_err_mean = (vp_err * lm).sum() / lm_denom
-        vp_ev = (1.0 - (((vp_err - vp_err_mean) ** 2) * lm).sum() / lm_denom / ret_var).clamp(-5.0, 1.0)
+        vp_err_mean = (vp_err * val_mask).sum() / val_denom
+        vp_ev = (1.0 - (((vp_err - vp_err_mean) ** 2) * val_mask).sum() / val_denom / ret_var).clamp(-5.0, 1.0)
 
         metrics = torch.stack(
             (
@@ -695,6 +885,7 @@ def _compute_ppo_loss(
                 rnad_kl.detach(),
                 vo_ev,
                 vp_ev,
+                ent_dec,
             )
         )
     return total_loss, metrics
@@ -765,6 +956,10 @@ def _save_full_checkpoint(
             "n_heads": cfg.n_heads,
             "n_layers": cfg.n_layers,
             "use_relu_sq": cfg.use_relu_sq,
+            "ffn_mult": cfg.ffn_mult,
+            "actor_h3_blocks": cfg.actor_h3_blocks,
+            "critic_h3_blocks": cfg.critic_h3_blocks,
+            "id_dropout": cfg.id_dropout,
         },
     }
     write_json_atomic(Path(f"{stem}.state.json"), state_json)
@@ -782,6 +977,10 @@ def _save_full_checkpoint(
         "n_heads": cfg.n_heads,
         "n_layers": cfg.n_layers,
         "use_relu_sq": cfg.use_relu_sq,
+        "ffn_mult": cfg.ffn_mult,
+        "actor_h3_blocks": cfg.actor_h3_blocks,
+        "critic_h3_blocks": cfg.critic_h3_blocks,
+        "id_dropout": cfg.id_dropout,
         "ema_decay": cfg.ema_decay,
         "exploiter_ratio": cfg.exploiter_ratio,
         "exploiter_active": bool(cfg.exploiter_ratio > 0.0 and cfg.pfsp_pool_size > 0),
@@ -816,6 +1015,10 @@ def run_training(cfg: TrainConfig) -> None:
         n_heads=cfg.n_heads,
         n_layers=cfg.n_layers,
         use_relu_sq=cfg.use_relu_sq,
+        ffn_mult=cfg.ffn_mult,
+        actor_h3_blocks=cfg.actor_h3_blocks,
+        critic_h3_blocks=cfg.critic_h3_blocks,
+        id_dropout=cfg.id_dropout,
         attn_backend=cfg.attn_backend,
     )
     if use_cuda:
@@ -927,6 +1130,15 @@ def run_training(cfg: TrainConfig) -> None:
 
     cfg.decks_path = _resolve_deck_spec(cfg.decks_path)
     cfg.focus_decks_path = _resolve_deck_spec(cfg.focus_decks_path)
+    blend_note = ""
+    if cfg.blend_decks_path is not None:
+        primary_label = cfg.decks_path or "v7.3"
+        cfg.blend_decks_path = _resolve_deck_spec(cfg.blend_decks_path)
+        blended_path = _build_blended_deck_toml(
+            cfg.decks_path, cfg.blend_decks_path, cfg.blend_ratio
+        )
+        blend_note = f" (blend={primary_label}@{1.0 - cfg.blend_ratio:.2f}+{cfg.blend_decks_path}@{cfg.blend_ratio:.2f})"
+        cfg.decks_path = blended_path
 
     env = native.PyBatchEnv(
         n,
@@ -1117,9 +1329,11 @@ def run_training(cfg: TrainConfig) -> None:
         f"[Retaim-PT] torch={torch.__version__} device={device} amp={amp_dtype} "
         f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} sched={cfg.lr_schedule} "
         f"sp_val={cfg.sp_only_value_loss} pz={cfg.pwin_z_weight} reg_tau={cfg.reg_ema_tau} "
-        f"fp8={cfg.fp8} simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} pingpong={use_ping_pong} | "
+        f"fp8={cfg.fp8} simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} "
+        f"ffn_mult={cfg.ffn_mult} a_h3={cfg.actor_h3_blocks} c_h3={cfg.critic_h3_blocks} id_drop={cfg.id_dropout} "
+        f"pingpong={use_ping_pong} | "
         f"envs={n} T={t_steps} mb={cfg.minibatch_size} d={cfg.d_model} h={cfg.n_heads} L={cfg.n_layers} | "
-        f"decks={env.deck_source()} ({env.num_decks()})"
+        f"decks={env.deck_source()} ({env.num_decks()}){blend_note}"
     )
 
     # Initial reset
@@ -1615,7 +1829,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             # ---- 4. PPO + R-NaD + HL-Gauss + EOR + Belief Optimization ----
             t_opt0 = time.perf_counter()
-            metrics_acc = torch.zeros((12,), device=device, dtype=torch.float32)
+            metrics_acc = torch.zeros((13,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
             epochs_run = 0
@@ -1718,7 +1932,7 @@ def run_training(cfg: TrainConfig) -> None:
                     f"[upd={done_upd:4d}/{total_target_updates} steps={global_steps:9d}] "
                     f"{sps:7.0f} sps ({upd_ms:5.0f}ms: roll={prof_roll_ms:.0f} gae={prof_gae_ms:.0f} rnad={prof_rnad_ms:.0f} opt={prof_opt_ms:.0f}) "
                     f"vram={vram_mb:.0f}MB | loss={m[0]:.3f} pg={m[1]:.3f} vo={m[2]:.3f} vp={m[3]:.3f} bel={m[4]:.3f} aux={m[5]:.3f} "
-                    f"ent={m[6]:.2f} akl={m[7]:.4f} rkl={m[9]:.4f} gn={gn_val:.2f} | vo_ev={m[10]:.2f} vp_ev={m[11]:.2f} "
+                    f"ent={m[6]:.2f} ent_dec={m[12]:.2f} akl={m[7]:.4f} rkl={m[9]:.4f} gn={gn_val:.2f} | vo_ev={m[10]:.2f} vp_ev={m[11]:.2f} "
                     f"brier={pwin_brier:.3f} mc_b={mc_b:.3f} g={mc_g:.2f} kl/ent={kl_to_ent_ratio:.1f}{kl_flag} "
                     f"r={avg_r:.1f} r>=5={r5p_frac * 100:.1f}% pool={len(pfsp_pool)} t={elapsed:.0f}s"
                 )
@@ -1740,6 +1954,7 @@ def run_training(cfg: TrainConfig) -> None:
                     "belief_loss": m[4],
                     "aux_eor_loss": m[5],
                     "entropy": m[6],
+                    "ent_dec": m[12],
                     "approx_kl": m[7],
                     "clip_frac": m[8],
                     "rnad_kl": m[9],
@@ -1879,6 +2094,7 @@ def main() -> None:
             "blackwell-384-l6",
             "blackwell-512",
             "blackwell-v6-prep",
+            "blackwell-v6",
         ],
     )
     parser.add_argument("--num-envs", type=int)
@@ -1901,6 +2117,10 @@ def main() -> None:
     parser.add_argument("--layers", type=int)
     parser.add_argument("--swiglu", action="store_true")
     parser.add_argument("--relu-sq", action="store_true")
+    parser.add_argument("--ffn-mult", type=int, choices=[2, 3])
+    parser.add_argument("--actor-h3-blocks", type=int, choices=[0, 1, 2, 3])
+    parser.add_argument("--critic-h3-blocks", type=int, choices=[0, 1, 2, 3])
+    parser.add_argument("--id-dropout", type=float)
     parser.add_argument("--attn", choices=["efficient", "sdpa", "flex", "math"])
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
@@ -1919,6 +2139,8 @@ def main() -> None:
     parser.add_argument("--rnad-sync", type=int)
     parser.add_argument("--reg-ema-tau", type=float)
     parser.add_argument("--decks", type=str)
+    parser.add_argument("--blend-decks", type=str)
+    parser.add_argument("--blend-ratio", type=float)
     parser.add_argument("--focus-decks", type=str)
     parser.add_argument("--focus-ratio", type=float)
     parser.add_argument("--mix-random", type=float)
@@ -1952,6 +2174,10 @@ def main() -> None:
         ("d_model", "d_model"),
         ("n_heads", "heads"),
         ("n_layers", "layers"),
+        ("ffn_mult", "ffn_mult"),
+        ("actor_h3_blocks", "actor_h3_blocks"),
+        ("critic_h3_blocks", "critic_h3_blocks"),
+        ("id_dropout", "id_dropout"),
         ("attn_backend", "attn"),
         ("compile_mode", "compile_mode"),
         ("precision", "precision"),
@@ -1967,6 +2193,8 @@ def main() -> None:
         ("rnad_sync_every", "rnad_sync"),
         ("reg_ema_tau", "reg_ema_tau"),
         ("decks_path", "decks"),
+        ("blend_decks_path", "blend_decks"),
+        ("blend_ratio", "blend_ratio"),
         ("focus_decks_path", "focus_decks"),
         ("focus_ratio", "focus_ratio"),
         ("mix_random", "mix_random"),

@@ -495,6 +495,157 @@ class TestSchedulesAndPresets(unittest.TestCase):
         self.assertIsNone(v5.rnad_eta_end)
         self.assertIsNone(v5.ent_coef_end)
 
+    def test_preset_blackwell_v6_fields(self) -> None:
+        cfg = self.train_mod.preset_config("blackwell-v6")
+        self.assertEqual(cfg.preset, "blackwell-v6")
+        self.assertEqual(cfg.decks_path, "decks/universal_v6.toml")
+        self.assertEqual(cfg.num_envs, 2048)
+        self.assertEqual(cfg.rollout_steps, 128)
+        self.assertEqual(cfg.minibatch_size, 16384)
+        self.assertEqual(cfg.gamma, 1.0)
+        self.assertEqual(cfg.d_model, 384)
+        self.assertEqual(cfg.n_heads, 6)
+        self.assertEqual(cfg.n_layers, 6)
+        self.assertTrue(cfg.use_relu_sq)
+        self.assertEqual(cfg.ffn_mult, 2)
+        self.assertEqual(cfg.actor_h3_blocks, 0)
+        self.assertEqual(cfg.critic_h3_blocks, 1)
+        self.assertAlmostEqual(cfg.id_dropout, 0.0)
+        self.assertEqual(cfg.optimizer, "adamw")
+        self.assertAlmostEqual(cfg.lr, 2.5e-4)
+        self.assertAlmostEqual(cfg.weight_decay, 1e-2)
+        self.assertEqual(cfg.lr_schedule, "wsd")
+        self.assertAlmostEqual(cfg.reg_ema_tau, 0.0)
+        self.assertEqual(cfg.rnad_sync_every, 50)
+        self.assertAlmostEqual(cfg.rnad_eta, 0.025)
+        self.assertIsNone(cfg.rnad_eta_end)
+        self.assertAlmostEqual(cfg.ent_coef, 0.015)
+        self.assertIsNone(cfg.ent_coef_end)
+        self.assertTrue(cfg.sp_only_value_loss)
+        self.assertAlmostEqual(cfg.pwin_z_weight, 0.50)
+        self.assertAlmostEqual(cfg.mutate_ratio, 0.15)
+        self.assertAlmostEqual(cfg.mix_random, 0.05)
+        self.assertEqual(cfg.total_updates, 5725)
+        self.assertIsNone(cfg.blend_decks_path)
+        self.assertAlmostEqual(cfg.blend_ratio, 0.0)
+
+    def test_rnad_kl_uses_sp_denom_and_ent_dec_and_val_mask_ev(self) -> None:
+        from retaim_train.model import ForwardAllOut
+
+        B, A, HL = 4, 122, 31
+        # Rows 0, 1: 8 legal actions (included in ent_dec); rows 2, 3: 2 legal actions (excluded).
+        mask = torch.zeros((B, A), dtype=torch.float32)
+        mask[0, :8] = 1.0
+        mask[1, :8] = 1.0
+        mask[2, :2] = 1.0
+        mask[3, :2] = 1.0
+
+        logits = torch.full((B, A), -1e9, dtype=torch.float32)
+        logits[0, :8] = 0.0
+        logits[1, :8] = 0.0
+        logits[2, :2] = 0.0
+        logits[3, :2] = 0.0
+        log_probs = torch.log_softmax(logits, dim=1)
+
+        # Frozen reg policy differs on self-play rows 0, 1 (`sp=[1,1,0,0]`, `lm=[1,1,1,1]`).
+        reg_lp = torch.where(mask > 0.5, log_probs, torch.zeros_like(log_probs))
+        reg_lp[0, :8] = log_probs[0, :8] - 1.0  # KL(p || reg) = 1.0 on row 0
+        reg_lp[1, :8] = log_probs[1, :8] - 1.0  # KL(p || reg) = 1.0 on row 1
+
+        # Value predictions match returns perfectly on sp rows 0..1, inverted on non-sp rows 2..3.
+        ret = torch.tensor([1.0, -1.0, 1.0, -1.0], dtype=torch.float32)
+        hl_centers = torch.linspace(-1.5, 1.5, HL).view(1, HL)
+        v_oracle_logits = torch.full((B, HL), -20.0, dtype=torch.float32)
+        v_oracle_logits[0, 25] = 20.0  # +1.0 (matches ret[0])
+        v_oracle_logits[1, 5] = 20.0   # -1.0 (matches ret[1])
+        v_oracle_logits[2, 5] = 20.0   # -1.0 (wrong vs ret[2]=+1.0)
+        v_oracle_logits[3, 25] = 20.0  # +1.0 (wrong vs ret[3]=-1.0)
+        p_win_logit = torch.tensor([10.0, -10.0, -10.0, 10.0], dtype=torch.float32)
+
+        class _DummyLossNet(nn.Module):
+            def forward_all(self, obs, tok, eq, priv, m):
+                return ForwardAllOut(
+                    log_probs=log_probs.clone().requires_grad_(True),
+                    v_oracle_logits=v_oracle_logits.clone().requires_grad_(True),
+                    oracle_win_logit=torch.zeros((B,), requires_grad=True),
+                    p_win_logit=p_win_logit.clone().requires_grad_(True),
+                    belief_pred=torch.zeros((B, 64), requires_grad=True),
+                    aux_eor_hp=torch.zeros((B,), requires_grad=True),
+                    aux_eor_ko=torch.zeros((B, 2), requires_grad=True),
+                    aux_char_surv=torch.zeros((B, 6), requires_grad=True),
+                )
+
+        tgt = torch.zeros((B, 9), dtype=torch.float32)
+        tgt[:, 3] = ret
+        tgt[:, 4] = torch.tensor([1.0, 0.0, 1.0, 0.0])
+        tgt[:, 5] = torch.ones((B,))  # lm sum = 4
+        tgt[:, 6] = torch.tensor([1.0, 1.0, 0.0, 0.0])  # sp sum = 2 (sp_denom=2, lm_denom=4)
+
+        _, metrics = self.train_mod._compute_ppo_loss(
+            _DummyLossNet(),
+            torch.zeros((B, 10)),
+            torch.zeros((B, 96), dtype=torch.int32),
+            torch.zeros((B, 24), dtype=torch.int32),
+            torch.zeros((B, 64)),
+            mask,
+            torch.zeros((B,), dtype=torch.int32),
+            tgt,
+            torch.full((B, HL), 1.0 / HL),
+            torch.zeros((B, 2)),
+            torch.zeros((B, 6)),
+            reg_lp,
+            torch.full((1, 32), 1.0 / 32.0),
+            hl_centers,
+            clip_coef=0.2,
+            vf_coef=0.18,
+            belief_coef=0.25,
+            cur_ent_coef=0.015,
+            lambda_kl=0.05,
+            amp_dtype=None,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.5,
+        )
+        self.assertEqual(metrics.numel(), 13)
+        # With `sp_denom=2` (NOT `lm_denom=4`), rnad_kl must equal 1.0 (not 0.5).
+        self.assertAlmostEqual(metrics[9].item(), 1.0, places=5)
+        # ent_dec covers only rows 0, 1 (8 uniform actions -> log(8)).
+        self.assertAlmostEqual(metrics[12].item(), math.log(8.0), places=5)
+        # overall ent covers all 4 rows -> 0.5 * (log(8) + log(2)).
+        self.assertAlmostEqual(metrics[6].item(), 0.5 * (math.log(8.0) + math.log(2.0)), places=5)
+        # vo_ev / vp_ev computed over val_mask=sp (1.0 on sp, would be -1.0 if computed over lm).
+        self.assertAlmostEqual(metrics[10].item(), 1.0, places=3)
+        self.assertAlmostEqual(metrics[11].item(), 1.0, places=3)
+
+    def test_build_blended_deck_toml_exact_weights(self) -> None:
+        import tempfile
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            p_a = td_p / "a.toml"
+            p_b = td_p / "b.toml"
+            p_a.write_text(
+                '[[deck]]\nname = "A1"\nshare_code = "CODE_SHARED"\nweight = 1.0\ntags = ["t1"]\n\n'
+                '[[deck]]\nname = "A2"\nshare_code = "CODE_A"\nweight = 3.0\ntags = ["t2"]\n',
+                encoding="utf-8",
+            )
+            p_b.write_text(
+                '[[deck]]\nname = "B1"\nshare_code = "CODE_SHARED"\nweight = 2.0\ntags = ["t3"]\n\n'
+                '[[deck]]\nname = "B2"\nshare_code = "CODE_B"\nweight = 8.0\ntags = ["t4"]\n',
+                encoding="utf-8",
+            )
+            out_file = self.train_mod._build_blended_deck_toml(
+                str(p_a), str(p_b), blend_ratio=0.30, cache_dir=td_p / "cache"
+            )
+            decks = tomllib.loads(Path(out_file).read_text(encoding="utf-8"))["deck"]
+            by_code = {d["share_code"]: d for d in decks}
+            self.assertEqual(len(by_code), 3)
+            # Primary=7000 (1:3 -> 1750, 5250); Blend=3000 (2:8 -> 600, 2400)
+            self.assertAlmostEqual(by_code["CODE_SHARED"]["weight"], 2350.0, places=3)
+            self.assertEqual(by_code["CODE_SHARED"]["tags"], ["t1", "t3"])
+            self.assertAlmostEqual(by_code["CODE_A"]["weight"], 5250.0, places=3)
+            self.assertAlmostEqual(by_code["CODE_B"]["weight"], 2400.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

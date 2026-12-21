@@ -31,7 +31,7 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal}}.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}}.toml via verify_deck\n  \
            import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate every deck in `decks/{meta,classic,community,focus_linnea}.toml`.
+/// Validate every deck in `decks/{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
 
@@ -85,6 +85,8 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/community.toml",
         "decks/focus_linnea.toml",
         "decks/universal.toml",
+        "decks/universal_v6.toml",
+        "decks/v6_curriculum.toml",
     ] {
         let path = root.join(rel);
         if rel == "decks/universal.toml" && !path.exists() {

@@ -2575,6 +2575,7 @@ impl<'a> EngineCtx<'a> {
             },
             not_initial: true,
             uninit_vars: false,
+            is_revealed: false,
             vars,
         };
         self.insert_card_into_hands(who, card, card.entry_status, for_immediate_play);
@@ -2637,6 +2638,7 @@ impl<'a> EngineCtx<'a> {
                 entry_status: EntryStatusKind::Settled,
                 not_initial: true,
                 uninit_vars: false,
+                is_revealed: false,
                 vars,
             });
         }
@@ -3327,6 +3329,7 @@ impl<'a> EngineCtx<'a> {
             entry_status: EntryStatusKind::Pending,
             not_initial: !in_init,
             uninit_vars: false,
+            is_revealed: true,
             vars: reset_vars,
         };
         self.state.players[who as usize].listen_dirty = true;
@@ -3467,6 +3470,7 @@ impl<'a> EngineCtx<'a> {
                     entry_status: EntryStatusKind::Pending,
                     not_initial: !in_init,
                     uninit_vars: false,
+                    is_revealed: true,
                     vars: v3,
                 };
                 self.insert_card_into_hands(target_who, card, EntryStatusKind::Pending, false);

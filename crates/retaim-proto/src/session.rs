@@ -16,6 +16,7 @@ use retaim_core::action::{
 use retaim_core::deck_pool::is_obtainable_action_card;
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
+    threat_bucket_for_def,
 };
 use retaim_core::fixed_vec::FixedVec;
 use retaim_core::v2::defs::RegistryV2;
@@ -112,6 +113,8 @@ fn verify_replay_matches_canonical(
         || rp.summons.len() != cp.summons.len()
         || ro.summons.len() != co.summons.len()
         || replayed.extensions != canonical.extensions
+        || replayed.round_first_player != canonical.round_first_player
+        || replayed.public_played_buckets != canonical.public_played_buckets
     {
         return false;
     }
@@ -528,6 +531,8 @@ pub struct ShadowSession {
     can_charged: [bool; 2],
     declared_end: [bool; 2],
     tracked_turn: u8,
+    round_first_player: u8,
+    public_played_buckets: [[u8; 32]; 2],
     last_round: i32,
     last_phase: i32,
     event_stack: Vec<EventFrame>,
@@ -588,6 +593,8 @@ impl ShadowSession {
             can_charged: [false; 2],
             declared_end: [false; 2],
             tracked_turn: 0,
+            round_first_player: 0,
+            public_played_buckets: [[0; 32]; 2],
             last_round: 0,
             last_phase: pb::PhaseType::InitHands as i32,
             event_stack: vec![EventFrame::default()],
@@ -971,6 +978,16 @@ impl ShadowSession {
     }
 
     #[inline]
+    fn record_public_played_bucket(&mut self, who: usize, def_idx: u16) {
+        if def_idx != INVALID_DEF
+            && let Some(bucket) = threat_bucket_for_def(&REGISTRY_V2, def_idx)
+        {
+            let cnt = &mut self.public_played_buckets[who & 1][bucket];
+            *cnt = cnt.saturating_add(1);
+        }
+    }
+
+    #[inline]
     fn event_depth(&self) -> usize {
         self.event_stack.len().saturating_sub(1)
     }
@@ -1142,6 +1159,11 @@ impl ShadowSession {
     }
 
     fn sync_state_tail(&mut self, st: &pb::State) {
+        if st.round_number > self.last_round
+            || (st.phase == pb::PhaseType::Roll as i32 && st.round_number >= 1)
+        {
+            self.round_first_player = st.current_turn.clamp(0, 1) as u8;
+        }
         if st.round_number > self.last_round {
             self.last_round = st.round_number;
         }
@@ -1550,6 +1572,7 @@ impl ShadowSession {
                         self.round_skill_log = [FixedVec::new(), FixedVec::new()];
                         self.extensions.lyresong_is_first = [true, true];
                     }
+                    self.round_first_player = self.tracked_turn & 1;
                     self.last_round += 1;
                 }
                 pb::exposed_mutation::Mutation::ResetDice(rd) => {
@@ -2040,6 +2063,7 @@ impl ShadowSession {
                             }
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
+                        self.record_public_played_bucket(w, def_idx);
                         let pc_info = PlayCardInfo {
                             who: w,
                             ent_id,
@@ -2240,6 +2264,7 @@ impl ShadowSession {
                             self.record_opp_initial_seen(ent_id, did);
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
+                        self.record_public_played_bucket(from_w, def_idx);
                         let pc_info = PlayCardInfo {
                             who: from_w,
                             ent_id,
@@ -2431,6 +2456,11 @@ impl ShadowSession {
     pub fn observe_state_only(&mut self, next: &pb::State) {
         if next.player.len() < 2 {
             return;
+        }
+        if next.round_number > self.last_round
+            || (next.phase == pb::PhaseType::Roll as i32 && next.round_number >= 1)
+        {
+            self.round_first_player = next.current_turn.clamp(0, 1) as u8;
         }
         if next.round_number > self.last_round {
             self.first_end_player = 255;
@@ -2983,7 +3013,7 @@ impl ShadowSession {
 
             // Hands + attachments
             for hc in pb_p.hand_card.iter().take(MAX_HANDS) {
-                let (cid, vars, not_initial) = if p_idx == me {
+                let (cid, vars, not_initial, is_revealed) = if p_idx == me {
                     let did = hc.definition_id as u32;
                     let rec_opt = self.entities.get(&hc.id);
                     let is_gen =
@@ -3002,9 +3032,26 @@ impl ShadowSession {
                     let ni = is_gen
                         || (!ps.initial_pile_defs.is_empty()
                             && !ps.initial_pile_defs.as_slice().contains(&def_idx));
-                    (def_idx, v, ni)
+                    (def_idx, v, ni, false)
                 } else {
-                    (fallback_card, [0; 3], false)
+                    let wire_did = hc.definition_id as u32;
+                    let tracked_did = self.entities.get(&hc.id).map_or(0, |r| r.def_id);
+                    let revealed_did = if wire_did != 0 { wire_did } else { tracked_did };
+                    if revealed_did != 0
+                        && let Some(def_idx) = reg.find_entity(revealed_did)
+                    {
+                        let is_non_initial = self.entities.get(&hc.id).is_some_and(|r| {
+                            matches!(
+                                r.origin,
+                                CardOrigin::Generated { .. }
+                                    | CardOrigin::StolenFromOther
+                                    | CardOrigin::ReturnedGeneratedToInitial
+                            )
+                        });
+                        (def_idx, [0; 3], is_non_initial, true)
+                    } else {
+                        (fallback_card, [0; 3], false, false)
+                    }
                 };
                 let card_uid = alloc_uid();
                 ps.hands.push(CardInst {
@@ -3013,6 +3060,7 @@ impl ShadowSession {
                     entry_status: init_entry_status,
                     not_initial,
                     uninit_vars: false,
+                    is_revealed,
                     vars,
                 });
                 let mut has_conductive = false;
@@ -3151,6 +3199,7 @@ impl ShadowSession {
                             entry_status: EntryStatusKind::Settled,
                             not_initial,
                             uninit_vars,
+                            is_revealed: false,
                             vars,
                         }));
                     } else {
@@ -3212,6 +3261,7 @@ impl ShadowSession {
                             entry_status: EntryStatusKind::Settled,
                             not_initial: false,
                             uninit_vars: false,
+                            is_revealed: false,
                             vars: [0; 3],
                         });
                     }
@@ -3224,6 +3274,7 @@ impl ShadowSession {
                         entry_status: EntryStatusKind::Settled,
                         not_initial: false,
                         uninit_vars: false,
+                        is_revealed: false,
                         vars: [0; 3],
                     });
                 }
@@ -3317,7 +3368,9 @@ impl ShadowSession {
             prev_phase: None,
             round: state.round_number.max(0) as u16,
             current_turn: state.current_turn.clamp(0, 1) as u8,
+            round_first_player: self.round_first_player,
             first_end_player,
+            public_played_buckets: self.public_played_buckets,
             winner: if let Some(w) = state.winner {
                 w.clamp(0, 1) as u8
             } else {

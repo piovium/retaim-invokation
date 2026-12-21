@@ -3,9 +3,9 @@
 //
 // Standalone Burn 0.22 forward-only inference micro-benchmark comparing:
 //   1. v5.0 Baseline (`Core-32 + Context-64`, `d=384, h=6, L=6`: `6S + 2C + 6F`, `d_ff=2d=768` ReLU²)
-//   2. v6.0 Alt-A1-Fixed + H3 + Qwen Gate (`L0[C+S+F] -> L1[F] -> L2[S+F] -> L3[C+F] -> L4[F] -> L5[S+F]`,
+//   2. v6.0-final Alt-A1-Fixed + H3 + Qwen Gate (`L0[C+S+F] -> L1[F] -> L2[S+F] -> L3[C+F] -> L4[F] -> L5[S+F]`,
 //      `d_ff=3d=1152` ReLU², reused-KV `[9]x32` ptr cross-attn, per-head post-SDPA sigmoid gate,
-//      `GLOBAL_FEAT_DIM=144`, `H3` 3-block `ResReLU²(384->768->384)`)
+//      `GLOBAL_FEAT_DIM=132`, `H3` 3-block `ResReLU²(384->768->384)`)
 //   3. v6.0 Distilled Fast Leaf (DeepSets + SharedHand `W=512 L=4 2xFF`, zero attention)
 //
 // Usage:
@@ -39,7 +39,8 @@ const HEAD_DIM: usize = D_MODEL / N_HEADS; // 64
 const V5_LAYERS: usize = 6;
 const V5_D_FF: usize = D_MODEL * 2; // 768
 const V6_D_FF: usize = D_MODEL * 3; // 1152
-const V6_GLOBAL_FEAT_DIM: usize = 144;
+const V5_GLOBAL_FEAT_DIM: usize = 64;
+const V6_GLOBAL_FEAT_DIM: usize = GLOBAL_FEAT_DIM; // 132
 const H3_BLOCKS: usize = 3;
 const H3_D_FF: usize = D_MODEL * 2; // 768
 
@@ -62,7 +63,7 @@ const OPP_SUMMONS_LEN: usize = 4;
 const SELECT_CANDS_LEN: usize = 5;
 const PTR_CTX_LEN: usize = SELECT_CANDS_LEN + MY_SUMMONS_LEN; // 9
 const EMB_DIM: usize = 32;
-const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 88
+const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 120
 const PTR_DIM: usize = 32;
 const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START; // 5
 const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1; // 4
@@ -76,7 +77,7 @@ const _: () = assert!(HEAD_DIM == 64);
 const _: () = assert!(SELECT_CANDS_CTX_START == 0);
 const _: () = assert!(MY_SUMMONS_CTX_START == SELECT_CANDS_LEN);
 const _: () = assert!(PTR_CTX_LEN == 9);
-const _: () = assert!(TOKEN_IN_DIM == 88);
+const _: () = assert!(TOKEN_IN_DIM == 120);
 const _: () = assert!(PTR_BANKS == 5);
 const _: () = assert!(PTR_TARGET_SLOTS == 4);
 const _: () = assert!(HEAD_META_DIM == 23);
@@ -863,7 +864,7 @@ impl V5BaselineNet {
             .map(|i| V5Block::new(i == 0 || i + 1 == V5_LAYERS, device))
             .collect();
         Self {
-            stem: TransformerStem::new(GLOBAL_FEAT_DIM, device),
+            stem: TransformerStem::new(V5_GLOBAL_FEAT_DIM, device),
             blocks,
             ctx_fc: LinearConfig::new(D_MODEL * 3, D_MODEL).init(device),
             head: PolicyAndPwinHead::new(device),
@@ -889,7 +890,7 @@ impl V5BaselineNet {
             actor_obs,
             token_ids,
             char_equip_ids,
-            GLOBAL_FEAT_DIM,
+            V5_GLOBAL_FEAT_DIM,
             w_dtype,
         );
         let ctx_kv = CtxKv {
@@ -1484,7 +1485,7 @@ fn make_inputs(device: &Device, bsz: usize, dtype: FloatDType) -> BenchInputs {
     let obs_v5 = make_obs_tensor(
         device,
         bsz,
-        GLOBAL_FEAT_DIM,
+        V5_GLOBAL_FEAT_DIM,
         dtype,
         0x1234_5678 ^ bsz as u32,
     );

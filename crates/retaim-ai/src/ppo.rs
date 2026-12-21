@@ -87,8 +87,14 @@ pub struct PpoConfig {
     pub d_model: usize,
     pub n_heads: usize,
     pub n_layers: usize,
-    /// Use ungated `ReLU²` FFN (`d_ff = 2 * d_model`) instead of SwiGLU.
+    /// Use ungated `ReLU²` FFN (`d_ff = d_model * ffn_mult`) instead of SwiGLU (`d_ff = 2 * d_model`).
     pub use_relu_sq: bool,
+    /// FFN expansion multiplier for ungated `ReLU²` (`2` default, `3` optional iso-param with SwiGLU).
+    pub ffn_mult: usize,
+    /// Number of Pre-RMSNorm `ResReLU²` H3 residual blocks in the actor head (`0` = identity).
+    pub actor_h3_blocks: usize,
+    /// Number of Pre-RMSNorm `ResReLU²` H3 residual blocks in the critic head (default `1`).
+    pub critic_h3_blocks: usize,
     /// Enable Burn `BalancedCheckpointing` gradient checkpointing on autodiff device.
     pub grad_checkpoint: bool,
     /// FP32 EMA/SWA decay for evaluation weights (`0.0` disables EMA).
@@ -158,6 +164,9 @@ impl Default for PpoConfig {
             n_heads: 4,
             n_layers: 3,
             use_relu_sq: false,
+            ffn_mult: 2,
+            actor_h3_blocks: 0,
+            critic_h3_blocks: 1,
             grad_checkpoint: false,
             ema_decay: 0.995,
             exploiter_ratio: 0.20,
@@ -1196,6 +1205,9 @@ fn save_full_training_checkpoint(
             "n_heads": cfg.n_heads,
             "n_layers": cfg.n_layers,
             "use_relu_sq": cfg.use_relu_sq,
+            "ffn_mult": cfg.ffn_mult,
+            "actor_h3_blocks": cfg.actor_h3_blocks,
+            "critic_h3_blocks": cfg.critic_h3_blocks,
         },
     });
     let state_path = format!("{stem}.state.json");
@@ -1223,6 +1235,9 @@ fn save_full_training_checkpoint(
         "n_heads": cfg.n_heads,
         "n_layers": cfg.n_layers,
         "use_relu_sq": cfg.use_relu_sq,
+        "ffn_mult": cfg.ffn_mult,
+        "actor_h3_blocks": cfg.actor_h3_blocks,
+        "critic_h3_blocks": cfg.critic_h3_blocks,
         "ema_decay": cfg.ema_decay,
         "exploiter_ratio": cfg.exploiter_ratio,
         "rnad_eta": cfg.rnad_eta,
@@ -1235,15 +1250,23 @@ fn save_full_training_checkpoint(
     }
 }
 
-/// Load saved architecture hyperparameters `(d_model, n_heads, n_layers, use_relu_sq)` from
-/// `.safetensors` `__metadata__`, `<stem>.state.json`, or `<stem>.meta.json` (also stripping a
-/// trailing `.ema` stem if given). Hard-panics if a `.safetensors` `vocab_hash` differs from the
-/// compiled `VOCAB_HASH`.
-/// Fallible version of [`load_meta_arch_cfg`] returning `Err` instead of panicking on
-/// `.safetensors` `vocab_hash` mismatch (used by fail-closed KOTH hot-reload).
-pub fn try_load_meta_arch_cfg(
-    ckpt_path: &str,
-) -> Result<Option<(usize, usize, usize, bool)>, String> {
+/// Saved architecture hyperparameters loaded from `.safetensors` `__metadata__`,
+/// `<stem>.state.json`, or `<stem>.meta.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedArchCfg {
+    pub d_model: usize,
+    pub n_heads: usize,
+    pub n_layers: usize,
+    pub use_relu_sq: bool,
+    pub ffn_mult: usize,
+    pub actor_h3_blocks: usize,
+    pub critic_h3_blocks: usize,
+}
+
+/// Fallible loader returning the full [`SavedArchCfg`] with fail-closed `vocab_hash` and
+/// v6.0-final `ffn_mult` / `actor_h3_blocks` / `critic_h3_blocks` metadata validation for
+/// `.safetensors` checkpoints.
+pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, String> {
     let expected_hash = format!("{VOCAB_HASH:#018x}");
     let raw_stem = ckpt_stem(ckpt_path);
     let stem = raw_stem.strip_suffix(".ema").unwrap_or(raw_stem);
@@ -1274,7 +1297,34 @@ pub fn try_load_meta_arch_cfg(
             let use_relu_sq = meta
                 .get("use_relu_sq")
                 .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
-            return Ok(Some((d, h, l, use_relu_sq)));
+            let is_v6_final = meta.get("arch").is_some_and(|a| a == ARCH_NAME);
+            let parse_opt = |key: &str, default_val: usize| -> Result<usize, String> {
+                match meta.get(key) {
+                    Some(raw) => raw.parse::<usize>().map_err(|_| {
+                        format!(
+                            "safetensors {} invalid `{key}` metadata `{raw}`",
+                            st_path.display()
+                        )
+                    }),
+                    None if is_v6_final => Err(format!(
+                        "safetensors {} missing required `{key}` metadata for arch `{ARCH_NAME}`",
+                        st_path.display()
+                    )),
+                    None => Ok(default_val),
+                }
+            };
+            let ffn_mult = parse_opt("ffn_mult", 2)?;
+            let actor_h3_blocks = parse_opt("actor_h3_blocks", 0)?;
+            let critic_h3_blocks = parse_opt("critic_h3_blocks", 1)?;
+            return Ok(Some(SavedArchCfg {
+                d_model: d,
+                n_heads: h,
+                n_layers: l,
+                use_relu_sq,
+                ffn_mult,
+                actor_h3_blocks,
+                critic_h3_blocks,
+            }));
         }
     }
 
@@ -1299,7 +1349,18 @@ pub fn try_load_meta_arch_cfg(
                 );
             }
             let use_relu_sq = ac["use_relu_sq"].as_bool().unwrap_or(false);
-            return Ok(Some((d as usize, h as usize, l as usize, use_relu_sq)));
+            let ffn_mult = ac["ffn_mult"].as_u64().unwrap_or(2) as usize;
+            let actor_h3_blocks = ac["actor_h3_blocks"].as_u64().unwrap_or(0) as usize;
+            let critic_h3_blocks = ac["critic_h3_blocks"].as_u64().unwrap_or(1) as usize;
+            return Ok(Some(SavedArchCfg {
+                d_model: d as usize,
+                n_heads: h as usize,
+                n_layers: l as usize,
+                use_relu_sq,
+                ffn_mult,
+                actor_h3_blocks,
+                critic_h3_blocks,
+            }));
         }
     }
 
@@ -1320,13 +1381,35 @@ pub fn try_load_meta_arch_cfg(
             );
         }
         let use_relu_sq = mt["use_relu_sq"].as_bool().unwrap_or(false);
-        return Ok(Some((d as usize, h as usize, l as usize, use_relu_sq)));
+        let ffn_mult = mt["ffn_mult"].as_u64().unwrap_or(2) as usize;
+        let actor_h3_blocks = mt["actor_h3_blocks"].as_u64().unwrap_or(0) as usize;
+        let critic_h3_blocks = mt["critic_h3_blocks"].as_u64().unwrap_or(1) as usize;
+        return Ok(Some(SavedArchCfg {
+            d_model: d as usize,
+            n_heads: h as usize,
+            n_layers: l as usize,
+            use_relu_sq,
+            ffn_mult,
+            actor_h3_blocks,
+            critic_h3_blocks,
+        }));
     }
     Ok(None)
 }
 
-pub fn load_meta_arch_cfg(ckpt_path: &str) -> Option<(usize, usize, usize, bool)> {
-    try_load_meta_arch_cfg(ckpt_path).unwrap_or_else(|e| panic!("{e}"))
+pub fn load_meta_net_cfg(ckpt_path: &str) -> Option<SavedArchCfg> {
+    try_load_meta_net_cfg(ckpt_path).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Fallible version returning `(d_model, n_heads, n_layers, use_relu_sq)` (used by fail-closed
+/// KOTH hot-reload; `inference.rs` loads v6.0-final H3/FFN fields from metadata automatically).
+pub fn try_load_meta_arch_cfg(
+    ckpt_path: &str,
+) -> Result<Option<(usize, usize, usize, bool)>, String> {
+    Ok(
+        try_load_meta_net_cfg(ckpt_path)?
+            .map(|a| (a.d_model, a.n_heads, a.n_layers, a.use_relu_sq)),
+    )
 }
 
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
@@ -1634,7 +1717,10 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         .with_d_model(cfg.d_model)
         .with_n_heads(cfg.n_heads)
         .with_n_layers(cfg.n_layers)
-        .with_use_relu_sq(cfg.use_relu_sq);
+        .with_use_relu_sq(cfg.use_relu_sq)
+        .with_ffn_mult(cfg.ffn_mult)
+        .with_actor_h3_blocks(cfg.actor_h3_blocks)
+        .with_critic_h3_blocks(cfg.critic_h3_blocks);
 
     // Disable Burn's per-param clip — we apply true Zero-Sync GPU Global L2 Clipping (`0.5`)!
     let mut optim = AdamWConfig::new().with_weight_decay(1e-4).init();
@@ -1681,6 +1767,27 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
                         rsq_saved, cfg.use_relu_sq,
                         "resume use_relu_sq mismatch ({rsq_saved} vs {})",
                         cfg.use_relu_sq
+                    );
+                }
+                if let Some(fm_saved) = st["arch_cfg"]["ffn_mult"].as_u64() {
+                    assert_eq!(
+                        fm_saved as usize, cfg.ffn_mult,
+                        "resume ffn_mult mismatch ({fm_saved} vs {})",
+                        cfg.ffn_mult
+                    );
+                }
+                if let Some(ah3_saved) = st["arch_cfg"]["actor_h3_blocks"].as_u64() {
+                    assert_eq!(
+                        ah3_saved as usize, cfg.actor_h3_blocks,
+                        "resume actor_h3_blocks mismatch ({ah3_saved} vs {})",
+                        cfg.actor_h3_blocks
+                    );
+                }
+                if let Some(ch3_saved) = st["arch_cfg"]["critic_h3_blocks"].as_u64() {
+                    assert_eq!(
+                        ch3_saved as usize, cfg.critic_h3_blocks,
+                        "resume critic_h3_blocks mismatch ({ch3_saved} vs {})",
+                        cfg.critic_h3_blocks
                     );
                 }
                 if let Some(sh) = st["arch_cfg"]["vocab_hash"]
@@ -1898,10 +2005,13 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         })
         .unwrap_or_default();
     println!(
-        "[Retaim SOTA-v5.0 Burn-RL] CompactCore32+Ctx64 | HL-Gauss+EOR+EMA+Exploiter | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | ckpt={} | relu_sq={} | ema={:.3} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}{focus_desc}",
+        "[Retaim SOTA-v6.0-final Burn-RL] AltA1Fixed+QwenGate ({ARCH_NAME}) | HL-Gauss+EOR+EMA+Exploiter | RB-RNaD+PPO+StratPFSP | device={infer_device:?} | infer={:?} | amp={use_amp} | ckpt={} | relu_sq={} ffn_mult={} a_h3={} c_h3={} | ema={:.3} | pingpong={use_ping_pong} | envs={n} | T={t_steps} | mb={} | d={} h={} L={} | rnad_eta={} | decks={} ({}) mix_random={:.2}{focus_desc}",
         cfg.infer_dtype,
         cfg.grad_checkpoint,
         cfg.use_relu_sq,
+        cfg.ffn_mult,
+        cfg.actor_h3_blocks,
+        cfg.critic_h3_blocks,
         cfg.ema_decay,
         cfg.minibatch_size,
         cfg.d_model,
@@ -1951,6 +2061,9 @@ pub fn run_ppo_training(cfg: &PpoConfig, infer_device: &Device) {
         "n_heads": cfg.n_heads,
         "n_layers": cfg.n_layers,
         "use_relu_sq": cfg.use_relu_sq,
+        "ffn_mult": cfg.ffn_mult,
+        "actor_h3_blocks": cfg.actor_h3_blocks,
+        "critic_h3_blocks": cfg.critic_h3_blocks,
         "grad_checkpoint": cfg.grad_checkpoint,
         "ema_decay": cfg.ema_decay,
         "exploiter_ratio": cfg.exploiter_ratio,

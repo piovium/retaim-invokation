@@ -1,0 +1,3869 @@
+# v6.0 Curriculum Deck Pool (Tier 1 v7.3.0 Meta 48% + Tier 2 Stratified Generalist 52%)
+# Every `share_code` is copied verbatim and unmodified from verified pools:
+#   - `decks/meta.toml` (20 decks)
+#   - `decks/community.toml` (deduplicated against Tier 1; 36 block-word salts swapped to
+#     their identical canonical clean-salt twins from `decks/universal.toml`)
+#   - `decks/universal.toml` (stratified Tier-S, Tier-A, Tier-D samples)
+# Deduplicated by both exact `share_code` and canonical sorted (characters, cards).
+# Zero BLOCK_WORDS hits, zero malformed share codes, zero duplicate decks.
+#
+# Composition (640 unique verified decks, 489 distinct character trios, total weight = 10000.0):
+#   - Tier 1 (meta.toml v7.3.0):        20 decks | weight =  4800.0 (48.00%)
+#   - Tier 2a (community.toml):        309 decks | weight =  2000.0 (20.00%)
+#   - Tier 2b (universal tier-S):       66 decks | weight =  1200.0 (12.00%)
+#   - Tier 2c (universal tier-A):      113 decks | weight =  1200.0 (12.00%)
+#   - Tier 2d (universal tier-D):      132 decks | weight =   800.0 ( 8.00%)
+#   - Playable character coverage:     149/149 VERIFIED_CHAR_IDS (8 non-obtainable IDs excluded by rules).
+#
+# Missing target-trio coverage audit (no unverified codes fabricated):
+#   - Trio 1417-1611-1612 (Electro/Pole/Nodkrai - Geo/Sword/Natlan - Geo/Pole/Nodkrai):
+#     0 exact 3-of-3 decks found in meta/classic/community/focus_linnea/universal.toml.
+#     Included genuine 2-of-3 neighbor trios from universal.toml: (1314,1417,1611), (1417,1418,1611), (1418,1611,1612).
+#   - Trio 1503-1516-1712 (Anemo/Bow/Mondstadt - Anemo/Bow/Nodkrai - Dendro/Catalyst/Sumeru+Nodkrai):
+#     0 exact 3-of-3 decks found in meta/classic/community/focus_linnea/universal.toml.
+#     Included genuine 2-of-3 neighbor trios from community/universal.toml: (1216,1503,1516), (1217,1503,1516),
+#     (1317,1503,1516), (1417,1503,1516), (1418,1503,1516), (1503,1516,1711).
+#
+# Usage:
+#   cargo xtask check-decks
+#   uv run python -m retaim_train.train --preset blackwell-v6
+
+[[deck]]
+name = "Furina-Columbina-Lauma (Lunar-Bloom Blockman OTK)"
+share_code = "JECR9GwPJmHAA30QCzHxBvQQH2FBivcYH6JyBR0gJFIwHuEhDuISOEUkJHJSR0YlD+AA"
+weight = 272.3407
+tags = ["v7.3", "lunar-bloom", "otk", "hydro", "dendro", "tier1-meta"]
+
+[[deck]]
+name = "Mavuika-Illuga-Linnea (Evil Dragon OTK v7.3)"
+share_code = "J0Di9G0YHaHhiuEbJ6Hyun8gCTJxA7kgDEKgBMogDWKQBtkjIYLSR0QkJHJSakUmD6AA"
+weight = 272.3404
+tags = ["v7.3", "linnea", "illuga", "otk", "geo", "pyro", "tier1-meta"]
+
+[[deck]]
+name = "Dehya-Collei-Emilie (Mei-Xi-Lai Burning Aggro)"
+share_code = "HBDg8RkPAkDw9GsPBmCx9tAQCTFwA5cYJ6GyinsZJVIiOHwjDoLAR+wkD3EAE/ARDzAA"
+weight = 272.3404
+tags = ["v7.3", "burning", "emilie", "aggro", "pyro", "dendro", "tier1-meta"]
+
+[[deck]]
+name = "Columbina-Sethos-Varka (Lunar-Charged Varka)"
+share_code = "HVJST3YkJvLCe3gnJ7CB1n8NF2LwfZgPCUGBA5MQGTEwDLQQC8FAEL0RCwHR1DUdE0AA"
+weight = 255.3191
+tags = ["v7.3", "varka", "lunar-charged", "anemo", "electro", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Varka-Signora-MirrorMaiden (Rainbow Varka)"
+share_code = "EtFT83cQBCFh95gQFGISAzIRGiIyBJQRDTIxCMsRDnIRPNIUKLOzbHwnDrJhDdcRKMEB"
+weight = 238.2979
+tags = ["v7.3", "varka", "anemo", "cryo", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Columbina-Illuga-Linnea (Lunar-Crystallize Linnea)"
+share_code = "J7Lie2wlJiDS6W4OJ5Ai6nIOJ6LyRX8kIlJiRkAkFmIyajEmI6IygjMoJCHy1E8dJ0AA"
+weight = 238.2979
+tags = ["v7.3", "lunar-crystallize", "linnea", "illuga", "geo", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Columbina-Navia-Illuga (Lunar-Crystallize Navia)"
+share_code = "GvLE4G4QKJLU63AQGqL07CgmClRSR7YmHGTTSK8RHUKT9rsRDpMyjMUaI6PExx4eJlIC"
+weight = 238.2979
+tags = ["v7.3", "lunar-crystallize", "navia", "illuga", "geo", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Ineffa-Flins-Columbina (Lunar-Charged)"
+share_code = "IhDC80gPJkDC9G4PJmDi9i8PIoDw+cMPDZHgy+UcDrJQHuYhDuJiakUmJKFQCvEQD6AA"
+weight = 255.3191
+tags = ["v7.3", "lunar-charged", "electro", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Lauma-Nefer-Mona (Lunar Bloom Hypercarry)"
+share_code = "JCKSQ1QOALCy60wkJVJyRSYkImJhRlcPFRBx8TYPE0Bh9LkPG2GQ28IdDLEg1MMdJUAA"
+weight = 255.3191
+tags = ["v7.3", "lunar-bloom", "dendro", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Mona-Lauma-Kokomi (Lauma Bloom Control)"
+share_code = "APKyT0kNAGLQUkkkJDDA4XwOBxDA4pcOFCCB8UgPGBAR9IEPC0HQA74QDDEgPsMTJOAA"
+weight = 221.2766
+tags = ["v7.3", "lunar-bloom", "hydro", "dendro", "tier1-meta"]
+
+[[deck]]
+name = "Mona-Durin-Klee (Durin Vaporize)"
+share_code = "ADCy42AOAUBi8mYPJiBg9FIPJkBy+GMPCYFwlZcmE6JRazUmDbGQDNkQDcHiEDcRDgAA"
+weight = 255.3191
+tags = ["v7.3", "vaporize", "pyro", "hydro", "tier1-meta"]
+
+[[deck]]
+name = "Skirk-Chasca-Narwhal (Skirk Whale)"
+share_code = "G7v6FdgdEBv7OxwaG8kq7dsIFzob/BQJGiqqNX4REZpJg7wSBUspDMoaBisKMo0cGon5"
+weight = 255.3191
+tags = ["v7.3", "skirk", "whale", "cryo", "tier1-meta"]
+
+[[deck]]
+name = "Skirk-HydroRogue-Chasca (Skirk Tempo)"
+share_code = "IlIBHZkPHSDy8iMPIkAx9OIPHmAg9pcTCbFwiqQYCqFB+cEfHJEQCsEQDKER1IUdGEAA"
+weight = 221.2766
+tags = ["v7.3", "skirk", "freeze", "cryo", "tier1-meta"]
+
+[[deck]]
+name = "Mavuika-Kinich-Kachina (Ma-Ji-Ka Aggro)"
+share_code = "HrLi6sgQHSHS99ARCnJxCJgUFrJyPFgdG0KyxawUDOJhP7cbDfJhsMceG0IS1aIeDsEB"
+weight = 255.3191
+tags = ["v7.3", "mavuika", "natlan", "aggro", "tier1-meta"]
+
+[[deck]]
+name = "Citlali-Yelan-Mavuika (Mavuika Melt)"
+share_code = "HWDRxhgcHTHh5+AeHpAB9OEcHkEQxJccGrGxy6sdHLER28EQC+FgD7YQC/HR1NIdDEAA"
+weight = 238.2979
+tags = ["v7.3", "mavuika", "melt", "pyro", "cryo", "tier1-meta"]
+
+[[deck]]
+name = "Mavuika-Xilonen-Citlali (Natlan Nightsoul)"
+share_code = "HZDh0dYaHRHRoeENHuER6dgPHWCA9pcQCYFxOzATE7EByzMcE7Ew27YdDLFA1MQdDEAA"
+weight = 221.2766
+tags = ["v7.3", "mavuika", "natlan", "melt", "tier1-meta"]
+
+[[deck]]
+name = "Albedo-Varesa-Ayaka (Varesa Plunge)"
+share_code = "AmDS3gkPACBS8gwPBkCQ9GkPCVFwA5cQEzEROzETGbExDJMQDMER1DYdE0Fg3MYdDMAA"
+weight = 221.2766
+tags = ["v7.3", "varesa", "superconduct", "plunge", "tier1-meta"]
+
+[[deck]]
+name = "Escoffier-Mizuki-Lisa (Escoffier Cooking)"
+share_code = "IRBR8fsPAiAh8v4PH0Dg9JcPCVBx9jMPE2ExupMbGaEwDMYQDMFgPsoTDOGg1NsdD0AA"
+weight = 221.2766
+tags = ["v7.3", "escoffier", "cryo", "anemo", "tier1-meta"]
+
+[[deck]]
+name = "Furina-Wriothesley-Neuvillette (Fontaine Freeze)"
+share_code = "FpHBWWsNFKDx4SwOEhDA4p0OCSHRiUgPFGCB9oEWGIEQaL0QC7HRD1gRDBFAacQWFZAA"
+weight = 204.2553
+tags = ["v7.3", "fontaine", "freeze", "hydro", "cryo", "tier1-meta"]
+
+[[deck]]
+name = "Collei-Fischl-Alhaitham (Alhaitham Quicken)"
+share_code = "AtDw6xoOEbDA7IMOCcBw8JcPCgBB8TUPExBQ9cYPE2FxAjcQDZGQCdkQE7GBCzgRDTAA"
+weight = 187.2340
+tags = ["v7.3", "quicken", "dendro", "electro", "tier1-meta"]
+
+[[deck]]
+name = "莉邪-1 (Linnea-Columbina-HydroTulpa)"
+share_code = "J2HiBmwYIKGyin8bJ6LwA30gBzLQBMogDEKiBh0gJGJSOEUkD3JAR/QlEOIxXgMNEJAA"
+weight = 13.2406
+tags = ["v7.3", "yankui", "linnea", "tier2-community"]
+
+[[deck]]
+name = "莉邪-2 (Linnea-Jahoda-Mualani)"
+share_code = "KKLju2IcHKPDBIAhKDPxBZghDUOhB8shDmORH9oiIuPTOUYlJXNRSPUnEKNCa4scGeEB"
+weight = 13.2371
+tags = ["v7.3", "yankui", "linnea", "tier2-community"]
+
+[[deck]]
+name = "莉邪-3 (Linnea-Columbina-Mualani)"
+share_code = "KGLjTW0ZHKLCi78hKDPzBYAhCEPRB34hJGMjHzMiIuPTOUYlJXNRSPUmEONCawcnEaEB"
+weight = 13.2371
+tags = ["v7.3", "yankui", "linnea", "tier2-community"]
+
+[[deck]]
+name = "莉邪-4 (Linnea-Lyney-Illuga)"
+share_code = "KJHi6xoPJ6PTRoAlKFHy9TQQFEMyBJQhGjMyBaAhDUOhB8shDmORa9onDqOxc+olD0EB"
+weight = 13.2371
+tags = ["v7.3", "yankui", "linnea", "tier2-community"]
+
+[[deck]]
+name = "月绽放-1 (Lauma-Furina-Columbina)"
+share_code = "JFKRRWwPJkDC9EwPJGDA+X0QFhFBA2QQGzFxioQYGKFClTIhI+IiHkMWDpEgaeIlJCAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "lunar-bloom", "tier2-community"]
+
+[[deck]]
+name = "月绽放-2 (Lauma-Furina-Columbina)"
+share_code = "JFCR9GwPJkHCAUwQJBHAA30QFjFBimQYG6JxHoQhGOJBgjooJCEwaeIWDpIigEUoJAAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "lunar-bloom", "tier2-community"]
+
+[[deck]]
+name = "月绽放-3 (Lauma-Furina-Columbina)"
+share_code = "JFCR9GwPJkHCAUwQJBHAA30QFjFBimQYG6JxHoQhGOFCaVIWJJEw0+IdDjIiMkUjJCAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "lunar-bloom", "tier2-community"]
+
+[[deck]]
+name = "卡维-1 (Nilou-Kaveh-HydroTulpa)"
+share_code = "AQABw28MIDGxOngaFzKAQ4YPIeAR/tEQHTERA9kdHTGS0zMlIzIyU1olJfKiX4AhKBAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "kaveh", "tier2-community"]
+
+[[deck]]
+name = "卡维-2 (Mona-Kaveh-HydroTulpa)"
+share_code = "AKKxgG8oIAGxOngaFzKCQxEPIeAR/tEQHTERA9kdHTGQ07YlCzJiUzMlI/IyX1oLJaAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "kaveh", "tier2-community"]
+
+[[deck]]
+name = "卡维-3 (Mona-Kaveh-HydroTulpa)"
+share_code = "AKKxWm8oIAKxgHgkFzCC/hEPIeERA9EQHTER09kdHTKQU7YlCzJgX7olI/Ay2zMTJaAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "kaveh", "tier2-community"]
+
+[[deck]]
+name = "冰草-1 (FrostOperative-Kirara-Eula)"
+share_code = "GPDR31AOAABh4FQPFSBB9JAPFUBx9VcPGGBB9oQdIzIiajImDKEwCsMdJUEi1FAQDaAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "cryo-dendro", "tier2-community"]
+
+[[deck]]
+name = "冰草-2 (FrostOperative-Kirara-Eula)"
+share_code = "GPDR31AOAABh4FQPFUBB9JAPFVBx9lcPGGFB04QmI6IiajIQDKEwCsMdE0Gi1FAdDTAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "cryo-dendro", "tier2-community"]
+
+[[deck]]
+name = "冻结-1 (Mika-Aino-Columbina)"
+share_code = "ImGyAzsQJjHABn0QEmHgO5cYE6ExipMZIWLSB4EgDnIQOOEkJHJSR0UlD+JAXvQiD+AA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "freeze", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "冻结-2 (Mona-Eula-Freminet)"
+share_code = "APCw3wYOGQBx4JoPGSCi8mYPCUBw9JcPE2Ax9jMTFbFxO1cZI1EilTImJaIiaoERDTAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "freeze", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "冻结-3 (Dahlia-Escoffier-Freminet)"
+share_code = "JAGj9RYQGkFy95sQGmKjaXsZKKKji4EeKTID1HwpKCOzgx4mKTMRVOAJDoHx/uEQD9EB"
+weight = 13.2371
+tags = ["v7.3", "yankui", "freeze", "tier2-community"]
+
+[[deck]]
+name = "冻结-4 (Columbina-Escoffier-Aino)"
+share_code = "JkHCAxUQIzGwBn0QH2FBivQYH6JxBfcgIVLSOIEkDnIQR+ElJOJSXkUmJLJga/QoDyAA"
+weight = 13.2371
+tags = ["v7.3", "yankui", "freeze", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 1. 林莉叶"
+share_code = "J0Di9G0YEaGSin8bJ6HwupcgDDKgA8ogDUKQBNkgJWIiBkQhJOJSHkUjJIJiR0YkD3AA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 3. 邪龙OTK7.1"
+share_code = "J6HiimEbIKGyun8gJzLyAw4gCUJwBMogDGKgBtkhDeKSHh0jJIJSR0UkD3JAavQmGKAA"
+weight = 10.8303
+tags = ["v7.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 4. 早莉雅"
+share_code = "J9Di52EOFHICRX8kJ1Dx9H4PF0HhipEYIaKyAxsgDELgBs4gIWLCExwhDTKQHtkhIeAA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 5. 莉希雅"
+share_code = "KFPjRmIQHkFj9YAZKKLz3BwhImOyB7oiHDOTFB0iIuPDHyokJoMhSOolD3KRE+sVJbEB"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 6. 突角桃"
+share_code = "AZBx6dYOHKDR6i4eEpDg8ZcQHTGRA9kYKKECioAaEyKBODgjE4KRR6MkIXLSgkQoDiAA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 7. 莫卡水"
+share_code = "AAGxWm8kIDCx/ngPF+GBAdEQHRER09kdHTKQU7YlCzJgX7olC/GiozMhI9EyOoANKMAA"
+weight = 10.8303
+tags = ["v7.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 10. 塔罗霜"
+share_code = "G2ECNjoNGEDQ1I0NCKLQgY4NCPDg35cOFQBx4FcPGUAx9JMPIWAS9hEQCyHwAr8TE7AA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 11. 行重华"
+share_code = "AJCg2QQlACJRgUcNFPBw35cOEwAR4DEOGeAx9JMPC0Dg9r4QDCGQO8kZDFKggsooDSAA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 12. 爱丘芙"
+share_code = "GYGSOBUlFiLBgWMOFiAx4kgYFJCB9oEPGGERaLcYG6FwirYdCzFg07ooDCJAgsQWE5AA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 13. 芙芭七"
+share_code = "FkDAyQgMAJGROIATGIEBOkgoFBCB4oEOGCERaLcYG6FwirYdCzFg07ooCyKggsQWDJAA"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 14. 艾香灯"
+share_code = "AvGh1RMOJUODU2koJ0GB5pgPClFy81gQFiFy9ZQQGkIxPMIaDVMRg8spDSKhDdARDcEB"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 15. 科迪调"
+share_code = "AcCR7M4PAgDw8GsPBkCx9NAPImBw9pcQCTFxA/IYIKESigEjJYIiOHwkDnKwR+smDqAA"
+weight = 10.8303
+tags = ["v7.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 16. 塔蓝希"
+share_code = "IxCh0ewnG7IRe7YTG6JiW3oOJyCh4p4YGaHhioQdGDFC0zIfI4EgTckWDJGQadASDbAA"
+weight = 10.8303
+tags = ["v7.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.3] 17. 茜梦塔"
+share_code = "HrPSfvwQJCGi8+EQIEHi9f8QJGEz9zQRDTIxBMoaDVKRltInDqMSa0spFSOjg3weKEEB"
+weight = 9.0253
+tags = ["v7.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 1. 艾黑团"
+share_code = "J7Bi21YlARCi52gOJ3CC6HgQFzHxA38TCbFwO5cZE1ERlZMmGaIwasoQDMGiEHsRJwAA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 2. 剑水团"
+share_code = "KEFj9QwUBMKhPZgVCsJxTb4ZJKJDizUaKFOzBHwhIjPTBVwhD0NxB+ghD2OBH+kiEOEB"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 3. 月电团"
+share_code = "JxFiA2wQJDGAlZcZGVIxBJMgJ0KyBnsgDWJgONYjJ4LSR0UkJHFQDPIQD8Eh1AEdEEAA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 4. 爱水团"
+share_code = "KLNjfBYoJ9Ej9XkQKEGD92YQCmJxTZgVJMNDazUnDaJhDccRDsIR1dIeFUKilksaKFEB"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 5. 爱雅欧"
+share_code = "JFGz82IQIyET9T8QI0JDiyUZCaIxlpgkFoNyOVglDXORSMonKKOza3weKELTBEYRJTEB"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 6. 爱林水"
+share_code = "ISBR8hkPIECx9DMPE2Ax9pMQGTEwA8YZDFJgA9EgDTIRBkogFGGiaXsWJ5Gy1H0dD0AA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 7. 莫可杜"
+share_code = "JuIANwsOATBi42YOBUAi5GcPJ0Bw9JcPCWFxAjEQEyERO5MTGbIwatQmJ6GyDHsQDcAA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 8. 少菈龙"
+share_code = "JiLCRUkkFFLyRkwkJGDA9H0PB0HSinoYJ6Gi0xwdITLCE1IhJDIwHuEhDuEQaeIWDpAA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 9. 少菈心"
+share_code = "JiDA4g0kJFKSRW4kJGLCRkwQBxHQAX0YG6FyinodJzGi03smJ6KyakMWDpEQaeEhDtAA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 10. 少菈芙"
+share_code = "JlLBRWwPJECS9EwPJJDA+X0QBxHRAWQQFjFCA3sYJ6GyikMdDjEQ0+EWDpEgaeIhJNAA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 10.5 积木OTK"
+share_code = "JkDB9GwQJDGQA30QC2HxBvQYH6FBivcgH1JyBR0hJOIwHuEjDoISR0UkJHJSXkYTD4AA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 11. 少菈爱"
+share_code = "KCLE5EsmJVS0R0ARJULi9n8SCRPTA2YWGMNETjYaJaNEjH0lKYS0OkUmEHQSSeMjENIC"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 12. 圣骸兽"
+share_code = "F0ASxCInI7LCeyUVF6Ci9D8PFEGBTEgYGKESinoZJ1Gh6FgeFYKBaoUmGKFRxcobDHAA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 13. 火基调"
+share_code = "HsHi7MgPHbHh85gQCiFy958UGrLjPEIaJVISxbodHEKR3NUeDrJD+nwgKJKxsNwaKFEB"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 14. 迪猫调"
+share_code = "AbCR9s4PHmHhivEYH6ESlXodJzGh04QfGIFA+MYgDDFiaXsWJ5Gy1FIdJ0HA3OsdDsAA"
+weight = 8.4236
+tags = ["v7.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 15. 邪龙OTK6.0"
+share_code = "HbDh684PA0Ax9OEQHjEQA30QB2HQBpcTE7ExTDMUC8Hwir8YG6KRA7kgIXLSB3wlDuAA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 16. 甘绫调"
+share_code = "ALIRe84NAOJQUD0NA/DQ30EOGQAx4JMPCyBQ8rUPE0Bh9DYPDFDw9c8QDSFA1NQdJ0AA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 17. 月米卡"
+share_code = "IkGyA0kQJTFCBi4QB2HROy4YCaFxipMgGXIyBx0hJeIAHusjDoKyR0UkJHJQXvQlD+AA"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.2] 少赛团"
+share_code = "KDJjBG0hHkNSB9ghKGODa3knCqJxDZgRGsIy1ZQeDUOhBcsRKBKzPXwUKMLSlgIaEVEB"
+weight = 7.2202
+tags = ["v7.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 1. 叶少水"
+share_code = "KBLE428mIlS0R3ARKBLk83QRCULC9n4RC1Nyl5kiF2RzCFkoDaRCbMwnDvSiYeAbEFIC"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 2. 月感电"
+share_code = "JBCC8WwPIkDC9G4PJpHiii8YIqHxumMbFqIyOFIjDoJQR+UkDnJgauYmJKFSy0UcD7AA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 3. 少机芙"
+share_code = "IlLCRWwPFhDC8W4PIiDy8i8PG0By9HMPJ5Ay+TIiI6IgKt4mDqIQauEWDpEgaeIcJMAA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 4. 少菈心"
+share_code = "JzHB4w4PJSOTRm8lJ1PiRywlE2Gz9RwQIkKzi0IZJaIT3B0eIrPDFCoiIzOTH1MiJeEB"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 5. 月绽放"
+share_code = "JUBC+WwQJGGQBn0YB6HQipcdG7GR27khIeLSHkMjDoKwOOskJHJSR0UlD+IgXvQRDyAA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 6. 少菈猫"
+share_code = "JFKSRmwkHmHiim4YJKHB0/EdIDHy+HMfJ4IxaoQmGKFAacYWDJFi3HUdJMIyU0UlJPAA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 7. FTK"
+share_code = "JkHCA2EQAmFiBmkTB7HQioIYCaJxBpMgGXIyBx0hJeKwHucjDoJyR0UkJHJQXvQlD+AA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 8. 若重狼"
+share_code = "AZCw1gQNEWFiOG8TJoDx2yoPEkCg9JcTCbFxijEYE6IRapMmGaEwEL4RCwHg3MkdDMAA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 9. 温糖水"
+share_code = "ArBg5yQOIHCy6HAOJoCS8mkPCCEgO5cTCbFxlTMZE1IxA5MgGTIwBsogDGKgat4mJaAA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 10. 大风车"
+share_code = "AuLQRBYOJJCi6WcOBtCS7XEPJCDQ8pcQCYFxCDETE7IRBpMgGWIxajYmE6FgDNQQDcAA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 11. 火莎暴"
+share_code = "HUHgASIdIrDQ9NsJEHAQ9sodD7EhlZUOCUJxdAwRDxBh5AwPDiEwNcocE0BR48QRDxAA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 12. 火瓦夏"
+share_code = "HkHj9woRGRKyAqwVG7KxTMsZDaKji1MaKFJBluQkD4MxOeUlD3NBSPMREMIhDfUQEGEB"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 13. 火权马"
+share_code = "FGAh5vwPESDh9P8PGkGxTKsUGMFRioUYHKGhrsoaGOFx6IceIYLSOHQjDoJQOeUjDpAA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 14. 久嘉班"
+share_code = "FzLE5RgRAyIy9FERBkLy9pkRC1Jz+JURG2MzBaASFTNTlzcbDlQybMUoD6O0DnYSEMIC"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 15. 雅皇剑"
+share_code = "JkAQ9BoPA4Ci+GgZJlGClWQbCaFwupcdDbHi21EgDjJwA+cmDqKAaugQD6Eg1PIdD0AA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 16. 久七女"
+share_code = "FaLBNhUNAPCB32oOFgCh4C8PEkDy9E4PJFDg9bMPC2Dg9r4iI6IiKjIQDKGQCskWE5AA"
+weight = 7.2202
+tags = ["v7.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.1] 17. 突角桃"
+share_code = "AaBx6tYeHJHRAy4QEjHgO5cYFaFxilcZHVGRltkaCyHQ+b0jJ4JSR0QkDnGQ3OkdDsAA"
+weight = 8.4236
+tags = ["v7.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 1. 杜莫债（黑龙）"
+share_code = "J+MBOAwPBDFz5GcPJ0Ez5WQQCoFx+ZgRFCISBDIRFjJyPFgUGrMya5QnDqJBDdURDsEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 2. 杜莫债（白龙）"
+share_code = "JnAA9AsPA0FyAmYQCSFwO5cTE7IRajEmFaFxDFcQGcAxc5MmDGCg48oODTBA5N4OI0AA"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 3. 爱雅菲"
+share_code = "J1MTRjwQGkFy9ZIVGsITixwZIqKz3EIeJbMSFLoiHDOTHx0iIuPDOSokI4OTSFMlJXEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 4. 爱雅欧"
+share_code = "I1KyRWEPIiAS8j4PIkBC9CQYCKEwioMZCVJwOJcjFYJxR1ckC3LQaskmDKGS1FIdJEAA"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 5. 水特黑"
+share_code = "KFMj3SERJ2NjNcUNH1NC1vQVEjNyWfgQC3Nz7N0bFVOzWT0LJ3Oz7AkQEYIj6ZcQDYIC"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 6. 伊早水"
+share_code = "H/Chv0ATJmEhNkQNFKBA8YYPCBBg9I4PCEHgCJcQE4EBOzATE7IxBzMgFXJxXlclC+AA"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 7. 千可娜"
+share_code = "G5FB3xclGUHB6lMPJ5Fy65APG6Fx85gQCyFB9aUQFkFy9lgUFLNiazcnDaKh1cseDkEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 8. 莫可债"
+share_code = "AUBg5AsPAyBy8mYPBUAi9GcQByEwA5cTFbFx21cdGbIxapMmDaHiDDcQDsEwA+MJDnAA"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 9. 火莫鳄"
+share_code = "HRDg4QsPIiAi8mYPJkBi9CUQCSFwApccGUExxJMcDLEQy8EmDKKgasoQIaHSDDcQDsAA"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 10. 温幻剑"
+share_code = "AxFh8jsQIfGzAGoVIcLjiw8ZDKPTBDUhDTORBcohIkPTB1whD2Nxa+gnD6OBH+kiEOEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 11. 温幻黑"
+share_code = "AoJiHlYjIIGyBVIPJEJyW2kJJnKgBvQOIXDg8oIJDnBygjgmCJIQDoEkD3IiagYODoAA"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 12. 艾温剑"
+share_code = "ARCg5yYOA3Ci6GgOJoCC8WkPCBEwTIMgFTJxA1chC+JAHr0mC6LRakoQFKGg1N4dJUAA"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 13. 艾温幻"
+share_code = "AqGh3ycQIRGz8mkQB0Ej9WoQIWLiu1gcFqNxBLUhDDNCBzYhFGNSOTckFINia0snFaEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 14. 艾温芙"
+share_code = "AeCg8SYPFhDB9HUPBUBi9mgQJiGQuoMbFaJxA1cgGTIwOLQjE4JhajYmFKGh1EodDUAA"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 15. 大风车"
+share_code = "AyHT8woQAUFR9UIQB2KRA2oRCiJxBJgRFDISCTIRGoIyPJQUDLPiazcnFKJhDd8REMEB"
+weight = 7.2202
+tags = ["v7.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 16. 双岩仆"
+share_code = "IUBx6cYOG5Ah6sgOHKCB8rUPGyBQ9I4PCEHhApMZGVEx2zUdE7JRajYmE6FhDDoQJMAA"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v7.0] 17. 圣骸兽"
+share_code = "GVMUzCQeJaLExicOGUKk4EEWFsODjEoaGqMT6oMgHYRzX7knDdTTbFooF6ODx4ceGlIC"
+weight = 8.4236
+tags = ["v7.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 1. 莫奈菈（节奏）"
+share_code = "J/REVEsmAjKy7X8QCbTSR5kmC1Jz81kRFxJz9GYRGCJC9tMRD0MSPdQVD7Mk3VEfJrIC"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 2. 莫奈菈（冒险）"
+share_code = "JVJCRUkPAECy9FcYIqFiiiYdIbGy2xsgG2KRE7khITLCHhwhJeIiOEMjDoKwR+skJHAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 3. 爱奈菈"
+share_code = "JVBC9EkPI0GyBj4QJWFyilcYB6LQBpchG+KRHrkjI4JSOB0kJHIwR+slDuKyXkUjJOAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 4. 月灵觉"
+share_code = "JVJSRSwkJFCC9FgPJUGCTBsWIYKxBrkgG2KRE2YhFuJiHhwjIYLBOFokI3JgR+UcDlAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 5. 那丘灵"
+share_code = "JRBR8U8PGUCS9FgPIWCy9hsUG8GRaLkZFlFhlWYgIWLCBhwhFTKgE+EhDuIQHuIcD1AA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 6. 鹿伊黑"
+share_code = "H2Ci1FYNHkDQ244lCBDg55cOCXBx6DMOE4Ax8lcPFSBx9IIPGEEgO70TC7HR1DYdE0AA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 7. 水特黑"
+share_code = "FYDh6B8PJSBh8mEPCWBw9pcQE3ExBzMTFbFxO1cdC7FQ27UeHKEy6lsRDjFw1OcdDkAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 8. 塔法鹿"
+share_code = "IzCi6AoVHnHQodsTDrBw6OcPH2EBVzsPD0Bgl5cgGtEQncMPJSGx+SsgD9Eg+fQZDNAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 9. 神菈柯"
+share_code = "A7ET7UoPA8Hy8mUQFxFC85QQGiEy9awQG0Gx97YQDGJRPNURDqJBP9wUJuLB1eweD0EB"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 10. 艾柯提"
+share_code = "AWCgxjANAkDw1GwNBrLAXIMOCLAw65cOFcBx7FcTFrFBO2QQGaExDJMQC8FQPrUTDOAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 11. 九柯鸡"
+share_code = "AUDw1C8NA+LAXFsOBbCw62sOCMAw7IMPCRBw8ZcPFUBx9FcPC1BQ/LUPE8Fh1DYdDUAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 12. 神菈猫"
+share_code = "JLCQ6yEOHsDh7PEYH6ERircdGzFw+MYfDIFgackWDZEA3NAdDcIQU9ElJfIiX1wPDmAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 13. 瓦猫猫"
+share_code = "ILCR61AOHsDh7FQPH0AR9LcPG2Bw9sYfDIFg+MkWDZEAadAdDcEQ3NElJfIiX1wQDqAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 14. 刻白妲"
+share_code = "AcDA7DMOA+AS9CYPIkBi9hsUIcGx27kdG7KRBjcgIWLCExwhITLSHlwhDuGw1OsdDkAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 15. FTK"
+share_code = "JDGCBSwQAWGABn0TErHgipcYGaIxB5MgIXLQHuUhDuJSOEUkJHJQR/QlD+JBXgMREAAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] JDGCBSwQAWGABn0TErHgipcYGaIxB5MgIXLQHuUhDuJSOEUkJHJQR/QlD+JBXgMREAAA"
+share_code = "JDGCA1QQA2EQBn0TErHgipcYGaIxB5MgIXLQHushDuKyOEUkJHJQR/AlD+JAXvQREAAA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 16. 莫卡水"
+share_code = "ADKxWm8lIKGxWngkFzCB/tEPHeERAdkQHRGQA7YQCzFg07odCzKhU9olHTKiXzMlI/AA"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.7] 17. 水卡水"
+share_code = "BTJT3nEVIqOzXHoaGYSDH9MmHzITANsRH+OS1bgfDTRiX7wnDdSjVdwnHzSkYTUnJfIC"
+weight = 6.0168
+tags = ["v6.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 1. 芙灯机"
+share_code = "JKCC5SwOFlLCRS8kIlDy9EsPFkAx+WMPGJEhioIYDKFgCsYWDZEAadEcDcESzE8lEzAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 2. 莫灯机"
+share_code = "JECC9CwQADGyBUsTErHgO5cYE6ExijMZFWJxB1cgGXIyHh0hDuJQOOUkJHJSR0URDwAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 3. 突角灯"
+share_code = "JRKCpNcPIFGi5i8fE5Hh85gQCiFy9VgQFkJyPNoUHrKRi8cbDSJhsNIbDvIS1aIeG0EB"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 4. 芙芭灯"
+share_code = "JECA0AkTFoHCOEshJNCx4mMOFiAx9EgPFECB9oIYGKEhircdGzFwCrYWC5GgacQlDDAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 5. 月云堇"
+share_code = "JCCC9CwPFkHhBS4TCbFxOzMYE6ExilcZFWJxB5MgIXLQHuUhDuJSOEUkJHJQR/IRDwAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 6. 爱那菈（慢速）"
+share_code = "FCLyRUkkI1KyRg8kG2Bx9LcPC0EwirMYDaEA09AdDTFx+DgQE/GCTVIWJJEwaeIlDjAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 7. 爱那菈（快攻）"
+share_code = "FDHyA0kTI7GxOywYCaFxijMZE2IxB5MgGXIyHh0hDuIQOOEkJHJSR0URDwBA8vQPECAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 8. 爱那菈（变速）"
+share_code = "FBDy4UkOIyCx4lMkI1LiRUwkEmKxRisPCUDQ9J0YGKFBioQdJDLyOE8jJYIiR0MkDnAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 9. 菈芙猫"
+share_code = "JCKRQ2wYHqHhivEdHzER07cfG4Fx+IQUGNFAacYWDJFg1MkdDUEA3NAdDcIQU9ElJTAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 10. 大风车"
+share_code = "JuSiRi8QBZJy62sRCCKU9E8RC0Jy9pkRFZIT+zMSGzMzBZUSDYPjPTgVFbNiDs8SD8IC"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 11. 赛闲雷"
+share_code = "HZBR2ZgNGrJRUdcOHVBw5ZcPCUBx9DEQE4ERCFcTFbFxO5MTGdEwPcoZDFGgENcRDQAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 12. 久鹿法"
+share_code = "FhHD6AsPH3HS6fEPIYHR85gQCiFy9VgQFkFy954QGmLRPMQUDbIy+qIgG5IRsNwbJvEB"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 13. 久万法"
+share_code = "FXDC5woOAoCC6A0PIEDR9EcYIaGyihsZDVEQ09EdITHC2xwdIrKSEykhDTKyHlEhDuAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 14. 伊特鹿"
+share_code = "HxChwR8THmHRNvANCEDg1I4lCSJwUZcOFXBx51cOIYAS6BEPCyBQ8rUTC7Hw278dDLAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 15. 久莱女"
+share_code = "FaLBNmsNEfBR32oOFgCh4C8PEkDy9E4PJFDg9bMPC2Di9jIQI6EgackWDJKQU9ALE+AA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 16. 九霜优"
+share_code = "AfDw3wYOGADQ4FsPBUCx9JAPCVBw9ZcPFWBx9lcPC8BQ/LUQEyFhCjYQDaHi1DYdDUAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.6] 17. 水猫猫"
+share_code = "FQDh0VANHhHh52EkFjAR9vEdHzER07cfG4Fx+IQUGNFAacYWDJFg1MkdDEKQU9AlDTAA"
+weight = 6.0168
+tags = ["v6.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 1. 托塔蟹"
+share_code = "E0DyxDoTFaLxN2IOFjAg45wOCUDA9J0PCUDR9oIYGKEgiroZC1HR0zUdGDFB1IQdDEAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 2. 爱涅猫"
+share_code = "I1KyRSwkHmLiRi8YIqHxivEfH4ER+LcjG4JyODUkI3JQR9AUE9GBaTgWHpFy3EMdJMAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 3. 爱涅蟹"
+share_code = "I3KyNywkFVLyRS8kImLxRmIPFkAg9J0UCbHQirMYC6IwOLojI4JSRzUkE3GB1DgdHkAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 4. 圣骸兽"
+share_code = "GGETyiMNJJHD3yYQGEGj9UAZFaKCi0kfHIJx6bsgDIKhar4XDZIS1VkeFkKB3cceDcEB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 5. 火基调"
+share_code = "HbHi7N8PHcFy7eIQHyER85gQCkFy9Z8QGmLiPMIUHbITxUIdJUIS3LoeHLKR1dweD0EB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 6. 玛心良"
+share_code = "HBHB4w4PFiED9RAQIkIDixEZIqKxltIaDlIT3B0eIrLD+SoiIzOSFOgiJeMxH+ISDxEB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 7. 芙妮卡"
+share_code = "FpDBtm8LAWAAukwLBKHB2ngdF6KAM50jCTDRwoIMGCEiWhEkITAR/tEPHeER09kdHTAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 8. 黑狗仆"
+share_code = "IWFxNsYTG4EhOMgVHKKBRLUOCJDg6Y4OCaDQ6p0PC2Aw9rMQCyGgir0YC6Hw1MEdE0AA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 9. 阿嘉钟"
+share_code = "AqCy9BYPAkHBTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dJLJAE+khDjKQHuohDuAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 10. 主千蟹"
+share_code = "EUHRhKQTFaLxRKcOGjBx42IPCWHAS5wUCbHQip0YC6GglboZC1HR0zUdEzFh1DYdGEAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 11. 林狗娜"
+share_code = "EaCR2bINGJDB3o8kG0BQ6ZcOCZBx6jMOE6Ax9FcPFUBw9cEPDGEROzYTE7Fg1ModDEAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 12. 火卡娜"
+share_code = "HpHi684PGaHC9ZAQGUHx95gQCmJyCFgRFnJxPMEUDbIC3KIeG7MRH9wiJeJBsOobD/EB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 13. 宁云桃"
+share_code = "AkFy9dcRF1LiCS8UCrJyPDQZFqJyi1gaGmMxBcAhDEPzBx4hD2ORCOoiEOMhH/MSEAEB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 14. 诺安泷"
+share_code = "AqCw9BQPAkHhTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dJLJAE+khDjKQHuohDuAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 15. 希芭猫"
+share_code = "ABCQ0QIOGyAQ4j4PBGBS+QgQIGGBBrcYG6FyigIdCzHQ+MYRDBFgackWDJGQ3NAdDcAA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 16. 爱优权"
+share_code = "IWBR3x4NAPBg4JcOCQBx9VcPFVBw9sYPDGFgiskYDKGQ29AdDbEAE9ERDTEQ3N0dI8AA"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.5] 17. 菲心龙"
+share_code = "GkFx9Q4QFWLzBicRI1JiTZIVGsITixwZIqKyr7obHOKT3B0eIrPCFOgiDzMhH+MiEOEB"
+weight = 6.0168
+tags = ["v6.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 1. *芙芙猫"
+share_code = "FhHC5ywPHlDi9i8PH5ER+LcfG4FxaVgWFZGAzMYcDMFg1MkdDEGQ3NAdDcAA9NEPDUAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 2. 米兰人"
+share_code = "EWGCNisNAEDg1EoNCKAw4YMOCBDg4o4OFCFxBkcQE2IRBzEgFXFx1FcdGUIxLpMLE/AA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 3. 仆霜暴"
+share_code = "HWJiN44OI0HS1ZEOJOED5DEPCTHh5Y8RFjJyBFgkGpMyOpQRHsISDdIeDEJR1bYPFEEB"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 4. 久爱女"
+share_code = "FaLBNhUNIfBR32oOFgCg4JEPFECB9EgPI1Ai9TIPDGFg+MYQDKGQadAWDZEQ1NEME5AA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 5. 爱丝刻"
+share_code = "IvFR4B0PIwED4SQQCkFx9ZgQDWER98IZHKKSi7oeDbKR3MofFIKC6TkdIlLTxjceDkEB"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 6. 芙水桃"
+share_code = "FtLANxcOFSDh4mEPFkAR9GMPFmExaEgYFKGBircfG4FwCr0WFZGBaVgdDEFg1MYUIbAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 7. 坎托蟹"
+share_code = "E0HwOg8jFXDx42IOFjAg9pwYCaHAip0ZCVHRlYIZGGEg07odCzGg1L0dE0FQhMQYDEAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 8. 邪龙OTK"
+share_code = "HjHi5BoQIUGy9eIUH7IRTZgVFMIyizQZHKKSu7ocDaORBMohDTOhBcshH0NzBzghD2EB"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 9. 千钟爱"
+share_code = "GuBC6RUOApDA6mgOGqBx9GMPFUBx9lcbDKEQusEgEzJhODYcDMFgzMYdDEGQ1MkPDZAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 10. 主克希"
+share_code = "EVDRx70MG3EROC8TEoHw550PCWHQS7MUC7FgiroYC6Gglr8aGiEBC6AdI0Ey1DMLIzAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 11. 水八债"
+share_code = "A0BQ9CEPA1Bw9XMPFGCB+FcPFZFwur0bDKJgA8YQDKGQzMkcDcEA1NEdDUER3DodD8AA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 12. 黑嘉盔"
+share_code = "IUBy9BYUA7GxTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dDrKQE+khDjKgHuohD+AA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.4] 13. 妮幻鸡"
+share_code = "AZAA0TwNIBGw50wOBBDA4ZcOFCCB4kgPGFAh9oIPIWEQir0YDKIwBsQgDGFA1MkdDEAA"
+weight = 6.0168
+tags = ["v6.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 1. 爱丝刻："
+share_code = "IvFR4R0PIwED8yQQCiFx95gQDWIRi8IZHKKSlroaDVJh3MceDbKR6cofIoLR1eAeDkEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 2. 丝恰鲸："
+share_code = "I1ECw+ANGCIDiCQQCkHR9Z4RCzIxBKQZHaISi8IaDFKhlrsfDILS6TYeFMJS3YYWGaEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 3. 丝恰拳："
+share_code = "IqEByt8NA9CS9CMPHkAh9uIPCWFwO5cTCrFAiqQYGqGx+asfHJIRKsEiDKEQ1MEdHEAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 4. 芙欧法："
+share_code = "IpARyWwNIBCi0SQeIHHR6UgPFGGBCLcQG4FylREZIVEQacEWDJFA1MQdDEFg3MYdDMAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 5. 莫欧梦："
+share_code = "IkAR2/sPABCy8SQPIiBB8v4PHzHgO5cTCbFxlVcZFVFxDJMQGcEwPsYTDOFg1NQdDUAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 6. 那欧法："
+share_code = "ImES9woeFHHy6SQPIEDS9CYPImFhlUgfFIGB+LcgG1JwBcYcDMFgzNEdDUER1PYaH/AA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 7. 圣骸兽："
+share_code = "F0ARyXIMIpAizSUMF9Ch0XsNCRBw3psPCWCw9qQYIaESihEZDFERlTYQE6Fg1MQdDEAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 8. 双圣龙："
+share_code = "GKESyv0NI5EjziYNI9JSiHsZGHKhW5gQCkFy9VgQFmJyizYZFKJS6YYfGYJS1cseHUEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 9. 双圣爱："
+share_code = "IZBRyXINIhAi0SUhF9Cx9mMPFmEwipsYFKGBlUgZG1Fx+LcWDJFAacQdDEFg1MYYDCAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 10. 阿嘉诺："
+share_code = "AkCy9BYUArHRTJEUGcESihsYIaGxlbkZG1GSrhwaIeHC2x0dDrKQE+khDjKgHuohD+AA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 11. 希夏心："
+share_code = "AXLSW08PHCET4ycZI5Fi90kQFWKCi4IZHKJylrgaIVIh1LcgDILR+cUSDRJCavcWIIEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 12. 茜凝宁："
+share_code = "A5Gi6tcPHqLTBicRI1JhTZgVIsIDixEZHKKSlroeDrIT3B0iIjPDFCoiFuOiH6QSDwEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 13. 阿瓦绫："
+share_code = "AkDS0QkNABBQ1EENBkGQSmkNCeBx8jIQE4EhCJMTGbEyOygZIlGBlTYQE8Fg1MQdDEAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 14. 托蟹赛："
+share_code = "E2HwNh0MFUDwxFkNFtAh42IOCDDg5I4OCUDA9pwPCWHQip0YGKEhlYIZC1FA1L0dE0AA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 15. 幻神人："
+share_code = "IEGwwyEOABDg4UoOBCCg4pcOCfBx75MPGRAw8bUPCyBQ8r0PC2HQlc8ZDFHw1NQdDUAA"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 16. 仆霜烟："
+share_code = "HbFi5I4PAjGC5ckPHUGB9Y8QCUHh9pgQCmFy95QRGiIyljYaFFJSDTcRFMJh1cQeDkEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.3] 17. 科迪调："
+share_code = "ApGSys8OAxHx0mwWB6Gx7IQPIbGD7SgQIAEi9/MQDWISljcdFMJhzcQeDUJRB8YRDWEB"
+weight = 6.0168
+tags = ["v6.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 爱梦莎："
+share_code = "IUBR1PsNArAg8V4PHxDh8v4PCSBw9ZcPFWFxO1cTGbExDJMQDMFgPsYTDeEQutEbDaAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 爱温龙："
+share_code = "IhFR0iciFdHy9y0QE2LBBpgRFYKCi7gZHKJyl4UeGTJB1McXDZJhasoeDcKR3dEWDrEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 爱林幻："
+share_code = "IdBR8RkPIBCy9BgPIUCA9pcTCbFxijMYE6ExulcbDKJgA8YgDTIQBtEgFGGhzEocDcAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 爱希芙："
+share_code = "GNLE5BcQHSMTi2URGEIz9koRFmODjLkaHaN01QQfIjMi3bghDYPTE1oYDpNCa8YYI4IC"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /爱丘女："
+share_code = "IZBR25kNEfBQ35cOCQBw4MkPDECQ9MoPDFCg9tEPDWERAzcQEzFxTEkUFMGQ1NkdDcAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 爱诺娜："
+share_code = "ApGyTBUUGMHBio8YGaER05EdITEC2xAdG7KRE7khITIiHhwhIeHBxeccDlCg9OoPGEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 嘉音仆："
+share_code = "IjJiNx8UHWFh1YcOCUFi24APGDHx5I8PCUHh95gQCmJyPDIhFHMSCFgeFkJy1ZQPGkEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 伊嘉龙："
+share_code = "IPGjwBcUEmJiNysOE6Gh9YcQCUFh9o8RCYLhCZgUCrJyPDEhFHMCCFgeFkJz1RIODEEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /伊嘉早："
+share_code = "H0CiyRYMFJAB0UQNFBBA2oYPCEBg9JcPE1AB9jAQFYFxCFcTIbEQO78dC0Hw3MQdDMAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 伊嘉黑："
+share_code = "H/CivxYTIWFwNoYNCEBh2n8PF0Dw9I4QCGHgO5cTCbJxBzMgE3Ex1FcdFUFyBhENC0AA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 赛万嘉："
+share_code = "HWBSyhYMAqCB1NcNHUBw2YYNCZBw25cPE5AR+TETFbFxO1cRGQExEJMTE+FQPsYdDEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] HWBSyhYMAqCB1NcNHUBw2YYNCZBw25cPE5AR+TETFbFxO1cRGQExEJMTE+FQPsYdDEAA"
+share_code = "HpFRyikOIhFi0tgOHrFx9ZgQFEEC+jEQFJIyCVgRFoJyPJQUDLLxi8AZDaJB1cUeDUEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 阿嘉诺："
+share_code = "AqCy9BYPAkHSSxkUGbERTJEUIcGyihsYG6GRrrkaIeHC2xwdIbLQE+khDjKQHuohDuAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /黑希芭："
+share_code = "AUKTaBgiHNER40YPHCFD9RsQC0Eh96MQFZGC+rgaHGJz1AMeDDLREsIeFkKB3cUeDcEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /黑霜罗："
+share_code = "G2AC1BcNGEHRZ5ANCKDQ340NCPDg4I4OCQBw9ZcTE7ExO1cgFXJyBxEdIUER1DYTE1AA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 雷伊黑："
+share_code = "ApAB0foNIRJwHZcOCVBx5eUOHmBS5hEPISAQ8r8PC0Dx9DYPE1FgisQQDKFA1MkdDEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /仆霜黑："
+share_code = "HFFhNo0TIWBxw8ghHNCB9JAPCEDg9Y4PCWBw9pcQEwExADMQFSFxO1cTH7Ex1DUdE0AA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /千钟仆："
+share_code = "GpBA6iwOHKBh9MgPBkCB9acPFWBx+VcPDJEQusEbE6FhCzYQDLFgzMYcDcHg1OkdDkAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 黑卡仆："
+share_code = "HGDR28YOIZBx6cgOHKCA6o4PCEDg9JcPCWBx9lcTFbFxO5MQGbExCzUQE8FQ1MYdDEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 伊霜仆："
+share_code = "IJGizo4NHdFi0skOCRHh3o8QCkFy9TEQFFEC91gQFmJzCRIRDILxPMUUDbJB1coeDUEB"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 芙八仆："
+share_code = "FtDA8SEPHBBh8sgPHCCA+JcPCcBx/DMQEzEwA7QUHMEhTMIbDKGAusgQE6GB1DgdIUAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /芙八猫："
+share_code = "FkDA9CEbHqHh0/EfH4ER+LchGzJyExAQDKFgacYWDZEAzNEcDcES1BwdIUHB3OcdD8AA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] /双水猫："
+share_code = "FsHA5wIOGyAQ4j4YIJGCiggYFKGB00gdG7Fx+LchIDIiExAhIeIgHsQRDBFCaRwWIZAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 莱克希："
+share_code = "EZJxHb0QG1ERCC8QEoHyTBsUIcGxirkYG6GQ28kdDLKQE9EhDTISHhwhIeHA1NkdDUAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 阿瓦绫："
+share_code = "AmDSxgkNAEBQ1EENBuCQ8mkPCVFwCJcTE7EROzEcE0ExxDMQGZExDJMQE8Fh1DYdDEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.2] 茜千蟹："
+share_code = "GkBBxF8hHdDR9KcPFkAh9mIPCZDA+ZwYCaHQip0ZFWFx01cdCzJAH70dE0FhNTYdDEAA"
+weight = 6.0168
+tags = ["v6.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 1. 幻白妮"
+share_code = "ARAA4TMPIJGxilcYFaFxuoIbGKIgA70gDGJgBsYTDOGQPskcDcEA1NEdDUER3FodDsAA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 2. 幻神绫"
+share_code = "IECw1CEcADBQ75cOCfBx8TMPExAx8lcPFSBx9pMQCzFQA7UTC7HQO70gDGHw1M8dDUAA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 3. 七幻桃"
+share_code = "ABCC0QseAXBx9GMPFkAx9UgPFGCB9rcWG4Fx+DYQE6FgacMWDJFg1MYdDEGQ3NAdDcAA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 4. 邪龙OTK4.0"
+share_code = "HUHiOwsUHMHRTOEYHqEQipcbE6ExujMgGzKRA7kgDEKABMggDGKQBskgDXGw3PQdD8AA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 5. 伊法桃"
+share_code = "HwCi0QoNARFx52MeFpAw9JsPFECB9kgPG2FxlrcQIaEQacQWDJFA1MYdDEFg3MkdDcAA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 6. 火基法"
+share_code = "HUDi9AoPHGBw9pcTCbFxO8EcHEEQxMYfDJFg+dEgDWERPqETGuEQr9saD/Eg1PIdD0AA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 7. 伊瓦龙"
+share_code = "H/GiNgkTFGDw2n0OB1DS5Q8PCEDg9I4QCWFwBpcTE7ExO1cgFXJyBxEdIUEQ3L8dC8AA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.1] 8. 主克希"
+share_code = "EXHR570PG0AR9C8PEmDy9hAQIVEABbMaCyEw07ohCzKgE74QC7Hi1BIdIUEg3McdDMAA"
+weight = 6.0168
+tags = ["v6.1", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 1. 邪龙OTK"
+share_code = "HbDh684OA7Ax9OEPHkEQTJcUGcHwisEYG6GRurkbH6JAA8kgDDKQBMogDGKhBjgdDcAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] HbDh684OA7Ax9OEPHkEQTJcUGcHwisEYG6GRurkbH6JAA8kgDDKQBMogDGKhBjgdDcAA"
+share_code = "HYDh27wPHEDR9L4UHsERTOEYCaFxip8bDKEQusEgGzKRA7kgH0JBBvQgDGGR3DgdE8AA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] HYDh27wPHEDR9L4UHsERTOEYCaFxip8bDKEQusEgGzKRA7kgH0JBBvQgDGGR3DgdE8AA"
+share_code = "HTDh9BkPHEHRTOEUHsEQipcYE6ExujMbC6LRA7kgGzKQBMkgDUKQBtkgHmFw3OMdDsAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 2. 久梦茜"
+share_code = "FWDBxvsNHQDR0WoNHxHh5/4PCUAR9DAPFFCB9kgfGIERabcWG5Fw1MMdDEFA3MQdDMAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 3. 久梦莫"
+share_code = "FaDB0fsNABGxSmoUH6Dh3v4OEvDx7y8PCVBw9ZcQEyFBOzQQGaEwC8YQDLFg1ModDEAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 4. 鹿伊特"
+share_code = "H6Chxx8MHnHROPATCIHgWo4OCXBx51cOFYBy6AAPC1FgiroYC6HQ1MEdDEER3NodHcAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 5. 古伊桃"
+share_code = "H5GgoxcOHzDB4y4OEkDg5JcPCUBx9FcPFWFxotkaHSGR+TYaE/Fg1MYdDEFg3MkdDMAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 6. 双龙辛"
+share_code = "H0HBh3MYFnDR3v8OFzDB43wYFaFxilcbHKERujUeE4FR6IUcGMFQ1MYdDEFg3NQdDcAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 7. 茜希心"
+share_code = "AkLTxt8VHYMTXOIQFCLD5EoRFkKD9oMRHWJz+LkfIjMi1bghDYNi+rwTDRPS1r8fDkIC"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 8. 安调山"
+share_code = "AmJCW88PH7Hi7PIQIEES9YQQGWIy+aAgDYNhBMcRDaKRasoXDpIB1dEeDkIR3dIeF8EB"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 9. 婕德OTK"
+share_code = "FpCx0ZkNHRFhSSwUCZBx1jENE2EROFcTFYFxWpMPGUAw9L4PC2HhO6ATGrEAEMkdDMAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 10. 莫妮卡"
+share_code = "AqECu3AeAaKx200NGCGCw3kZGHLyiIAWGaEi/4MQHuISAtIRHhKS1NoeDDJh6bcfDIEB"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 11. 阿猫华"
+share_code = "A0Mj1zAQA+NT4kQQCfOT42wRDNNz8JoSFiMU9TQTHDQ0BpYTDoTjPsETFsRUDzggEEMD"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 12. 草权"
+share_code = "HrDg6zEOEcDg7JcPCUBx9FcPFVBw9sYPDGFg+MkQDKGQE9ARDTEA1NEdDUEQ3N0dDsAA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v6.0] 13. 莫狗娜"
+share_code = "AGCx2bINGJDB3o8OG5BQ6ZcOCaBw6qQPCiBB9DMPE0Ax9lcTFbFwO8EgDGER1DYdE0AA"
+weight = 6.0168
+tags = ["v6.0", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 1. 主万蓝"
+share_code = "ERHQoygeHnDB5+8OCXAA6JEOFIBw9J0QCWHQBsUfDIFQC8YQDLFg1MkdDEGQ3NEdDcAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 2. 久蓝茜"
+share_code = "FZDByewNHRDR0WoeCXAR9EgPFECB9YEPGGERaLcfG4FwacMWDJFA1MQdDEFg3MYdDMAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 3. 鹿莫流"
+share_code = "AFCwySkMHpDR0fANHxAA3XwOB3DR5ywOCYBw9ZcPClFBBVcTFbFxOzYdE0Fg3MUdDMAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 4. 鹿剑权"
+share_code = "ERDg8zoPHjDR9PAPH0AA9ZcPCYBw+KQPFZBx+VcPDfDQ/+cQDqFwCugRDjGAE/EdD0AA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 5. 久猫桃"
+share_code = "FRDB0e4eAXBx9GMPFkAw9ZsPFGGBlkgfGIER+LcQG6FwacQWDJFA1MYdDEFg3NAdDcAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 6. 久猫猫"
+share_code = "FcDB9FAPHkDh9vEPH5ER+LcfG4Fwu8YbDLFgxdEcDVERzPYcH8Fh1PcdFUGg3OwdDsAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 7. 艾玛海"
+share_code = "HrHi7M8PErHC7dEQHiEB9ZgQCkFy95QRGiIyPKwUILIixfMgHZIS+sIRFMJSDTYeDkEB"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.8] 8. 仆霜水"
+share_code = "HBFhNo0TFWDhycgMHJGBWpAPGUAB9GEPFmEQAJ0QCQHRTPMdHzEw1LYdC0Fg3L0dDMAA"
+weight = 4.8135
+tags = ["v5.8", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 1. 玛卡宁"
+share_code = "HZDh6tYOHKHQ6ZcPCWFxB1cQGnGxO6sTHrFBxOQcC0FQCrUQDKFgr8YaDfGw1OkdDkAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 2. 雷提玛"
+share_code = "HhHh8jEQFiES84AQGDHx9JgQCmJyA5QRGiIxu7ccDKJhC8cRDcJhDcsUDeKhP9weEEEB"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 3. 玛刻夏"
+share_code = "HZDg3RwOGDCx444OHkAw5JcPCUBx9KsPGmGxBcEYHKEQisEdDLER27kRGxGQ1MkdDEAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 4. 艾玛海"
+share_code = "HjHi7M8PErHC7dEQHiEB85gQCkFy9VgQGmIyA5QRGyKyPKwUHbISu8IRDMJRDbYeHUEB"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 5. 玛龙鸭"
+share_code = "HWDgxgwMEZBhySoNEhCg0ZcNCbBx9DAPFUFxCFcTHrFRO+UQE8FhDDYdDEFA3MQdDMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 6. 茜玛丘"
+share_code = "HWDh0d0NGRGRlOEaGRHBoZEeGZEQTJ0UCcHR07gdGzGB2+YdHrFhxbkcG1GQ3MYdDMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 7. 玛莫恰"
+share_code = "HVHgygsMHZDxyeEVHqAh9OIPCUFwO5cTFbFxiqsYGqGx6MEeHIEQ1LMdC0Ex3IUdGMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 8. 茜千蟹"
+share_code = "GtFBNl8THWDRxOAMGkFxWmIPFkAg9JwPCWHAip0YCaHR01cdFbFwD7QdC0Fg1LYdC8AA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 9. 希茜龙"
+share_code = "HaDRxE8MG0ER57YOGyBh4kgYFJGBiYEPGEAR9LcPG2FxaJ4YC6FgirYQC7HRaVgWHZAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 10. 恰鲸莱"
+share_code = "HXHxWnAPEUBx9OIPCWHQA50QHDERTMEUC8EwirMYGKFRloUZHGGh6JQeGYFB3IcdGMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 11. 辛恰蝎"
+share_code = "HVHxynEYFnHRh+IVHqAh9HoPCUFwO5cTFbFxiqsYGqGx6MEeHIEQ1LMdC0Ex3IUdGMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 12. 主克希"
+share_code = "EZDR9L0PG0AQ9pAYCaEAip0ZGGERloEaCyFg07YQC7HQC78UC9Hw1MYdDEFh3OcdGMAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 13. 双龙莱伊拉"
+share_code = "FGDx2xcPEUBh9CoPEmCh9iwTErHAO5cYCaFxilceFaFxDJMdGUEx1NodHcGg3MYeDLAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 14. 水狼"
+share_code = "ApAA2Q8NAbCw5UsOBFCw5pcOCWBx9DEPE0ERAjMTGbExO5MQDMFgEMYRDAGg3ModDcAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 15. 雷狼"
+share_code = "AZCw2QQNAbDg5UAOBFAA5pcOCWBx9DEPE0ERAjMTGbExO5MQDMFgEMYRDAGg3ModDcAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 16. 重阿诺"
+share_code = "A5HR3ywPAZFB6kEPB6GR62oPCtFx7pgQFEES9TIUGrIyPJQRDcJhDcceDUKR3coeDsEB"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.7] 17. 莫妮白"
+share_code = "AxAw4gsOASAA8UwPBBDA9G8PFUBx/IIYGKEgurYbC6FgEb0cDMFg1MYdDUHg3OEdDsAA"
+weight = 4.8135
+tags = ["v5.7", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 索夜雷："
+share_code = "HpFS3BkPG1FS5tgPHmFx55gQCkFy9TIQFFISA5QUGrIxPMcRDcJhDcsSDQKhEdoeDkEB"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 索闲冰："
+share_code = "HWBRypgMFKAR3dcPCSBw9JcPE0Ax9lcPFWFxApMTGbEwO7QQC8FAPrUTC+FQ1MYdDEAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 稻妻赛索斯："
+share_code = "HpFR2ikOAbHi8NgPFfFy80gQCkFx9ZgQGmIyA5QRDGLxB8ARDcJhDccUDeKhP8seDkEB"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 玛卡宁："
+share_code = "HRBh27wOHJDR6b4OHaCB6tgPCUBw9JcTFbFxO1ccDEFgxMYaDfEQr9EdDUFB3KEdGsAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 宁云宵："
+share_code = "HpFi2m8OAuFR6lIPBpES63gPCqFx9ZgQFEISA1gUFrJyPJQRGsIxEccSDQJh3coeDsEB"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 桃云宁："
+share_code = "HZBg6hcOFqDh7i4OEuDg9JcPCUFxA1cQFTFxO5MTGbEwir0QDMFgEMYRDQGw3OkdDsAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 4费鲸："
+share_code = "AEGAhSUYF1EAlEQZBEFAWmEPBkAR9HkPF+CQ/p0YCaHRitkZHWGRyzUcE7FR04QdGDAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 班龙拳："
+share_code = "AXAwxzkMEZFgOE8TEoGhWioPFUBx9FcPGGAh9oIYC6FgirYZDFEQ1MEdHUGh3NodDMAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 双草妮绽放："
+share_code = "AbAA7DEOFcAA8EwPBBDB8VQPCUBw9JcPC2Bg+bYPDJAw/MMPDMGQuskbDaHgEesdDkAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 林卡娜："
+share_code = "HKDR6hkPGEDB9I8PGGHwB5cQCXFxO1cTFbFwxLYcC0Fgr8YaDPFg1NsdDkGQ3OkdDsAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 千钟心："
+share_code = "GuBA6Q0OApDA6mgOGqBw74wOFfBx9FcPGEEgisEYDKERujYWE5FgzMYcDMGQ1MkdDUAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 桃宁卡："
+share_code = "AaBx6dYOHJDR6s8OEqDg9JcPCUFxO1cTFbFxltkaDCFgr8YaDfEQ1NEdGkER3KEdFcAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 魔剑印卡："
+share_code = "AqCw6g0PAkDh9JEPGWEQTJwUCcHAip0YCaHRrq0aGuHR27kdG7GRxZQcGVFB1FodDkAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 希夏心："
+share_code = "G4ARxE4MAEHRWrYOGyBh4kgYFJGBiYEPGEAR9LcPG2FxaJ4YGaHgirYRCxFgab0WFZAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 基林艾："
+share_code = "EsGS7c8QHRFy8tEQHiEB85gQCjFy9ZQQGkEx97UQDGJBP8QUDuJBzdwdD8Kx1eweD0EB"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 久温桃："
+share_code = "FZDA0SYNARFxWmMPFkAw9ZsPE2AB9kgWFIGBlrcQG6FwacQWDJFA1MYdDEFg3MkdDMAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 武器辛焱："
+share_code = "FnHRkx4ZFDARtHYLF0BgvYUTCGFQNoYNCKBh9H8PF0Dx9jEPE2EROzMTE7ExDFcQFcAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 主克希："
+share_code = "EaDR9L0PG0AQ9pAWCYEAip0YCaHRloEZGGEQorYQC7FgC70RCxHwTb8dDEFg1MYdFcAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.6] 主克希（随机）："
+share_code = "EUHRWr0PG2ERii8YEqHwlpwZCWHA050dCTHR260dGrHQC8YQDLFh1DcdE0Fx3JQdGcAA"
+weight = 4.8135
+tags = ["v5.6", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 1. 肘击兄弟"
+share_code = "HGDR0V4NFhCx1M8aFhERoWENErDA9pcQFXFxB1cTGbExO50QGcHQr8AaGvEA1MYdDEAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 2. 卡仆钟（测试时这套牌组出现了神秘的分享码不唯一现象，懂哥帮忙解释下感谢qwq）"
+share_code = "oZVWSUuRh8VGTk2YiwUGYFSTjSVlbyKUjuZWwM2YmTYGDwednSalkDubkBbl7kaikcWF"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 3. 卡齐脱离态？莫娜莫娜E！"
+share_code = "HZHR2gwOA7HR6moPB5GR7pgPCtJyAzIRFDISBJQRGoIxPL4UDbKRi8oZDaKhDcsRDsEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 4. 基林艾"
+share_code = "HcHi8sgQEhGS9dEQHkEB95gQCmJyPpQUGtIxu7YcDKJSxTYdHUIxzewdD8Kx1e0eD0EB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 5. 托蟹艾"
+share_code = "E2DxxM4MFUDxydAMHZEBWmIOFkAg5JwPCUDA9J0PCWDR9oIQGCEgirYYC6HR1DYdE0AA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 6. 艾香海"
+share_code = "HMDg7BIPERDB8dAPHUAA9JcPCVBx9ZMPC2BQ9rUTC9HQPc8bDKHxusMQDsGwDOsdDkAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 7. 4费鲸"
+share_code = "AVGBziENGNIBW0UQBUFB9V0QBuHC/3oRGDKRBLQRDEIyBTYaFFJSzIUdGbJC1IYeGTEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 8. 双子珐"
+share_code = "EpGS2hsOFpHS3CQPF3EC6GEPCYEx6YQQCkFx9ZgRFAIyAVgRFmJyBzcUFLJh1coeDUEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 9. 莉剑散"
+share_code = "AxGR8jsQAzEx9H0QCEHB9ZgQClFx96UQC5FB+toRDiKRA94RD1JxBugRD8KB1ekeEEEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 10. 刻甘雷"
+share_code = "ArAA5QEOAVDA5pcOCWBw7pkOCeCQ8ZoPCRCg8sQPDECQ9MkPDFHAuswQDaEQCtEQDbAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 11. 归火激化"
+share_code = "AsAQ7DAPEQDA8ZcPCRBx85MPGTAw9LQPC0BQ9bUPC2DR9jUQEyFRusMQDsGw1OsdDkAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 12. 主万希"
+share_code = "EmHRxykOHBIRW2URCiIRaZIZFKICizQaFGIyl0kbGSISDIIVDNJiaqEXDZJB1cUeDUEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 13. 极霸剑水诺"
+share_code = "AEGQlCsYAIDR4pEOGSAQ9J0PCUDR9kgUFMGBTLcWG4FxirkYG6GQrsQaDOFAxdEcGVAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 14. 公义双水胡桃"
+share_code = "FWHgWBcMFkDBxGEYFoAR4mMOFiAw9JsPCUDR9kgWFIGBircYG6FwCrYRCxFhaTYWE5AA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 15. 珐迪琴"
+share_code = "FWDQxhkVAqBQ6GEOFoAA8JwPCUDA9J0PCVHRioIYGKEgC8EQE7FhETYRDDFA1MQdDEAA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 16. 林温鸭"
+share_code = "EqGRyw0OA2Fh14QOCZEx2pgOCrFy9TQQFEEy91gRGiIyBpQRDGLxB8AUDbKRPMoeDUEB"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.5] 17. 千神钟"
+share_code = "GqBA6SEOApDA6mgOGqBw74wOFfBx9IIPGEAg9b0PDGEQisEYE6FhzDYcDMGQ1MkdE0AA"
+weight = 4.8135
+tags = ["v5.5", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 基迪科："
+share_code = "HLBw7BkPAgDw8FUPBUBR9MkPGVAR9pEUFMGBTEgYG6GRirkaGeFBrpQQDbHgxescDlAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 基辛龙："
+share_code = "HFFxhW0YF1ExyskcF6DByXwMGpCh3jMOE7Ax61cOFcBx9KsPGkGxisEYHKERCzUcE8AA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 基林提："
+share_code = "HUFy2hoOBJEC3soPCbEx7IQPCsFx7ZgQFCEy81gQFkFy9ZQQGmEx97YRDCJRPNURDsEB"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 基玛权："
+share_code = "HBBx27wPESDg9JcPCUBx9jMPFWFxO1cTC7Fgy7YcDLFgC8YQDLGQEdERDTERr6EaGvAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 千神钟："
+share_code = "GuBA6SEOApDA6mgOGqBx76cOCPDh9FcPFUFwisEYDKEQCsYQDLFgC8kWDJGQzNEcDcAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 仆霜鹤："
+share_code = "HNBhzY0NANBx35ANGfAA4I4OCADg9JcPCUBx9VcPFVBw9rQPC2FBAjUQE6FQC8kQDLAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 仆霜龙："
+share_code = "HEBhxI0MEZFhOJANGdAB9CoPEkCg9ZcPE2AB9lcQFQFxO4IYGKEgirYQC7FgC8ERDBAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 仆权冰："
+share_code = "HKBhyh4NFNAR8kUPCUBw9JcPE1Ax9VcPFWBx9pMPGZEwArQTE7FROzUQDLGQC8kQDMAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.4] 久行仆（不如胡桃）："
+share_code = "FWDAxgoNHBBg0UYUFqGhWmMPCUAQ9JcPE1AB9kgYFKGBCrcQG7FwC7QQDPFAacQWDJAA"
+weight = 4.8135
+tags = ["v5.4", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 闲拉拉："
+share_code = "G0DB0ZgNABGQoUUaGRCx3kgOFCCB4oEPGEAR9LcPG2FxaJ4YGaHgirYQC7FgacQWDJAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 久万玛："
+share_code = "G5DB0VwNAhGBoWoaFhCh3UcPCUBx9DAPE1AB9TMPFGGBCEgTGbHgO8QQDLFAC8kWDJAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 克宵夜："
+share_code = "G6DRyhgNAZBQ2VENBbAR8r8PG0Dw9JcPCWFxAjETFbFxO1cQGcExDJMQDNFgEMYRDAAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 辛克夜："
+share_code = "GzDRvxgLFvHRNnYTF2BgxYMMCFAx038NF6Dx9EcPFEFxBjEQE2EROzMTE7ExDJMQGcAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 班万克："
+share_code = "GxHQNSgTAVAwyU8MBJDx2UcNFJBw25cPCUBx9FcPGGEhAoITGbExO5MQGbHgEMERDAAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 那希克（慢）："
+share_code = "FGDxxrENGxDR0SwVCaAB4kgOFCCB9oEWGIERircYG6FxC54QGbHgabYWDJFAu8QbDLAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 那希克（快）："
+share_code = "FFDxxbENGxDR0SwNEjDA1IINCEAh20cOCRBw4ZcPFUBx9FcPGWExO5MTE7FhDDYQDMAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 水镜菲："
+share_code = "A5BhxJcMFUDh0ZoNFhERlJEZGUERWkgOFCCB4oIUGMEhTLcYG6Fxrp4aGeHhxbkcG1AA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 久叶克："
+share_code = "FZDByqYMG6DR2b8NG5HxWkcOFFBw5ZcPCUBx9DMPE2ExAoITGLEhO5MQE6FRCzUaDPAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 神芙草："
+share_code = "AxER8jIQFyHB85gQCkFy9VgQFlFx9rUQDGFC/cMQHcIhA9McDqIiuzkRFKKBC94RELEB"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 神瑶草："
+share_code = "A7ER7TIPBMEh830QCkFx9ZgQDFFB9rUQDGHR+r4QFMFS/TYRDiKRC9oRDqLRDOwRD7EB"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 千神卢："
+share_code = "A5ERyhIOGxFB0k4OG+Fy8KgPCfFh9ZgQCkFy9jEQFFEy94MRGYIhPMIUDbJBDMURDbEB"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 千神钟："
+share_code = "GhBA3iEOApDA6WgOGqBw6o4OE/Ax7zMPDEAQ9MEYDKFgFMYRDEGQTdAUDdEAadEWDZAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 主蟹赛："
+share_code = "FZDxvR0MAUDQxFkcFjAh42IOCTDA5JwOCUDQ9J0PGEAh9oIPGWHhip4YC6FgEbYRCzAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 优神冰："
+share_code = "AqERZ0EWAHBh2UUNCJBg3ZcNCfBx31cOFQBx4JMPGUAx9DUPE2BR/GUPFsFQO8oQDLAA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 镜龙糖："
+share_code = "BJFiyyANA6FB3nMPCHEi6CoPCoFx6ZgQFhFy8lgQDEFB9bUQDGLRPcIUDcIRi8oZDaEB"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.3] 辛龙马："
+share_code = "FFEhhXMYFlDRw0YNF0DB1HwNGuCh8jMPEyAx9FcPGkGxA6sQHDERBMEQC0HRijUYE6AA"
+weight = 4.8135
+tags = ["v5.3", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 主万希："
+share_code = "EWDQ0SgNGxEQWpEPCUAR9DMWE4ExikgYFKGBloEZGGEQD7YUGtEAacQWDJFAu8YbDLAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 娜斗希："
+share_code = "GBDB0bEZAkHhlJEaGREQoZwVCaDQ6Z0OGZDh9J4PGkHBTKwUG8GBrrgaG+GRC7kQDbAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 莱龙希："
+share_code = "G4ARxE8MEUBxySwMG5FgOp0OCSDR4kgPFECB9IEPGGERaJ4YGaHgirYQC7Fgab0WFZAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 莱希芙："
+share_code = "G4ARxGsMFkDBySwMG5FgOp0OCSDR4kgPFECB9IEPGGERaJ4YGaHgirYQC7Fgab0WFZAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 女权罗："
+share_code = "G3AB2R4NEZBR3bMNG/Aw344OCADg4JcPCUBw9LQPC1DR9jUPE2FQCskQDLGRE2cRFjAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "starred", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 胡七罗："
+share_code = "ABCB3bANAfBw344OFgAx4GMOFOBw9JcPCUBx9rcQGyFwAr0QDGFQBsUYDKGQC8kQDbAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 莉诺王："
+share_code = "AxEx0h4UHHIhSmAVHJFS5rYPClFy8aAQDAHR9b4QHEKSTboVDcKRi8ocDaLRu84RDrEB"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "[v5.2] 水莫王："
+share_code = "FZDg3gsOGxAh4WEOGyBR4rUPFUBx9FcPGJEhioIYC6FAurYQC7FgC8YQDNFgDckRDBAA"
+weight = 4.8135
+tags = ["v5.2", "paidaxing", "tier2-community"]
+
+[[deck]]
+name = "S:1105-1306-1604No.1"
+share_code = "ANBQ8hYPAiHQAkEQJiFwA2kQJzIQBpcgGWIxapMmE6FhCTYQDZFADNQQDcLgBO0gDkAA"
+weight = 26.5142
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1105-1306-1604No.10"
+share_code = "ASBg8i0PAEBQ9EEPJlBw9mkPJ2EQApcQCSFxO5MTGbEwlcEZDFIRajYmE6FgDN4QD8AA"
+weight = 26.5136
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1105-1306-1604No.11"
+share_code = "AmDQ1AUNAeBg7UEOJtBw9GkPBkCS9nEQCSFxAjETE7EROzMQE8ExDJMdGUAx8jYdE0AA"
+weight = 26.5136
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1105-1415-1604No.1"
+share_code = "AuDQ8gUPICCQ9EEPBkCQ9WkPCWFwApcQEzERAzETGbExO5MQDKEQDMEQE8Fh1DYdDUAA"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1105-1415-1604No.10"
+share_code = "A+HT8woQASFR9UIQB0KRA2oRCiJxBJgRFDISPDIUGrIyC5QRDMLhDcIeDkJB1dUMDuEB"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1105-1415-1604No.11"
+share_code = "AmHSNgkNAOBQ8kEPBiCQ9GkPCUBw9ZcPE2ERAjEQE4ExO5MTGbEwDL4QC8Hg1MEdE0AA"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1110-1213-1214No.1"
+share_code = "G5LBKU4hG9AR4bYOGyBh4rcPIUCy9BsTGbHhip4dDLGQ28khDTIQE9EhIeLCHhwRIhAA"
+weight = 26.9346
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1110-1213-1214No.10"
+share_code = "G5HBirEbFGHitlIPIUKxE5UhHSEw29EhDbIRHAchDjISHikdEDJAEvQYIaDB4QQhIuAA"
+weight = 26.9346
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1110-1213-1214No.11"
+share_code = "G6LBKU4ZG1IRHDohIeAxybYhDrIhKdshIbIwHuEdG7Bw4fQNDBGQt9EhG8Bh4ooPGEAA"
+weight = 26.9346
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1116-1408No.1"
+share_code = "I5EB3yIkImFT4BkOIvGD4SQQCDHR948QCmIhA58RCzJRi6wZDKJC6csfDYIhDMkeDUEB"
+weight = 24.5922
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1116-1408No.10"
+share_code = "IlICORUhAvEQ6NsiHTEwq/EdDzBh35UOEAAy4B8iDzAQ9PIQDTDx8i8jHpKBNqsPGUAA"
+weight = 24.5922
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1116-1408No.11"
+share_code = "IkECPhUjApEQitsTDOFg1PIODwFh6KsPGiCx9JMZGFGgleAPDGJhNugNDfDx9AojHZAA"
+weight = 24.5922
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1310-2206No.1"
+share_code = "IRBR9BkPIECx9iIPE2ExOzMTE7FBujQbGaIxA5MgCzLQBMkgDGKgBsoQJbEg1PEdD0AA"
+weight = 6.2157
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1310-2206No.10"
+share_code = "IaBR3BkVIKCw9JcPCUBx9jMPE2ExulcgFTJwA8YgDEJgBsogDGGgzNEcDcER1EodFEAA"
+weight = 6.2157
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1115-1310-2206No.11"
+share_code = "IXBR8xkPIDCx9DMPE0Ax9rcPG2JwA8YgDDJgBsogDGGgadEWDZERzEocFMGh1FodHkAA"
+weight = 6.2157
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1116-1511-2204No.1"
+share_code = "IkAB9t8PF2ECAyMQIjEwirMYC6Ex6DUeE4JROYUjGJJRXoclGOFw3NwdIcDQpPQKD0AA"
+weight = 6.9832
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1116-1511-2204No.10"
+share_code = "IjEBWd8VF5EChyMhItAx9HkPFEBx9kcPCWHQA50QCjEyihEYE6FR6DUdGMFR3IUeDIAA"
+weight = 6.9832
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1116-1511-2204No.11"
+share_code = "IkEBlN8fF2EC9iMTIqAw9J0PCUHQA6QQCjFBTMEUHMERioUYGKFQ6MMeDYIQOdEjGZAA"
+weight = 6.9832
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1203-1708-2206No.1"
+share_code = "AaOyNHAkITGy33klGDGB/4cQCeJiBNIRHjIS1NoeHjKR6bcfDINhVLsmDDOiYNsmHvEB"
+weight = 22.6250
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1203-1708-2206No.10"
+share_code = "AKCxhm8XIICytlIkDTLBXzojDTCxnaMlHTERAdklEDES0zMPF+CCul8PHeGQ0bYdCzAA"
+weight = 22.6250
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1203-1708-2206No.11"
+share_code = "ADKxM28lIPKyQ1IXEIAymF8YF3GB2QMYHXISM1MdCTGB6NMLHqCAhaEdC5Gh0dwKJRAA"
+weight = 22.6250
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1205-1217-1711No.1"
+share_code = "JhDA4g0OJCKSRW4kJFLCRkwkEmCx9CsPG0Bx9rcYGKFCik8dJDHyElIWJJEwaeEdDkAA"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1205-1217-1711No.10"
+share_code = "JhDA4g0OJCKSRW4kJFLCRg8kIGDx9LcPG0Fwir0YFaKBOFgjDIIyR1IkJHEw1OEdDkAA"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1205-1217-1711No.11"
+share_code = "JiDA4g0kJFKSRW4kJGLBRn0PIEDw9J0PFJGBioEYG6Fx27cdC7HQ+L0fJYIiB0MgDnAA"
+weight = 15.1504
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-1217-1711No.1"
+share_code = "FlLCRmwkJGCS9EwPJEDA9n0QBxHRAWQQFjFCA1IYJKEw2+EdDrIQR+IkDnEi1EUdJEAA"
+weight = 5.5819
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-1217-1711No.10"
+share_code = "JmDB9GwPJECS9kwQJBHAAX0QBzHSA1IYJKEw2+EdDrIQOOIjDoIiR0UkJHFS1EYdJEAA"
+weight = 5.5819
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-1217-1711No.11"
+share_code = "JFCS9GwPFkDC9kwPJGDA+X0PB5HRAWQQFhFCA1IQJDEwiuEYDqEQ2+IdDrEiaUUWJJAA"
+weight = 5.5819
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-2207-2305No.1"
+share_code = "FhDB8vwPIiAg9JcPCUFxTFcUFcFxioUYGKFRrsoaHOGh6IceGIJyBx0gI3JwOeEjDpAA"
+weight = 20.2008
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-2207-2305No.10"
+share_code = "FuLBOPwPIkEiih0fGvCy4TkYGFFRh6sPGEGirjcdFELBOTUOHBGhA0wQHjGBh+gjGoAA"
+weight = 20.2008
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1211-2207-2305No.11"
+share_code = "FoHBhfwjIoEihx0aIuFSijkVDnIROegPIkFQTJcUD8EgyvQjGnDh4YoYHnGAhZcVI3AA"
+weight = 20.2008
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1413-1517No.1"
+share_code = "HjJTPHcUJ7LCltghKEODBXkhCmNxB5gkGoMySJQlKHOza3wnKKLRDfMREMIiNAQUETEB"
+weight = 8.8380
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1413-1517No.10"
+share_code = "JjDB19UTJ4JifW4lHRBy8XgPJxKROCsjJIIBOZEjCZKBajQmC6FQD7UQC/Fg1MMdDEAA"
+weight = 8.8380
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1413-1517No.11"
+share_code = "J9LCBNYRKDJiPNgUKLODBXkhCkNxB5ghFGMSOTIkFIMySDQlGnMya5QnKKKzDXwRKMEB"
+weight = 8.8380
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1417-1418No.1"
+share_code = "JmDC5kgkIlLCRW4kImLyRi8PJECy9EsPEpCw+Y0YGKFBioQdDDIyalImDqFQD+UQDvAA"
+weight = 3.9648
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1417-1418No.10"
+share_code = "IlLCNWwMJDCCyW4kIvDy5S8OCFLiRRskClDA8bQPC2BA/LgPC8KAOL0mI6ESaTIdI0AA"
+weight = 3.9648
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1417-1418No.100"
+share_code = "JlDC8SwPJBCC9G4PJkDi9i8PImDy+EsYJKGwy8McDbLgHuUhDuJQauYmDqFiCkUQJKAA"
+weight = 3.9648
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1418-1517No.1"
+share_code = "J1HD9UkQKEFj9nkQCmFx95gUFLIyPDQaFlJyllghGmMyB5QRKMKzDXwSKALTEUYQJSEB"
+weight = 11.1634
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1418-1517No.11"
+share_code = "JjHCA0gZJ1FglZccCbFxy5MgGUIyBHsgJ2KwBtYjDYJiOH0kJHJSR0UQD8EgDPIdEEAA"
+weight = 11.1634
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1418-1517No.12"
+share_code = "JhHCAUgQJyFgA5cQCTFxlZMZGVIyBHsgJ0KwBtYgDWJiOH0jJIJSR0UkD3EgDPIQEMAA"
+weight = 11.1634
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-1712No.10"
+share_code = "JFCS9GwPJUBC9lcPCWFwO6QTCrFBijMYE6Ex21cdFbJwONkjDYKSR1IkJHEy1EUdJEAA"
+weight = 7.0702
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-1712No.11"
+share_code = "JFKSRWwkJWJCRm4PJYBw+JcPDJCg+codDDHQ080dDbGQ29kjJYIiOEMkDnKwR+sRJCAA"
+weight = 7.0702
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-1712No.12"
+share_code = "JZBC3kkOJrDC624kJlLiRUwkJGLCRlcPJRBx8VYPFTBg9JcPCWJwA8EgDDEwDsMQDOAA"
+weight = 7.0702
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-2704No.1"
+share_code = "JFKSRWwkHmLiRm4PH0AR9PEdEjGw05cdG7Fx27cfDIFg+MYWJZEiaUMdDkGw3OsdJMAA"
+weight = 19.2828
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-2704No.10"
+share_code = "JDCS9mwlHjDixlIWJpDhpNQkHVAwxvQkH1GAafYkHcBC/VMOCrFAivQWH0GAiusdJMAA"
+weight = 19.2828
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1217-1711-2704No.11"
+share_code = "JnHC3EkmHqLiRlIkJWLxRYolFfGRlWklJDHB3PgWJYIxRYomH+KBbrcNFgGSWUMNGwAA"
+weight = 19.2828
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1307-1610-1611No.1"
+share_code = "AaFx6dYeHJDQ9FMPBUExAy4QEjHgipcYCaFxltkaHSGS+XUjJIJAOOkkDnKQR+oZDlAA"
+weight = 11.7837
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1307-1610-1611No.10"
+share_code = "HJDR6dYOAaBx6i4eEpDg9JcPFUFxO1cTHbGRitkYE6FhlTYaDCFgacYaE/Ghr1odDkAA"
+weight = 11.7837
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1307-1610-1611No.11"
+share_code = "ARFxo9YOHJDR6i4OEqHg6ZcPCUBx9NkTHbGQO78YC6HwlcYaDCFgr9EaDfER1KEdGkAA"
+weight = 11.7837
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1310-1408-2306No.1"
+share_code = "A0ES9hoQI2HS95QRGiIxlscaDVJh3NweKLJBC+QRD6IxP+UUD+JB1fMeEEIhZvUXEFEB"
+weight = 13.4671
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1310-1408-2306No.10"
+share_code = "AkAR9RkPImDR9pMZGVEx06sdGrGw28YTDOFgPtsdJ0FA1OMlDvIwX/IQD6Ag5PQYD6AA"
+weight = 13.4671
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1310-1408-2306No.11"
+share_code = "AiAR9BkPIkDR9ZMPGWAx9p4UGcHhTIQZI1FC0zQdDbGy23QQDqEwPuMdDkFA1PITD+AA"
+weight = 13.4671
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1313-1315-1409No.1"
+share_code = "HSDg9CIPGECx9uEPHmESASYQIhFg25cdCbFx1KsdGkGwDOMQDsEwPeQNDZCw2fIcD0AA"
+weight = 4.4188
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1313-1315-1409No.10"
+share_code = "HkHh8yMQGSGy9eIQH0ER95gQG2KyAsIRHRIS3DkeFLKB+twRKMJBDeQeD0Ix1eUbD7EB"
+weight = 4.4188
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1313-1315-1409No.100"
+share_code = "GkKz9OARBCIk9igRJEJi+JkRC2NzA5USGxMzBbsSHTOUxlQeKUNC3eUfELMyDuYSEMIC"
+weight = 4.4188
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-1604-2604No.1"
+share_code = "HJBg6S0OIaBx6sgPHCCC8nEPCEDg9I4QCWHQip0YC6GglboZC1Hw078mDaLiakQdDkAA"
+weight = 70.7029
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-1604-2604No.2"
+share_code = "HpJi7C8QI6Jz9soRHkOECHMaCqPil5AbC1PS1Z8lDYSiSbwmDXTzbFwoJqNC1usfEEIC"
+weight = 70.7029
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-1604-2604No.3"
+share_code = "HZFh6y4PIqFy9ckQHUKDB3IZCaLhlo8aClLR1J4kDIOhSLslDHPyazsnJaJB1eoeD0EB"
+weight = 70.7029
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-2603-2604No.1"
+share_code = "HCJhRLIOIZBx6cgOHKCB6rUPG0BQ9I4PCGHgAp0YCaHQir0ZDFEQ1MEdE0Fh3DYdJcAA"
+weight = 8.6574
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-2603-2604No.10"
+share_code = "G0Ah9MYPIVBx9cgPHGCB9rUQCCHgio4ZCVHQlZ0dEzFh04QmGKJCalIdDsGg3OokD0AA"
+weight = 8.6574
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1314-2603-2604No.11"
+share_code = "G5Ah6cYOIaBx6sgPHECB9LUPG2BQ9o4QCCHgAp0YCaHQir0ZE1JhajYmJaEi1EQdDkAA"
+weight = 8.6574
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1503-2206-2504No.1"
+share_code = "AnBi5wsOJYBi6GkPJiCS8g4PCEEgO4ITCLExPTMgGWIxBpMmE6JhajYdIUHS1FsTDhAA"
+weight = 7.8560
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1503-2206-2504No.10"
+share_code = "JqFhyycOIeOzXGoPJ3GT6A8PCYEx6YQQCiFx85gQFPESADIRGiIyA5QRDJLRDb4RDcEB"
+weight = 7.8560
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:1503-2206-2504No.11"
+share_code = "ArBi5wsOJXBi6GkOJoCS9A4PCUFwApcQCiFBOzMTE7ExlVcdFbJwA8ogDDKgBt4gJWAA"
+weight = 7.8560
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:2208-2502-2504No.1"
+share_code = "JiAh9R8QJYFgCJcUCcFwTKQeCqFC6jQhI+JCHlIkJXKwR+cQDtFwE+gRDjKAFPIPD1AA"
+weight = 62.8469
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:2208-2502-2504No.2"
+share_code = "JiAh9R8PJWBi9mUdJrFQ25ceCaFx6lcjFYJyR1IkJXKwXeclDtFwE+gRDjGA1PIdD0AA"
+weight = 62.8469
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "S:2208-2502-2504No.3"
+share_code = "JmEhTB8UJcFi22UdJrFQ6pceCaJyHjQhI+JCOFIkJXKwR+cQDtFwE+gRDjKAFPUPDyAA"
+weight = 62.8469
+tags = ["universal", "tier-S", "tier2-s"]
+
+[[deck]]
+name = "A:1101-1403-1407No.1"
+share_code = "AmHB8iEQARER85gQCiFx9JoQCjGR9b4QDEHR980QDWLBC84RDaLRDeYRD8JRD+cRD+EB"
+weight = 3.3730
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1107-1407No.1"
+share_code = "AkAA9AclACJAR44kCHLgOJcjFYFxTFcUGcHSlTQYI6FACuAPDlAA9t8PDWHyijYRDzAA"
+weight = 0.5155
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1202-1402No.1"
+share_code = "AWKhBAURAjKzB3ARGGLyCYARCoJyPDEUFLICizIZFKMyCDQhInMTX34mEOJBEfUQEGEB"
+weight = 1.0984
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1203-1507No.1"
+share_code = "AECw1gQNFGEBOEQTFIBA2oYPCEBg9JcQE4EBCDATE7ExOzMYFaFwir8dC0Hw3MQdDMAA"
+weight = 9.8866
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1209-1402No.1"
+share_code = "EpKBWgUWApGx30EPCuFy9TEQFEEC9jIQFGISBjQRDILxCcQUDbJBPMoXDYKhadoSDgEB"
+weight = 12.0834
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1402-1405No.1"
+share_code = "AdKwNgQOAVDg5VcOJuDy9G8PBUGgipcYCaFwlr4hC+LgaskmDKKQa8omDLGhEKMRIQAA"
+weight = 1.1098
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1507-2202No.1"
+share_code = "A5BhyUANABBB0UQNCKBg9oYPCWFxCDAQE4EBOzMTFbFxilcYC6Hw1L8dDEFA3MQdDMAA"
+weight = 3.1070
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1104-1507-2203No.1"
+share_code = "FJAAyQQNFWDh1kQTCIBg2oYPCUBx9DAPE2EBBTMQE4ExCFcTC7HwO78YDKFAisQQDLAA"
+weight = 2.4714
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1106-1203-1506No.1"
+share_code = "ATGx9CoQAUFh9X4QCFHR95gQDGEx/rQQDNLBA70RDTJxC8gRDbKRDMoREMIRDfIREOEB"
+weight = 1.1952
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1106-1203-1507No.1"
+share_code = "AECxyUAMAJBhykQMFKBA0YYNCBFgZpcNCaBx9DAPE0AB9lcQFYFwCL8TC7HwO8QdDMAA"
+weight = 5.4376
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1107-1209-1504No.1"
+share_code = "AJBw0ScNERCA04MNCDCg2YoNCJHgWo4OCeBw9JcPCUDA9pwPDGEwBsMQDGFQEcURDBAA"
+weight = 1.3061
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1107-1407-2102No.1"
+share_code = "EWBQ3yANAPBw4JcOEwAx8jMPCyDR9DUPE0BQ9ckPE2FxAmcTFsFwldkQDbGQDN0dI0AA"
+weight = 12.0834
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1107-1407-2104No.1"
+share_code = "AyMBHggkGWHT4BIOIvER4cMPDQEh98kQDWKBBcoRDUKRTcwVDcKxltIaDlIRC9MRDqEB"
+weight = 9.0629
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1201-1211No.1"
+share_code = "FqDB4hcOACCQ9EUPCUDQ9p0PFGCB+UgPG5FxaLcdCzFg07YRCxHQab0WDJFA3MQdFcAA"
+weight = 9.6670
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1207-1505No.1"
+share_code = "AJDx0RcNAhCB2S8NEqDw8JcPE0AB9DAPE5ExCFcQFYFwO78TC7Hw1MQdDEFA3MkdDMAA"
+weight = 21.7504
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1210-2602No.1"
+share_code = "EUBxyRYMFJDx0SoNEhGh5ywPEmHACJcQE4EBOzATE7ExilcYFaFwlb8ZC1HwEMQdDEAA"
+weight = 2.7884
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1403-2204No.1"
+share_code = "AUDByRcNFxAA0Z0ZCUHRlDAVE6AB9IIPGEAh9p4QGTHgA7MUC8ExTIUYGKFQisIQDLAA"
+weight = 3.7503
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1411-1505No.1"
+share_code = "EUBwxCgMFZDByWoNBhBA2pEPFEBx9UcPCWFwCJcQE4EBOzATE7ExijMYC6HwC78QDLAA"
+weight = 36.2509
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1109-1511-2204No.1"
+share_code = "EUFxh98YF3IAdZ0PCkAx9DAQEzEAA7oYC6GhijUeE4FR6IUjGJJQOcMdDMEw3NQJDdAA"
+weight = 1.5764
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1110-1205-1213No.1"
+share_code = "HIERxA4NFUHi2VMmFiEi4n4PGBHS47cPHCJiikkXGYISaYIVFtJyargXHJJx1b4eFkEB"
+weight = 4.7285
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1111-1209-1305No.1"
+share_code = "AZBR2RgNFrCw8lEPBUAQ9JcPCWFxAjEQEyERO5MTGbEwDMYQDMFgDcoQDNGgENERDQAA"
+weight = 1.5764
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1111-1211-2203No.1"
+share_code = "FkGxWWwVFZDh3mEOEiDB4jMYFJCB9EgPGEERCIEWGIEgaL0YC6HRilgRDBEwacQWDJAA"
+weight = 7.2500
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1205-1213No.1"
+share_code = "HGERtw4PHiHS47ceHDJi1UkeFUKCargXHJJyaYIgGYIRi74ZDaFB98UQFmKCW1kQDEEB"
+weight = 10.8752
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1210-1414No.1"
+share_code = "HxChv08LHfHQNn0TB2DQ2o4eCJHgBpcQCWFxCDMTE7ExO1cgFXJxB5MQGcEyDBEdIUAA"
+weight = 9.8866
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1315-2205No.1"
+share_code = "HxPT6OAVG1OTN+IOIBIDw+MPC7Jy9pkRF0Nz1lkfHkITxcMOGzPj3aAfG7PUPUMVJrIC"
+weight = 10.3575
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1403-1512No.1"
+share_code = "AqLCr+0bHuLR1FkeIrKz3BwiHDOSFLoiIuPDHx0eKELR1fUnELNCbE0eFcLC3YsQGWEB"
+weight = 29.0004
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1411-1510No.1"
+share_code = "FaHBapgPHVDRtucWFpCRydQRDxFhD2gJFRCAycYQEPGhaLcdHcBB9NwUD4Fht0gMFmAA"
+weight = 18.1252
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1414-1507No.1"
+share_code = "IPGixUENHkHSykUNFZFB0ocOCRFh248fCpJyCTERFIICPDQUFrJy1VgeIkIR3cAeDMEB"
+weight = 1.9771
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1603-1609No.1"
+share_code = "HZDR6qQOAqDA9mgPGpFxilcYFaFwusEbDKIRAzYQE6FgzMYcDMFg1MkdDUHg3OkdDsAA"
+weight = 15.5358
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1114-1609-2304No.1"
+share_code = "GlFBNV8THWHRNqcMGkBxxGITFoEgOJweCXDA9J0PCUDR9lcPFWBw+boPC5Gg1L0dE0AA"
+weight = 3.2957
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1115-1608-2603No.1"
+share_code = "IUBR9LIPGFDB6o8OG6BR6bUOCZFxO1cMFWBwxqQeE7Ex1DMdE0JhajYmDaHgC/YYD/AA"
+weight = 6.3973
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1116-1215-1511No.1"
+share_code = "I9EC9+AQJGKjPSQUI8IyTOMVH7Iii6wZG6OyBZ4hGkPROrQkDJMxa74nDaMxbMQnIrEB"
+weight = 12.0834
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1116-1511-2403No.1"
+share_code = "FCAi8iAPHUDy9CMPImAx9uIQHoEgO5cTCbFwiqQYCqFB26sfGpGx+cEcHFES1B0dD0AA"
+weight = 1.7830
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1116-1511-2406No.1"
+share_code = "ItAB9N8PGkBS9iMPHmEhCOIQCoFAPaQTGtGxiqsYHKGh28oeJIIiKkIiGKFxxYcUIaAA"
+weight = 3.6252
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1201-1205-1601No.1"
+share_code = "AZHR1isUAXKRO0YPBxFh4nsPCiHB454QCmHS+TUQFZKCC0kRDLKRELoRDPLRTsUVDdEB"
+weight = 2.5437
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1201-1602-1605No.1"
+share_code = "BJPiPAsQBJKy60cQCqKC7J4RC2LC+58RC9PTDEoSFrOCDbsSDfOSEb8TDhNCT8YWDtIC"
+weight = 0.9064
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1208-1703No.1"
+share_code = "AZIAUgsOAxAQ4UwOBCDB4lcPFWBx9oIRGDEhE2QWFpFAabYdC8JgXsYYDKFgEckNDAAA"
+weight = 1.2947
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1208-1707No.1"
+share_code = "FiMBRBEPARGx4k0QFiFC81UQF2FC92UQFMFS/TYVFMJiTTcnJKNDazURDaPRfM4oJrEB"
+weight = 27.1880
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1210-1317No.1"
+share_code = "ARGy4lAQJ0ED9WcQJ4Fi+VQRCiJxA5geIrIT3BInDaNha8cRDcKhDcsSDgLjETgeD0EB"
+weight = 27.1880
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1306-1315No.1"
+share_code = "HUDg9AsPAUBi9mYPJmFiAmcQCSFwxJccGkGxy6scGbLgat4mI6FwC+MQDrEwDOQQDsAA"
+weight = 6.7970
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1306-1317No.1"
+share_code = "AYGx3xckJ3EB5EgPJzFj5WgPJ0Ey9S0QCkFx95gQG2IDizQnDaMha9cRDrJiETkSFAEB"
+weight = 5.7236
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1314-1317No.1"
+share_code = "JlAA7QsmHGJgY94dI0JxatQZDzBg488QCcBxlwwOEDAg9eQmHDGAk+QMEPAg9kcmD6AA"
+weight = 54.3760
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1401-1703No.1"
+share_code = "ARGx8zIQAiGi9FgQFjFx9bUQDEFB9rYQDGFR974QFZGi+ksWIrLRDO4RD7LR1fIeEEEB"
+weight = 1.7264
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1505-2102No.1"
+share_code = "AVGxxikNEpFRypEOExHy0kgUCoJxOZgQFEEC9TEQFGIyBjQRDILxCcAUDbJBPMURDbEB"
+weight = 18.1252
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-1608-2603No.1"
+share_code = "G2EgNgsNGODB6Y8OG5BQ6pcOCaBw9KQPCkBB9jMTE7ExO1cgFWFwzLQcDMEQ1MEdE0AA"
+weight = 10.8752
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1203-2102-2402No.1"
+share_code = "AZKyOR8WEpJRWpgUC6FC8zEQFEEC9TQQFGIxBsARDILxCcUUDbJBPMoXDYKRadoSDhEB"
+weight = 1.4502
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1205-1603-1609No.1"
+share_code = "AqDB76QOAPDQ8UkPBBCQ9GgPBkCB9qcPGmFyDQ8QCNHADsMQDeHgEekcDsGQ1OodDkAA"
+weight = 1.9418
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1205-1711-2704No.1"
+share_code = "ABDS0UkeHnLhQ/EYH6ERircdGzFx054dGbHh+IQfGIFATcYWDJFgackdDEGQ3NAdDcAA"
+weight = 145.0029
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1208-1708-2206No.1"
+share_code = "AgEC93AQIWGy/9IQHuITBDQRJDIz1FseJjKh3MQeDbMzVB4mJTMxYOImD/IR2vEeEJEB"
+weight = 4.9433
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1208-2206-2702No.1"
+share_code = "AXEB53MOICCw4kwYF6HBunwbFqFB26seGoKxBsEgHGEQEcYcDMFgzMkdDMGR3IcdGLAA"
+weight = 27.1880
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1209-2102-2402No.1"
+share_code = "EYCB9B4JEXFQKNsTEAGxMAgMDGBg0dEPEEHBMzsNDZBR2QwTDxFREDsSEYEAMfYNEFAA"
+weight = 1.0875
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1210-1217-1711No.1"
+share_code = "JFKRRk8kJmDB9CsPEkGyAxsUIbGyihwYIaHC+FIfJIIwE+EhDjIQHuIhDuIia0UmJLAA"
+weight = 6.9047
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1211-1408-1703No.1"
+share_code = "FiHAOCETA4IRUjMPExAx8lcPFSBw9KsPClCx9jUPE8BR/DYTE7FhCsIQHKEg1NIdDUAA"
+weight = 15.5358
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1211-1408-2704No.1"
+share_code = "FhHB5+4PAkAR9PEYH6EQip0fCYHR+IQQGPFATcYUDNFgackWDJGQzNAcDcEA1NEdDUAA"
+weight = 6.7970
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1211-2305-2702No.1"
+share_code = "H1HBhXMcFqHBysEYHKERiqscGsGxzDMdE0Ex1HwjF5LAOfQgD2BC9h0MGJBxyYccGFAA"
+weight = 3.0211
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1213-1412-2303No.1"
+share_code = "EaDR9LEPG0DR9i8UEsHwip0YCaHQlrYZC2Fgor0dCzHQC78RCwHx1FgdDEGQ3MkdFcAA"
+weight = 2.2310
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1215-1513-1515No.1"
+share_code = "JHGj6AsPH4HS6fEQICEC8ywQCkFx9ZgQC2FB96UUFrJyllgeDbIx3MQeDkKz1VwSDzEB"
+weight = 5.1788
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1216-1417-1607No.1"
+share_code = "IjHCAzsQFlHhCHcTErHgO5cYE6ExijMZFWJxB1cgE3KiHkUhJOJQOPIkD3JAR/QREAAA"
+weight = 20.7145
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1217-1608-1612No.1"
+share_code = "GFDC6WwOJpDS6m4OGKLyRXIkGVAR8ZEPCxAA9LAPGkDR9q0PI2ESijEYFaGR1FkdJ0AA"
+weight = 16.1116
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1302-1407-1703No.1"
+share_code = "AkAA9BIPA1AQ9ZcPCWBx9jMgE0IxBKsgGmKwBtQQFqFwCtsTD+EQPvEdD0Eg1PIND0AA"
+weight = 14.5005
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1303-1306-1403No.1"
+share_code = "AVBg9hwPAZEwlZAdCbFx21cjFYJxOLkkG3KSR1INDpAw2eMPDmFAE+QdD0FA1PQlD+AA"
+weight = 0.7248
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1303-1306-2402No.1"
+share_code = "AVExOh4OATBg408OBEDx5EcPFEBw9JcPCVBw9aoPCmCg9rwQC7HAC70QC8HRETUREzAA"
+weight = 3.2957
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1303-1403-2602No.1"
+share_code = "AhLCNxcUAmExxVANBUHy3isQE0Gi9UgQFVFx95gQCmJyCTERFIICPDQRFLIxDMISDTEB"
+weight = 4.7285
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1303-2203-2602No.1"
+share_code = "ARAxxF4MEUBgyU8TBIHxOGEVEqCh9CoPCWBx9kgTFbFxilcZGGEh1IIdC0Fg3MEdDMAA"
+weight = 1.3768
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1303-2401-2602No.1"
+share_code = "AUAwyTkMEZFgOE8TBIHxWioPEkCh9FcPFVBx9oIYGKEiihEZIVEQacEWDJEQ1MQZDFAA"
+weight = 1.0560
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1306-1608-1609No.1"
+share_code = "GpBA6hYOGKDB8Y8PGBDx8qcPGiBw9JcPCUBx9VcPFVBx9mcPFmJwatsmJKFAE+kRDjAA"
+weight = 5.4376
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1307-1411-1503No.1"
+share_code = "FnPBHhgQA0Fi9mQQF2Ex95wRCjKyl0kaFWKB+ccgDYJhC9EXDpIBatIeDkIS1WgeF8EB"
+weight = 2.7884
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1307-1607-1610No.1"
+share_code = "HePSRW8PApFy63gPHaHy7y8QExHh95gQFmFy+VgQGoEx+sQQDZKRDMoRF9JyEWgSDgEB"
+weight = 72.5012
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1309-1313-1404No.1"
+share_code = "GHCw8B0JAXGQkt0MD5FAiuQOEEEwA/IPFmBwveMMGTBhyQsZDmEwZ/QYGaEgC/APCWAA"
+weight = 3.6252
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1309-1602-1605No.1"
+share_code = "AYKQUiskAkDg6YYOCJBg6p0OCaDQ9LMPC0Aw9rgZC1GglbodGjEB26AQDLFwC8cdE7AA"
+weight = 1.6231
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1313-2405No.1"
+share_code = "EpGSy3INGaKyWyMPGTHi5HsPCkFy5TQQFEEy9VgQFmFx97UXDIJBi8QZDaMxa8onDaEB"
+weight = 10.3575
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1401-1703No.1"
+share_code = "ARCh0RkNA1ERWjAPE0AB9DEPE2ERCFcQFYFxO5MTGbEwisMYDKFACcQQDJGQE8kRDTAA"
+weight = 0.7156
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1508-1509No.1"
+share_code = "EoGS9V4QEkGi9yQRFwICTWEVCcIxloQkCoNyOVglJHNDSDUnJqMha+gSDxJxFOkWD3EB"
+weight = 5.8003
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1608-1610No.1"
+share_code = "GJDB6c0OEaCR6o8PHEDx9M8PCWFxOzMTE7ExxFccFUFwr7YaC/Fg1MYdDEFg3NsdDsAA"
+weight = 1.6732
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1701-1710No.1"
+share_code = "EbCQ6y8PHCDg9GsPBkCw9oMQCDEwA5cQCVFxBTEQE2ERBpMTGbEwO78YC6Hyih0PDmAA"
+weight = 54.3760
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-1709-1710No.1"
+share_code = "HMDh8RkPHBBx8pMPGSAx8/IPH2Ah9p4bGaHgutQfDZFA+dcTDeGwPuscDsGw1OwdDkAA"
+weight = 2.7884
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1310-2403-2602No.1"
+share_code = "EZGRSUIWEWBh2SoNEpKgHZcPCkFBAzMQEzExO1cTDLGQTMkUDMGgisoYDaIQHtEhFOAA"
+weight = 3.4523
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1311-1404-2304No.1"
+share_code = "E0HxOl8nAUDQ41kOFjAh5GIOCUDA9JwPCUDQ9p0PGGAh/YIPGdHh054dCzHQE8QUDNAA"
+weight = 0.8700
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1311-2304-2402No.1"
+share_code = "EUDh5D8PFWDx9mIUFrEgS50YCaHRilcZFVFw+MYRDDFgE8kdDUEA1NEdDcES3B0LDtAA"
+weight = 4.7285
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1312-1408-2102No.1"
+share_code = "FvDR1BUNAkERWlccFTBx8ZMPGRAw8rQPCyBA87UPCzBQ9L0PC0DQ9s0PDGHQDM8QDMAA"
+weight = 6.3044
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1313-1315-1415No.1"
+share_code = "H0Lk9wsRGmKz+OMRIHMTA60SHBO0BHcSKSNCxuUeEEMyzfMeEbMS3fQfEbMiDvYSEcIC"
+weight = 4.3941
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1314-1610-2604No.1"
+share_code = "HJDR6sYOIaBx9MgPHECA9Y4PCWFwO5cTFbFxlVcZGVEw29kQDaGQDNsaJPFAr+kdDrAA"
+weight = 16.1116
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1409-2306No.1"
+share_code = "HjHh8yMQI0HS9eIQBmHh918RCiJyPJQaGlIylqwdG0KxxcseDbKhDdwRKMJB1eQeD0EB"
+weight = 16.1116
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1412-2503No.1"
+share_code = "HZDhyb0NFxAg0ZAVEqDx9EcPCkAQ9qEYC6HwxL8cE0FhEDYRDAFQ1MUdDEFg3MYdDMAA"
+weight = 4.1429
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1608-1610No.1"
+share_code = "GLDB6d4OHJDR6o8OHKDx9M8PCUFwO5cTFbFxxKscGkGw27YdDLEAr8AaGvER1KEdDUAA"
+weight = 4.7285
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1610-1709No.1"
+share_code = "HRHhuccbHJHRocAaHBIBUp0TGbHRO54aGSHhoqwfGpHB+bgaG/GBr+YdHrFi20EZJFAA"
+weight = 2.7884
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1610-2206No.1"
+share_code = "HEDR9N4TILGxTOEUHsEQipcYFKGBukgbC6LRA7kgGzKQBMggDGKABskdDMGQ3NsdD7AA"
+weight = 4.0276
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1315-1709-1710No.1"
+share_code = "HVHhus4bHKJxHuEhHOKRKskiHaIBONAjIYLSR3wkD3JAavQmFqGB1GgdGEGh3IonGbAA"
+weight = 2.0141
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1316-1602-1603No.1"
+share_code = "IkJhTS0VA8Kyi5IZGqITlhwaIlKyr7obHOKT3B0eIrLD+R4iDzORFOsiD+OhH/UeEEEB"
+weight = 3.5083
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1316-1602-1604No.1"
+share_code = "AtCy6RYOApDR6pEOGaAS9BsPIUGxTLkUG8GQitEYDaER22YdGbJBE5QhITLCHhwhIeAA"
+weight = 3.6252
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1401-1516-2501No.1"
+share_code = "JiAQ8joPATCi82gPJkCC9GQPCVBw+JcPDYHilVEgDjJwA+cmDqKAaugQD6EQ1PEdD0AA"
+weight = 9.6670
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1401-1703-2201No.1"
+share_code = "ATCg9TUPA1AQ9r0PC2DQ+MYPDIBg/cgQDKGAC8kQDLGQDdcQDdFwDtkQDeGwEfMRDxAA"
+weight = 1.2795
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1401-2201-2301No.1"
+share_code = "AyFQCxoMA5Bwo94NEFDxoAgQDKAg0aMNDBBh+AsMD2BRlQgPCYCw9KAPDEGQD/YKDEAA"
+weight = 0.4459
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1403-2103-2204No.1"
+share_code = "AVHBhUEMFyAAwlgNBUCA1JAVCaEAAZMQFBFxA0cQCTHQBJ0QCkEwiqMYC6HR3DUdGMAA"
+weight = 7.2500
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1406-1509-2501No.1"
+share_code = "A4Cg6B8PFRDR8WAPFpAA+YMQCDEwA5cQCWFxBjUYE6FRimcZFmFwC90QDrFwE+cRDjAA"
+weight = 24.1669
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1408-2201-2301No.1"
+share_code = "A5BQ0SENAxJwUnMPCUCx9EgPFFCB9oIQGKEhabcWG5FwzMQcDMFA1MYdDEFg+MkZDFAA"
+weight = 1.7264
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1510-2102No.1"
+share_code = "GZCByVwNERBR0WoNGVGxWpsPCUCx9DAPE2EBCEgWFIGBCrcQDLEwD8QWDJFA1MYdDEAA"
+weight = 1.7830
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1510-2103No.1"
+share_code = "FRDB0ZgVFKAR9GoPFkCg9ZEPFGCB9kgZG1FxlbcfJIHgCsYWDJFgackdDEGQ1NAdDbAA"
+weight = 2.5894
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1510-2203No.1"
+share_code = "FgHC9pkQFmHi0VsODhICMUkNDZJh3ccNIEKC1YINGZIRaZIXDRJB3fceDkIS+WsVFIEB"
+weight = 2.0913
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1513-1515No.1"
+share_code = "FYDC8goPHkDR9PAPH2AA9pcTCrFAO6QTE9EwisMYGKFw29sdJbEQE+cRDjFw1OgTDlAA"
+weight = 1.9418
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1516-2208No.1"
+share_code = "FbLCe2EnJtAh9GoPJkBR9S8PFGKBOEgjG4JxR7ckJ3GiCnodDEFg1MYhDEKQFNEMJ5AA"
+weight = 14.5005
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1703-1706No.1"
+share_code = "FUDA9jEPEWHCihsYIaGylRwZIVLCBlIgJWLAE+shDjKwHuwhDuLAR/AkD3IAOPQjD4AA"
+weight = 20.7145
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1411-1707-2203No.1"
+share_code = "GEPExlMPGETkXG0YGZMU4UoSDEOz96cSFlM0+zYTF4SEC0sWDrQza7YZDoTUDYcUGxMD"
+weight = 2.9390
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1417-1418-2105No.1"
+share_code = "JVJSRSwPJECC9FgUIcGyTBsYG6GRirkZFlFhlWYgIWLCBhwhITLSEzYhDuJQHuUdJEAA"
+weight = 5.8003
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1511-2204-2305No.1"
+share_code = "F2EBh/wYHXHw550PCWHQAaEQChEwA6MQGDERioEYC6HRljUcE0FR6IUeGIFQ3NQdGMAA"
+weight = 0.8564
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1603-1609-2102No.1"
+share_code = "EaBR6qQPAkDA9GgPGlBx9lcYFaJwA8EgDGERCjYcE8FgzMYdDEFg1N4dDsGQiukZDlAA"
+weight = 1.8749
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1603-1609-2203No.1"
+share_code = "GpBB6V4OAqDA6mgPGkBx9FcPFVFwisEYDKERujYbE6FhzMIcHMEh1DgdE0GA3N4dDsAA"
+weight = 21.7504
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1608-1609-2203No.1"
+share_code = "F1PjOI4VHGNDaZEPHOJz66kQC5Jy9JkRDCJC9qYRFUIz9zURF2NzPVkVDbNDDDcSFbIC"
+weight = 6.7970
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:1707-2103-2104No.1"
+share_code = "GiTTUlIPFvIT4VYQFwJD4pIRGyIC9J0RC0Kz9lkRF1Jy+LYRDWJC+rcRDYNSDL8SJ6IC"
+weight = 36.2509
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:2102-2104-2402No.1"
+share_code = "GPDR4B4OEQBQ9JcPFUBx9VcPDGBg9sYYDKGQiskQDaEAE9ERDTER1DodI0Bg8t8PDSAA"
+weight = 2.5894
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:2202-2502-2504No.1"
+share_code = "EWHy21YdA7JgHnIhB+IgOJckCXJyR1IQJaGwE+cRDjFw1OgZDlKAOPIdD0EgV/UVD3AA"
+weight = 72.5012
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:2204-2405-2503No.1"
+share_code = "F6EBinIQF6ERCHoQF4Cws50LCTHQhaMYClExWUgVFJCBwloMDyFgC/YLEEAxvQMYGGAA"
+weight = 2.3017
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "A:2207-2405-2705No.1"
+share_code = "IoEhhXEYI1HCyiUcIqJRe3onF7KhfUgYFKGBioEeGIER6LclG9JyXXomJ6Ch9FgPFUAA"
+weight = 4.1429
+tags = ["universal", "tier-A", "tier2-a"]
+
+[[deck]]
+name = "D:1101-1103-1202No.1"
+share_code = "AEAQswMDANCgs9oOCeBQ3/EIDxBAlz8OD+BQPbUJCRAQgZULBNBg4D8JDnAA370LD1AA"
+weight = 7.4022
+tags = ["universal", "tier-D", "tier2-d", "char-cover"]
+
+[[deck]]
+name = "D:1117-1605-1606No.1"
+share_code = "IpCwzS4OEZCw6WoOCKCA6ogOCfDQ750PE0AQ9LMPC1Ay9jIPI4EgAsMQDCEwC8kQDLAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "char-cover"]
+
+[[deck]]
+name = "D:1110-2101-2502No.1"
+share_code = "EfDw9DQkFDDi1yYlCqAgu/oWJTEwOJgWHVARp1YMC3GAK9QeEzEwlKgLDJDCuV8PIbAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "char-cover"]
+
+[[deck]]
+name = "D:1103-1201-2302No.1"
+share_code = "AEAwnQkNA0CAkckDEfAwm9kJD1DQP/kNCZHQD5cNDBCQle0JDRAh9AsNDRCA0vQMDEAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "char-cover"]
+
+[[deck]]
+name = "D:1314-1417-1611No.1"
+share_code = "ImDBvdYQHDFhV1oJGNGAV/QPC8DQ9PYSEeAAl5cTHWGA1MQJEtHg1MQdEIEwEPwTD2AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1317-1503-1516No.1"
+share_code = "AnJiNGAMJlASxWMMBpAiyWkMJtCQzYANCBAA0YINCKAg6IMOCIIwapcmCaFxCzEQFbAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1418-1503-1516No.1"
+share_code = "J3IT3UkaA2NjCB4lJXJRWOgPFnJxlPUnIpLjiwgUFLOySJYZJaFT9QcUCTMjHzkhCmEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1216-1503-1516No.1"
+share_code = "BkZmSWUqJ5S2+CEcGaR2hgspHeU1PzcdFDQ1m44lJebmSwsdKGVVBz8XKDZ2CjwpE7QE"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1417-1503-1516No.1"
+share_code = "AmJiR2EQIjDC5x0mGLGiM0UkD1JAR+cYE6GxljMmCJIiHjggJWIRHgMZCTFwO/QZIDAA"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1418-1611-1612No.1"
+share_code = "JkODBdgSKDPTPTAVC7NzjDUaF6NzmJUiG3Q0IB8jEOSSOuwmJnRUSUcnEeMiEvYSEYIC"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1503-1516-1711No.1"
+share_code = "ApJiRWElJOCS5x0gIWHgBpcQIDJhHgMPB0HSBgcIJCJyXjggGHGhk4oTGbIyR0UPJkAA"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1417-1418-1611No.1"
+share_code = "HTBi5SwcJLKCRh0YIaLhHjMPE0IxRQMkI3KCRRwhITIBRgMhGACi5SkiJJFyyzgPIUAA"
+weight = 1.2338
+tags = ["universal", "tier-D", "tier2-d", "target-neighbor"]
+
+[[deck]]
+name = "D:1101-1102-1103No.1"
+share_code = "AOAQfwIHAPAwgD0IAwDQhD4IA0DghT8IA1DwhnkIB2CQiXoIB5CginsIB6Cwi34IB7AA"
+weight = 0.6353
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1101-1116-1403No.1"
+share_code = "IpAA3xwNAPAQ4JcOCQCQ8ZoPCRCg9JsPCUCw9cQYDKFAiskZDFGQldEdDUEQ1NkVDaAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1101-1309-1501No.1"
+share_code = "AEAQyCQPARCQt1UPD0HADbYMECDgf7UPCoBhPQkPD2AQs/MQD6Ahfg4PD2Aw8skMDzAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1102-1104-1211No.1"
+share_code = "ANAg8QQPFhDA8z4PAzDh9HUPF0BQ9rcPC2Bw97gPC3CA+MIPDIEgDcwQDNHADs0QDOAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1102-1710-2104No.1"
+share_code = "HHHhDI0TALEiV1IQGTAxl5MQIMBg4PEPI0CA398gE2Gx1AMPJUEBV9QOAwLgR/EkCXAA"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1103-1204-2103No.1"
+share_code = "AEAw2QwIFDEQk90JFXBx4FcNEPBh2TsQHSBAw9EPDEAw3/QJEHEhCZMMCJEwO+AZHVAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1103-1601-1602No.1"
+share_code = "AqCw+CoPABAw6bUGEGCg9PEOEJCgl/QQDOAwkOoJBnBwwpkPB4CguIYQDNAguD8IDmAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1104-1202-1317No.1"
+share_code = "AJGgWQQTJqAA9EYPJkEwCJcQE4EBOzAUE8ERTDMWE4EwaNEZDVEQldURFACRykkMFaAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1104-1401-1402No.1"
+share_code = "AFBA8hsPASCg9EAPJkGCim8YJqHwlZcZCVJxalcmFaFwEMERDAEQ3MkdDMCS5R0jDmAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1105-1110-1114No.1"
+share_code = "AMFRfU4VHWHStg8HB+GRVn0HFcEg4HsHB6GQK34SIrBgQUEHB6HBtuAgFfEiLCYHErAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1105-1205-1208No.1"
+share_code = "AAHQtxAaALJRGy8YCRAwiZEIF7DwjJUIGdAxjjMICuEALqESCuEgY6MWCjBBhTAIHCAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1105-1403-1407No.1"
+share_code = "AmAAzxwJAKBQzPEMCcCg8u8JDLAwmeUOD/BgmbUQDqBg5bQQC6BQw+YMCfCw8fILD0AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1106-1203-2402No.1"
+share_code = "AJBg0QsNERHh5ygPEkCA9JcPCVBw9aQPCmFBCDAQE4EAO7QTC7FAlsQZDGFAC8kQDLAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1107-1204-1504No.1"
+share_code = "AJBw2ScNAJDA3YMPCECg9I4PCGDg9pcQCVFxBTMQGWExBpMTC7HwO78QDLFQEcURDDAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1108-1110-1417No.1"
+share_code = "AGCB304NIvDA4EQOFQAh9FIPFmAw9pEYCaEQipsjG4JxR7cmFaKCajQUGNFxaToWI5AA"
+weight = 1.4815
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1108-1407-2501No.1"
+share_code = "A0IBLAkRBFKi1VshETJR+I4ZIKFSz80QEFJCi/ghCzEBofYQDWKSS80QHmJBS8ogEFEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1109-1201-1205No.1"
+share_code = "AGCRxhcOACDQ9EUPBEGQC50QCbHQDaIQCtEhDzQQE/FAELkRCwGREVgUFdGATcQMDEAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1109-1316-1512No.1"
+share_code = "IUBh9OwYEaFxliAfIYGRCe8QB6HBC6sQC8FQDbUQDOEAEcMRHCEwE+4TD+EQafEbD7AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1110-1203-1205No.1"
+share_code = "AWGxyg4NFZHi0lMOExHB4p0PChHB454PCiLSDEkRFbKCD1kRDfIxEMUSDRJBTscVDdEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1111-1202-1307No.1"
+share_code = "FqCwtBcLAFGhWHQVF4BBxSsMF1HRZ30eCHCQ8ZQPCUFAApUQGaExC5MQIOEAEqUbCrAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1111-1315-2206No.1"
+share_code = "FpGyWQsVHZLhHeEPHkAR9CwPCWFxOzMUFcFxirkYG6KQBMkgDEKQBtEgDWEREEkUFMAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1112-1511-2205No.1"
+share_code = "G0OTx+EbG0NzjFwdG5MTOU4aG6MTluoeEVNDr1kfHLPTnLscC7PT3VkREWND6jkfH0IC"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1113-2104-2206No.1"
+share_code = "GwABxo0OIACy31IPHEEgkPQhDBFhM9QhIRDg+PwPFcFxM8IODQHyaR4PFYFx1GkQGbAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1114-1209-2601No.1"
+share_code = "EZGBON0TA4Cx9OAPCUFxCDAQE4EBOzETE7ERaJMWGYEyihEYDKGgENURDQBQytkZDVAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1114-1312-2402No.1"
+share_code = "EjLilG4MHlHStncMGNFh1YUOCUFR24YQCUFh94cUGLLyPIARFMIyDTQeFkJy1VgQGkEB"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1114-1512-2402No.1"
+share_code = "HXHRZ+wfEWDg2nwPCUBx9DAPE2AB9lcQGIEhCIITDLFAO8QUDMGQiskYDaEQ1NEdFkAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1115-1202-1211No.1"
+share_code = "AECixBUVFqDA4kYOFiExiWMPCWDQ9p0WFIGBaEgfG4FxabcWC5Fg1L0dFUCBtlgODBAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1115-1407-1415No.1"
+share_code = "AlAC5gkPISBS9AwPIEDA9X0PCWFwBZcTE7ExxDMcGUExDJMQDMFgPsYTDeGw1OUdDkAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1115-2102-2404No.1"
+share_code = "FQAS4BUPEUBR9FUPFVBR9oIPGGAg/LYPC8Fg28EdDLERCjgRExGCaR0dDUHw1N8jDmAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1116-1317-2103No.1"
+share_code = "IzED9WEQFUIRWNwUFFKx1eARIcID6ToREYIyDTYaFDGx2pgRD4IC6VgOCpNyOtUaETEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1116-1511-2704No.1"
+share_code = "IkAB9N8PHmDi9iMYIqEwipccCaFw3KQdCsFBL6sTGrGxO8EQHIERCMoeISHS4lASD/AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1201-1202-1305No.1"
+share_code = "AEGgERULAJCQt94RCwFwFLYLCYBQu4ALDzBAReEFCxCwx5ULDIBwRpcODiAQubMODyAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1201-1211-2504No.1"
+share_code = "FlHCB1YQAHCSs1INI4IyalkmJbLiajgUJYCys1kNI1GAgboNDVKCM14mJLBxuoEkBHAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1201-1506-1508No.1"
+share_code = "AFCQySkNERCh0SMTB3DB3isOEnCw55EOCYDQ6J0PE1BB+TQQC6HRCzYQDLEgD8IRDBAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1202-1307-1405No.1"
+share_code = "AuKiyyAOA5JyzFUOCqKC94wRClKi+JkRC9Jy/58SCyPSBLwSDbOiEL8SDfPSEsATDQIC"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1202-1711-1712No.1"
+share_code = "AEGik0kOJbJCRVIPEECQ68YdD0IiVzgkEDCR2QwWJEFx25MkJFJyTDgdDLFgDPINFpAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1210-1306No.1"
+share_code = "FTHx1AwUAoJhOXsOCLGh4n4PCBHS4y0PEyHB9ZgQFGFC9zURDLLyDDcRFMJhDcYRDuEB"
+weight = 1.2338
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1303-1305No.1"
+share_code = "AbAw4xUOADCw5E8OBEDw7ZcPCSBw9LwPC0HAAr0QCyHQA8gQDDGAC9IQDbGQDNkQDcAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1310-1508No.1"
+share_code = "EaCRyRoTALGwI90TDwBgycoTDTARwzMLEELgN/EJE3AA8ZcTELCBxAgMEUEwEdEPDGAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1317-1401No.1"
+share_code = "JqIAagsZAVGiimgYJqCC9mYPJmBg8lYPJiAy8WMPCRFwM5cTDTHgAvQQDyFAV+0VJnAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1406-2202No.1"
+share_code = "AJGwDh8RAzBh8woJDHGQC9kND5Ag9vEPDiAQ0uEPDFCB9QsPEWAwyPENDyAw4uIQDOAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1203-1601-1608No.1"
+share_code = "GeHB6gwPA5Gh62cPGaHy8pAQChFx85gQDCFB9LUQDDHR9r4QFGFi9zcQGdNSa4YnDqEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1204-1303-1305No.1"
+share_code = "AKDAyhMNAWBQ1k8NBJDw2YMNCLAw45cOCTFwA7MQCzEwBb0QDGGAC8gQDLGQDMkQDMAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1204-1407-1417No.1"
+share_code = "AHDC1ywNApEAOEghItDw5oEPCRBw8ZoPCmFwArMQC1FQBrgQC7GwD8ERDDEwFMwdDUAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1205-1211-2101No.1"
+share_code = "FiDA9A0PA0BB9kgUFMGBTIEbG6Fw+LYgDDJgA8kgDUIRBjcWH5FxzPccFcGg3OIMDmAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1205-1407-1418No.1"
+share_code = "AfPRUyEPJWGB8HoQCRHS8mQQCkGx9bwQDGHT9zMQJIIxlsQkDYKSC2cRF6JzDB0SJREB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1205-1603-2601No.1"
+share_code = "AnDAyTsMAJDQ6YwOCJDA6pwOCaDQ9J0PC0Aw/bMPC9GQC7kQC7GwDrsQC+HQD8IRDEAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1207-1303-1511No.1"
+share_code = "AWIxHt8ZANHwM5QVHYFA98gZCdJgA8cWFmBhl8EJC8GRV/cME4Ex4tQECfBwT5UVGHAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1208-1211-1216No.1"
+share_code = "AUEBlGwPI0KyHB0jH1JRM/UMIBFxivcfH0FCZhwlGaJCM1ojH1BhTPYMFhJhPvcYD6AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1208-1707-2207No.1"
+share_code = "FlEB/REQI2Ej9VMOJUJxN/MaD1ET9yYQHsNCa1UeBUHD80gUGmFR4k0nFqNCRGUXI0EB"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1209-1412-1413No.1"
+share_code = "EaCB0b0NHZBQ2ZcTCYBw5aQOE1AR9DEPE0ExOzMTFbJxa5MQGcEwDMYRDAFgEMoaDDAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1210-1211-1505No.1"
+share_code = "FEHxU2wOAiCBtOcPDRGgieILDFAw9sIPGGEAdfEMDyFAEJcXC1Awl/cOExBgyckGD0AA"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1210-1411-1703No.1"
+share_code = "FaDA0TENFBDx1VMNFaAx9GoPB0DB9TAPE2AB9jEPFHGBCEgQDIEwO8QQDJFAC8oRDDAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1211-1213-1317No.1"
+share_code = "G0AS4WAOFhLCUhsdIUGy1GMdILEi2wIUI8FyTBwUIbHCSx4mITHiLxMSIfIwBvQgD2AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1211-1310-1411No.1"
+share_code = "FWDBxhkMFpDBySINFhCg0ZEVE6AB9EgPFFCB9oEWGIERCrcQE9FhDzYQDPFAacQWDJAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1211-1412-1703No.1"
+share_code = "AxAR8b0PFkDB9r8PBnDR+EcPE5BA/LMPC9BQ/rgQCzHQaMMQDKFgC9kQGLGBDokdD8AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1211-1516-2204No.1"
+share_code = "F7LDhmIYGJIDCB4ZJqLhhZ4REDNCWwQQGUNCbMwnJLKT1F8kHpIxi54mGaJSCHomHbEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1213-1217-1608No.1"
+share_code = "KBLD444QHSIT5LYaKJPji5ERCULC9oERG2IS+JcRDYIE+jMoJaMUDTQSJbMkx1QeEFIC"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1214-1315-2206No.1"
+share_code = "HkLiBb0VIcKyTb8ZH6ISi+IcCqJyu60eHLKS+rohFzNiBKIhIkPRBeIhD2MRB/UgEJEB"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1215-1502-1508No.1"
+share_code = "I9GgNiUMEVGi1FIJDhGBijYJGAEBaVghC+Dw550dEUEyIx4MCVHQPugYJaGxI2kOI3AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1216-1407-1417No.1"
+share_code = "ImDA8iAPIyCw9FwPCUFxAzMQEzExO1cTFbFxipMYIaLQHuUhDuJSOEUjJIJSR0YkJHAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1216-1709-1711No.1"
+share_code = "JDGSijsYHKFxy8kcGLFB04QdITLQB+shDuKyHkUjJIJSR0YkD3JAXvQmD7Fh3AMgEHAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1217-1411-1705No.1"
+share_code = "J5HCyl0KBNExvdsQDGHBnfUQEVJRDJ0KDNHTfW8MB5HyexANEXGykmsMETFRwvUMDDEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1217-1418-2206No.1"
+share_code = "KCLE/g0mJmOEhlQXGnJD5NYlFSMzzdYmJmJT9sQRHkOyN+MmJlKy/uQXJXQjTTcQHhIC"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1217-1609-2206No.1"
+share_code = "HCJE5G4RIhK083ARKDLj9qkRFUIz+DURHGTTCK8iDmQybNsoD6OSx+AeEFMSzuMeEMIC"
+weight = 1.8513
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1217-2206-2603No.1"
+share_code = "HRIk824RIkK09nARKILj/rciHWRSCLYlDYTSO8UlJpT0SVQoEKQSbOMSELMiDeQYEZIC"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1301-1417-1605No.1"
+share_code = "IrLACBEYAkDgls8lFsCRxYIMGEEBh/QUD3FxrYMKHyKBX00cB8KQNrojCBBg2awLFOAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1302-1406-1407No.1"
+share_code = "AUDw7yAFAcAhs+cKGsAxW4gLC1Aw5eYNBZDBuA0ICNDRtNEEC+BQ5VsKEMDQ5rgEC+AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1303-1310-1403No.1"
+share_code = "AbHA1BMdEbGS1FIPGVBQT6QNJ5FBuTMVD3BC9kcTGzCQl08NE5KxR9sKD0BA4+MVE3AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1303-1407-2301No.1"
+share_code = "AtEx5CEPBDFx5VAPBUHx8nQQChER85gQCkFx9rYQDGFR98IZDaIRi8kkDYKRDMoRDrEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1303-2401-2601No.1"
+share_code = "AmExxzoOBBGx0lAOBVHx35gQFFEC9zEQFGIyCTQRFIJBPMIRDbISDDcRFMJhDcURDeEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1305-1308-2304No.1"
+share_code = "AWFRfl8YASCAyd4QFZGiVwMVE2AweoMJEHCQ13sYHSBA1+MkFgFiV1MVCWFwzOMdFkAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1305-1604-2605No.1"
+share_code = "AqDS6UoZATBQUd4QJsGhkzEPFCDBaQgLJKBAadQJFLHAMekQJoCgl/QQCcBw1LoPECAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1306-1401-2701No.1"
+share_code = "AaCgyTwPASBg8dsPEZExChMPD0CA9vUPD4CQ9fEQDLCA7c0JDnDQycgMCdFwC/QPECAA"
+weight = 1.2338
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1306-1705-2401No.1"
+share_code = "ARBg0TMNA1CQ1XUNCeBw8p0PCUDQ9KMPClAw9qQPC9EQCLEQDIEgC8IQDLGQDskQDeAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1307-1418-1503No.1"
+share_code = "A4JjrUklArFxjt8JCrKCsBIJDOFDm0ISJkIR51QJDgKRTrUaJyGTm1QHGiLRubYMClEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1309-1404-1709No.1"
+share_code = "AUGRWscPAQDQ8JcPCUBx9J4PGmDB+awUGMFBTIQbDKEwuskcDbEQy9EQE7BxWZQIGWAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1309-1605-2601No.1"
+share_code = "A5Cw6i4OAaCQ9IgPCFCA9p0PCWDQ/bMQCyEwArwQC6HAC8kQDLGQDtcQDeHQD+kQDvAA"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1310-1317-1408No.1"
+share_code = "EkGR9SIQJ1ED92QQCsFy/VgaGlIylpQeDrKz3HURD6IxC+QRD7JB1eUeEEIhrPMbELEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1310-1608-1612No.1"
+share_code = "JpDR6hkOGKDC9HIPJ0Ah9o8PCVFwlaQdCrFB2zMdE0Ex1FcmFaJwat4TJLFAO+kZDlAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1310-2206-2704No.1"
+share_code = "EcGSigsYHqHglsYZDGJgBckgDFKQE9AhDTIQHtEhIeHQE/QRDzFB1EsdFEGx3EwdFMAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1311-2501-2603No.1"
+share_code = "HEEi9UAcBFGiwwYZGUJyiNUZJULjREUMDvFCjEQJFsGR2MMOCEFijAYcCFFh2PUMHvEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1312-2402-2601No.1"
+share_code = "FuHRNh4TA2Cx2nYQF8FgDIYTCLFgO4UPCFFRM38TFzDxl1cJFXBxtZMLGVAy9k4PJGAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1313-1412-2303No.1"
+share_code = "G4HRWR0VGJKxHeMnHkAx9EgPFEGBCIIQDYEQTNEUDcFAaNQWFoFgitkYDaGRSTgUE5AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1314-1411-1511No.1"
+share_code = "HaFiwl0fHoLziB4RGrLhyfcdChLCk+keCkLCiz4MHtFB9/UaECFC9twUGdJyi90dI4EB"
+weight = 0.8234
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1314-1603-1709No.1"
+share_code = "HxNz9S8SH0Nk+MsSH2OT+owSDYNz/KwSDqOE/vgSJsMjAMUSD+SEBE0TENSTEfQUEgMD"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1314-2105-2203No.1"
+share_code = "JtFS9ccQFkLiackXHYKDi1kZF6ITlhwhImOyB7oiHDOTFB0iIuPCHzkeFsKS3VoaIuEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1315-1410-1413No.1"
+share_code = "AgAx9N4PHUFRTOEUHsERirkYG6GRuvQbDKKQA9EgDUIRBmYgH2Fh3PYdE8CAs94LDzAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1316-1317-1403No.1"
+share_code = "IkFh5B0PJzED5WQQJyEx85gQCkFy9VgQFmFy97oRHDKRBMsUDbKh3NoeDrKR1dweKEEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1316-2203-2205No.1"
+share_code = "IiFi418QGkGS9WIVF8ISTZIZGqITixweIjKy3LoeHLOTFB0iIjPDHx4iJOJxr+IbD+EB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1317-1411-2602No.1"
+share_code = "EXBiymAQFWHAV9sZJVHhV5MmDzFhCEcMD5FAM9kSE6ExR5MdDECg9fQTE7GwKskQCWAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1317-1711-1712No.1"
+share_code = "KDQEZVYiJnOUlR8QELSzYAUVJrJ0f0cWJnRSSZkOEqNkEgkaJaODjAUSJ2TiOvYRG0IC"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1401-1502-1703No.1"
+share_code = "AiBQ8xoPAzAQ9JEPCUBw9Z0PCVDQ9r0PC2DQ/cgQDKGAC8kQDLGQDu0QD+EQD/IQD/AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1401-1702-1706No.1"
+share_code = "A0EBDBwOAbCgbNsODsHAO2wZFTFwV4MTELLAXJcTDhCxgzMZEDBh9gYdE0ARlzMPHWAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1402-1611-2601No.1"
+share_code = "AZCx6dYOA6Cw6lcPJkDy9G8QFzHwA5cYCaFxipMjGYIwR74kC3LgaskmDKGSEFIRDgAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1403-1608-1610No.1"
+share_code = "AcHB3M0dGEHB1I8aHPDxxs8MCWFwuZcbFZFx21cdDbGwO+kTDrGQr+oZDhCg9PYPHUAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1404-1408-1702No.1"
+share_code = "AcDQ5SEOA1AA5lkOBWCQ8GwPBgDB9mQPFmBB+JMPGYExAzYQEzFgS8MUDLIyalImJaAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1405-1602-1603No.1"
+share_code = "A6HB9R8QA0KxTVsVGsISi5IZCqLBr54bCuLS1LoeHDKS3DgeGrJC1ZUeH8Jx3esUD3EB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1406-1701-1702No.1"
+share_code = "AbDw7DAPAsDw/GwbBqHAupcgGTIxA58gGULxBMIgHGIgBs4hDPLgH9scJcHAzOsZDjAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1407-1417-1704No.1"
+share_code = "AmAA9DIPIkDA+FwPBYDB+WMPFpEwBZsQC1HR+GcfFoJyHlIhJeHACuUQDqFQ1OYdDkAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1407-1706-2402No.1"
+share_code = "A1EC5h0PEmHh55gQChFx8scQDUFh9coQDVGR984QDWLRC9IRDrISDDkRFMKBDd4RD+EB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1408-1703-1711No.1"
+share_code = "JLCQ7CEOA8AQ9KQPCkBB9mQPFmFBlYQZGFFC21odJbKgR9QkDXFCClIQJaHA1OsdDkAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1410-1608-1610No.1"
+share_code = "HLDQ6SMOGJDB6o8OHKDx8c8PCBBg9JcPCUBw9qQPFWFxO1cTC7FAr7YaC/Fg1MAdDUAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1411-1509-2504No.1"
+share_code = "FSDB9F0PJUBh9WAPFmAA9pcTCbFxijMZE1EwlcMdDbGy21EQDqFwE+cRDjGA1OgdD0AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1411-2406-2703No.1"
+share_code = "FfHBoaYaGhBR3qgOGlCQ5ZcPCRBx8Z4PGSDg9LYPC0Bg+b0UC8HRTDUQE7FQr88aDPAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1413-1513-2501No.1"
+share_code = "HYBQ8ToPHhDR9PAPH0AA9n0PCWBw+ZcPFpFxBGcTDdGQPdkQDcHQDOcdDkFw1OgPDiAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1414-2502-2504No.1"
+share_code = "H5Ch9B8PJUJiUVIhIbLgKeclIdDC6BwkIRAx59shIOJiBhsfFJLAQdEhDjCC0V0dIrAA"
+weight = 1.8513
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1416-2305-2702No.1"
+share_code = "H0DB9HMUIsERTHwjF4LBOKsiGqKxKsEjHJIROcolHNKhXYUdGEFSzFoYJaGiih0eD4AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1418-1612-2603No.1"
+share_code = "JqHSikgcG7IhBy4gCXJxHpMhGeIyOB0kDnKQR+klDuGgEOodJMFSO0UQDzFAA/QLGOAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1503-1702-2302No.1"
+share_code = "AxAA9CYLA8CArd4JE0EwPvYWCWBAwIALE9CBYtQGCCAA9sgVB3FBMz4HCUFQ1PQWEGAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1507-2208-2504No.1"
+share_code = "FYED6WMQJkFi9UUQJ2FT92YQKMGj/XsXFIJi3DceKLOzXnwmItPTa1wnD6JxaugXD5EB"
+weight = 1.4815
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1511-2405-2503No.1"
+share_code = "F0AR8t8YF6Agwd4PDyFAyvkQD6GShVEODoBwm+cYF1Gge5sYDqGBq8oPD2Fgq8EQD6AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1517-2208-2504No.1"
+share_code = "J+Ij63ceJrNjZlMkEIFRmPUPEYLD1WYeGrIz6x8PGoFT6EgREMFD6FwaEDIjukgcIpEB"
+weight = 2.4688
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1603-1607-2403No.1"
+share_code = "FZEh7y0PF+Hi9S8QE0LhBJgRCjJyPFgUFrJyi5QZDKPhOb8kDYORSMolJnIhEeoSDwEB"
+weight = 0.6353
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1607-1612-1711No.1"
+share_code = "JUGT9W4UF7LiaS8ZCqJxi6UaFFIyl1ghGnMxCNUiDuNDHx4kD4ORSOolJXJTEUYeEMEB"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1612-1703-2105No.1"
+share_code = "JkJRizIZJ6LT1FkeJjKD3BweIrKx+bUgDINBB7chDGNiFIUiGTNBH9EiJuMhHfUiEMEB"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:1708-2203-2207No.1"
+share_code = "FjHyeCIlFTHhh4glGtIyXx0dDRHR0TodEDAQ/v4dJZIxX9MlJaHRAYclI6Ey2UMXI4AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:2101-2206-2404No.1"
+share_code = "A7FCigsMFSASwlIQILDh+GggFODQ8fQVFVFwV/EVI1Bg9MwHDwGBTYoPFpCA+XAMEMAA"
+weight = 3.7026
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:2105-2208-2503No.1"
+share_code = "JUBS9GIUF8EiTGUWJoFRaHsYG6FxircZIVGylRshDTIQE9EhIeLCHhwQFaGR3FkdD8AA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]
+
+[[deck]]
+name = "D:2207-2305-2702No.1"
+share_code = "H6HBynMYInEihyUnIlBR9P8YF6HBinwbGqGx6KseHIERDsEQE+FRDzUcGMFB1IUdHEAA"
+weight = 7.4065
+tags = ["universal", "tier-D", "tier2-d"]

@@ -350,6 +350,10 @@ pub struct CardInst {
     pub not_initial: bool,
     /// True when created via `:createPileCards` (`skill_context.ts:1530`: `variables: {}`).
     pub uninit_vars: bool,
+    /// True strictly when the card's identity in hand is publicly revealed to both players
+    /// (e.g. returned from board via `unequip`/`unsupport`, stolen, or explicit wire `def_id != 0`).
+    /// Never serialized into canonical JSON; matches `ShadowSession` 1:1 for zero-leak train-serve parity.
+    pub is_revealed: bool,
     pub vars: [i32; 3],
 }
 
@@ -681,7 +685,11 @@ pub struct GameStateV2 {
     pub prev_phase: Option<PhaseKind>,
     pub round: u16,
     pub current_turn: u8,
+    pub round_first_player: u8,
     pub first_end_player: u8,
+    /// Publicly committed PlayCard counts per player across the 32 universal threat buckets
+    /// (incl. `EventCardPlayNoEffect`, excl. `EquipOverridden`). Wire-safe and zero-alloc.
+    pub public_played_buckets: [[u8; 32]; 2],
     pub winner: u8, // 0, 1, or 255 (none/draw)
     pub waiting: WaitingV2,
     pub step_count: u16,

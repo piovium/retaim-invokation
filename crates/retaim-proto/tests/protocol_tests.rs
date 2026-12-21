@@ -4134,7 +4134,8 @@ fn shadow_session_tracks_opp_public_and_generated_hand_slots_without_obs_leak() 
     assert!(tracked.opp_known_hand_slots(&st).is_empty());
 
     // Zero leak check: even WITH 9001/9002 tracked in `opp_known_hand_slots`, `encode_actor_features`
-    // on `build_game_state` MUST NOT expose opponent hand IDs.
+    // MUST NOT expose opponent hand IDs or tuned card 9002; only the publicly played EventCard 116144
+    // may appear in `opp_public_played` global slot `[100..132]` (if obtainable).
     let mut tracked_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tracked_tok = [0i32; NUM_ENTITY_TOKENS];
     let mut tracked_eq = [0i32; CHAR_EQUIP_SLOTS];
@@ -4149,7 +4150,14 @@ fn shadow_session_tracks_opp_public_and_generated_hand_slots_without_obs_leak() 
         &mut tracked_tok,
         &mut tracked_eq,
     );
-    assert_eq!(base_obs, tracked_obs);
+    let played_bucket = retaim_core::REGISTRY_V2
+        .find_entity(116144)
+        .and_then(|di| retaim_core::encoder::threat_bucket_for_def(&retaim_core::REGISTRY_V2, di));
+    let mut expected_obs = base_obs;
+    if let Some(b) = played_bucket {
+        expected_obs[100 + b] = 0.25;
+    }
+    assert_eq!(expected_obs, tracked_obs);
     assert_eq!(base_tok, tracked_tok);
     assert_eq!(base_eq, tracked_eq);
 }
@@ -5814,6 +5822,27 @@ fn fail_closed_replay_recovers_select_card_and_mid_skill_choose_active_and_rejec
     st_select.player[0].hand_card.clear();
     st_select.player[0].legend_used = true;
     st_select.player[0].status = pb::PlayerStatus::SelectingCards as i32;
+    // Mirror real wire removal of the played event card so `public_played_buckets` stays in sync.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_select.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 901,
+                            definition_id: 330012,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
     let select_req = pb::Request {
         request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
             candidate_definition_ids: vec![300008, 300009],
@@ -6150,6 +6179,27 @@ fn fail_closed_replay_rejects_aura_energy_hand_order_summon_var_and_opp_support_
     ];
     st_select.player[0].legend_used = true;
     st_select.player[0].status = pb::PlayerStatus::SelectingCards as i32;
+    // Mirror real wire removal of the played event card so `public_played_buckets` stays in sync.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_select.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 901,
+                            definition_id: 330012,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
     let select_req = pb::Request {
         request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
             candidate_definition_ids: vec![300008, 300009],
@@ -6230,4 +6280,198 @@ fn fail_closed_replay_rejects_aura_energy_hand_order_summon_var_and_opp_support_
         ..Default::default()
     });
     assert_falls_back("character entity drift", &st_ent);
+}
+
+#[test]
+fn v6_final_shadow_session_tracks_first_player_public_played_and_revealed_opp_hand() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, ENTITY_ID_BASE, NUM_ENTITY_TOKENS,
+        OPP_KNOWN_HAND_TOK_START, encode_actor_features, threat_bucket_for_def,
+    };
+    use retaim_proto::session::ShadowSession;
+
+    let reg = &REGISTRY_V2;
+    let strategize = 332004u32;
+    let paimon = 322001u32;
+    let artifact_old = 312001u32;
+    let artifact_new = 312004u32;
+    let strat_idx = reg.find_entity(strategize).unwrap();
+    let paimon_idx = reg.find_entity(paimon).unwrap();
+    let art_old_idx = reg.find_entity(artifact_old).unwrap();
+    let art_new_idx = reg.find_entity(artifact_new).unwrap();
+    let strat_bucket = threat_bucket_for_def(reg, strat_idx).unwrap();
+    let paimon_bucket = threat_bucket_for_def(reg, paimon_idx).unwrap();
+    let art_old_bucket = threat_bucket_for_def(reg, art_old_idx).unwrap();
+    let art_new_bucket = threat_bucket_for_def(reg, art_new_idx).unwrap();
+
+    let mut st = sample_pb_state();
+    st.round_number = 2;
+    st.phase = pb::PhaseType::Roll as i32;
+    st.current_turn = 1;
+    st.player[1].hand_card = vec![
+        pb::EntityState {
+            id: 9501,
+            definition_id: 0,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 9502,
+            definition_id: paimon as i32,
+            ..Default::default()
+        },
+    ];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Opponent commits: EventCardPlayNoEffect (strategize), EquipOverridden (artifact_old, must NOT count),
+    // Equip (artifact_new, MUST count), CreateSupport (paimon, MUST count), ElementalTuning (must NOT count).
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9601,
+                                definition_id: strategize as i32,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::EventCardPlayNoEffect as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Character as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9602,
+                                definition_id: artifact_old as i32,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Character as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9603,
+                                definition_id: artifact_new as i32,
+                                ..Default::default()
+                            }),
+                            reason: pb::MoveEntityReason::Equip as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Support as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9604,
+                                definition_id: paimon as i32,
+                                ..Default::default()
+                            }),
+                            reason: pb::MoveEntityReason::CreateSupport as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9605,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            reason: pb::RemoveEntityReason::ElementalTuning as i32,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    let shadow = session
+        .prepare_decision(&st, &req)
+        .shadow_game
+        .expect("shadow game");
+    assert_eq!(shadow.state.round_first_player, 1);
+    assert!(!shadow.state.players[1].hands.as_slice()[0].is_revealed);
+    assert!(shadow.state.players[1].hands.as_slice()[1].is_revealed);
+    assert_eq!(
+        shadow.state.players[1].hands.as_slice()[1].def_idx,
+        paimon_idx
+    );
+
+    let mut expected_buckets = [0u8; 32];
+    expected_buckets[strat_bucket] += 1;
+    expected_buckets[art_new_bucket] += 1;
+    expected_buckets[paimon_bucket] += 1;
+    assert_eq!(shadow.state.public_played_buckets[1], expected_buckets);
+    if art_old_bucket != art_new_bucket
+        && art_old_bucket != strat_bucket
+        && art_old_bucket != paimon_bucket
+    {
+        assert_eq!(shadow.state.public_played_buckets[1][art_old_bucket], 0);
+    }
+
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+    encode_actor_features(reg, &shadow.state, &[], 0, &mut obs, &mut tok, &mut eq);
+    assert_eq!(obs[64], 1.0); // seat 0
+    assert_eq!(obs[65], 0.0); // round_first_player is seat 1, not seat 0
+    assert!(
+        (obs[100 + strat_bucket] - 0.25 * f32::from(expected_buckets[strat_bucket])).abs() < 1e-6
+    );
+    assert!(
+        (obs[100 + art_new_bucket] - 0.25 * f32::from(expected_buckets[art_new_bucket])).abs()
+            < 1e-6
+    );
+    assert!(
+        (obs[100 + paimon_bucket] - 0.25 * f32::from(expected_buckets[paimon_bucket])).abs() < 1e-6
+    );
+    assert_eq!(
+        tok[OPP_KNOWN_HAND_TOK_START],
+        ENTITY_ID_BASE + i32::from(paimon_idx)
+    );
+    assert_eq!(tok[OPP_KNOWN_HAND_TOK_START + 1], 0);
 }
