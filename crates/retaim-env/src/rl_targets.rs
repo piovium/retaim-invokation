@@ -104,6 +104,18 @@ pub struct GaeTargetsSummary {
     pub adv_scale: f32,
     pub pwin_brier: f32,
     pub adv_std: f32,
+    pub mc_grounded_frac: f32,
+    pub pwin_brier_mc: f32,
+    pub pwin_brier_boot: f32,
+    pub pwin_brier_mc_r0_2: f32,
+    pub pwin_brier_mc_r3p: f32,
+    pub pwin_log_loss_mc: f32,
+    pub adv_mean_s0: f32,
+    pub adv_mean_s1: f32,
+    pub pwin_bias_s0: f32,
+    pub pwin_bias_s1: f32,
+    pub mc_brier_s0: f32,
+    pub mc_brier_s1: f32,
 }
 
 pub struct GaeTargetsInput<'a> {
@@ -176,6 +188,8 @@ pub fn compute_gae_eor_hl_targets(
     assert_eq!(out.aux_char_surv.len(), batch_total * 6);
 
     let mut last_gae = vec![0.0f32; n];
+    let mut is_mc_grounded = vec![false; n];
+    let mut grounded_buf = vec![0u8; batch_total];
     let mut advantages = vec![0.0f32; batch_total];
     let mut returns = vec![0.0f32; batch_total];
     let mut z_targets = vec![0.0f32; batch_total];
@@ -187,6 +201,10 @@ pub fn compute_gae_eor_hl_targets(
         for (i, gae_slot) in last_gae.iter_mut().enumerate() {
             let idx = row + i;
             let is_done = inp.done_buf[idx] != 0;
+            if is_done {
+                is_mc_grounded[i] = true;
+            }
+            grounded_buf[idx] = u8::from(is_mc_grounded[i]);
             let non_term = if is_done { 0.0 } else { 1.0 };
             let (nv, na) = if t == t_steps - 1 {
                 (inp.next_vals[i], inp.boot_actors[i])
@@ -310,13 +328,52 @@ pub fn compute_gae_eor_hl_targets(
     let mut brier_sum = 0.0f32;
     let mut lm_sum = 0.0f32;
     let mut adv_sum = 0.0f32;
+    let mut adv_sum_seat = [0.0f32; 2];
+    let mut lm_sum_seat = [0.0f32; 2];
+    let mut mc_cnt = 0.0f32;
+    let mut boot_cnt = 0.0f32;
+    let mut mc_brier_sum = 0.0f32;
+    let mut boot_brier_sum = 0.0f32;
+    let mut mc_ll_sum = 0.0f32;
+    let mut mc_r02_sum = 0.0f32;
+    let mut mc_r02_cnt = 0.0f32;
+    let mut mc_r3p_sum = 0.0f32;
+    let mut mc_r3p_cnt = 0.0f32;
+    let mut mc_cnt_seat = [0.0f32; 2];
+    let mut mc_brier_seat = [0.0f32; 2];
+    let mut mc_bias_seat = [0.0f32; 2];
     for i in 0..batch_total {
         let lm = inp.learner_mask_buf[i];
+        let seat = usize::from(inp.actor_id_buf[i] & 1);
         adv_sum += advantages[i] * lm;
         lm_sum += lm;
         if lm > 0.5 {
-            let d = inp.pwin_buf[i] - z_targets[i];
-            brier_sum += d * d;
+            adv_sum_seat[seat] += advantages[i];
+            lm_sum_seat[seat] += 1.0;
+            let p = inp.pwin_buf[i];
+            let z = z_targets[i];
+            let d = p - z;
+            let sq = d * d;
+            brier_sum += sq;
+            if grounded_buf[i] != 0 {
+                mc_cnt += 1.0;
+                mc_brier_sum += sq;
+                let pc = p.clamp(1e-6, 1.0 - 1e-6);
+                mc_ll_sum += -(z * pc.ln() + (1.0 - z) * (1.0 - pc).ln());
+                if inp.cur_round_buf[i] <= 2 {
+                    mc_r02_sum += sq;
+                    mc_r02_cnt += 1.0;
+                } else {
+                    mc_r3p_sum += sq;
+                    mc_r3p_cnt += 1.0;
+                }
+                mc_cnt_seat[seat] += 1.0;
+                mc_brier_seat[seat] += sq;
+                mc_bias_seat[seat] += d;
+            } else {
+                boot_cnt += 1.0;
+                boot_brier_sum += sq;
+            }
         }
     }
     let lm_denom = lm_sum.max(1.0);
@@ -333,6 +390,62 @@ pub fn compute_gae_eor_hl_targets(
     }
     let adv_scale = ema_adv_std.clamp(ADV_SCALE_MIN, ADV_SCALE_MAX);
     let pwin_brier = brier_sum / lm_denom;
+    let mc_grounded_frac = mc_cnt / lm_denom;
+    let pwin_brier_mc = if mc_cnt > 0.0 {
+        mc_brier_sum / mc_cnt
+    } else {
+        0.0
+    };
+    let pwin_brier_boot = if boot_cnt > 0.0 {
+        boot_brier_sum / boot_cnt
+    } else {
+        0.0
+    };
+    let pwin_brier_mc_r0_2 = if mc_r02_cnt > 0.0 {
+        mc_r02_sum / mc_r02_cnt
+    } else {
+        0.0
+    };
+    let pwin_brier_mc_r3p = if mc_r3p_cnt > 0.0 {
+        mc_r3p_sum / mc_r3p_cnt
+    } else {
+        0.0
+    };
+    let pwin_log_loss_mc = if mc_cnt > 0.0 {
+        mc_ll_sum / mc_cnt
+    } else {
+        0.0
+    };
+    let adv_mean_s0 = if lm_sum_seat[0] > 0.0 {
+        adv_sum_seat[0] / lm_sum_seat[0]
+    } else {
+        0.0
+    };
+    let adv_mean_s1 = if lm_sum_seat[1] > 0.0 {
+        adv_sum_seat[1] / lm_sum_seat[1]
+    } else {
+        0.0
+    };
+    let pwin_bias_s0 = if mc_cnt_seat[0] > 0.0 {
+        mc_bias_seat[0] / mc_cnt_seat[0]
+    } else {
+        0.0
+    };
+    let pwin_bias_s1 = if mc_cnt_seat[1] > 0.0 {
+        mc_bias_seat[1] / mc_cnt_seat[1]
+    } else {
+        0.0
+    };
+    let mc_brier_s0 = if mc_cnt_seat[0] > 0.0 {
+        mc_brier_seat[0] / mc_cnt_seat[0]
+    } else {
+        0.0
+    };
+    let mc_brier_s1 = if mc_cnt_seat[1] > 0.0 {
+        mc_brier_seat[1] / mc_cnt_seat[1]
+    } else {
+        0.0
+    };
 
     hl_gauss_targets_into(&returns, out.hl_targets);
     for i in 0..batch_total {
@@ -359,5 +472,99 @@ pub fn compute_gae_eor_hl_targets(
         adv_scale,
         pwin_brier,
         adv_std,
+        mc_grounded_frac,
+        pwin_brier_mc,
+        pwin_brier_boot,
+        pwin_brier_mc_r0_2,
+        pwin_brier_mc_r3p,
+        pwin_log_loss_mc,
+        adv_mean_s0,
+        adv_mean_s1,
+        pwin_bias_s0,
+        pwin_bias_s1,
+        mc_brier_s0,
+        mc_brier_s1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_mc_grounded_brier_from_bootstrap_and_tracks_per_seat() {
+        // n=2 envs, t=2 steps. Env 0 finishes at t=1 (seat 0 wins -> z=1 for t=1, z=1 for t=0).
+        // Env 1 never finishes (pure bootstrap off next_pwins=0.5).
+        let n = 2;
+        let t = 2;
+        let bt = n * t;
+        let val = vec![0.0f32; bt];
+        let pwin = vec![0.5f32, 0.5, 0.5, 0.5];
+        let logp = vec![-0.1f32; bt];
+        let rew = vec![0.0f32, 0.0, 1.0, 0.0];
+        let done = vec![0u8, 0, 1, 0];
+        let winner = vec![255u8, 255, 0, 255];
+        let actor_id = vec![0u8, 1, 0, 1];
+        let lm = vec![1.0f32; bt];
+        let sp = vec![1.0f32; bt];
+        let cur_round = vec![1u16, 1, 3, 2];
+        let cur_hp = vec![0i16; bt];
+        let cur_alive = vec![0x3Fu8; bt];
+        let fin_hp = vec![0i16; bt];
+        let fin_alive = vec![0x3Fu8; bt];
+        let next_vals = vec![0.0f32; n];
+        let next_pwins = vec![0.5f32; n];
+        let boot_actors = vec![0u8, 1];
+        let boot_rounds = vec![3u16, 2];
+        let boot_hp = vec![0i16; n];
+        let boot_alive = vec![0x3Fu8; n];
+        let mut packed = vec![0.0f32; bt * 9];
+        let mut hl = vec![0.0f32; bt * HL_NUM_BINS];
+        let mut ko = vec![0.0f32; bt * 2];
+        let mut surv = vec![0.0f32; bt * 6];
+        let s = compute_gae_eor_hl_targets(
+            GaeTargetsInput {
+                n,
+                t_steps: t,
+                gamma: 1.0,
+                gae_lambda: 0.95,
+                ema_adv_std: 0.5,
+                val_buf: &val,
+                pwin_buf: &pwin,
+                logp_buf: &logp,
+                rew_buf: &rew,
+                done_buf: &done,
+                winner_buf: &winner,
+                actor_id_buf: &actor_id,
+                learner_mask_buf: &lm,
+                sp_mask_buf: &sp,
+                cur_round_buf: &cur_round,
+                cur_hp_diff_buf: &cur_hp,
+                cur_alive_buf: &cur_alive,
+                fin_hp_diff_buf: &fin_hp,
+                fin_alive_buf: &fin_alive,
+                next_vals: &next_vals,
+                next_pwins: &next_pwins,
+                boot_actors: &boot_actors,
+                boot_rounds: &boot_rounds,
+                boot_hp_diff: &boot_hp,
+                boot_alive: &boot_alive,
+            },
+            GaeTargetsOutput {
+                packed_targets: &mut packed,
+                hl_targets: &mut hl,
+                aux_eor_ko: &mut ko,
+                aux_char_surv: &mut surv,
+            },
+        );
+        assert!((s.mc_grounded_frac - 0.5).abs() < 1e-6);
+        // Env 0 has p=0.5 vs z=1.0 -> sq=0.25; Env 1 has p=0.5 vs z=0.5 -> sq=0.0.
+        assert!((s.pwin_brier_mc - 0.25).abs() < 1e-6);
+        assert!(s.pwin_brier_boot < 1e-6);
+        assert!((s.pwin_brier - 0.125).abs() < 1e-6);
+        assert!((s.pwin_brier_mc_r0_2 - 0.25).abs() < 1e-6);
+        assert!((s.pwin_brier_mc_r3p - 0.25).abs() < 1e-6);
+        assert!(s.adv_mean_s0 > s.adv_mean_s1);
+        assert!((s.pwin_bias_s0 + 0.5).abs() < 1e-6);
     }
 }

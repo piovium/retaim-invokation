@@ -15,6 +15,23 @@ from .model import RetaimNet
 
 
 @dataclass
+class EvalMetrics:
+    wr: float
+    s0_wr: float
+    s1_wr: float
+    avg_rounds: float
+    r5p_frac: float
+    r5p_wr: float | None
+    draw_frac: float
+    trunc_frac: float
+    pwin_mc_brier: float
+    pwin_ece: float
+    both_win: int
+    split: int
+    both_loss: int
+
+
+@dataclass
 class GeneralizationReport:
     meta_wr: float
     mutated_meta_wr: float
@@ -63,8 +80,27 @@ def _alloc_eval_host(num_games: int) -> tuple[dict[str, torch.Tensor], native.St
     return buf, ptrs
 
 
+def _compute_ece_10(preds: list[float], labels: list[float]) -> float:
+    if not preds:
+        return 0.0
+    n = len(preds)
+    bins_cnt = [0] * 10
+    bins_p = [0.0] * 10
+    bins_y = [0.0] * 10
+    for p, y in zip(preds, labels):
+        bi = min(9, max(0, int(p * 10.0)))
+        bins_cnt[bi] += 1
+        bins_p[bi] += p
+        bins_y[bi] += y
+    ece = 0.0
+    for c, sp, sy in zip(bins_cnt, bins_p, bins_y):
+        if c > 0:
+            ece += abs((sy / c) - (sp / c)) * (c / n)
+    return ece
+
+
 @torch.no_grad()
-def _run_eval_env(
+def _run_eval_env_detailed(
     net: RetaimNet,
     device: torch.device,
     env: native.PyBatchEnv,
@@ -72,12 +108,14 @@ def _run_eval_env(
     vs_search: bool,
     search_depth: int,
     amp_dtype: torch.dtype | None,
-) -> float:
+) -> EvalMetrics:
     buf, ptrs = _alloc_eval_host(num_games)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * num_games
+    outcomes = [0.5] * num_games
+    fin_rounds = [0] * num_games
+    per_game_pwins: list[list[float]] = [[] for _ in range(num_games)]
     chosen = torch.full((num_games,), 67, dtype=torch.int64)
-    wins = 0.0
     rng = random.Random(12345)
 
     for _ in range(1200):
@@ -99,11 +137,14 @@ def _run_eval_env(
             msk_t = buf["mask"].index_select(0, idx_t).to(device)
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
-                    lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t)
+                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             else:
-                lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t)
+                lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             preds = lp_t.argmax(dim=-1).cpu().tolist()
+            pwins = ((val_t.float() + 1.0) * 0.5).clamp(0.0, 1.0).cpu().tolist()
             pred_map = dict(zip(model_indices, preds))
+            for gi, pw in zip(model_indices, pwins):
+                per_game_pwins[gi].append(pw)
         else:
             pred_map = {}
 
@@ -127,15 +168,89 @@ def _run_eval_env(
         env.step_range_into_ptrs(0, num_games, chosen.data_ptr(), True, ptrs)
         dones = buf["dones"].tolist()
         winners = buf["winners"].tolist()
+        fr_list = buf["fin_rounds"].tolist()
         for i in range(num_games):
             if dones[i] and not finished[i]:
                 finished[i] = True
+                fin_rounds[i] = int(fr_list[i])
                 if winners[i] == (i % 2):
-                    wins += 1.0
+                    outcomes[i] = 1.0
                 elif winners[i] > 1:
-                    wins += 0.5
+                    outcomes[i] = 0.5
+                else:
+                    outcomes[i] = 0.0
 
-    return wins / float(num_games)
+    s0 = [outcomes[i] for i in range(num_games) if i % 2 == 0]
+    s1 = [outcomes[i] for i in range(num_games) if i % 2 == 1]
+    done_idx = [i for i in range(num_games) if finished[i]]
+    r5p = [outcomes[i] for i in done_idx if fin_rounds[i] >= 5]
+    draws = sum(1 for i in done_idx if outcomes[i] == 0.5)
+    truncs = num_games - len(done_idx)
+    both_win = 0
+    split = 0
+    both_loss = 0
+    for k in range(0, num_games - 1, 2):
+        o0, o1 = outcomes[k], outcomes[k + 1]
+        if o0 == 1.0 and o1 == 1.0:
+            both_win += 1
+        elif o0 == 0.0 and o1 == 0.0:
+            both_loss += 1
+        else:
+            split += 1
+    cal_p: list[float] = []
+    cal_y: list[float] = []
+    for i in done_idx:
+        y = outcomes[i]
+        for pw in per_game_pwins[i]:
+            cal_p.append(pw)
+            cal_y.append(y)
+    brier = (sum((p - y) ** 2 for p, y in zip(cal_p, cal_y)) / len(cal_p)) if cal_p else 0.0
+    ece = _compute_ece_10(cal_p, cal_y)
+    return EvalMetrics(
+        wr=sum(outcomes) / float(num_games),
+        s0_wr=(sum(s0) / len(s0)) if s0 else 0.0,
+        s1_wr=(sum(s1) / len(s1)) if s1 else 0.0,
+        avg_rounds=(sum(fin_rounds[i] for i in done_idx) / len(done_idx)) if done_idx else 0.0,
+        r5p_frac=(len(r5p) / len(done_idx)) if done_idx else 0.0,
+        r5p_wr=(sum(r5p) / len(r5p)) if r5p else None,
+        draw_frac=(draws / len(done_idx)) if done_idx else 0.0,
+        trunc_frac=truncs / float(num_games),
+        pwin_mc_brier=brier,
+        pwin_ece=ece,
+        both_win=both_win,
+        split=split,
+        both_loss=both_loss,
+    )
+
+
+def _run_eval_env(
+    net: RetaimNet,
+    device: torch.device,
+    env: native.PyBatchEnv,
+    num_games: int,
+    vs_search: bool,
+    search_depth: int,
+    amp_dtype: torch.dtype | None,
+) -> float:
+    return _run_eval_env_detailed(net, device, env, num_games, vs_search, search_depth, amp_dtype).wr
+
+
+def evaluate_pool_detailed(
+    net: RetaimNet,
+    device: torch.device,
+    decks_path: str | None,
+    split: str,
+    num_games: int,
+    vs_search: bool,
+    search_depth: int = 2,
+    amp_dtype: torch.dtype | None = None,
+) -> EvalMetrics:
+    if num_games <= 0:
+        return EvalMetrics(0.0, 0.0, 0.0, 0.0, 0.0, None, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+    games = max(2, num_games) & ~1
+    seed = 99991 if vs_search else 77773
+    env = native.PyBatchEnv.paired_eval(games, seed, decks_path, split)
+    return _run_eval_env_detailed(net, device, env, games, vs_search, search_depth, amp_dtype)
 
 
 def evaluate_pool(

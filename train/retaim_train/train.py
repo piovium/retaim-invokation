@@ -37,7 +37,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from . import _retaim_native as native
-from .eval import evaluate_focus_vs_pool, evaluate_generalization_suite, evaluate_pool
+from .eval import evaluate_focus_vs_pool, evaluate_generalization_suite, evaluate_pool, evaluate_pool_detailed
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -633,6 +633,7 @@ def _save_full_checkpoint(
         "use_relu_sq": cfg.use_relu_sq,
         "ema_decay": cfg.ema_decay,
         "exploiter_ratio": cfg.exploiter_ratio,
+        "exploiter_active": bool(cfg.focus_decks_path is not None and cfg.exploiter_ratio > 0.0),
         "rnad_eta": cfg.rnad_eta,
     }
     write_json_atomic(Path(f"{stem}.meta.json"), meta_json)
@@ -931,6 +932,11 @@ def run_training(cfg: TrainConfig) -> None:
     with metrics_path.open("a", encoding="utf-8") as mf:
         mf.write(json.dumps({"type": "config", "arch": native.ARCH_NAME, **asdict(cfg)}) + "\n")
 
+    if cfg.exploiter_ratio > 0.0 and cfg.focus_decks_path is None:
+        print(
+            f"[WARN] exploiter_ratio={cfg.exploiter_ratio} is INACTIVE because focus_decks_path=None "
+            "(all PFSP picks use priority sampling; focus_games will stay 0)."
+        )
     print(
         f"[Retaim-PT v5.0] torch={torch.__version__} device={device} amp={amp_dtype} "
         f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} fp8={cfg.fp8} "
@@ -986,7 +992,7 @@ def run_training(cfg: TrainConfig) -> None:
         h_fin_alive[t, sl].copy_(buf["fin_alive"])
         dones = buf["dones"]
         if not dones.any():
-            return 0, 0, 0.0, 0, 0, 0.0, 0, 0.0
+            return 0, 0, 0.0, 0, 0, 0.0, 0, 0.0, 0, 0, [0, 0, 0, 0], 0
         nz = dones.nonzero(as_tuple=False).squeeze(-1).tolist()
         rounds_sum = 0
         done_cnt = len(nz)
@@ -996,6 +1002,10 @@ def run_training(cfg: TrainConfig) -> None:
         pfsp_wins = 0.0
         pfsp_f_cnt = 0
         pfsp_f_wins = 0.0
+        sp_s0_done = 0
+        sp_s0_wins = 0
+        round_bins = [0, 0, 0, 0]  # r<=3, r=4, r=5, r>=6
+        draws_cnt = 0
         start_i = sl.start or 0
         winners = buf["winners"]
         f_rounds = buf["fin_rounds"]
@@ -1003,7 +1013,18 @@ def run_training(cfg: TrainConfig) -> None:
         for loc in nz:
             gi = start_i + loc
             w = int(winners[loc].item())
-            rounds_sum += int(f_rounds[loc].item())
+            fr = int(f_rounds[loc].item())
+            rounds_sum += fr
+            if fr <= 3:
+                round_bins[0] += 1
+            elif fr == 4:
+                round_bins[1] += 1
+            elif fr == 5:
+                round_bins[2] += 1
+            else:
+                round_bins[3] += 1
+            if w > 1:
+                draws_cnt += 1
             fs = int(f_focus[loc].item())
             is_focus = fs in (0, 1)
             if is_focus:
@@ -1017,7 +1038,24 @@ def run_training(cfg: TrainConfig) -> None:
                 if is_focus:
                     pfsp_f_cnt += 1
                     pfsp_f_wins += l_score
-        return done_cnt, rounds_sum, focus_wins, focus_cnt, pfsp_cnt, pfsp_wins, pfsp_f_cnt, pfsp_f_wins
+            else:
+                sp_s0_done += 1
+                if w == 0:
+                    sp_s0_wins += 1
+        return (
+            done_cnt,
+            rounds_sum,
+            focus_wins,
+            focus_cnt,
+            pfsp_cnt,
+            pfsp_wins,
+            pfsp_f_cnt,
+            pfsp_f_wins,
+            sp_s0_done,
+            sp_s0_wins,
+            round_bins,
+            draws_cnt,
+        )
 
     last_done_upd = start_update
     active_opp_id: int | None = None
@@ -1086,6 +1124,10 @@ def run_training(cfg: TrainConfig) -> None:
             ep_pfsp_wins = 0.0
             ep_pfsp_f_cnt = 0
             ep_pfsp_f_wins = 0.0
+            ep_sp_s0_done = 0
+            ep_sp_s0_wins = 0
+            ep_round_bins = [0, 0, 0, 0]
+            ep_draws_cnt = 0
 
             # ---- 1. Rollout (true 2-half double-buffered pinned CPU<->GPU ping-pong) ----
             t_roll0 = time.perf_counter()
@@ -1140,7 +1182,7 @@ def run_training(cfg: TrainConfig) -> None:
                     )
                     if fut_b is not None:
                         fut_b.result()
-                        dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t - 1, sl_b, buf_b, opp_idx)
+                        dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t - 1, sl_b, buf_b, opp_idx)
                         ep_done_cnt += dc
                         ep_rounds_sum += rs
                         ep_focus_wins += fw
@@ -1149,6 +1191,11 @@ def run_training(cfg: TrainConfig) -> None:
                         ep_pfsp_wins += pw
                         ep_pfsp_f_cnt += pfc
                         ep_pfsp_f_wins += pfw
+                        ep_sp_s0_done += s0d
+                        ep_sp_s0_wins += s0w
+                        ep_draws_cnt += drw
+                        for bi in range(4):
+                            ep_round_bins[bi] += rb[bi]
                     _copy_obs_to_gpu(t, sl_b, buf_b)
                     _store_step_meta(t, sl_b, buf_b, opp_idx)
                     mark_step()
@@ -1164,7 +1211,7 @@ def run_training(cfg: TrainConfig) -> None:
                         env.step_range_into_ptrs, half, n, buf_b["actions_in"].data_ptr(), False, ptrs_b
                     )
                     fut_a.result()
-                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t, sl_a, buf_a, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
@@ -1173,12 +1220,17 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_pfsp_wins += pw
                     ep_pfsp_f_cnt += pfc
                     ep_pfsp_f_wins += pfw
+                    ep_sp_s0_done += s0d
+                    ep_sp_s0_wins += s0w
+                    ep_draws_cnt += drw
+                    for bi in range(4):
+                        ep_round_bins[bi] += rb[bi]
                     if t + 1 < t_steps:
                         _copy_obs_to_gpu(t + 1, sl_a, buf_a)
                         _store_step_meta(t + 1, sl_a, buf_a, opp_idx)
                 if fut_b is not None:
                     fut_b.result()
-                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t_steps - 1, sl_b, buf_b, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t_steps - 1, sl_b, buf_b, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
@@ -1187,6 +1239,11 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_pfsp_wins += pw
                     ep_pfsp_f_cnt += pfc
                     ep_pfsp_f_wins += pfw
+                    ep_sp_s0_done += s0d
+                    ep_sp_s0_wins += s0w
+                    ep_draws_cnt += drw
+                    for bi in range(4):
+                        ep_round_bins[bi] += rb[bi]
             else:
                 for t in range(t_steps):
                     _copy_obs_to_gpu(t, sl_a, buf_a)
@@ -1199,7 +1256,7 @@ def run_training(cfg: TrainConfig) -> None:
                     gpu_pwin[t, sl_a].copy_(pw_a)
                     buf_a["actions_in"].copy_(act_a)
                     env.step_range_into_ptrs(0, n, buf_a["actions_in"].data_ptr(), False, ptrs_a)
-                    dc, rs, fw, fc, pc, pw, pfc, pfw = _record_done_meta(t, sl_a, buf_a, opp_idx)
+                    dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
                     ep_focus_wins += fw
@@ -1208,6 +1265,11 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_pfsp_wins += pw
                     ep_pfsp_f_cnt += pfc
                     ep_pfsp_f_wins += pfw
+                    ep_sp_s0_done += s0d
+                    ep_sp_s0_wins += s0w
+                    ep_draws_cnt += drw
+                    for bi in range(4):
+                        ep_round_bins[bi] += rb[bi]
 
             if active_entry is not None and ep_pfsp_cnt > 0:
                 active_entry.record_batch(
@@ -1314,7 +1376,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             # ---- 3. Exact Rust GAE / EOR / HL-Gauss Targets ----
             t_gae0 = time.perf_counter()
-            ema_adv_std, adv_scale, pwin_brier, _ = native.compute_gae_eor_hl_targets_ptrs(
+            gae_sum = native.compute_gae_eor_hl_targets_ptrs(
                 n,
                 t_steps,
                 cfg.gamma,
@@ -1345,7 +1407,13 @@ def run_training(cfg: TrainConfig) -> None:
                 h_aux_ko.data_ptr(),
                 h_aux_surv.data_ptr(),
             )
+            ema_adv_std = float(gae_sum["ema_adv_std"])
+            adv_scale = float(gae_sum["adv_scale"])
+            pwin_brier = float(gae_sum["pwin_brier"])
+            adv_std_raw = float(gae_sum["adv_std"])
             lambda_kl = cfg.rnad_eta / adv_scale
+            kl_to_ent_ratio = lambda_kl / max(cur_ent_coef, 1e-8)
+            hp_shaping_eff = cfg.hp_shaping * shape_scale
             prof_gae_ms = (time.perf_counter() - t_gae0) * 1000.0
 
             all_tgt = h_packed_tgt.to(device, non_blocking=use_cuda)
@@ -1358,8 +1426,11 @@ def run_training(cfg: TrainConfig) -> None:
             metrics_acc = torch.zeros((12,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
+            epochs_run = 0
+            early_stopped = False
             mb = cfg.minibatch_size
             for epoch in range(cfg.ppo_epochs):
+                epochs_run = epoch + 1
                 perm = torch.randperm(batch_total, device=device)
                 ep_akl = torch.zeros((), device=device, dtype=torch.float32)
                 ep_mbs = 0
@@ -1395,6 +1466,7 @@ def run_training(cfg: TrainConfig) -> None:
                     mb_count += 1
                     ep_mbs += 1
                 if epoch + 1 < cfg.ppo_epochs and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
+                    early_stopped = True
                     break
             if use_cuda:
                 torch.cuda.synchronize(device)
@@ -1424,15 +1496,28 @@ def run_training(cfg: TrainConfig) -> None:
                 gn_val = (gnorm_acc / max(1, mb_count)).item()
                 avg_r = (ep_rounds_sum / ep_done_cnt) if ep_done_cnt > 0 else 0.0
                 focus_wr = (ep_focus_wins / ep_focus_cnt) if ep_focus_cnt > 0 else None
+                sp_s0_wr = (ep_sp_s0_wins / ep_sp_s0_done) if ep_sp_s0_done > 0 else None
+                r5p_frac = (
+                    (ep_round_bins[2] + ep_round_bins[3]) / ep_done_cnt
+                    if ep_done_cnt > 0
+                    else 0.0
+                )
+                draw_frac = (ep_draws_cnt / ep_done_cnt) if ep_done_cnt > 0 else 0.0
+                kl_flag = "!" if kl_to_ent_ratio > 10.0 else ""
                 a_wr, r_wr, c_wr = pfsp_pool.tier_win_rates()
+                pfsp_m = pfsp_pool.meta()
                 vram_mb = (torch.cuda.max_memory_allocated(device) / (1024 * 1024)) if use_cuda else 0.0
                 elapsed = time.perf_counter() - start_time
+                mc_b = float(gae_sum["pwin_brier_mc"])
+                mc_g = float(gae_sum["mc_grounded_frac"])
+                adv_gap_s01 = float(gae_sum["adv_mean_s0"]) - float(gae_sum["adv_mean_s1"])
                 print(
                     f"[upd={done_upd:4d}/{total_target_updates} steps={global_steps:9d}] "
                     f"{sps:7.0f} sps ({upd_ms:5.0f}ms: roll={prof_roll_ms:.0f} gae={prof_gae_ms:.0f} rnad={prof_rnad_ms:.0f} opt={prof_opt_ms:.0f}) "
                     f"vram={vram_mb:.0f}MB | loss={m[0]:.3f} pg={m[1]:.3f} vo={m[2]:.3f} vp={m[3]:.3f} bel={m[4]:.3f} aux={m[5]:.3f} "
-                    f"ent={m[6]:.2f} akl={m[7]:.4f} rkl={m[9]:.4f} gn={gn_val:.2f} | vo_ev={m[10]:.2f} vp_ev={m[11]:.2f} brier={pwin_brier:.3f} "
-                    f"r={avg_r:.1f} pool={len(pfsp_pool)} t={elapsed:.0f}s"
+                    f"ent={m[6]:.2f} akl={m[7]:.4f} rkl={m[9]:.4f} gn={gn_val:.2f} | vo_ev={m[10]:.2f} vp_ev={m[11]:.2f} "
+                    f"brier={pwin_brier:.3f} mc_b={mc_b:.3f} g={mc_g:.2f} kl/ent={kl_to_ent_ratio:.1f}{kl_flag} "
+                    f"r={avg_r:.1f} r>=5={r5p_frac * 100:.1f}% pool={len(pfsp_pool)} t={elapsed:.0f}s"
                 )
                 row = {
                     "type": "train",
@@ -1459,13 +1544,42 @@ def run_training(cfg: TrainConfig) -> None:
                     "v_oracle_ev": m[10],
                     "v_pub_ev": m[11],
                     "pwin_brier": pwin_brier,
+                    "pwin_brier_mc": mc_b,
+                    "pwin_brier_boot": float(gae_sum["pwin_brier_boot"]),
+                    "pwin_brier_mc_r0_2": float(gae_sum["pwin_brier_mc_r0_2"]),
+                    "pwin_brier_mc_r3p": float(gae_sum["pwin_brier_mc_r3p"]),
+                    "pwin_log_loss_mc": float(gae_sum["pwin_log_loss_mc"]),
+                    "mc_grounded_frac": mc_g,
+                    "adv_std_raw": adv_std_raw,
+                    "adv_mean_s0": float(gae_sum["adv_mean_s0"]),
+                    "adv_mean_s1": float(gae_sum["adv_mean_s1"]),
+                    "adv_gap_s01": adv_gap_s01,
+                    "pwin_bias_s0": float(gae_sum["pwin_bias_s0"]),
+                    "pwin_bias_s1": float(gae_sum["pwin_bias_s1"]),
+                    "mc_brier_s0": float(gae_sum["mc_brier_s0"]),
+                    "mc_brier_s1": float(gae_sum["mc_brier_s1"]),
                     "ema_adv_std": ema_adv_std,
+                    "lr": cur_lr,
+                    "ent_coef": cur_ent_coef,
+                    "hp_shaping_eff": hp_shaping_eff,
+                    "rnad_eta_eff": cfg.rnad_eta,
+                    "lambda_kl": lambda_kl,
+                    "kl_to_ent_ratio": kl_to_ent_ratio,
+                    "epochs_run": epochs_run,
+                    "early_stopped": early_stopped,
                     "avg_rounds": avg_r,
+                    "round_bins": ep_round_bins,
+                    "r5p_frac": r5p_frac,
+                    "draw_frac": draw_frac,
+                    "sp_s0_wr": sp_s0_wr,
                     "focus_games": ep_focus_cnt,
                     "focus_wr": focus_wr,
                     "pfsp_anchors_wr": a_wr,
                     "pfsp_reservoir_wr": r_wr,
                     "pfsp_recent_wr": c_wr,
+                    "pfsp_priority_entropy": pfsp_m["priority_entropy"],
+                    "pfsp_picks_exploiter": pfsp_m["picks_exploiter"],
+                    "pfsp_total_focus_games": pfsp_m["total_focus_games"],
                 }
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(row) + "\n")
@@ -1480,13 +1594,15 @@ def run_training(cfg: TrainConfig) -> None:
                 meta_cand = _resolve_deck_spec("decks/meta.toml")
                 meta_eval_path = meta_cand if (meta_cand is not None and Path(meta_cand).exists()) else "v7.3"
                 rep = evaluate_generalization_suite(eval_net, device, meta_eval_path, 16, amp_dtype)
-                wr_d2 = evaluate_pool(eval_net, device, meta_eval_path, "meta", cfg.eval_games, True, 2, amp_dtype)
+                meta_d2 = evaluate_pool_detailed(eval_net, device, meta_eval_path, "meta", cfg.eval_games, True, 2, amp_dtype)
+                wr_d2 = meta_d2.wr
                 unseen_d2 = evaluate_pool(eval_net, device, None, "unseen", cfg.eval_games, True, 2, amp_dtype)
-                pool_d2 = (
-                    evaluate_pool(eval_net, device, cfg.decks_path, "meta", cfg.eval_games, True, 2, amp_dtype)
+                pool_d2_m = (
+                    evaluate_pool_detailed(eval_net, device, cfg.decks_path, "meta", cfg.eval_games, True, 2, amp_dtype)
                     if (cfg.decks_path is not None and not _same_deck_pool(cfg.decks_path, meta_eval_path))
-                    else wr_d2
+                    else meta_d2
                 )
+                pool_d2 = pool_d2_m.wr
                 extra = ""
                 f_wr_d2 = None
                 if cfg.focus_decks_path is not None:
@@ -1497,7 +1613,8 @@ def run_training(cfg: TrainConfig) -> None:
                 print(
                     f"  [EVAL upd={done_upd}] rnd(meta={rep.meta_wr * 100:.1f}% mut={rep.mutated_meta_wr * 100:.1f}% "
                     f"unseen={rep.unseen_synergy_wr * 100:.1f}%) | vsSearch(d=2, n={cfg.eval_games}): "
-                    f"meta={wr_d2 * 100:.1f}% pool={pool_d2 * 100:.1f}% unseen={unseen_d2 * 100:.1f}%{extra}"
+                    f"meta={wr_d2 * 100:.1f}% (S0={meta_d2.s0_wr * 100:.0f}%/S1={meta_d2.s1_wr * 100:.0f}% mc_b={meta_d2.pwin_mc_brier:.3f} ece={meta_d2.pwin_ece:.3f}) "
+                    f"pool={pool_d2 * 100:.1f}% unseen={unseen_d2 * 100:.1f}%{extra}"
                 )
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(
@@ -1510,7 +1627,18 @@ def run_training(cfg: TrainConfig) -> None:
                                 "mutated_meta_wr": rep.mutated_meta_wr,
                                 "unseen_synergy_wr": rep.unseen_synergy_wr,
                                 "vs_search_d2_wr": wr_d2,
+                                "vs_search_d2_s0_wr": meta_d2.s0_wr,
+                                "vs_search_d2_s1_wr": meta_d2.s1_wr,
+                                "vs_search_d2_avg_rounds": meta_d2.avg_rounds,
+                                "vs_search_d2_r5p_frac": meta_d2.r5p_frac,
+                                "vs_search_d2_r5p_wr": meta_d2.r5p_wr,
+                                "vs_search_d2_draw_frac": meta_d2.draw_frac,
+                                "vs_search_d2_pwin_mc_brier": meta_d2.pwin_mc_brier,
+                                "vs_search_d2_pwin_ece": meta_d2.pwin_ece,
+                                "vs_search_d2_paired": [meta_d2.both_win, meta_d2.split, meta_d2.both_loss],
                                 "pool_vs_search_d2_wr": pool_d2,
+                                "pool_vs_search_d2_s0_wr": pool_d2_m.s0_wr,
+                                "pool_vs_search_d2_s1_wr": pool_d2_m.s1_wr,
                                 "unseen_vs_search_d2_wr": unseen_d2,
                                 "focus_vs_search_d2_wr": f_wr_d2,
                             }

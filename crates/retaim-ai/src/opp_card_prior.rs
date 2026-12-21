@@ -5,9 +5,15 @@
 // Each entry is `(official_id, cond_copies_per_eligible_deck * 10_000)` where eligibility
 // matches `OppLegalCardPool::build` exactly (talent char, 2+ elem, 2+ tag, weapon mask).
 
-use retaim_core::types::OfficialId;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
 
-const MEAN_COND_RATE_POW08: f32 = 0.334962;
+use retaim_core::deck_pool::DeckPool;
+use retaim_core::types::OfficialId;
+use retaim_core::v2::generated::registry::REGISTRY_V2;
+
+const UNKNOWN_CARD_PRIOR: f32 = 0.05;
 
 /// Sorted ascending by `OfficialId` for branch-predictable binary search.
 static CARD_COND_RATE_X10K: &[(OfficialId, u16)] = &[
@@ -506,13 +512,162 @@ static CARD_COND_RATE_X10K: &[(OfficialId, u16)] = &[
     (333031, 1006),
 ];
 
-/// Tempered, floor-smoothed conditional play-rate prior `P(card | legal_for_team)`.
+/// Raw conditional copies-per-eligible-deck rate `E[copies | legal_for_team]` in `[0.0, 2.0]`.
+#[inline]
+pub fn card_raw_global_rate(official_id: OfficialId) -> f32 {
+    if let Ok(idx) = CARD_COND_RATE_X10K.binary_search_by_key(&official_id, |&(id, _)| id) {
+        f32::from(CARD_COND_RATE_X10K[idx].1) * 1e-4
+    } else {
+        UNKNOWN_CARD_PRIOR
+    }
+}
+
+/// Tempered conditional play-rate prior `P(card | legal_for_team)` without the old
+/// `+0.15 * MEAN` floor that inflated `0.0012` junk cards 39-45x.
 #[inline]
 pub fn card_empirical_prior(official_id: OfficialId) -> f32 {
     if let Ok(idx) = CARD_COND_RATE_X10K.binary_search_by_key(&official_id, |&(id, _)| id) {
-        let rate = f32::from(CARD_COND_RATE_X10K[idx].1) * 1e-4;
-        (0.85 * rate.powf(0.80) + 0.15 * MEAN_COND_RATE_POW08).max(1e-4)
+        let rate = (f32::from(CARD_COND_RATE_X10K[idx].1) * 1e-4).max(0.0);
+        rate.powf(0.85).max(1e-4)
     } else {
-        MEAN_COND_RATE_POW08.max(1e-4)
+        UNKNOWN_CARD_PRIOR
+    }
+}
+
+#[derive(Default)]
+struct TeamEntry {
+    n_decks: u16,
+    /// Sorted ascending by `OfficialId`: `(official_id, unweighted mean copies per deck)`.
+    card_rates: Vec<(OfficialId, f32)>,
+}
+
+struct TeamMarginalIndex {
+    teams: HashMap<[u32; 3], TeamEntry>,
+}
+
+#[inline]
+fn canonical_team_key(mut team_char_ids: [u32; 3]) -> [u32; 3] {
+    team_char_ids.sort_unstable();
+    team_char_ids
+}
+
+fn load_universal_pool() -> DeckPool {
+    let candidates = [
+        Path::new("decks/universal.toml").to_path_buf(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/universal.toml"),
+    ];
+    for p in &candidates {
+        if p.exists()
+            && let Ok(pool) = DeckPool::from_file(&REGISTRY_V2, p)
+        {
+            return pool;
+        }
+    }
+    DeckPool::builtin_v73()
+}
+
+fn global_team_index() -> &'static TeamMarginalIndex {
+    static IDX: OnceLock<TeamMarginalIndex> = OnceLock::new();
+    IDX.get_or_init(|| {
+        let pool = load_universal_pool();
+        let mut raw: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
+        for deck in &pool.decks {
+            let key = canonical_team_key(deck.characters);
+            let slot = raw.entry(key).or_insert_with(|| (0, HashMap::new()));
+            slot.0 = slot.0.saturating_add(1);
+            for &cid in &deck.cards {
+                let e = slot.1.entry(cid).or_insert(0);
+                *e = e.saturating_add(1);
+            }
+        }
+        let mut teams = HashMap::with_capacity(raw.len());
+        for (key, (n_decks, counts)) in raw {
+            let denom = (n_decks.max(1)) as f32;
+            let mut card_rates: Vec<(OfficialId, f32)> = counts
+                .into_iter()
+                .map(|(oid, c)| (oid, (c as f32) / denom))
+                .collect();
+            card_rates.sort_unstable_by_key(|&(oid, _)| oid);
+            teams.insert(
+                key,
+                TeamEntry {
+                    n_decks: n_decks.min(u16::MAX as u32) as u16,
+                    card_rates,
+                },
+            );
+        }
+        TeamMarginalIndex { teams }
+    })
+}
+
+/// Pre-looked-up smoothed unweighted team-marginal card prior for one opponent team.
+/// Strictly public (depends ONLY on the 3 visible opponent characters).
+pub struct TeamDeckPrior {
+    entry: Option<&'static TeamEntry>,
+}
+
+impl TeamDeckPrior {
+    #[inline]
+    pub fn lookup(team_char_ids: [u32; 3]) -> Self {
+        let key = canonical_team_key(team_char_ids);
+        let entry = global_team_index().teams.get(&key);
+        Self { entry }
+    }
+
+    #[inline]
+    pub fn n_templates(&self) -> u16 {
+        self.entry.map_or(0, |e| e.n_decks)
+    }
+
+    #[inline]
+    pub fn fallback_used(&self) -> bool {
+        self.entry.is_none()
+    }
+
+    /// Blended prior: `0.85 * team_U + 0.15 * global_raw` when team exists,
+    /// otherwise tempered global conditional prior `card_empirical_prior`.
+    #[inline]
+    pub fn card_prior(&self, official_id: OfficialId) -> f32 {
+        if let Some(entry) = self.entry {
+            let team_rate = entry
+                .card_rates
+                .binary_search_by_key(&official_id, |&(id, _)| id)
+                .map_or(0.0, |i| entry.card_rates[i].1);
+            let glob_rate = card_raw_global_rate(official_id);
+            (0.85 * team_rate + 0.15 * glob_rate).max(1e-4)
+        } else {
+            card_empirical_prior(official_id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rare_cards_are_no_longer_inflated_by_mean_floor() {
+        // 312011 had rate ~0.0012; old +0.15*MEAN inflated it to ~0.0542 (45x!).
+        let p = card_empirical_prior(312011);
+        assert!(p < 0.01, "expected rare card prior < 0.01, got {p}");
+        assert!(p >= 1e-4);
+    }
+
+    #[test]
+    fn team_marginal_prior_boosts_synergy_and_preserves_tech_mass() {
+        let pool = load_universal_pool();
+        let d = &pool.decks[0];
+        let tp = TeamDeckPrior::lookup(d.characters);
+        assert!(tp.n_templates() >= 1);
+        assert!(!tp.fallback_used());
+        // Cards present in the deck get high team-conditioned mass.
+        let p_in = tp.card_prior(d.cards[0]);
+        assert!(
+            p_in > 0.05,
+            "expected in-deck card prior > 0.05, got {p_in}"
+        );
+        // Even an unseen card keeps strictly positive mass via the 0.15 global fallback.
+        let p_tech = tp.card_prior(312011);
+        assert!(p_tech >= 1e-4);
     }
 }

@@ -5287,3 +5287,88 @@ fn action_response_retries_transient_502_and_accepts_duplicate_404() {
     assert_eq!(winner, Some(0));
     assert_eq!(srv.join().expect("server"), 2);
 }
+
+#[test]
+fn equip_overridden_does_not_pollute_play_card_history() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = 3; // Action phase
+    let deck = DeckPayload {
+        characters: vec![1301, 1103, 1501],
+        cards: vec![332004; 30],
+    };
+    let mut session = ShadowSession::new(0, Some(deck));
+    st.player[1].hand_card.push(pb::EntityState {
+        id: 801,
+        definition_id: 0,
+        ..Default::default()
+    });
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    // Replace old artifact 312001 (pb_id=777, EquipOverridden) with new artifact 312004 (pb_id=801, Equip).
+    let reg = &REGISTRY_V2;
+    let old_def = reg.find_entity(312001).expect("312001 exists");
+    let new_def = reg.find_entity(312004).expect("312004 exists");
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Character as i32,
+                            reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                            entity: Some(pb::EntityState {
+                                id: 777,
+                                definition_id: 312001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Character as i32,
+                            reason: pb::MoveEntityReason::Equip as i32,
+                            entity: Some(pb::EntityState {
+                                id: 801,
+                                definition_id: 312004,
+                                ..Default::default()
+                            }),
+                            to_master_character_id: Some(301),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let shadow = session
+        .build_shadow_game(&st, 0, None, None, true)
+        .expect("build shadow game succeeds");
+    let opp_plays: Vec<u16> = shadow
+        .history
+        .as_slice()
+        .iter()
+        .filter(|h| h.actor == 1 && h.kind == history_kind::PLAY_CARD)
+        .map(|h| h.def_idx)
+        .collect();
+    assert_eq!(opp_plays, vec![new_def]);
+    assert!(!opp_plays.contains(&old_def));
+    let (seen, _) = session.opp_seen_initial_counts();
+    assert_eq!(seen, vec![(312001, 1), (312004, 1)]);
+}

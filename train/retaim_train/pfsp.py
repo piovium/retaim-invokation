@@ -120,6 +120,8 @@ class StratifiedPfspPool:
         self.total_seen = 0
         self.next_id = 1
         self.next_anchor_milestone = 0
+        self.picks_exploiter = 0
+        self.picks_priority = 0
 
     def __len__(self) -> int:
         return len(self.anchors) + len(self.reservoir) + len(self.recent)
@@ -152,12 +154,33 @@ class StratifiedPfspPool:
 
         return agg(self.anchors), agg(self.reservoir), agg(self.recent)
 
-    def meta(self) -> dict[str, int]:
+    def priority_entropy(self) -> float:
+        import math
+
+        weights = [e.priority() for e in self._all_entries()]
+        wsum = sum(weights)
+        if wsum <= 1e-12 or len(weights) <= 1:
+            return 0.0
+        return -sum((w / wsum) * math.log(max(w / wsum, 1e-12)) for w in weights)
+
+    def min_wr(self) -> float | None:
+        scored = [e.ema_wr for e in self._all_entries() if e.games > 0.0]
+        return min(scored) if scored else None
+
+    def total_focus_games(self) -> float:
+        return sum(e.focus_games for e in self._all_entries())
+
+    def meta(self) -> dict[str, Any]:
         return {
             "total_seen": self.total_seen,
             "num_anchors": len(self.anchors),
             "num_reservoir": len(self.reservoir),
             "num_recent": len(self.recent),
+            "picks_exploiter": self.picks_exploiter,
+            "picks_priority": self.picks_priority,
+            "priority_entropy": round(self.priority_entropy(), 4),
+            "min_wr": self.min_wr(),
+            "total_focus_games": self.total_focus_games(),
         }
 
     def push_snapshot(
@@ -223,7 +246,9 @@ class StratifiedPfspPool:
         if use_focus and exploiter_ratio > 0.0 and rng.random() < exploiter_ratio:
             hardest = self.pick_hardest_focus_opponent()
             if hardest is not None:
+                self.picks_exploiter += 1
                 return hardest
+        self.picks_priority += 1
         weights = [self.get(i).priority() for i in range(total)]
         wsum = sum(weights)
         if wsum <= 1e-8:

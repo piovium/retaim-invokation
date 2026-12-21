@@ -352,6 +352,44 @@ fn format_candidate_pv(c: &crate::search_nn::SearchCandidate) -> Vec<serde_json:
         .collect()
 }
 
+fn parse_checkpoint_update(ckpt: Option<&str>) -> Option<u32> {
+    let s = ckpt?;
+    let stem = s
+        .strip_suffix(".ema.safetensors")
+        .or_else(|| s.strip_suffix(".safetensors"))
+        .or_else(|| s.strip_suffix(".bpk"))
+        .or_else(|| s.strip_suffix(".mpk"))
+        .unwrap_or(s);
+    if let Some(pos) = stem.rfind("_u")
+        && let Ok(n) = stem[pos + 2..].parse::<u32>()
+    {
+        return Some(n);
+    }
+    let state_path = format!("{stem}.state.json");
+    if let Ok(text) = fs::read_to_string(state_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(n) = val.get("update").and_then(serde_json::Value::as_u64)
+    {
+        return Some(n as u32);
+    }
+    None
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn count_alive_chars(state: &pb::State, who: usize) -> Option<usize> {
+    let p = state.player.get(who)?;
+    if p.character.is_empty() {
+        return None;
+    }
+    Some(p.character.iter().filter(|c| !c.defeated).count())
+}
+
 struct MatchThoughtLogger {
     log_dir: Option<PathBuf>,
     stem: String,
@@ -364,10 +402,33 @@ struct MatchThoughtLogger {
     last_round: i32,
     opp_chars: Vec<i32>,
     prev_best_q: Option<f32>,
+    prev_v_pub: Option<f32>,
     max_q_drop: f32,
     max_q_drop_rpc: Option<usize>,
+    max_true_v_drop: f32,
+    max_true_v_drop_rpc: Option<usize>,
     min_v_pub: f32,
     max_v_pub: f32,
+    v_pub_r4_end: Option<f32>,
+    v_pub_r5_start: Option<f32>,
+    qv_gap_p1_sum: f64,
+    qv_gap_p1_cnt: u32,
+    qv_gap_p3_sum: f64,
+    qv_gap_p3_cnt: u32,
+    deadline_hits: usize,
+    total_sims: usize,
+    total_cache_hits: u64,
+    total_gpu_evals: u64,
+    total_gpu_ms: u64,
+    total_leaf_depth_sum: u64,
+    opp_unseen_appended: u64,
+    def_vetoed_total: u64,
+    min_timer_current: f64,
+    select_prompt_count: usize,
+    r1_first_end_who: Option<usize>,
+    last_my_alive: Option<usize>,
+    last_opp_alive: Option<usize>,
+    prev_opp_seen: std::collections::HashMap<u32, u8>,
 }
 
 impl MatchThoughtLogger {
@@ -385,11 +446,48 @@ impl MatchThoughtLogger {
             last_round: 0,
             opp_chars: Vec::new(),
             prev_best_q: None,
+            prev_v_pub: None,
             max_q_drop: 0.0,
             max_q_drop_rpc: None,
+            max_true_v_drop: 0.0,
+            max_true_v_drop_rpc: None,
             min_v_pub: f32::INFINITY,
             max_v_pub: f32::NEG_INFINITY,
+            v_pub_r4_end: None,
+            v_pub_r5_start: None,
+            qv_gap_p1_sum: 0.0,
+            qv_gap_p1_cnt: 0,
+            qv_gap_p3_sum: 0.0,
+            qv_gap_p3_cnt: 0,
+            deadline_hits: 0,
+            total_sims: 0,
+            total_cache_hits: 0,
+            total_gpu_evals: 0,
+            total_gpu_ms: 0,
+            total_leaf_depth_sum: 0,
+            opp_unseen_appended: 0,
+            def_vetoed_total: 0,
+            min_timer_current: f64::INFINITY,
+            select_prompt_count: 0,
+            r1_first_end_who: None,
+            last_my_alive: None,
+            last_opp_alive: None,
+            prev_opp_seen: std::collections::HashMap::new(),
         }
+    }
+
+    fn diff_opp_newly_revealed(&mut self, cur_seen: &[(u32, u8)]) -> Vec<u32> {
+        let mut revealed = Vec::new();
+        for &(oid, cnt) in cur_seen {
+            let prev = self.prev_opp_seen.get(&oid).copied().unwrap_or(0);
+            if cnt > prev {
+                for _ in prev..cnt {
+                    revealed.push(oid);
+                }
+                self.prev_opp_seen.insert(oid, cnt);
+            }
+        }
+        revealed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -397,27 +495,54 @@ impl MatchThoughtLogger {
         &mut self,
         rpc: usize,
         round: i32,
+        phase: i32,
         elapsed_ms: u64,
         mask_drift: bool,
         state: &pb::State,
         my_who: usize,
         v_pub: Option<f32>,
         best_q: Option<f32>,
-    ) {
+        timer: Option<RpcTimer>,
+        is_select_prompt: bool,
+        search_dec: Option<&crate::search_nn::SearchDecision>,
+    ) -> Option<f32> {
         self.total_elapsed_ms = self.total_elapsed_ms.saturating_add(elapsed_ms);
         self.rpc_logged += 1;
         if mask_drift {
             self.mask_drift_count += 1;
         }
+        if is_select_prompt {
+            self.select_prompt_count += 1;
+        }
         if round > self.last_round {
             self.last_round = round;
         }
+        if let Some(t) = timer
+            && t.current.is_finite()
+            && t.current < self.min_timer_current
+        {
+            self.min_timer_current = t.current;
+        }
+        let opp_who = 1usize.saturating_sub(my_who);
+        self.last_my_alive = count_alive_chars(state, my_who);
+        self.last_opp_alive = count_alive_chars(state, opp_who);
+        if self.r1_first_end_who.is_none()
+            && round == 1
+            && let (Some(mp), Some(op)) = (state.player.get(my_who), state.player.get(opp_who))
+        {
+            if mp.declared_end && !op.declared_end {
+                self.r1_first_end_who = Some(my_who);
+            } else if op.declared_end && !mp.declared_end {
+                self.r1_first_end_who = Some(opp_who);
+            }
+        }
         if self.opp_chars.is_empty()
-            && let Some(opp) = state.player.get(1usize.saturating_sub(my_who))
+            && let Some(opp) = state.player.get(opp_who)
             && !opp.character.is_empty()
         {
             self.opp_chars = opp.character.iter().map(|c| c.definition_id).collect();
         }
+        let mut prev_v_minus_curr_v = None;
         if let Some(vp) = v_pub
             && vp.is_finite()
         {
@@ -427,6 +552,20 @@ impl MatchThoughtLogger {
             if vp > self.max_v_pub {
                 self.max_v_pub = vp;
             }
+            if round == 4 {
+                self.v_pub_r4_end = Some(vp);
+            } else if round == 5 && self.v_pub_r5_start.is_none() {
+                self.v_pub_r5_start = Some(vp);
+            }
+            if let Some(pv) = self.prev_v_pub {
+                let vdrop = pv - vp;
+                prev_v_minus_curr_v = Some(vdrop);
+                if vdrop > self.max_true_v_drop {
+                    self.max_true_v_drop = vdrop;
+                    self.max_true_v_drop_rpc = Some(rpc);
+                }
+            }
+            self.prev_v_pub = Some(vp);
         }
         if let Some(q) = best_q
             && q.is_finite()
@@ -440,6 +579,42 @@ impl MatchThoughtLogger {
             }
             self.prev_best_q = Some(q);
         }
+        if let (Some(vp), Some(q)) = (v_pub, best_q)
+            && vp.is_finite()
+            && q.is_finite()
+        {
+            let gap = (q - vp) as f64;
+            if phase == 1 {
+                self.qv_gap_p1_sum += gap;
+                self.qv_gap_p1_cnt += 1;
+            } else if phase == 3 {
+                self.qv_gap_p3_sum += gap;
+                self.qv_gap_p3_cnt += 1;
+            }
+        }
+        if let Some(dec) = search_dec {
+            self.total_sims = self.total_sims.saturating_add(dec.sims_used);
+            self.total_cache_hits = self
+                .total_cache_hits
+                .saturating_add(dec.stats.cache_hits as u64);
+            self.total_gpu_evals = self
+                .total_gpu_evals
+                .saturating_add(dec.stats.gpu_evals as u64);
+            self.total_gpu_ms = self.total_gpu_ms.saturating_add(dec.stats.gpu_ms as u64);
+            self.total_leaf_depth_sum = self
+                .total_leaf_depth_sum
+                .saturating_add(dec.stats.leaf_depth_sum as u64);
+            self.opp_unseen_appended = self
+                .opp_unseen_appended
+                .saturating_add(dec.stats.opp_unseen_appended as u64);
+            self.def_vetoed_total = self
+                .def_vetoed_total
+                .saturating_add(dec.stats.def_vetoed_cnt as u64);
+            if dec.stats.stop_reason == "deadline" {
+                self.deadline_hits += 1;
+            }
+        }
+        prev_v_minus_curr_v
     }
 
     fn ensure_open(&mut self) -> Option<&mut BufWriter<File>> {
@@ -518,7 +693,11 @@ impl MatchThoughtLogger {
             "name": name,
             "server": server,
             "arch": "v5.0-compact-core32-ctx64",
+            "retaim_commit": env!("RETAIM_GIT_SHA"),
+            "built_at_utc": env!("RETAIM_BUILD_UTC"),
+            "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
             "checkpoint": checkpoint,
+            "checkpoint_update": parse_checkpoint_update(checkpoint),
             "upstream_commit": retaim_core::v2::generated::meta::UPSTREAM_COMMIT,
             "deck": deck,
             "search": search_json,
@@ -539,12 +718,28 @@ impl MatchThoughtLogger {
         }
         let avg_elapsed_ms = (self.rpc_logged > 0)
             .then_some((self.total_elapsed_ms as f64) / (self.rpc_logged as f64));
+        let end_reason = match (outcome, self.last_my_alive, self.last_opp_alive) {
+            ("WIN", _, Some(0)) | ("LOSS", Some(0), _) => "normal",
+            ("WIN", _, Some(_)) | ("LOSS", Some(_), _) => "concede",
+            ("DRAW", _, _) => "normal",
+            _ => "unknown",
+        };
+        let mean_leaf_depth = (self.total_sims > 0)
+            .then_some((self.total_leaf_depth_sum as f64) / (self.total_sims as f64));
+        let mean_qv_gap_p1 =
+            (self.qv_gap_p1_cnt > 0).then_some(self.qv_gap_p1_sum / (self.qv_gap_p1_cnt as f64));
+        let mean_qv_gap_p3 =
+            (self.qv_gap_p3_cnt > 0).then_some(self.qv_gap_p3_sum / (self.qv_gap_p3_cnt as f64));
         let rec = json!({
             "type": "match_end",
             "room_id": room_id,
             "my_who": my_who,
             "winner": winner,
             "outcome": outcome,
+            "end_reason": end_reason,
+            "my_alive_chars": self.last_my_alive,
+            "opp_alive_chars": self.last_opp_alive,
+            "r1_first_end_who": self.r1_first_end_who,
             "rpc_count": rpc_count,
             "opp_chars": self.opp_chars,
             "final_round": self.last_round,
@@ -552,8 +747,24 @@ impl MatchThoughtLogger {
             "mask_drift_count": self.mask_drift_count,
             "max_q_drop": self.max_q_drop,
             "max_q_drop_rpc": self.max_q_drop_rpc,
+            "max_true_v_drop": self.max_true_v_drop,
+            "max_true_v_drop_rpc": self.max_true_v_drop_rpc,
             "min_v_pub": self.min_v_pub.is_finite().then_some(self.min_v_pub),
             "max_v_pub": self.max_v_pub.is_finite().then_some(self.max_v_pub),
+            "v_pub_r4_end": self.v_pub_r4_end,
+            "v_pub_r5_start": self.v_pub_r5_start,
+            "mean_qv_gap_p1": mean_qv_gap_p1,
+            "mean_qv_gap_p3": mean_qv_gap_p3,
+            "deadline_hits": self.deadline_hits,
+            "total_sims": self.total_sims,
+            "total_cache_hits": self.total_cache_hits,
+            "total_gpu_evals": self.total_gpu_evals,
+            "total_gpu_ms": self.total_gpu_ms,
+            "mean_leaf_depth": mean_leaf_depth,
+            "opp_unseen_appended": self.opp_unseen_appended,
+            "def_vetoed_total": self.def_vetoed_total,
+            "min_timer_current": self.min_timer_current.is_finite().then_some(self.min_timer_current),
+            "select_prompt_count": self.select_prompt_count,
         });
         self.write_json(&rec);
     }
@@ -780,6 +991,9 @@ fn run_neural_server_bot(
                 let any_valid = view.mask_bits != 0;
                 let mut search_dec = None;
                 let mut policy_top: Vec<(usize, f32)> = Vec::new();
+                let ts_start_ms = unix_now_ms();
+                let mut rpc_cap_ms: Option<u64> = None;
+                let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
                 let chosen_idx = if any_valid {
                     let search_choice = if is_select_prompt {
                         None
@@ -794,22 +1008,21 @@ fn run_neural_server_bot(
                                 return None;
                             }
                             let legal_count = view.mask_bits.count_ones() as usize;
-                            let deadline = timer
+                            let cap_dur = timer
                                 .map(|t| {
-                                    Instant::now()
-                                        + compute_adaptive_move_cap(
-                                            t,
-                                            shadow.state.phase,
-                                            shadow.state.round,
-                                            legal_count,
-                                        )
+                                    compute_adaptive_move_cap(
+                                        t,
+                                        shadow.state.phase,
+                                        shadow.state.round,
+                                        legal_count,
+                                    )
                                 })
-                                .or_else(|| {
-                                    scfg.deadline_ms
-                                        .map(|ms| Instant::now() + Duration::from_millis(ms))
-                                });
+                                .or_else(|| scfg.deadline_ms.map(Duration::from_millis));
+                            rpc_cap_ms = cap_dur.map(|d| d.as_millis() as u64);
+                            let deadline = cap_dur.map(|d| Instant::now() + d);
                             let (seen_initial_counts, hidden_initial_removed) =
                                 session.borrow().opp_seen_initial_counts();
+                            last_opp_seen_snapshot.clone_from(&seen_initial_counts);
                             let known_hand_slots = session.borrow().opp_known_hand_slots(state);
                             let opp_evidence = OppDeckEvidence {
                                 seen_initial_counts,
@@ -1035,18 +1248,62 @@ fn run_neural_server_bot(
                 let _ = std::io::stdout().flush();
 
                 if log_dir.is_some() {
+                    let ts_end_ms = unix_now_ms();
                     let mut lg = logger.borrow_mut();
                     let eval_dec = search_dec.filter(|d| d.unique_evals > 0 || d.used_lethal);
-                    lg.record_rpc_stats(
+                    let prev_v_minus_curr_v = lg.record_rpc_stats(
                         rpc_count,
                         state.round_number,
+                        state.phase,
                         elapsed_ms as u64,
                         mask_drift,
                         state,
                         my_who,
                         eval_dec.map(|d| d.root_v_pub),
                         eval_dec.map(|d| d.best_q),
+                        timer,
+                        is_select_prompt,
+                        search_dec.as_ref(),
                     );
+                    if last_opp_seen_snapshot.is_empty() {
+                        last_opp_seen_snapshot = session.borrow().opp_seen_initial_counts().0;
+                    }
+                    let opp_newly_revealed = lg.diff_opp_newly_revealed(&last_opp_seen_snapshot);
+                    let q_minus_v = eval_dec.map(|d| d.best_q - d.root_v_pub);
+                    let search_stats_json = search_dec.as_ref().map(|d| {
+                        let s = &d.stats;
+                        json!({
+                            "stop_reason": s.stop_reason,
+                            "gpu_ms": s.gpu_ms,
+                            "cache_hits": s.cache_hits,
+                            "batch_dedup_hits": s.batch_dedup_hits,
+                            "gpu_evals": s.gpu_evals,
+                            "padded_evals": s.padded_evals,
+                            "terminal_hits": s.terminal_hits,
+                            "skipped_inflight": s.skipped_inflight,
+                            "max_depth": s.max_depth,
+                            "leaf_depth_sum": s.leaf_depth_sum,
+                            "opp_unseen_appended": s.opp_unseen_appended,
+                            "opp_unseen_visits": s.opp_unseen_visits,
+                            "opp_unseen_picks": s.opp_unseen_picks,
+                            "root_top1_p": s.root_top1_p,
+                            "root_entropy": s.root_entropy,
+                            "chosen_prior_rank": s.chosen_prior_rank,
+                            "chosen_rel_lp": s.chosen_rel_lp,
+                            "def_vetoed_cnt": s.def_vetoed_cnt,
+                            "ood_penalized_cnt": s.ood_penalized_cnt,
+                            "world_v_mean": s.world_v_mean,
+                            "world_q_std": s.world_q_std,
+                            "bel_act_plus_omni": s.bel_act_plus_omni,
+                            "bel_omni": s.bel_omni,
+                            "bel_dice_ent": s.bel_dice_ent,
+                            "opp_seen_n": s.opp_seen_n,
+                            "opp_hidden_rem": s.opp_hidden_rem,
+                            "opp_unseen_budget": s.opp_unseen_budget,
+                            "opp_n_tmpls": s.opp_n_tmpls,
+                            "opp_fallback_used": s.opp_fallback_used,
+                        })
+                    });
                     let timer_json = timer.map(|t| {
                         json!({
                             "current": t.current.is_finite().then_some(t.current),
@@ -1059,16 +1316,23 @@ fn run_neural_server_bot(
                         "round": state.round_number,
                         "phase": state.phase,
                         "my_who": my_who,
+                        "ts_start_ms": ts_start_ms,
+                        "ts_end_ms": ts_end_ms,
+                        "cap_ms": rpc_cap_ms,
                         "elapsed_ms": elapsed_ms as u64,
                         "mode": mode,
                         "chosen_idx": chosen_idx,
                         "chosen_action": act_desc,
                         "v_pub": v_pub_json,
                         "best_q": best_q_json,
+                        "q_minus_v": q_minus_v,
+                        "prev_v_minus_curr_v": prev_v_minus_curr_v,
                         "sims": sims_used,
                         "nodes": nodes_used,
                         "mask_drift": mask_drift,
                         "timer": timer_json,
+                        "opp_newly_revealed_oids": opp_newly_revealed,
+                        "search_stats": search_stats_json,
                         "state": summarize_pb_state(state, my_who),
                         "top_candidates": top_cands_json,
                     });

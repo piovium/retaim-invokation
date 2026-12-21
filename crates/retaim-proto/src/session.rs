@@ -1608,7 +1608,6 @@ impl ShadowSession {
                         rem.reason,
                         x if x == pb::RemoveEntityReason::EventCardPlayed as i32
                             || x == pb::RemoveEntityReason::EventCardPlayNoEffect as i32
-                            || x == pb::RemoveEntityReason::EquipOverridden as i32
                     ) {
                         if w == me && did != 0 && !is_non_initial {
                             self.legacy_my_spent_cards.push(did);

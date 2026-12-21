@@ -512,7 +512,7 @@ fn compute_gae_eor_hl_targets_ptrs(
     hl_targets_ptr: usize,
     aux_eor_ko_ptr: usize,
     aux_char_surv_ptr: usize,
-) -> PyResult<(f32, f32, f32, f32)> {
+) -> PyResult<Py<PyAny>> {
     let bt = n * t_steps;
     let inp = GaeTargetsInput {
         n,
@@ -550,12 +550,24 @@ fn compute_gae_eor_hl_targets_ptrs(
         aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt * 6, "aux_char_surv")? },
     };
     let summary = py.detach(move || compute_gae_eor_hl_targets(inp, out));
-    Ok((
-        summary.ema_adv_std,
-        summary.adv_scale,
-        summary.pwin_brier,
-        summary.adv_std,
-    ))
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("ema_adv_std", summary.ema_adv_std)?;
+    d.set_item("adv_scale", summary.adv_scale)?;
+    d.set_item("pwin_brier", summary.pwin_brier)?;
+    d.set_item("adv_std", summary.adv_std)?;
+    d.set_item("mc_grounded_frac", summary.mc_grounded_frac)?;
+    d.set_item("pwin_brier_mc", summary.pwin_brier_mc)?;
+    d.set_item("pwin_brier_boot", summary.pwin_brier_boot)?;
+    d.set_item("pwin_brier_mc_r0_2", summary.pwin_brier_mc_r0_2)?;
+    d.set_item("pwin_brier_mc_r3p", summary.pwin_brier_mc_r3p)?;
+    d.set_item("pwin_log_loss_mc", summary.pwin_log_loss_mc)?;
+    d.set_item("adv_mean_s0", summary.adv_mean_s0)?;
+    d.set_item("adv_mean_s1", summary.adv_mean_s1)?;
+    d.set_item("pwin_bias_s0", summary.pwin_bias_s0)?;
+    d.set_item("pwin_bias_s1", summary.pwin_bias_s1)?;
+    d.set_item("mc_brier_s0", summary.mc_brier_s0)?;
+    d.set_item("mc_brier_s1", summary.mc_brier_s1)?;
+    Ok(d.into_any().unbind())
 }
 
 #[pyfunction]

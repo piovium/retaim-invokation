@@ -926,6 +926,10 @@ fn evaluate_net_with_env(
     let mut compact_msk = Vec::with_capacity(num_games * ACTION_SPACE_SIZE);
     let mut chosen = vec![IDX_DECLARE_END; num_games];
     let mut wins = 0usize;
+    let mut s0_wins = 0usize;
+    let mut s1_wins = 0usize;
+    let mut s0_games = 0usize;
+    let mut s1_games = 0usize;
     let mut rng = MinStdRng::new(12345);
     let mut valid_scratch = [0usize; ACTION_SPACE_SIZE];
 
@@ -1020,13 +1024,32 @@ fn evaluate_net_with_env(
         for (i, fin) in finished.iter_mut().enumerate() {
             if step_out.dones[i] && !*fin {
                 *fin = true;
-                if step_out.winners[i] == (i % 2) as u8 {
+                let won = step_out.winners[i] == (i % 2) as u8;
+                if i % 2 == 0 {
+                    s0_games += 1;
+                    if won {
+                        s0_wins += 1;
+                    }
+                } else {
+                    s1_games += 1;
+                    if won {
+                        s1_wins += 1;
+                    }
+                }
+                if won {
                     wins += 1;
                 }
             }
         }
     }
 
+    if vs_search && s0_games > 0 && s1_games > 0 {
+        println!(
+            "  [Eval Split] vsSearch(d={search_depth}) Seat0={:.1}% ({s0_wins}/{s0_games}) | Seat1={:.1}% ({s1_wins}/{s1_games})",
+            (s0_wins as f32 / s0_games as f32) * 100.0,
+            (s1_wins as f32 / s1_games as f32) * 100.0,
+        );
+    }
     (wins as f32) / (num_games as f32)
 }
 
