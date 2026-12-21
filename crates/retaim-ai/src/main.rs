@@ -1,8 +1,9 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Single-binary Pure-Rust AI Trainer, Arena Evaluator & Live Server Bot (Burn 0.22 + CubeCL).
+// Single-binary Pure-Rust AI Evaluator, Arena, KOTH & Live Server Bot (Burn 0.22 + CubeCL).
 //
+// Training is performed exclusively in PyTorch CUDA (`train/`).
 // Backends selected via Cargo feature (or `BURN_DEVICE` env var):
 //   - default (`flex`):   Burn Flex pure-Rust SIMD CPU backend
 //   - `--features metal`: Apple Silicon (M4 Mac) native Metal GPU + CubeCL Fusion
@@ -11,11 +12,11 @@
 //   - `--features wgpu`:  Cross-platform WebGPU / Vulkan / Metal
 
 mod arena;
+mod checkpoint;
 mod inference;
 mod koth;
 mod model;
 mod opp_card_prior;
-mod ppo;
 mod search_nn;
 
 use std::env;
@@ -43,15 +44,14 @@ use retaim_proto::pb;
 use serde_json::json;
 
 use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena};
+use crate::checkpoint::{
+    ArchPreset, evaluate_generalization_suite, evaluate_net_with_pool,
+    load_checkpoint_for_inference, load_meta_arch_cfg, resolve_deck_pool,
+};
 use crate::inference::{SearchEvaluator, warmup_net};
 use crate::model::{
     RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
-};
-use crate::ppo::{
-    PpoConfig, evaluate_generalization_suite, evaluate_net_with_pool,
-    load_checkpoint_for_inference, load_meta_arch_cfg, parse_precision_dtype, resolve_deck_pool,
-    run_ppo_training,
 };
 use crate::search_nn::{
     BeliefSearchConfig, OppDeckEvidence, belief_puct_search,
@@ -1157,7 +1157,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         view.char_equip_ids.as_slice(),
                         mask_f32.as_slice(),
                     );
-                    let best = ppo::argmax_masked(&lp_vec, &mask_f32);
+                    let best = checkpoint::argmax_masked(&lp_vec, &mask_f32);
                     let max_lp = lp_vec
                         .iter()
                         .zip(mask_f32.iter())
@@ -1942,7 +1942,7 @@ fn resolve_net_config(
     n_heads_arg: Option<usize>,
     n_layers_arg: Option<usize>,
     relu_sq_flag: bool,
-    preset_cfg: &PpoConfig,
+    preset_cfg: &ArchPreset,
 ) -> RetaimNetConfig {
     let saved_arch = load_meta_arch_cfg(ckpt);
     let d_model = d_model_arg
@@ -1969,7 +1969,16 @@ fn resolve_net_config(
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let cmd = args.get(1).map(String::as_str).unwrap_or("train");
+    let Some(cmd) = args.get(1).map(String::as_str) else {
+        eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
+        std::process::exit(1);
+    };
+    if cmd == "train" {
+        eprintln!(
+            "Legacy Burn training (`retaim-ai train`) has been removed; train with PyTorch CUDA in `train/` (see AGENTS.md)."
+        );
+        std::process::exit(2);
+    }
     if cmd == "koth" {
         koth::run_koth_server(&args[2..]);
         return;
@@ -1982,99 +1991,10 @@ fn main() {
     let relu_sq_flag = args.iter().any(|a| a == "--relu-sq");
 
     match cmd {
-        "train" => {
-            let mut cfg = match arg_val(&args, "--preset").as_deref() {
-                Some(p) => PpoConfig::from_preset(p),
-                None => PpoConfig::default(),
-            };
-            if let Some(v) = d_model_arg {
-                cfg.d_model = v;
-            }
-            if let Some(v) = n_heads_arg {
-                cfg.n_heads = v;
-            }
-            if let Some(v) = n_layers_arg {
-                cfg.n_layers = v;
-            }
-            validate_model_dims(cfg.d_model, cfg.n_heads, cfg.n_layers);
-            if let Some(v) = arg_val(&args, "--num-envs").and_then(|s| s.parse().ok()) {
-                cfg.num_envs = v;
-            }
-            if let Some(v) = arg_val(&args, "--rollout-steps").and_then(|s| s.parse().ok()) {
-                cfg.rollout_steps = v;
-            }
-            if let Some(v) = arg_val(&args, "--updates").and_then(|s| s.parse().ok()) {
-                cfg.total_updates = v;
-            }
-            if let Some(v) = arg_val(&args, "--minibatch").and_then(|s| s.parse().ok()) {
-                cfg.minibatch_size = v;
-            }
-            if let Some(v) = arg_val(&args, "--epochs").and_then(|s| s.parse().ok()) {
-                cfg.ppo_epochs = v;
-            }
-            if let Some(v) = arg_val(&args, "--lr").and_then(|s| s.parse().ok()) {
-                cfg.lr = v;
-            }
-            if let Some(v) = arg_val(&args, "--seed").and_then(|s| s.parse().ok()) {
-                cfg.seed = v;
-            }
-            if let Some(v) = arg_val(&args, "--eval-every").and_then(|s| s.parse().ok()) {
-                cfg.eval_every = v;
-            }
-            if let Some(v) = arg_val(&args, "--log-every").and_then(|s| s.parse().ok()) {
-                cfg.log_every = v;
-            }
-            if let Some(v) = arg_val(&args, "--save-every").and_then(|s| s.parse().ok()) {
-                cfg.save_every = v;
-            }
-            if let Some(v) = arg_val(&args, "--rnad-eta").and_then(|s| s.parse().ok()) {
-                cfg.rnad_eta = v;
-            }
-            if let Some(v) = arg_val(&args, "--rnad-sync").and_then(|s| s.parse().ok()) {
-                cfg.rnad_sync_every = v;
-            }
-            if let Some(v) = arg_val(&args, "--save") {
-                cfg.save_path = v;
-            }
-            if let Some(v) = arg_val(&args, "--resume") {
-                cfg.resume_path = Some(v);
-            }
-            if let Some(v) = arg_val(&args, "--decks") {
-                cfg.decks_path = Some(v);
-            }
-            if let Some(v) = arg_val(&args, "--focus-decks") {
-                cfg.focus_decks_path = Some(v);
-            }
-            if let Some(v) = arg_val(&args, "--focus-ratio").and_then(|s| s.parse().ok()) {
-                cfg.focus_ratio = v;
-            }
-            if let Some(v) = arg_val(&args, "--mix-random").and_then(|s| s.parse().ok()) {
-                cfg.mix_random = v;
-            }
-            if let Some(v) = arg_val(&args, "--mutate-ratio").and_then(|s| s.parse().ok()) {
-                cfg.mutate_ratio = v;
-            }
-            if relu_sq_flag {
-                cfg.use_relu_sq = true;
-            }
-            if args.iter().any(|a| a == "--grad-checkpoint") {
-                cfg.grad_checkpoint = true;
-            }
-            if let Some(v) = arg_val(&args, "--ema-decay").and_then(|s| s.parse().ok()) {
-                cfg.ema_decay = v;
-            }
-            if let Some(v) = arg_val(&args, "--exploiter-ratio").and_then(|s| s.parse().ok()) {
-                cfg.exploiter_ratio = v;
-            }
-            if let Some(v) = arg_val(&args, "--precision") {
-                cfg.infer_dtype = parse_precision_dtype(&v);
-            }
-            run_ppo_training(&cfg, &device);
-        }
         "eval" => {
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
-                Some(p) => PpoConfig::from_preset(p),
-                None => PpoConfig::default(),
+                Some(p) => ArchPreset::from_preset(p),
+                None => ArchPreset::default(),
             };
             let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
             let ckpt =
@@ -2168,8 +2088,8 @@ fn main() {
         }
         "bot" => {
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
-                Some(p) => PpoConfig::from_preset(p),
-                None => PpoConfig::default(),
+                Some(p) => ArchPreset::from_preset(p),
+                None => ArchPreset::default(),
             };
             let ckpt_arg = arg_val(&args, "--checkpoint");
             let saved_arch = ckpt_arg.as_deref().and_then(load_meta_arch_cfg);
@@ -2323,8 +2243,8 @@ fn main() {
         }
         "arena" => {
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
-                Some(p) => PpoConfig::from_preset(p),
-                None => PpoConfig::default(),
+                Some(p) => ArchPreset::from_preset(p),
+                None => ArchPreset::default(),
             };
             let ckpt_a = arg_val(&args, "--ckpt-a").expect("arena requires --ckpt-a <path>");
             let ckpt_b = arg_val(&args, "--ckpt-b").expect("arena requires --ckpt-b <path>");
@@ -2420,7 +2340,7 @@ fn main() {
             run_verify_parity(&ckpt, &golden, tol);
         }
         _ => {
-            eprintln!("Usage: retaim-ai <train|eval|bot|koth|arena|verify-parity> [options]");
+            eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
             std::process::exit(1);
         }
     }
@@ -2428,7 +2348,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use burn::optim::{AdamWConfig, GradientsParams};
     use burn::prelude::*;
     use retaim_core::action::{ACTION_SPACE_SIZE, IDX_DECLARE_END, IDX_MULLIGAN_BASE};
     use retaim_core::encoder::{
@@ -2436,10 +2355,8 @@ mod tests {
     };
     use retaim_core::v2::state::WaitingV2;
 
+    use crate::checkpoint::{load_checkpoint, save_checkpoint};
     use crate::model::{HL_NUM_BINS, RetaimNetConfig};
-    use crate::ppo::{
-        clip_global_grad_norm, clip_global_grad_norm_unscaled, load_checkpoint, save_checkpoint,
-    };
     use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
 
     #[test]
@@ -2529,19 +2446,23 @@ mod tests {
             );
         }
 
-        // Verify FP16 cast + rollout-only path stays finite (FP32-safe attention softmax)
+        // Verify FP16 cast + inference search path stays finite (FP32-safe attention softmax)
         let net_f16 = net.cast_float_dtype(burn::tensor::FloatDType::F16);
-        let (lp_f16, val_f16, pwin_f16) =
-            net_f16.forward_rollout(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let (lp_f16, pwin_f16, owin_f16) =
+            net_f16.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
         let lp_f16_vec: Vec<f32> = lp_f16.into_data().try_to_vec().unwrap();
-        let val_f16_vec: Vec<f32> = val_f16.into_data().try_to_vec().unwrap();
         let pwin_f16_vec: Vec<f32> = pwin_f16.into_data().try_to_vec().unwrap();
+        let owin_f16_vec: Vec<f32> = owin_f16.into_data().try_to_vec().unwrap();
         assert!(lp_f16_vec.iter().all(|v| v.is_finite()));
-        assert!(val_f16_vec.iter().all(|v| v.is_finite()));
         assert!(
             pwin_f16_vec
                 .iter()
-                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
+        );
+        assert!(
+            owin_f16_vec
+                .iter()
+                .all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
         );
 
         let lp_vec: Vec<f32> = out_all.log_probs.into_data().try_to_vec().unwrap();
@@ -2571,85 +2492,34 @@ mod tests {
     }
 
     #[test]
-    fn autodiff_backward_global_grad_clip_and_checkpoint_roundtrip() {
+    fn checkpoint_save_and_load_roundtrip_matches_logits() {
         let infer_device = Device::default();
-        let train_device = Device::autodiff(infer_device.clone());
         let cfg = RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1);
-        let model = cfg.init(&train_device);
-        let mut optim = AdamWConfig::new().init();
+        let model = cfg.init(&infer_device);
 
         let n = 2usize;
         let mut env = RustBatchEnv::new(n, 555, 0.0);
         let mut out = StepBatchOut::new(n);
         env.reset_all_into(&mut out);
 
-        let obs_t = Tensor::<1>::from_data(out.actor_obs.as_slice(), &train_device)
-            .reshape([n, ACTOR_OBS_DIM]);
-        let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &train_device)
-            .reshape([n, NUM_ENTITY_TOKENS]);
-        let eq_t = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &train_device)
-            .reshape([n, CHAR_EQUIP_SLOTS]);
-        let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), &train_device)
-            .reshape([n, PRIVILEGED_DIM]);
-        let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
-            .reshape([n, ACTION_SPACE_SIZE]);
-
-        let f0 = model.forward_all(
-            obs_t.clone(),
-            tok_t.clone(),
-            eq_t.clone(),
-            priv_t.clone(),
-            msk_t.clone(),
-        );
-        let before_vals: Vec<f32> = f0.v_oracle_logits.clone().into_data().try_to_vec().unwrap();
-
-        let loss = (f0.v_oracle_logits.clone() * f0.v_oracle_logits).mean()
-            + (f0.oracle_win_logit.clone() * f0.oracle_win_logit).mean()
-            + (f0.p_win_logit.clone() * f0.p_win_logit).mean()
-            + (f0.belief_pred.clone() * f0.belief_pred).mean()
-            + (f0.aux_eor_hp.clone() * f0.aux_eor_hp).mean()
-            + (f0.aux_eor_ko.clone() * f0.aux_eor_ko).mean()
-            + (f0.aux_char_surv.clone() * f0.aux_char_surv).mean()
-            - (f0.log_probs * msk_t.clone()).mean();
-        let loss_val: f32 = loss.clone().into_scalar::<f32>();
-        assert!(loss_val.is_finite());
-        let mut grads = GradientsParams::from_grads(loss.backward(), &model);
-        clip_global_grad_norm(&model, &mut grads, 0.5);
-        let updated = optim.step(1e-2, model, grads);
-
-        let infer_net = updated.valid().to_device(&infer_device);
         let obs_i = Tensor::<1>::from_data(out.actor_obs.as_slice(), &infer_device)
             .reshape([n, ACTOR_OBS_DIM]);
         let tok_i = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &infer_device)
             .reshape([n, NUM_ENTITY_TOKENS]);
         let eq_i = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &infer_device)
             .reshape([n, CHAR_EQUIP_SLOTS]);
-        let priv_i = Tensor::<1>::from_data(out.critic_priv.as_slice(), &infer_device)
-            .reshape([n, PRIVILEGED_DIM]);
         let msk_i = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &infer_device)
             .reshape([n, ACTION_SPACE_SIZE]);
 
-        let fa = infer_net.forward_all(
-            obs_i.clone(),
-            tok_i.clone(),
-            eq_i.clone(),
-            priv_i.clone(),
-            msk_i.clone(),
-        );
-        let lp_saved = fa.log_probs;
-        let after_vals: Vec<f32> = fa.v_oracle_logits.into_data().try_to_vec().unwrap();
-        assert!(after_vals.iter().all(|v| v.is_finite()));
-        assert_ne!(
-            before_vals, after_vals,
-            "AdamW update must change network predictions"
-        );
+        let (lp_saved, _) =
+            model.forward_policy(obs_i.clone(), tok_i.clone(), eq_i.clone(), msk_i.clone());
 
         let ckpt_path = std::env::temp_dir().join("retaim_ai_v35_unit_test_ckpt.mpk");
         let ckpt_str = ckpt_path.to_str().unwrap();
-        save_checkpoint(&infer_net, ckpt_str);
+        save_checkpoint(&model, ckpt_str);
         let reloaded = load_checkpoint(&cfg, ckpt_str, &infer_device);
         let (lp_reloaded, _) = reloaded.forward_policy(obs_i, tok_i, eq_i, msk_i);
 
@@ -2761,234 +2631,30 @@ mod tests {
     }
 
     #[test]
-    fn rnad_ppo_stratified_pfsp_full_resume_persistence_runs_end_to_end() {
-        use crate::ppo::{PpoConfig, run_ppo_training};
-
-        let device = Device::default();
-        let stem =
-            std::env::temp_dir().join(format!("retaim_sota_v35_rnad_{}", std::process::id()));
-        let ckpt_path = stem.with_extension("mpk");
-        let stem_str = stem.to_str().unwrap();
-        let cfg = PpoConfig {
-            num_envs: 4,
-            rollout_steps: 8,
-            total_updates: 2,
-            minibatch_size: 16,
-            ppo_epochs: 1,
-            d_model: 32,
-            n_heads: 2,
-            n_layers: 1,
-            rnad_eta: 0.05,
-            rnad_sync_every: 1,
-            pfsp_pool_size: 4,
-            pfsp_snapshot_every: 1,
-            log_every: 0,
-            eval_every: 0,
-            save_every: 0,
-            save_path: ckpt_path.to_str().unwrap().to_string(),
-            ..PpoConfig::default()
-        };
-        run_ppo_training(&cfg, &device);
-
-        let ema_path = format!("{stem_str}.ema.bpk");
-        let optim_path = format!("{stem_str}.optim.mpk");
-        let rnad_path = format!("{stem_str}.rnad.mpk");
-        let state_path = format!("{stem_str}.state.json");
-        let meta_path = format!("{stem_str}.meta.json");
-
-        assert!(ckpt_path.exists(), "must write model checkpoint .mpk");
-        assert!(
-            std::path::Path::new(&ema_path).exists(),
-            "must write EMA policy weights .ema.bpk"
-        );
-        assert!(
-            std::path::Path::new(&optim_path).exists(),
-            "must write optimizer .optim.mpk"
-        );
-        assert!(
-            std::path::Path::new(&rnad_path).exists(),
-            "must write R-NaD ref .rnad.mpk"
-        );
-        assert!(
-            std::path::Path::new(&state_path).exists(),
-            "must write full resume .state.json"
-        );
-        assert!(
-            std::path::Path::new(&meta_path).exists(),
-            "must write .meta.json"
-        );
-
-        let st_before: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-        assert_eq!(st_before["update"], 2);
-        assert_eq!(st_before["global_steps"], 64);
-
-        // Full `--resume` must reload model + optim + rnad + state.json and advance `update` -> 3!
-        let resume_cfg = PpoConfig {
-            total_updates: 1,
-            resume_path: Some(ckpt_path.to_str().unwrap().to_string()),
-            ..cfg
-        };
-        run_ppo_training(&resume_cfg, &device);
-        let st_after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-        assert_eq!(st_after["update"], 3);
-        assert_eq!(st_after["global_steps"], 96);
-
-        for p in [
-            ckpt_path.to_str().unwrap(),
-            &ema_path,
-            &optim_path,
-            &rnad_path,
-            &state_path,
-            &meta_path,
-            &format!("{}.metrics.jsonl", stem_str),
-        ] {
-            let _ = std::fs::remove_file(p);
-        }
-        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
-    }
-
-    #[test]
-    fn focus_decks_1vn_and_granular_metrics_jsonl_work() {
-        use crate::ppo::{PpoConfig, resolve_deck_pool, resolve_focus_deck_pool, run_ppo_training};
-        use retaim_core::deck_pool::DeckPool;
-
-        let classic = DeckPool::builtin_classic();
-        let focus_spec = "classic";
-        let focus_pool = resolve_focus_deck_pool(focus_spec);
-        let focus_deck = focus_pool.decks[0].clone();
-        let single_focus = DeckPool::from_owned("single_focus", vec![focus_deck.clone()]).unwrap();
-        let env = RustBatchEnv::with_focus_decks(
-            8,
-            99,
-            0.0,
-            classic.clone(),
-            0.0,
-            Some(single_focus.clone()),
-            1.0,
-        );
-        for i in 0..8 {
-            let [c0, c1] = env.seat_char_ids(i);
-            assert!(
-                c0 == focus_deck.characters || c1 == focus_deck.characters,
-                "env {i} missing focus deck on either seat: {c0:?} vs {c1:?}"
-            );
-        }
-
-        // Verify share-code resolution works too
-        let code = "J0Di9G0YHaHhiuEbJ6Hyun8gCTJxA7kgDEKgBMogDWKQBtkjIYLSR0QkJHJSakUmD6AA";
-        let from_code = resolve_focus_deck_pool(code);
-        assert_eq!(from_code.len(), 1);
-        assert_eq!(from_code.decks[0].characters, [1614, 1612, 1315]);
-
-        let device = Device::default();
-        let stem =
-            std::env::temp_dir().join(format!("retaim_v4_metrics_test_{}", std::process::id()));
-        let ckpt = stem.with_extension("mpk");
-        let metrics_path = format!("{}.metrics.jsonl", stem.to_str().unwrap());
-        let cfg = PpoConfig {
-            num_envs: 4,
-            rollout_steps: 8,
-            total_updates: 2,
-            minibatch_size: 16,
-            ppo_epochs: 1,
-            d_model: 32,
-            n_heads: 2,
-            n_layers: 1,
-            decks_path: Some("classic".to_string()),
-            focus_decks_path: Some(code.to_string()),
-            focus_ratio: 0.85,
-            mix_random: 0.1,
-            log_every: 1,
-            eval_every: 0,
-            save_every: 0,
-            save_path: ckpt.to_str().unwrap().to_string(),
-            ..PpoConfig::default()
-        };
-        let _ = resolve_deck_pool(Some("classic"));
-        run_ppo_training(&cfg, &device);
-
-        let content = std::fs::read_to_string(&metrics_path).expect("metrics.jsonl created");
-        let lines: Vec<serde_json::Value> = content
-            .lines()
-            .map(|l| serde_json::from_str(l).expect("valid json line"))
-            .collect();
-        assert!(lines.len() >= 3, "expected config + 2 train lines");
-        assert_eq!(lines[0]["type"], "config");
-        assert_eq!(lines[0]["arch"], retaim_env::ARCH_NAME);
-        let tr = lines.iter().find(|x| x["type"] == "train").unwrap();
-        for key in [
-            "loss",
-            "pg_loss",
-            "v_oracle_loss",
-            "v_pub_loss",
-            "belief_loss",
-            "aux_eor_loss",
-            "entropy",
-            "approx_kl",
-            "clip_frac",
-            "rnad_kl",
-            "grad_norm",
-            "v_oracle_ev",
-            "v_pub_ev",
-            "pwin_brier",
-            "avg_rounds",
-        ] {
-            let v = tr[key]
-                .as_f64()
-                .unwrap_or_else(|| panic!("missing finite metric {key}"));
-            assert!(v.is_finite(), "metric {key} not finite: {v}");
-        }
-        assert!(tr.get("focus_games").is_some(), "missing focus_games");
-        assert!(
-            tr.get("pfsp_anchors_wr").is_some(),
-            "missing pfsp_anchors_wr"
-        );
-
-        let stem_str = stem.to_str().unwrap();
-        for p in [
-            ckpt.to_str().unwrap(),
-            &format!("{stem_str}.ema.bpk"),
-            &format!("{stem_str}.optim.mpk"),
-            &format!("{stem_str}.rnad.mpk"),
-            &format!("{stem_str}.state.json"),
-            &format!("{stem_str}.meta.json"),
-            &metrics_path,
-        ] {
-            let _ = std::fs::remove_file(p);
-        }
-        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
-    }
-
-    #[test]
     fn presets_precision_generalization_suite_and_range_step_equivalence() {
-        use crate::ppo::{
-            PpoConfig, argmax_masked, evaluate_generalization_suite, parse_precision_dtype,
-            resolve_deck_pool,
+        use crate::checkpoint::{
+            ArchPreset, argmax_masked, default_infer_dtype, evaluate_generalization_suite,
+            parse_precision_dtype, resolve_deck_pool,
         };
         use burn::tensor::FloatDType;
 
-        for (name, exp_envs, exp_d, exp_l) in [
-            ("m4", 128, 128, 3),
-            ("m4-pro", 256, 192, 4),
-            ("l4", 2048, 256, 4),
-            ("cpu", 32, 64, 2),
+        for (name, exp_d, exp_l) in [
+            ("m4", 128, 3),
+            ("m4-pro", 192, 4),
+            ("l4", 256, 4),
+            ("cpu", 64, 2),
         ] {
-            let c = PpoConfig::from_preset(name);
-            assert_eq!(c.num_envs, exp_envs);
+            let c = ArchPreset::from_preset(name);
             assert_eq!(c.d_model, exp_d);
             assert_eq!(c.n_layers, exp_l);
-            assert!(c.num_envs >= 2 && c.num_envs.is_multiple_of(2));
-            assert!(c.rollout_steps >= 16);
             assert!(c.d_model > 0 && c.d_model.is_multiple_of(c.n_heads));
         }
         #[cfg(feature = "metal")]
-        assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F16);
+        assert_eq!(default_infer_dtype(), FloatDType::F16);
         #[cfg(feature = "cuda")]
-        assert_eq!(PpoConfig::from_preset("l4").infer_dtype, FloatDType::BF16);
+        assert_eq!(default_infer_dtype(), FloatDType::BF16);
         #[cfg(not(any(feature = "metal", feature = "cuda")))]
-        assert_eq!(PpoConfig::from_preset("m4").infer_dtype, FloatDType::F32);
+        assert_eq!(default_infer_dtype(), FloatDType::F32);
 
         assert_eq!(parse_precision_dtype("f16"), FloatDType::F16);
         assert_eq!(parse_precision_dtype("FP16"), FloatDType::F16);
@@ -3090,8 +2756,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_cases_single_env_zero_rnad_invalid_action_and_terminal_puct() {
-        use crate::ppo::{PpoConfig, run_ppo_training};
+    fn edge_cases_invalid_action_and_terminal_puct() {
         use crate::search_nn::{BeliefSearchConfig, belief_puct_search};
         use retaim_core::REGISTRY_V2;
         use retaim_core::deck_pool::DeckPool;
@@ -3100,40 +2765,6 @@ mod tests {
         use retaim_core::v2::types::PhaseKind;
 
         let device = Device::default();
-        let stem = std::env::temp_dir().join(format!("retaim_edge_v35_{}", std::process::id()));
-        let ckpt = stem.with_extension("mpk");
-        let cfg = PpoConfig {
-            num_envs: 1,
-            rollout_steps: 4,
-            total_updates: 1,
-            minibatch_size: 0,
-            ppo_epochs: 1,
-            d_model: 32,
-            n_heads: 2,
-            n_layers: 1,
-            rnad_eta: 0.0,
-            pfsp_pool_size: 0,
-            mix_random: 1.5,
-            log_every: 0,
-            eval_every: 0,
-            save_every: 0,
-            save_path: ckpt.to_str().unwrap().to_string(),
-            ..PpoConfig::default()
-        };
-        run_ppo_training(&cfg, &device);
-        let stem_str = stem.to_str().unwrap();
-        for p in [
-            ckpt.to_str().unwrap(),
-            &format!("{stem_str}.ema.bpk"),
-            &format!("{stem_str}.optim.mpk"),
-            &format!("{stem_str}.rnad.mpk"),
-            &format!("{stem_str}.state.json"),
-            &format!("{stem_str}.meta.json"),
-        ] {
-            let _ = std::fs::remove_file(p);
-        }
-        let _ = std::fs::remove_dir_all(format!("{stem_str}.pfsp"));
-
         let mut env = RustBatchEnv::new(1, 11, 0.0);
         let mut out = StepBatchOut::new(1);
         env.reset_all_into(&mut out);
@@ -3172,115 +2803,6 @@ mod tests {
             1,
         );
         assert_eq!(act, IDX_DECLARE_END);
-    }
-
-    #[test]
-    fn amp_unscaled_grad_clip_and_compute_cast_preserve_master_fp32_updates() {
-        use burn::optim::{AdamWConfig, GradientsParams};
-
-        let device = Device::default();
-        let train_device = Device::autodiff(device.clone());
-        let cfg = RetaimNetConfig::new()
-            .with_d_model(32)
-            .with_n_heads(2)
-            .with_n_layers(1);
-        let model = cfg.init(&train_device);
-
-        let n = 4usize;
-        let mut env = RustBatchEnv::new(n, 55, 0.0);
-        let mut out = StepBatchOut::new(n);
-        env.reset_all_into(&mut out);
-
-        let obs_t = Tensor::<1>::from_data(out.actor_obs.as_slice(), &train_device)
-            .reshape([n, ACTOR_OBS_DIM]);
-        let tok_t = Tensor::<1, Int>::from_data(out.token_ids.as_slice(), &train_device)
-            .reshape([n, NUM_ENTITY_TOKENS]);
-        let eq_t = Tensor::<1, Int>::from_data(out.char_equip_ids.as_slice(), &train_device)
-            .reshape([n, CHAR_EQUIP_SLOTS]);
-        let priv_t = Tensor::<1>::from_data(out.critic_priv.as_slice(), &train_device)
-            .reshape([n, PRIVILEGED_DIM]);
-        let msk_t = Tensor::<1>::from_data(out.action_mask_f32.as_slice(), &train_device)
-            .reshape([n, ACTION_SPACE_SIZE]);
-
-        let f1 = model.forward_all(
-            obs_t.clone(),
-            tok_t.clone(),
-            eq_t.clone(),
-            priv_t.clone(),
-            msk_t.clone(),
-        );
-        let loss = (f1.v_oracle_logits.clone() * f1.v_oracle_logits).mean()
-            + (f1.p_win_logit.clone() * f1.p_win_logit).mean()
-            + (f1.belief_pred.clone() * f1.belief_pred).mean()
-            - (f1.log_probs * msk_t.clone()).mean();
-
-        let mut g_ref = GradientsParams::from_grads(loss.backward(), &model);
-        clip_global_grad_norm(&model, &mut g_ref, 0.5);
-
-        let f2 = model.forward_all(
-            obs_t.clone(),
-            tok_t.clone(),
-            eq_t.clone(),
-            priv_t.clone(),
-            msk_t.clone(),
-        );
-        let loss2 = (f2.v_oracle_logits.clone() * f2.v_oracle_logits).mean()
-            + (f2.p_win_logit.clone() * f2.p_win_logit).mean()
-            + (f2.belief_pred.clone() * f2.belief_pred).mean()
-            - (f2.log_probs * msk_t.clone()).mean();
-        let scale = 128.0f32;
-        let mut g_scaled = GradientsParams::from_grads(loss2.mul_scalar(scale).backward(), &model);
-        clip_global_grad_norm_unscaled(&model, &mut g_scaled, 0.5, 1.0 / scale);
-
-        let mut optim1 = AdamWConfig::new().init();
-        let mut optim2 = AdamWConfig::new().init();
-        let m1 = optim1.step(1e-2, model.clone(), g_ref);
-        let m2 = optim2.step(1e-2, model.clone(), g_scaled);
-
-        let o1 = m1.forward_all(
-            obs_t.clone(),
-            tok_t.clone(),
-            eq_t.clone(),
-            priv_t.clone(),
-            msk_t.clone(),
-        );
-        let o2 = m2.forward_all(
-            obs_t.clone(),
-            tok_t.clone(),
-            eq_t.clone(),
-            priv_t.clone(),
-            msk_t.clone(),
-        );
-        let a: Vec<f32> = o1.v_oracle_logits.into_data().try_to_vec().unwrap();
-        let b: Vec<f32> = o2.v_oracle_logits.into_data().try_to_vec().unwrap();
-        for (x, y) in a.iter().zip(b.iter()) {
-            assert!((x - y).abs() < 1e-4, "unscaled clip mismatch: {x} vs {y}");
-        }
-
-        #[cfg(any(feature = "metal", feature = "cuda"))]
-        {
-            use burn::tensor::FloatDType;
-            let amp_model = model.cast_amp_compute(FloatDType::F16);
-            let fa = amp_model.forward_all(
-                obs_t.clone().cast(FloatDType::F16),
-                tok_t.clone(),
-                eq_t.clone(),
-                priv_t.clone().cast(FloatDType::F16),
-                msk_t.clone(),
-            );
-            let loss_a = (fa.v_oracle_logits.clone() * fa.v_oracle_logits).mean()
-                + (fa.p_win_logit.clone() * fa.p_win_logit).mean()
-                + (fa.belief_pred.clone() * fa.belief_pred).mean()
-                - (fa.log_probs * msk_t.clone()).mean();
-            let mut g_amp =
-                GradientsParams::from_grads(loss_a.mul_scalar(scale).backward(), &model);
-            clip_global_grad_norm_unscaled(&model, &mut g_amp, 0.5, 1.0 / scale);
-            let mut optim3 = AdamWConfig::new().init();
-            let m3 = optim3.step(1e-2, model, g_amp);
-            let o3 = m3.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
-            let c: Vec<f32> = o3.v_oracle_logits.into_data().try_to_vec().unwrap();
-            assert!(c.iter().all(|v| v.is_finite()));
-        }
     }
 
     #[test]

@@ -28,8 +28,8 @@ use burn::tensor::FloatDType;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
 
+use crate::checkpoint::{ckpt_stem, load_checkpoint_for_inference, parse_precision_dtype};
 use crate::model::{RetaimNet, RetaimNetConfig};
-use crate::ppo::{ckpt_stem, load_checkpoint_for_inference, parse_precision_dtype};
 
 /// Pre-warmed batch buckets used for GPU kernel compilation and padded leaf inference.
 pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
@@ -961,7 +961,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let stem = dir.join("model");
         let stem_str = stem.to_string_lossy().to_string();
-        crate::ppo::save_checkpoint(ref_net, &stem_str);
+        crate::checkpoint::save_checkpoint(ref_net, &stem_str);
         let (d_model, n_heads, n_layers, use_relu_sq) =
             (cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.use_relu_sq);
         let (server, client) = InferenceServer::spawn_with_init(move || {

@@ -16,12 +16,10 @@
 //   RerollPreset `[100..116]`, SelectCard Pointer `[116..121]`, Technique `[121]`.
 // - HL-Gauss 31-bin Asymmetric Oracle Critic + oracle win logit, decoupled public win head
 //   (`p_win_logit`), 64-dim belief head, and EOR auxiliary heads (`aux_eor_hp`, `aux_eor_ko`,
-//   `aux_char_surv`, evaluated only in `forward_all`).
-
-use std::any::Any;
+//   `aux_char_surv`, evaluated in `forward_all` for `verify-parity`).
 
 use burn::config::Config;
-use burn::module::{Module, ModuleMapper, ModuleVisitor, Param, ParamId};
+use burn::module::{Module, ModuleMapper, Param};
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::store::{
@@ -289,32 +287,6 @@ pub fn read_safetensors_tensor_i32(
     Ok((shape, out))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SplitKMode {
-    Off,
-    Infer,
-    Train,
-}
-
-#[inline]
-fn cuda_split_k_groups() -> usize {
-    #[cfg(feature = "cuda")]
-    {
-        static SPLIT_K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        *SPLIT_K.get_or_init(|| {
-            std::env::var("RETAIM_CUDA_SPLIT_K")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(512)
-                .max(1)
-        })
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        1
-    }
-}
-
 #[inline]
 fn cuda_infer_split_k_groups() -> usize {
     #[cfg(feature = "cuda")]
@@ -352,96 +324,24 @@ fn cuda_target_m() -> usize {
 }
 
 #[inline]
-fn split_k_mode(pure_lowp_infer: bool) -> SplitKMode {
-    if !cfg!(feature = "cuda") {
-        SplitKMode::Off
-    } else if pure_lowp_infer {
-        if cuda_infer_split_k_groups() > 1 {
-            SplitKMode::Infer
-        } else {
-            SplitKMode::Off
-        }
+fn infer_split_k_enabled(pure_lowp_infer: bool) -> bool {
+    cfg!(feature = "cuda") && pure_lowp_infer && cuda_infer_split_k_groups() > 1
+}
+
+#[inline]
+fn pick_infer_split_k(rows: usize, enabled: bool) -> usize {
+    if !enabled {
+        return 1;
+    }
+    let cfg_g = cuda_infer_split_k_groups();
+    if cfg_g <= 1 || rows < 2048 {
+        return 1;
+    }
+    let target_m = cuda_target_m();
+    let max_g = if target_m > 0 {
+        rows.div_ceil(target_m).next_power_of_two().min(cfg_g)
     } else {
-        SplitKMode::Train
-    }
-}
-
-#[inline]
-fn cuda_split_k_2stage() -> bool {
-    #[cfg(feature = "cuda")]
-    {
-        static TWO_STAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *TWO_STAGE.get_or_init(|| {
-            std::env::var("RETAIM_CUDA_2STAGE")
-                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-                .unwrap_or(true)
-        })
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        false
-    }
-}
-
-#[inline]
-fn cuda_split_k_max_mb() -> usize {
-    #[cfg(feature = "cuda")]
-    {
-        static MAX_MB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        *MAX_MB.get_or_init(|| {
-            std::env::var("RETAIM_CUDA_SPLIT_K_MB")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(256)
-                .max(16)
-        })
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        256
-    }
-}
-
-#[inline]
-fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usize {
-    let max_g = match mode {
-        SplitKMode::Off => return 1,
-        SplitKMode::Train => {
-            let cfg_g = cuda_split_k_groups();
-            if cfg_g <= 1 || rows < 2048 {
-                return 1;
-            }
-            // If RETAIM_CUDA_TARGET_M > 0, allow larger g on large-S layers (token_fc/cross_kv)
-            // capped so intermediate dW `[g, d_in, d_out]` stays <= RETAIM_CUDA_SPLIT_K_MB MiB
-            // (default 256 MiB, BF16/F16 = 2 bytes).
-            let target_m = cuda_target_m();
-            if target_m > 0 {
-                let elem_bytes = 2usize;
-                let max_bytes = cuda_split_k_max_mb() * 1024 * 1024;
-                let max_vram_g = max_bytes / (d_in.max(1) * d_out.max(1) * elem_bytes).max(1);
-                let vram_pow2 = if max_vram_g >= 1 {
-                    1usize << max_vram_g.ilog2()
-                } else {
-                    1
-                };
-                let desired = rows.div_ceil(target_m).next_power_of_two();
-                desired.max(cfg_g).min(vram_pow2)
-            } else {
-                cfg_g
-            }
-        }
-        SplitKMode::Infer => {
-            let cfg_g = cuda_infer_split_k_groups();
-            if cfg_g <= 1 || rows < 2048 {
-                return 1;
-            }
-            let target_m = cuda_target_m();
-            if target_m > 0 {
-                rows.div_ceil(target_m).next_power_of_two().min(cfg_g)
-            } else {
-                cfg_g
-            }
-        }
+        cfg_g
     };
     let mut g = max_g;
     while g > 1 {
@@ -454,77 +354,6 @@ fn pick_split_k(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> usi
 }
 
 #[inline]
-fn add_bias_split_k(
-    out: Tensor<3>,
-    bias: &Param<Tensor<1>>,
-    g: usize,
-    d_out: usize,
-    mode: SplitKMode,
-) -> Tensor<3> {
-    if mode == SplitKMode::Train {
-        // Force a 2-stage parallel reduction in backward:
-        // 1) `out + b_g` broadcasts only over dim 1 (`b/g` rows) -> `sum_dim(1)` across `g * d_out` parallel lanes.
-        // 2) `ones([g, 1]) @ bias([1, d_out])` backward is `[1, g] @ [g, d_out]` GEMM.
-        // Eliminates Burn's `float_sum_dims(&[0, 1])` single-warp `G=1x1x1` kernel!
-        let w_dtype = tensor_float_dtype(&out);
-        let ones = Tensor::<2>::ones([g, 1], &out.device()).cast(w_dtype);
-        let b_g = ones
-            .matmul(bias.val().reshape([1, d_out]))
-            .reshape([g, 1, d_out]);
-        out + b_g
-    } else {
-        out + bias.val().reshape([1, 1, d_out])
-    }
-}
-
-#[inline]
-fn cuda_fused_infer() -> bool {
-    #[cfg(feature = "cuda")]
-    {
-        static FUSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *FUSED.get_or_init(|| {
-            std::env::var("RETAIM_CUDA_FUSED_INFER")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false)
-        })
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        false
-    }
-}
-
-#[inline]
-fn pick_split_k_2stage(rows: usize, mode: SplitKMode, d_in: usize, d_out: usize) -> (usize, usize) {
-    let g = pick_split_k(rows, mode, d_in, d_out);
-    if !cuda_split_k_2stage() || mode != SplitKMode::Train || g < 16 || d_in * d_out < 1024 {
-        return (1, g);
-    }
-    let elem_bytes = 2usize;
-    let w_bytes = (d_in * d_out * elem_bytes).max(1);
-    let max_outer_by_g = g / 4; // keep g_inner >= 4
-    let max_outer_by_l2 = (4 * 1024 * 1024) / w_bytes;
-    let max_outer = max_outer_by_g.min(max_outer_by_l2);
-    if max_outer < 2 {
-        return (1, g);
-    }
-    let mut g_outer = 1usize;
-    while g_outer * 2 <= max_outer && (g_outer * d_in * d_out) / (8 * 256) < 192 {
-        g_outer *= 2;
-    }
-    (g_outer, g / g_outer)
-}
-
-#[inline]
-fn tensor_float_dtype<const D: usize>(t: &Tensor<D>) -> FloatDType {
-    match t.dtype() {
-        DType::F16 => FloatDType::F16,
-        DType::BF16 => FloatDType::BF16,
-        _ => FloatDType::F32,
-    }
-}
-
-#[inline]
 fn cast_f32<const D: usize>(t: Tensor<D>) -> Tensor<D> {
     if t.dtype() != DType::F32 {
         t.cast(FloatDType::F32)
@@ -534,41 +363,22 @@ fn cast_f32<const D: usize>(t: Tensor<D>) -> Tensor<D> {
 }
 
 #[inline]
-fn split_k_matmul(
-    x: Tensor<2>,
-    w: Tensor<2>,
-    g_outer: usize,
-    g_inner: usize,
-    d_in: usize,
-    d_out: usize,
-) -> Tensor<3> {
-    let g = g_outer * g_inner;
+fn split_k_matmul(x: Tensor<2>, w: Tensor<2>, g: usize, d_in: usize) -> Tensor<3> {
     let rows = x.dims()[0];
     let m = rows / g;
-    if g_outer > 1 {
-        let w_dtype = tensor_float_dtype(&x);
-        let ones = Tensor::<2>::ones([g_outer, 1], &x.device()).cast(w_dtype);
-        let w4 = ones
-            .matmul(w.reshape([1, d_in * d_out]))
-            .reshape([g_outer, 1, d_in, d_out]);
-        let x4 = x.reshape([g_outer, g_inner, m, d_in]);
-        x4.matmul(w4).reshape([g, m, d_out])
-    } else {
-        x.reshape([g, m, d_in]).matmul(w.unsqueeze_dim::<3>(0))
-    }
+    x.reshape([g, m, d_in]).matmul(w.unsqueeze_dim::<3>(0))
 }
 
 #[inline]
-fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
-    if mode != SplitKMode::Off {
+fn linear_2d(lin: &Linear, x: Tensor<2>, split_k: bool) -> Tensor<2> {
+    if split_k {
         let [b, d_in] = x.dims();
         let d_out = lin.weight.dims()[1];
-        let (g_outer, g_inner) = pick_split_k_2stage(b, mode, d_in, d_out);
-        let g = g_outer * g_inner;
+        let g = pick_infer_split_k(b, true);
         if g > 1 {
-            let mut out = split_k_matmul(x, lin.weight.val(), g_outer, g_inner, d_in, d_out);
+            let mut out = split_k_matmul(x, lin.weight.val(), g, d_in);
             if let Some(bias) = &lin.bias {
-                out = add_bias_split_k(out, bias, g, d_out, mode);
+                out = out + bias.val().reshape([1, 1, d_out]);
             }
             return out.reshape([b, d_out]);
         }
@@ -577,24 +387,16 @@ fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
 }
 
 #[inline]
-fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
+fn linear_3d(lin: &Linear, x: Tensor<3>, split_k: bool) -> Tensor<3> {
     let [b, s, d_in] = x.dims();
     let n = b * s;
     let d_out = lin.weight.dims()[1];
-    if mode != SplitKMode::Off {
-        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_out);
-        let g = g_outer * g_inner;
+    if split_k {
+        let g = pick_infer_split_k(n, true);
         if g > 1 {
-            let mut out = split_k_matmul(
-                x.reshape([n, d_in]),
-                lin.weight.val(),
-                g_outer,
-                g_inner,
-                d_in,
-                d_out,
-            );
+            let mut out = split_k_matmul(x.reshape([n, d_in]), lin.weight.val(), g, d_in);
             if let Some(bias) = &lin.bias {
-                out = add_bias_split_k(out, bias, g, d_out, mode);
+                out = out + bias.val().reshape([1, 1, d_out]);
             }
             return out.reshape([b, s, d_out]);
         }
@@ -603,91 +405,15 @@ fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
 }
 
 #[inline]
-fn linear_3d_split2(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> (Tensor<3>, Tensor<3>) {
-    debug_assert!(lin.bias.is_none());
-    let [b, s, d_in] = x.dims();
-    let [_, d_tot] = lin.weight.dims();
-    let d_half = d_tot / 2;
-    let n = b * s;
-    let w = lin.weight.val();
-    let x2 = x.reshape([n, d_in]);
-    if mode != SplitKMode::Off {
-        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_half);
-        let g = g_outer * g_inner;
-        if g > 1 {
-            let w0 = w.clone().slice([0..d_in, 0..d_half]);
-            let w1 = w.slice([0..d_in, d_half..d_tot]);
-            return (
-                split_k_matmul(x2.clone(), w0, g_outer, g_inner, d_in, d_half)
-                    .reshape([b, s, d_half]),
-                split_k_matmul(x2, w1, g_outer, g_inner, d_in, d_half).reshape([b, s, d_half]),
-            );
-        }
-    }
-    let w0 = w.clone().slice([0..d_in, 0..d_half]);
-    let w1 = w.slice([0..d_in, d_half..d_tot]);
-    (
-        x2.clone().matmul(w0).reshape([b, s, d_half]),
-        x2.matmul(w1).reshape([b, s, d_half]),
-    )
-}
-
-#[inline]
-fn linear_3d_split3(
-    lin: &Linear,
-    x: Tensor<3>,
-    mode: SplitKMode,
-) -> (Tensor<3>, Tensor<3>, Tensor<3>) {
-    debug_assert!(lin.bias.is_none());
-    let [b, s, d_in] = x.dims();
-    let [_, d_tot] = lin.weight.dims();
-    let d_third = d_tot / 3;
-    let n = b * s;
-    let w = lin.weight.val();
-    let x2 = x.reshape([n, d_in]);
-    if mode != SplitKMode::Off {
-        let (g_outer, g_inner) = pick_split_k_2stage(n, mode, d_in, d_third);
-        let g = g_outer * g_inner;
-        if g > 1 {
-            let w0 = w.clone().slice([0..d_in, 0..d_third]);
-            let w1 = w.clone().slice([0..d_in, d_third..(d_third * 2)]);
-            let w2 = w.slice([0..d_in, (d_third * 2)..d_tot]);
-            return (
-                split_k_matmul(x2.clone(), w0, g_outer, g_inner, d_in, d_third)
-                    .reshape([b, s, d_third]),
-                split_k_matmul(x2.clone(), w1, g_outer, g_inner, d_in, d_third)
-                    .reshape([b, s, d_third]),
-                split_k_matmul(x2, w2, g_outer, g_inner, d_in, d_third).reshape([b, s, d_third]),
-            );
-        }
-    }
-    let w0 = w.clone().slice([0..d_in, 0..d_third]);
-    let w1 = w.clone().slice([0..d_in, d_third..(d_third * 2)]);
-    let w2 = w.slice([0..d_in, (d_third * 2)..d_tot]);
-    (
-        x2.clone().matmul(w0).reshape([b, s, d_third]),
-        x2.clone().matmul(w1).reshape([b, s, d_third]),
-        x2.matmul(w2).reshape([b, s, d_third]),
-    )
-}
-
-#[inline]
-fn fast_rms_inv<const D: usize>(x: &Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
+fn fast_rms_inv<const D: usize>(x: &Tensor<D>) -> Tensor<D> {
     if x.dtype() == DType::F16 {
-        if pure_f16_infer {
-            // Pure-F16 inference (no backward): scale by 0.25 to avoid F16 square overflow up to
-            // |x| = 1023 while CubeCL `mean_dim` accumulates in F32.
-            let mean_sq_scaled = x.clone().mul_scalar(0.25f32).square().mean_dim(D - 1);
-            (mean_sq_scaled.cast(FloatDType::F32).mul_scalar(16.0f32) + 1e-5f32)
-                .sqrt()
-                .recip()
-                .cast(FloatDType::F16)
-        } else {
-            // AMP training: keep `mean_sq` in F32 so `d(mean_sq)` never casts `inv_rms^3` back to
-            // F16 before multiplying by `2 * x / D`.
-            let mean_sq = x.clone().cast(FloatDType::F32).square().mean_dim(D - 1);
-            (mean_sq + 1e-5f32).sqrt().recip().cast(FloatDType::F16)
-        }
+        // Pure-F16 inference: scale by 0.25 to avoid F16 square overflow up to |x| = 1023
+        // while CubeCL `mean_dim` accumulates in F32.
+        let mean_sq_scaled = x.clone().mul_scalar(0.25f32).square().mean_dim(D - 1);
+        (mean_sq_scaled.cast(FloatDType::F32).mul_scalar(16.0f32) + 1e-5f32)
+            .sqrt()
+            .recip()
+            .cast(FloatDType::F16)
     } else {
         let mean_sq = x.clone().square().mean_dim(D - 1);
         (mean_sq + 1e-5f32).sqrt().recip()
@@ -695,8 +421,8 @@ fn fast_rms_inv<const D: usize>(x: &Tensor<D>, pure_f16_infer: bool) -> Tensor<D
 }
 
 #[inline]
-fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
-    let inv_rms = fast_rms_inv(&x, pure_f16_infer);
+fn fast_rms_norm<const D: usize>(x: Tensor<D>) -> Tensor<D> {
+    let inv_rms = fast_rms_inv(&x);
     x * inv_rms
 }
 
@@ -704,8 +430,8 @@ fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D
 /// then apply the multiply after `.swap_dims(1, 2)` so CubeCL fusion emits a contiguous
 /// `[B, H, S, Dh]` tensor directly with zero extra copy kernel.
 #[inline]
-fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
-    let inv_rms = fast_rms_inv(&x, pure_f16_infer);
+fn fast_rms_norm_swap12(x: Tensor<4>) -> Tensor<4> {
+    let inv_rms = fast_rms_inv(&x);
     x.swap_dims(1, 2) * inv_rms.swap_dims(1, 2)
 }
 
@@ -774,11 +500,13 @@ pub struct RetaimNetConfig {
 }
 
 pub struct ForwardAllOut {
-    pub log_probs: Tensor<2>,        // [B, 122] FP32
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub log_probs: Tensor<2>, // [B, 122] FP32
     pub v_oracle_logits: Tensor<2>,  // [B, 31]  FP32 HL-Gauss logits
     pub oracle_win_logit: Tensor<1>, // [B]      FP32 oracle win logit off critic_fc1
     pub p_win_logit: Tensor<1>,      // [B]      FP32 public win logit off ctx
-    pub belief_pred: Tensor<2>,      // [B, 64]  FP32
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub belief_pred: Tensor<2>, // [B, 64]  FP32
     pub aux_eor_hp: Tensor<1>,       // [B]      FP32 EOR HP delta prediction
     pub aux_eor_ko: Tensor<2>,       // [B, 2]   FP32 EOR KO logits [opp_ko_us, we_ko_opp]
     pub aux_char_surv: Tensor<2>, // [B, 6]   FP32 6-char EOR survival logits off core_out[:, 0..6, :]
@@ -852,40 +580,21 @@ impl HybridBlock {
         v_ctx: &Tensor<4>,
         ctx_bias: &Tensor<4>,
         w_dtype: FloatDType,
-        is_infer: bool,
-        pure_f16_infer: bool,
-        pure_lowp_infer: bool,
+        split_k: bool,
     ) -> Tensor<3> {
         let [bsz, seq, d] = x.dims();
-        let use_fused_infer = is_infer || pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = if is_infer && !pure_lowp_infer {
-            SplitKMode::Off
-        } else {
-            split_k_mode(pure_lowp_infer)
-        };
 
         // 1. Core Self-Attention (32 x 32)
-        let h1 = fast_rms_norm(x.clone(), pure_f16_infer);
-        let (q_raw, k_raw, v_raw) = if use_fused_infer {
-            let mut parts = linear_3d(&self.qkv, h1, split_k).chunk(3, 2);
-            let v = parts.pop().unwrap();
-            let k = parts.pop().unwrap();
-            let q = parts.pop().unwrap();
-            (q, k, v)
-        } else {
-            linear_3d_split3(&self.qkv, h1, split_k)
-        };
+        let h1 = fast_rms_norm(x.clone());
+        let mut parts = linear_3d(&self.qkv, h1, split_k).chunk(3, 2);
+        let v_raw = parts.pop().unwrap();
+        let k_raw = parts.pop().unwrap();
+        let q_raw = parts.pop().unwrap();
         let v = v_raw
             .reshape([bsz, seq, self.n_heads, self.head_dim])
             .swap_dims(1, 2);
-        let k = fast_rms_norm_swap12(
-            k_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
-        let q = fast_rms_norm_swap12(
-            q_raw.reshape([bsz, seq, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        );
+        let k = fast_rms_norm_swap12(k_raw.reshape([bsz, seq, self.n_heads, self.head_dim]));
+        let q = fast_rms_norm_swap12(q_raw.reshape([bsz, seq, self.n_heads, self.head_dim]));
         let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
         let attn = safe_attn_softmax(scores, w_dtype);
         let self_out = attn.matmul(v).swap_dims(1, 2).reshape([bsz, seq, d]);
@@ -893,11 +602,13 @@ impl HybridBlock {
 
         // 2. Core -> Context Cross-Attention (32 x 64, shared projected K/V, additive bias, 2-hop)
         if let (Some(cross_q), Some(cross_o)) = (&self.cross_q, &self.cross_o) {
-            let h2 = fast_rms_norm(x.clone(), pure_f16_infer);
-            let q_c = fast_rms_norm_swap12(
-                linear_3d(cross_q, h2, split_k).reshape([bsz, seq, self.n_heads, self.head_dim]),
-                pure_f16_infer,
-            );
+            let h2 = fast_rms_norm(x.clone());
+            let q_c = fast_rms_norm_swap12(linear_3d(cross_q, h2, split_k).reshape([
+                bsz,
+                seq,
+                self.n_heads,
+                self.head_dim,
+            ]));
             let c_scores = q_c.matmul(k_ctx_t.clone()).mul_scalar(self.scale) + ctx_bias.clone();
             let c_attn = safe_attn_softmax(c_scores, w_dtype);
             let cross_out = c_attn
@@ -908,17 +619,12 @@ impl HybridBlock {
         }
 
         // 3. FFN (Core 32 tokens only)
-        let h3 = fast_rms_norm(x.clone(), pure_f16_infer);
+        let h3 = fast_rms_norm(x.clone());
         let ff = match (&self.gate_up, &self.down, &self.relu_fc1, &self.relu_fc2) {
             (Some(gate_up), Some(down), _, _) => {
-                let (gate, up) = if use_fused_infer {
-                    let mut gu = linear_3d(gate_up, h3, split_k).chunk(2, 2);
-                    let up = gu.pop().unwrap();
-                    let gate = gu.pop().unwrap();
-                    (gate, up)
-                } else {
-                    linear_3d_split2(gate_up, h3, split_k)
-                };
+                let mut gu = linear_3d(gate_up, h3, split_k).chunk(2, 2);
+                let up = gu.pop().unwrap();
+                let gate = gu.pop().unwrap();
                 linear_3d(down, silu(gate) * up, split_k)
             }
             (_, _, Some(fc1), Some(fc2)) => {
@@ -1202,82 +908,6 @@ impl RetaimNet {
         self.map(&mut mapper)
     }
 
-    /// Create an AMP compute view of this model: casts compute weights to `dtype` (`F16`/`BF16`)
-    /// while keeping `id_emb` in `F32` so GPU `gather` backward uses hardware `F32` atomic scatter.
-    /// `Param::map` preserves `ParamId` and records differentiable `Cast` ops in Autodiff.
-    pub fn cast_amp_compute(&self, dtype: FloatDType) -> Self {
-        struct AmpMapper {
-            dtype: FloatDType,
-            emb_id: ParamId,
-        }
-        impl ModuleMapper for AmpMapper {
-            fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-                if param.id == self.emb_id {
-                    param
-                } else {
-                    param.map(|t| t.cast(self.dtype))
-                }
-            }
-        }
-        let mut mapper = AmpMapper {
-            dtype,
-            emb_id: self.id_emb.weight.id,
-        };
-        self.clone().map(&mut mapper)
-    }
-
-    /// FP32 exponential moving average update: `self = decay * self + (1 - decay) * src`.
-    /// Walks `src` and `self` in deterministic visit order (never matches cross-instance `ParamId`).
-    pub fn update_ema_from(&mut self, src: &Self, decay: f32) {
-        struct CollectParams {
-            params: Vec<Box<dyn Any>>,
-        }
-        impl ModuleVisitor for CollectParams {
-            fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
-                self.params.push(Box::new(param.val().detach()));
-            }
-        }
-        let mut collector = CollectParams { params: Vec::new() };
-        src.visit(&mut collector);
-
-        struct EmaMapper {
-            src_params: std::vec::IntoIter<Box<dyn Any>>,
-            decay: f32,
-        }
-        impl ModuleMapper for EmaMapper {
-            fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-                let src_box = self
-                    .src_params
-                    .next()
-                    .expect("EMA src/dst parameter count mismatch");
-                let src_t = *src_box
-                    .downcast::<Tensor<D>>()
-                    .expect("EMA src/dst parameter rank mismatch");
-                let decay = self.decay;
-                let one_minus = 1.0f32 - decay;
-                param.map(|p| {
-                    let p_dtype = p.dtype();
-                    let updated = cast_f32(p.detach()).mul_scalar(decay)
-                        + cast_f32(src_t).mul_scalar(one_minus);
-                    match p_dtype {
-                        DType::F16 => updated.cast(FloatDType::F16),
-                        DType::BF16 => updated.cast(FloatDType::BF16),
-                        _ => updated,
-                    }
-                })
-            }
-        }
-        let mut mapper = EmaMapper {
-            src_params: collector.params.into_iter(),
-            decay,
-        };
-        *self = self.clone().map(&mut mapper);
-        debug_assert!(
-            mapper.src_params.next().is_none(),
-            "EMA src had extra parameters"
-        );
-    }
-
     #[inline]
     fn weight_float_dtype(&self) -> FloatDType {
         match self.global_fc.weight.val().dtype() {
@@ -1323,42 +953,14 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn embed_ids(
-        &self,
-        ids: Tensor<2, Int>,
-        out_dtype: FloatDType,
-        is_infer: bool,
-        pure_lowp_infer: bool,
-    ) -> Tensor<3> {
+    fn embed_ids(&self, ids: Tensor<2, Int>, out_dtype: FloatDType) -> Tensor<3> {
         let max_id_emb = (self.id_emb.weight.dims()[0].saturating_sub(1)) as i64;
         let ids = if max_id_emb < (VOCAB_SIZE - 1) as i64 {
             ids.clamp(0, max_id_emb)
         } else {
             ids
         };
-        let emb = {
-            #[cfg(any(feature = "metal", feature = "cuda", feature = "wgpu"))]
-            {
-                if is_infer || pure_lowp_infer {
-                    // Pure inference (no backward): fast vectorized `float_select` without
-                    // expanding a 32x index buffer for `gather`.
-                    self.id_emb.forward(ids)
-                } else {
-                    // Training backward: `gather` triggers parallel atomic `scatter_add`
-                    // instead of Burn's 32-thread serial `select_assign` embedding backward kernel.
-                    let [bsz, seq] = ids.dims();
-                    let w = self.id_emb.weight.val();
-                    let d_emb = w.dims()[1];
-                    let idx_2d = ids.reshape([bsz * seq, 1]).repeat_dim(1, d_emb);
-                    w.gather(0, idx_2d).reshape([bsz, seq, d_emb])
-                }
-            }
-            #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
-            {
-                let _ = (is_infer, pure_lowp_infer);
-                self.id_emb.forward(ids)
-            }
-        };
+        let emb = self.id_emb.forward(ids);
         if emb.dtype() != DType::from(out_dtype) {
             emb.cast(out_dtype)
         } else {
@@ -1373,24 +975,11 @@ impl RetaimNet {
         actor_obs: Tensor<2>,
         token_ids: Tensor<2, Int>,
         char_equip_ids: Tensor<2, Int>,
-        need_policy_tensors: bool,
-        is_infer: bool,
-    ) -> (
-        Tensor<2>,
-        Option<Tensor<3>>,
-        Option<Tensor<3>>,
-        Option<Tensor<3>>,
-    ) {
+    ) -> (Tensor<2>, Tensor<3>, Tensor<3>, Tensor<3>) {
         let w_dtype = self.weight_float_dtype();
         let id_dtype = self.id_emb.weight.val().dtype();
-        let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let use_fused_infer = is_infer || pure_f16_infer || (pure_lowp_infer && cuda_fused_infer());
-        let split_k = if is_infer && !pure_lowp_infer {
-            SplitKMode::Off
-        } else {
-            split_k_mode(pure_lowp_infer)
-        };
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
 
         let actor_obs = if actor_obs.dtype() != DType::from(w_dtype) {
             actor_obs.cast(w_dtype)
@@ -1423,18 +1012,13 @@ impl RetaimNet {
             .reshape([bsz, 1, 1, CONTEXT_TOKENS]);
 
         // Extract 5-bank target routing one-hot (`t_feat[:, 6..16, 14..19]`)
-        let hand_bank_oh = need_policy_tensors.then(|| {
-            t_feat.clone().slice([
-                0..bsz,
-                MY_HANDS_TOK_START..(MY_HANDS_TOK_START + MY_HANDS_LEN),
-                HAND_BANK_FEAT_START..HAND_BANK_FEAT_END,
-            ]) // [B, 10, 5]
-        });
+        let hand_bank_oh = t_feat.clone().slice([
+            0..bsz,
+            MY_HANDS_TOK_START..(MY_HANDS_TOK_START + MY_HANDS_LEN),
+            HAND_BANK_FEAT_START..HAND_BANK_FEAT_END,
+        ]); // [B, 10, 5]
 
-        let g_proj = silu(fast_rms_norm(
-            linear_2d(&self.global_fc, g_feat, split_k),
-            pure_f16_infer,
-        )); // [B, D]
+        let g_proj = silu(fast_rms_norm(linear_2d(&self.global_fc, g_feat, split_k))); // [B, D]
         let d = g_proj.dims()[1];
 
         let eq_present_3d = char_equip_ids
@@ -1443,198 +1027,64 @@ impl RetaimNet {
             .float()
             .cast(w_dtype)
             .reshape([bsz, TOTAL_CHARS_LEN, 4]);
-        let eq_present_4d = eq_present_3d.clone().unsqueeze_dim::<4>(3); // [B, 6, 4, 1]
+        let eq_present_4d = eq_present_3d.unsqueeze_dim::<4>(3); // [B, 6, 4, 1]
 
-        let (core_raw, ctx_tok_raw) = if !use_fused_infer {
-            // Training path: slice untracked inputs before embedding/projection and `cat` bottom-up
-            // so `burn-autodiff` never allocates full-size zero buffers for sliced activations.
-            let tok_mapped = self.remap_dense_ids(token_ids);
-            let eq_mapped = self.remap_dense_ids(char_equip_ids);
+        let ids_all = Tensor::cat(vec![token_ids, char_equip_ids], 1);
+        let mapped_all = self.remap_dense_ids(ids_all);
+        let tok_mapped = mapped_all.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS]);
+        let emb_all = self.embed_ids(mapped_all, w_dtype); // [B, 120, 32]
+        let id_vec = emb_all
+            .clone()
+            .slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..EMB_DIM]); // [B, 96, 32]
+        let sem_vec = self.lookup_static_sem(tok_mapped, w_dtype); // [B, 96, 32]
+        let t_in = Tensor::cat(vec![t_feat, id_vec, sem_vec], 2); // [B, 96, 88]
+        let e_tok_raw = silu(fast_rms_norm(linear_3d(&self.token_fc, t_in, split_k))); // [B, 96, D]
 
-            let tok_0_6 = tok_mapped.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN]);
-            let tok_6_32 = tok_mapped
-                .clone()
-                .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS]);
-            let tok_32_96 = tok_mapped
-                .clone()
-                .slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS]);
-
-            let emb_0_6 = self.embed_ids(tok_0_6, w_dtype, is_infer, pure_lowp_infer);
-            let emb_6_32 = self.embed_ids(tok_6_32, w_dtype, is_infer, pure_lowp_infer);
-            let emb_32_96 = self.embed_ids(tok_32_96, w_dtype, is_infer, pure_lowp_infer);
-
-            let sem_all = self.lookup_static_sem(tok_mapped, w_dtype);
-            let sem_0_6 = sem_all
-                .clone()
-                .slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..STATIC_SEM_DIM]);
-            let sem_6_32 =
-                sem_all
-                    .clone()
-                    .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS, 0..STATIC_SEM_DIM]);
-            let sem_32_96 =
-                sem_all.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..STATIC_SEM_DIM]);
-
-            let eq_vec = self
-                .embed_ids(eq_mapped, w_dtype, is_infer, pure_lowp_infer)
-                .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
-
-            let t_0_6 = t_feat
-                .clone()
-                .slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..TOKEN_FEAT_DIM]);
-            let t_6_32 =
-                t_feat
-                    .clone()
-                    .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS, 0..TOKEN_FEAT_DIM]);
-            let t_32_96 = t_feat.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..TOKEN_FEAT_DIM]);
-
-            let raw_0_6 = silu(fast_rms_norm(
-                linear_3d(
-                    &self.token_fc,
-                    Tensor::cat(vec![t_0_6, emb_0_6, sem_0_6], 2),
-                    split_k,
-                ),
-                false,
-            ));
-            let eq_sum =
-                (eq_vec * eq_present_4d)
-                    .sum_dim(2)
-                    .reshape([bsz, TOTAL_CHARS_LEN, EMB_DIM]);
-            let slot_sum = eq_present_3d
-                .reshape([bsz * TOTAL_CHARS_LEN, 4])
-                .matmul(self.equip_slot_emb.weight.val())
-                .reshape([bsz, TOTAL_CHARS_LEN, EMB_DIM]);
-            let char_eq_proj = linear_3d(&self.char_equip_fc, eq_sum + slot_sum, split_k);
-            let chars_fused = raw_0_6 + char_eq_proj;
-            let core_rest = silu(fast_rms_norm(
-                linear_3d(
-                    &self.token_fc,
-                    Tensor::cat(vec![t_6_32, emb_6_32, sem_6_32], 2),
-                    split_k,
-                ),
-                false,
-            ));
-            let core_raw = Tensor::cat(vec![chars_fused, core_rest], 1); // [B, 32, D]
-            let ctx_tok_raw = silu(fast_rms_norm(
-                linear_3d(
-                    &self.token_fc,
-                    Tensor::cat(vec![t_32_96, emb_32_96, sem_32_96], 2),
-                    split_k,
-                ),
-                false,
-            )); // [B, 64, D]
-            (core_raw, ctx_tok_raw)
-        } else {
-            let ids_all = Tensor::cat(vec![token_ids, char_equip_ids], 1);
-            let mapped_all = self.remap_dense_ids(ids_all);
-            let tok_mapped = mapped_all.clone().slice([0..bsz, 0..NUM_ENTITY_TOKENS]);
-            let emb_all = self.embed_ids(mapped_all, w_dtype, is_infer, pure_lowp_infer); // [B, 120, 32]
-            let id_vec = emb_all
-                .clone()
-                .slice([0..bsz, 0..NUM_ENTITY_TOKENS, 0..EMB_DIM]); // [B, 96, 32]
-            let sem_vec = self.lookup_static_sem(tok_mapped, w_dtype); // [B, 96, 32]
-            let t_in = Tensor::cat(vec![t_feat, id_vec, sem_vec], 2); // [B, 96, 88]
-            let e_tok_raw = silu(fast_rms_norm(
-                linear_3d(&self.token_fc, t_in, split_k),
-                pure_f16_infer,
-            )); // [B, 96, D]
-
-            let eq_vec = emb_all
-                .slice([
-                    0..bsz,
-                    NUM_ENTITY_TOKENS..(NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS),
-                    0..EMB_DIM,
-                ])
-                .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
-            let slot_vec = self.equip_slot_emb.weight.val().reshape([1, 1, 4, EMB_DIM]);
-            let char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d).sum_dim(2).reshape([
-                bsz,
-                TOTAL_CHARS_LEN,
-                EMB_DIM,
-            ]);
-            let char_eq_proj = linear_3d(&self.char_equip_fc, char_eq_sum, split_k);
-            let chars_fused =
-                e_tok_raw.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..d]) + char_eq_proj;
-            let core_rest = e_tok_raw
-                .clone()
-                .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS, 0..d]);
-            let core_raw = Tensor::cat(vec![chars_fused, core_rest], 1); // [B, 32, D]
-            let ctx_tok_raw = e_tok_raw.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..d]); // [B, 64, D]
-            (core_raw, ctx_tok_raw)
-        };
+        let eq_vec = emb_all
+            .slice([
+                0..bsz,
+                NUM_ENTITY_TOKENS..(NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS),
+                0..EMB_DIM,
+            ])
+            .reshape([bsz, TOTAL_CHARS_LEN, 4, EMB_DIM]);
+        let slot_vec = self.equip_slot_emb.weight.val().reshape([1, 1, 4, EMB_DIM]);
+        let char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d).sum_dim(2).reshape([
+            bsz,
+            TOTAL_CHARS_LEN,
+            EMB_DIM,
+        ]);
+        let char_eq_proj = linear_3d(&self.char_equip_fc, char_eq_sum, split_k);
+        let chars_fused =
+            e_tok_raw.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..d]) + char_eq_proj;
+        let core_rest = e_tok_raw
+            .clone()
+            .slice([0..bsz, TOTAL_CHARS_LEN..CORE_TOKENS, 0..d]);
+        let core_raw = Tensor::cat(vec![chars_fused, core_rest], 1); // [B, 32, D]
+        let ctx_tok_raw = e_tok_raw.slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..d]); // [B, 64, D]
 
         // Add learned positional embeddings (+ broadcast `g_proj` onto Core 32)
-        let core_pos = if split_k == SplitKMode::Train {
-            let g = pick_split_k(bsz, split_k, 1, CORE_TOKENS * d);
-            if g > 1 {
-                let ones = Tensor::<2>::ones([g, 1], &g_proj.device()).cast(w_dtype);
-                let pos_g = ones
-                    .matmul(self.core_pos_emb.weight.val().reshape([1, CORE_TOKENS * d]))
-                    .reshape([g, 1, CORE_TOKENS, d]);
-                let g_4 = g_proj.clone().reshape([g, bsz / g, 1, d]);
-                (pos_g + g_4).reshape([bsz, CORE_TOKENS, d])
-            } else {
-                self.core_pos_emb.weight.val().unsqueeze_dim::<3>(0)
-                    + g_proj.clone().unsqueeze_dim::<3>(1)
-            }
-        } else {
-            self.core_pos_emb.weight.val().unsqueeze_dim::<3>(0)
-                + g_proj.clone().unsqueeze_dim::<3>(1)
-        };
-        let mut core = core_raw + core_pos;
-
-        let ctx_tok = if split_k == SplitKMode::Train {
-            let g = pick_split_k(bsz, split_k, 1, CONTEXT_TOKENS * d);
-            if g > 1 {
-                let ones = Tensor::<2>::ones([g, 1], &ctx_tok_raw.device()).cast(w_dtype);
-                let pos_g = ones
-                    .matmul(
-                        self.ctx_pos_emb
-                            .weight
-                            .val()
-                            .reshape([1, CONTEXT_TOKENS * d]),
-                    )
-                    .reshape([g, 1, CONTEXT_TOKENS, d]);
-                (ctx_tok_raw.reshape([g, bsz / g, CONTEXT_TOKENS, d]) + pos_g).reshape([
-                    bsz,
-                    CONTEXT_TOKENS,
-                    d,
-                ])
-            } else {
-                ctx_tok_raw + self.ctx_pos_emb.weight.val().unsqueeze_dim::<3>(0)
-            }
-        } else {
-            ctx_tok_raw + self.ctx_pos_emb.weight.val().unsqueeze_dim::<3>(0)
-        };
+        let mut core = core_raw
+            + self.core_pos_emb.weight.val().unsqueeze_dim::<3>(0)
+            + g_proj.clone().unsqueeze_dim::<3>(1);
+        let ctx_tok = ctx_tok_raw + self.ctx_pos_emb.weight.val().unsqueeze_dim::<3>(0);
 
         // Pre-normalize Context 64 and project shared K/V ONCE before the L HybridBlocks
-        let ctx_tok_norm = fast_rms_norm(ctx_tok.clone(), pure_f16_infer);
-        let (kc_raw, vc_raw) = if use_fused_infer {
-            let mut parts = linear_3d(&self.cross_kv, ctx_tok_norm, split_k).chunk(2, 2);
-            let v = parts.pop().unwrap();
-            let k = parts.pop().unwrap();
-            (k, v)
-        } else {
-            linear_3d_split2(&self.cross_kv, ctx_tok_norm, split_k)
-        };
+        let ctx_tok_norm = fast_rms_norm(ctx_tok.clone());
+        let mut parts = linear_3d(&self.cross_kv, ctx_tok_norm, split_k).chunk(2, 2);
+        let vc_raw = parts.pop().unwrap();
+        let kc_raw = parts.pop().unwrap();
         let v_ctx = vc_raw
             .reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim])
             .swap_dims(1, 2);
-        let k_ctx_t = fast_rms_norm_swap12(
-            kc_raw.reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim]),
-            pure_f16_infer,
-        )
+        let k_ctx_t = fast_rms_norm_swap12(kc_raw.reshape([
+            bsz,
+            CONTEXT_TOKENS,
+            self.n_heads,
+            self.head_dim,
+        ]))
         .swap_dims(2, 3);
         for blk in &self.blocks {
-            core = blk.forward(
-                core,
-                &k_ctx_t,
-                &v_ctx,
-                &ctx_bias,
-                w_dtype,
-                is_infer,
-                pure_f16_infer,
-                pure_lowp_infer,
-            );
+            core = blk.forward(core, &k_ctx_t, &v_ctx, &ctx_bias, w_dtype, split_k);
         }
 
         // Pooled context `[core_out[:, 29, :], core_out.mean(1), g_proj] -> D`
@@ -1643,20 +1093,13 @@ impl RetaimNet {
             .slice([0..bsz, GLOBAL_CLS_TOK_IDX..(GLOBAL_CLS_TOK_IDX + 1), 0..d])
             .reshape([bsz, d]);
         let core_mean = core.clone().mean_dim(1).reshape([bsz, d]);
-        let ctx = silu(fast_rms_norm(
-            linear_2d(
-                &self.ctx_fc,
-                Tensor::cat(vec![cls_tok, core_mean, g_proj], 1),
-                split_k,
-            ),
-            pure_f16_infer,
-        ));
+        let ctx = silu(fast_rms_norm(linear_2d(
+            &self.ctx_fc,
+            Tensor::cat(vec![cls_tok, core_mean, g_proj], 1),
+            split_k,
+        )));
 
-        if need_policy_tensors {
-            (ctx, Some(core), Some(ctx_tok), hand_bank_oh)
-        } else {
-            (ctx, None, None, None)
-        }
+        (ctx, core, ctx_tok, hand_bank_oh)
     }
 
     #[inline]
@@ -1672,7 +1115,7 @@ impl RetaimNet {
         let w_dtype = self.weight_float_dtype();
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
 
         let my_chars = core_out.clone().slice([
             0..bsz,
@@ -1798,22 +1241,22 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn oracle_critic_hidden(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> (Tensor<2>, SplitKMode) {
+    fn oracle_critic_hidden(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> (Tensor<2>, bool) {
         let w_dtype = self.weight_float_dtype();
         let id_dtype = self.id_emb.weight.val().dtype();
-        let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
         let priv_vec = if priv_vec.dtype() != DType::from(w_dtype) {
             priv_vec.cast(w_dtype)
         } else {
             priv_vec
         };
         let critic_in = Tensor::cat(vec![ctx, priv_vec], 1);
-        let v_h = silu(fast_rms_norm(
-            linear_2d(&self.critic_fc1, critic_in, split_k),
-            pure_f16_infer,
-        ));
+        let v_h = silu(fast_rms_norm(linear_2d(
+            &self.critic_fc1,
+            critic_in,
+            split_k,
+        )));
         (v_h, split_k)
     }
 
@@ -1831,34 +1274,17 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn oracle_hl_logits_only(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> Tensor<2> {
-        let (v_h, split_k) = self.oracle_critic_hidden(ctx, priv_vec);
-        cast_f32(linear_2d(&self.critic_hl, v_h, split_k))
-    }
-
-    #[inline]
     fn oracle_win_logit_only(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> Tensor<1> {
         let (v_h, split_k) = self.oracle_critic_hidden(ctx, priv_vec);
         cast_f32(linear_2d(&self.critic_win, v_h, split_k).squeeze_dim::<1>(1))
     }
 
     #[inline]
-    fn hl_expected_scalar(&self, v_oracle_logits_f32: Tensor<2>) -> Tensor<1> {
-        let probs = softmax(v_oracle_logits_f32, 1);
-        let centers = cast_f32(self.hl_bin_centers.clone()).unsqueeze_dim::<2>(0);
-        (probs * centers).sum_dim(1).squeeze_dim::<1>(1)
-    }
-
-    #[inline]
     fn pwin_logit_from_ctx(&self, ctx: Tensor<2>) -> Tensor<1> {
         let id_dtype = self.id_emb.weight.val().dtype();
-        let pure_f16_infer = id_dtype == DType::F16;
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
-        let h = silu(fast_rms_norm(
-            linear_2d(&self.pwin_fc1, ctx, split_k),
-            pure_f16_infer,
-        ));
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
+        let h = silu(fast_rms_norm(linear_2d(&self.pwin_fc1, ctx, split_k)));
         cast_f32(linear_2d(&self.pwin_fc2, h, split_k).squeeze_dim::<1>(1))
     }
 
@@ -1866,7 +1292,7 @@ impl RetaimNet {
     fn belief_from_ctx(&self, ctx: Tensor<2>) -> Tensor<2> {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
         let h = silu(linear_2d(&self.belief_fc1, ctx, split_k));
         cast_f32(linear_2d(&self.belief_fc2, h, split_k))
     }
@@ -1880,55 +1306,10 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids);
+        let log_probs =
+            self.policy_from_backbone(&ctx, &core_out, &ctx_tok, hand_bank_oh, action_mask);
         (log_probs, ctx)
-    }
-
-    /// Returns `(v_oracle_scalar [B], p_win_prob [B])` in FP32 (`p_win_prob = sigmoid(p_win_logit)`).
-    pub fn forward_bootstrap(
-        &self,
-        actor_obs: Tensor<2>,
-        token_ids: Tensor<2, Int>,
-        char_equip_ids: Tensor<2, Int>,
-        critic_priv: Tensor<2>,
-    ) -> (Tensor<1>, Tensor<1>) {
-        let (ctx, _, _, _) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, false, true);
-        let v_logits = self.oracle_hl_logits_only(ctx.clone(), critic_priv);
-        let v_oracle = self.hl_expected_scalar(v_logits);
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
-        (v_oracle, p_win_prob)
-    }
-
-    /// Returns `(log_probs [B, 122], v_oracle_scalar [B], p_win_prob [B])` in FP32.
-    pub fn forward_rollout(
-        &self,
-        actor_obs: Tensor<2>,
-        token_ids: Tensor<2, Int>,
-        char_equip_ids: Tensor<2, Int>,
-        critic_priv: Tensor<2>,
-        action_mask: Tensor<2>,
-    ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
-        let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
-        let v_logits = self.oracle_hl_logits_only(ctx.clone(), critic_priv);
-        let v_oracle = self.hl_expected_scalar(v_logits);
-        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
-        (log_probs, v_oracle, p_win_prob)
     }
 
     /// Returns `(log_probs [B, 122], value [B])` where `value = 2 * sigmoid(p_win_logit) - 1` in `[-1, 1]`.
@@ -1940,14 +1321,9 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids);
+        let log_probs =
+            self.policy_from_backbone(&ctx, &core_out, &ctx_tok, hand_bank_oh, action_mask);
         let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx));
         let value = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         (log_probs, value)
@@ -1962,14 +1338,9 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids);
+        let log_probs =
+            self.policy_from_backbone(&ctx, &core_out, &ctx_tok, hand_bank_oh, action_mask);
         let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx.clone()));
         let value = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         let belief = self.belief_from_ctx(ctx);
@@ -1987,14 +1358,9 @@ impl RetaimNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            core_out.as_ref().unwrap(),
-            ctx_tok.as_ref().unwrap(),
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids);
+        let log_probs =
+            self.policy_from_backbone(&ctx, &core_out, &ctx_tok, hand_bank_oh, action_mask);
         let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx.clone()));
         let p_win_val = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         let oracle_win_prob = sigmoid(self.oracle_win_logit_only(ctx, critic_priv));
@@ -2002,8 +1368,8 @@ impl RetaimNet {
         (log_probs, p_win_val, oracle_win_val)
     }
 
-    /// Full training forward pass including HL-Gauss oracle critic, public win logit, belief head,
-    /// and EOR auxiliary heads.
+    /// Full forward pass including HL-Gauss oracle critic, public win logit, belief head,
+    /// and EOR auxiliary heads (used by `retaim-ai verify-parity`).
     pub fn forward_all(
         &self,
         actor_obs: Tensor<2>,
@@ -2014,19 +1380,12 @@ impl RetaimNet {
     ) -> ForwardAllOut {
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
+        let split_k = infer_split_k_enabled(pure_lowp_infer);
 
         let (ctx, core_out, ctx_tok, hand_bank_oh) =
-            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, false);
-        let core_out = core_out.unwrap();
-        let ctx_tok = ctx_tok.unwrap();
-        let log_probs = self.policy_from_backbone(
-            &ctx,
-            &core_out,
-            &ctx_tok,
-            hand_bank_oh.unwrap(),
-            action_mask,
-        );
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids);
+        let log_probs =
+            self.policy_from_backbone(&ctx, &core_out, &ctx_tok, hand_bank_oh, action_mask);
         let (v_oracle_logits, oracle_win_logit) =
             self.oracle_heads_from_ctx_and_priv(ctx.clone(), critic_priv);
         let p_win_logit = self.pwin_logit_from_ctx(ctx.clone());
@@ -2061,84 +1420,17 @@ mod tests {
     use retaim_env::rl_targets::hl_gauss_targets_f32;
 
     #[test]
-    fn split_k_matmul_1stage_and_2stage_match_standard_fwd_and_bwd() {
-        let infer_device = Device::default();
-        let train_device = Device::autodiff(infer_device);
-        let (rows, d_in, d_out) = (64usize, 16usize, 12usize);
-
-        let x_data: Vec<f32> = (0..(rows * d_in))
-            .map(|i| ((i as f32 * 0.173).sin()) * 0.5)
-            .collect();
-        let w_data: Vec<f32> = (0..(d_in * d_out))
-            .map(|i| ((i as f32 * 0.291).cos()) * 0.4)
-            .collect();
-        let dy_data: Vec<f32> = (0..(rows * d_out))
-            .map(|i| ((i as f32 * 0.117).sin()) * 0.3)
-            .collect();
-
-        let dy = Tensor::<1>::from_data(dy_data.as_slice(), &train_device).reshape([rows, d_out]);
-
-        // Reference standard matmul
-        let x_ref = Tensor::<1>::from_data(x_data.as_slice(), &train_device)
-            .reshape([rows, d_in])
-            .require_grad();
-        let w_ref = Tensor::<1>::from_data(w_data.as_slice(), &train_device)
-            .reshape([d_in, d_out])
-            .require_grad();
-        let y_ref = x_ref.clone().matmul(w_ref.clone());
-        let y_ref_vec: Vec<f32> = y_ref.clone().into_data().try_to_vec().unwrap();
-        let g_ref = (y_ref * dy.clone()).sum().backward();
-        let dx_ref: Vec<f32> = x_ref
-            .grad(&g_ref)
-            .unwrap()
-            .into_data()
-            .try_to_vec()
-            .unwrap();
-        let dw_ref: Vec<f32> = w_ref
-            .grad(&g_ref)
-            .unwrap()
-            .into_data()
-            .try_to_vec()
-            .unwrap();
-
-        for (g_outer, g_inner, label) in [(1, 8, "1-stage"), (2, 4, "2-stage")] {
-            let x = Tensor::<1>::from_data(x_data.as_slice(), &train_device)
-                .reshape([rows, d_in])
-                .require_grad();
-            let w = Tensor::<1>::from_data(w_data.as_slice(), &train_device)
-                .reshape([d_in, d_out])
-                .require_grad();
-            let y = split_k_matmul(x.clone(), w.clone(), g_outer, g_inner, d_in, d_out)
-                .reshape([rows, d_out]);
-            let y_vec: Vec<f32> = y.clone().into_data().try_to_vec().unwrap();
-            let g = (y * dy.clone()).sum().backward();
-            let dx: Vec<f32> = x.grad(&g).unwrap().into_data().try_to_vec().unwrap();
-            let dw: Vec<f32> = w.grad(&g).unwrap().into_data().try_to_vec().unwrap();
-
-            for (a, b) in y_vec.iter().zip(y_ref_vec.iter()) {
-                assert!((a - b).abs() < 1e-4, "{label} fwd mismatch: {a} vs {b}");
-            }
-            for (a, b) in dx.iter().zip(dx_ref.iter()) {
-                assert!((a - b).abs() < 1e-4, "{label} dX mismatch: {a} vs {b}");
-            }
-            for (a, b) in dw.iter().zip(dw_ref.iter()) {
-                assert!((a - b).abs() < 1e-4, "{label} dW mismatch: {a} vs {b}");
-            }
-        }
-    }
-
-    #[test]
     fn fast_rms_norm_swap12_matches_rmsnorm_then_swap() {
         let device = Device::default();
         let data: Vec<f32> = (0..(2 * 4 * 3 * 8))
             .map(|i| ((i as f32 * 0.23).sin()) * 1.5)
             .collect();
         let x = Tensor::<1>::from_data(data.as_slice(), &device).reshape([2, 4, 3, 8]);
-        let a: Vec<f32> = fast_rms_norm_swap12(x.clone(), false)
+        let a: Vec<f32> = fast_rms_norm_swap12(x.clone())
             .into_data()
             .try_to_vec()
             .unwrap();
-        let b: Vec<f32> = fast_rms_norm(x, false)
+        let b: Vec<f32> = fast_rms_norm(x)
             .swap_dims(1, 2)
             .into_data()
             .try_to_vec()
@@ -2351,9 +1643,8 @@ mod tests {
     }
 
     #[test]
-    fn v5_compact_core32_ctx64_swiglu_and_relu_sq_fwd_bwd_and_ema() {
-        let infer_device = Device::default();
-        let train_device = Device::autodiff(infer_device.clone());
+    fn v5_compact_core32_ctx64_swiglu_and_relu_sq_fwd() {
+        let device = Device::default();
         let bsz = 2usize;
         let d = 32usize;
 
@@ -2403,15 +1694,15 @@ mod tests {
         }
 
         let obs_t =
-            Tensor::<1>::from_data(obs_vec.as_slice(), &train_device).reshape([bsz, ACTOR_OBS_DIM]);
-        let tok_t = Tensor::<1, Int>::from_data(tok_vec.as_slice(), &train_device)
+            Tensor::<1>::from_data(obs_vec.as_slice(), &device).reshape([bsz, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(tok_vec.as_slice(), &device)
             .reshape([bsz, NUM_ENTITY_TOKENS]);
-        let eq_t = Tensor::<1, Int>::from_data(eq_vec.as_slice(), &train_device)
+        let eq_t = Tensor::<1, Int>::from_data(eq_vec.as_slice(), &device)
             .reshape([bsz, CHAR_EQUIP_SLOTS]);
-        let priv_t = Tensor::<1>::from_data(priv_vec.as_slice(), &train_device)
-            .reshape([bsz, PRIVILEGED_DIM]);
-        let msk_t = Tensor::<1>::from_data(mask_vec.as_slice(), &train_device)
-            .reshape([bsz, ACTION_SPACE_SIZE]);
+        let priv_t =
+            Tensor::<1>::from_data(priv_vec.as_slice(), &device).reshape([bsz, PRIVILEGED_DIM]);
+        let msk_t =
+            Tensor::<1>::from_data(mask_vec.as_slice(), &device).reshape([bsz, ACTION_SPACE_SIZE]);
 
         for use_relu_sq in [false, true] {
             let model = RetaimNetConfig::new()
@@ -2419,7 +1710,7 @@ mod tests {
                 .with_n_heads(4)
                 .with_n_layers(2)
                 .with_use_relu_sq(use_relu_sq)
-                .init(&train_device);
+                .init(&device);
 
             let out = model.forward_all(
                 obs_t.clone(),
@@ -2455,7 +1746,7 @@ mod tests {
                 );
             }
 
-            // Cross-check forward_search, forward_search_with_belief, forward_rollout, forward_bootstrap, forward_policy
+            // Cross-check forward_search, forward_search_with_belief, forward_policy
             let (s_lp, s_val) =
                 model.forward_search(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
             let (sb_lp, sb_val, sb_bel) = model.forward_search_with_belief(
@@ -2464,15 +1755,6 @@ mod tests {
                 eq_t.clone(),
                 msk_t.clone(),
             );
-            let (r_lp, r_vo, r_pw) = model.forward_rollout(
-                obs_t.clone(),
-                tok_t.clone(),
-                eq_t.clone(),
-                priv_t.clone(),
-                msk_t.clone(),
-            );
-            let (b_vo, b_pw) =
-                model.forward_bootstrap(obs_t.clone(), tok_t.clone(), eq_t.clone(), priv_t.clone());
             let (p_lp, p_ctx) =
                 model.forward_policy(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
             assert_eq!(p_ctx.dims(), [bsz, d]);
@@ -2480,10 +1762,6 @@ mod tests {
             let pwin_vec: Vec<f32> = out.p_win_logit.clone().into_data().try_to_vec().unwrap();
             let s_val_vec: Vec<f32> = s_val.into_data().try_to_vec().unwrap();
             let sb_val_vec: Vec<f32> = sb_val.into_data().try_to_vec().unwrap();
-            let r_pw_vec: Vec<f32> = r_pw.into_data().try_to_vec().unwrap();
-            let b_pw_vec: Vec<f32> = b_pw.into_data().try_to_vec().unwrap();
-            let r_vo_vec: Vec<f32> = r_vo.into_data().try_to_vec().unwrap();
-            let b_vo_vec: Vec<f32> = b_vo.into_data().try_to_vec().unwrap();
 
             for b in 0..bsz {
                 let sig = 1.0 / (1.0 + (-pwin_vec[b]).exp());
@@ -2491,86 +1769,14 @@ mod tests {
                 assert!((-1.0..=1.0).contains(&s_val_vec[b]));
                 assert!((s_val_vec[b] - expected_val).abs() < 1e-5);
                 assert!((sb_val_vec[b] - expected_val).abs() < 1e-5);
-                assert!((r_pw_vec[b] - sig).abs() < 1e-5);
-                assert!((b_pw_vec[b] - sig).abs() < 1e-5);
-                assert!((r_vo_vec[b] - b_vo_vec[b]).abs() < 1e-5);
             }
-            for lp_other in [s_lp, sb_lp, r_lp, p_lp] {
+            for lp_other in [s_lp, sb_lp, p_lp] {
                 let other_vec: Vec<f32> = lp_other.into_data().try_to_vec().unwrap();
                 for (x, y) in lp_vec.iter().zip(other_vec.iter()) {
                     assert!((x - y).abs() < 1e-5, "log_prob parity mismatch: {x} vs {y}");
                 }
             }
             assert_eq!(sb_bel.dims(), [bsz, PRIVILEGED_DIM]);
-
-            // Backward pass across every head
-            let loss = (out.log_probs * msk_t.clone()).mean()
-                + out.v_oracle_logits.mean()
-                + out.oracle_win_logit.mean()
-                + out.p_win_logit.mean()
-                + out.belief_pred.mean()
-                + out.aux_eor_hp.mean()
-                + out.aux_eor_ko.mean()
-                + out.aux_char_surv.mean();
-            let grads = loss.backward();
-            let g_check = [
-                ("id_emb", model.id_emb.weight.val().grad(&grads)),
-                ("token_fc", model.token_fc.weight.val().grad(&grads)),
-                (
-                    "char_equip_fc",
-                    model.char_equip_fc.weight.val().grad(&grads),
-                ),
-                ("core_pos_emb", model.core_pos_emb.weight.val().grad(&grads)),
-                ("ctx_pos_emb", model.ctx_pos_emb.weight.val().grad(&grads)),
-                ("cross_kv", model.cross_kv.weight.val().grad(&grads)),
-                (
-                    "ptr_my_summ_k",
-                    model.ptr_my_summ_k.weight.val().grad(&grads),
-                ),
-                ("ptr_mulligan", model.ptr_mulligan.weight.val().grad(&grads)),
-                ("ptr_select_k", model.ptr_select_k.weight.val().grad(&grads)),
-                ("ptr_skill", model.ptr_skill.weight.val().grad(&grads)),
-                ("critic_hl", model.critic_hl.weight.val().grad(&grads)),
-                ("critic_win", model.critic_win.weight.val().grad(&grads)),
-                ("pwin_fc2", model.pwin_fc2.weight.val().grad(&grads)),
-                ("belief_fc2", model.belief_fc2.weight.val().grad(&grads)),
-                ("aux_eor_hp", model.aux_eor_hp.weight.val().grad(&grads)),
-                ("aux_eor_ko", model.aux_eor_ko.weight.val().grad(&grads)),
-                (
-                    "aux_char_surv",
-                    model.aux_char_surv.weight.val().grad(&grads),
-                ),
-            ];
-            for (name, grad_opt) in g_check {
-                let g = grad_opt.unwrap_or_else(|| {
-                    panic!("missing gradient for {name} (relu_sq={use_relu_sq})")
-                });
-                let vals: Vec<f32> = g.into_data().try_to_vec().unwrap();
-                assert!(
-                    vals.iter().all(|v| v.is_finite()),
-                    "non-finite gradient for {name} (relu_sq={use_relu_sq})"
-                );
-            }
-        }
-
-        // Verify EMA update moves weights smoothly toward `src`
-        let cfg = RetaimNetConfig::new()
-            .with_d_model(d)
-            .with_n_heads(4)
-            .with_n_layers(1);
-        let mut ema = cfg.init(&infer_device);
-        let src = cfg.init(&infer_device);
-        let old_w: Vec<f32> = ema.pwin_fc2.weight.val().into_data().try_to_vec().unwrap();
-        let src_w: Vec<f32> = src.pwin_fc2.weight.val().into_data().try_to_vec().unwrap();
-        let decay = 0.7f32;
-        ema.update_ema_from(&src, decay);
-        let new_w: Vec<f32> = ema.pwin_fc2.weight.val().into_data().try_to_vec().unwrap();
-        for ((&o, &s), &n) in old_w.iter().zip(src_w.iter()).zip(new_w.iter()) {
-            let expected = decay * o + (1.0 - decay) * s;
-            assert!(
-                (n - expected).abs() < 1e-5,
-                "EMA mismatch: {n} vs {expected}"
-            );
         }
 
         // Verify 2-hop cross-attention placement on n_layers = 4 (layers 0 & 3 only)
@@ -2578,7 +1784,7 @@ mod tests {
             .with_d_model(d)
             .with_n_heads(4)
             .with_n_layers(4);
-        let hop_model = hop_cfg.init(&infer_device);
+        let hop_model = hop_cfg.init(&device);
         assert!(hop_model.blocks[0].cross_q.is_some());
         assert!(hop_model.blocks[1].cross_q.is_none());
         assert!(hop_model.blocks[2].cross_q.is_none());
@@ -2590,16 +1796,8 @@ mod tests {
             .with_d_model(d)
             .with_n_heads(4)
             .with_n_layers(1)
-            .init(&infer_device);
-        let obs_i =
-            Tensor::<1>::from_data(obs_vec.as_slice(), &infer_device).reshape([bsz, ACTOR_OBS_DIM]);
-        let tok_i = Tensor::<1, Int>::from_data(tok_vec.as_slice(), &infer_device)
-            .reshape([bsz, NUM_ENTITY_TOKENS]);
-        let eq_i = Tensor::<1, Int>::from_data(eq_vec.as_slice(), &infer_device)
-            .reshape([bsz, CHAR_EQUIP_SLOTS]);
-        let msk_i = Tensor::<1>::from_data(mask_vec.as_slice(), &infer_device)
-            .reshape([bsz, ACTION_SPACE_SIZE]);
-        let (c_lp, c_val) = custom_model.forward_search(obs_i, tok_i, eq_i, msk_i);
+            .init(&device);
+        let (c_lp, c_val) = custom_model.forward_search(obs_t, tok_t, eq_t, msk_t);
         assert_eq!(c_lp.dims(), [bsz, ACTION_SPACE_SIZE]);
         assert_eq!(c_val.dims(), [bsz]);
     }

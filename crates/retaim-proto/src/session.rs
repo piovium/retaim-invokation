@@ -538,7 +538,6 @@ pub struct ShadowSession {
     last_skill_caller_def: [u32; 2],
     active_gen_skill: [(u32, u32); 2],
     pending_play_for_on_action: Option<PlayCardInfo>,
-    pending_skill_plunging: Option<usize>,
     pending_action_is_fast: bool,
     own_pending_action_is_fast: Option<bool>,
     pending_own_play_target: VecDeque<(i32, u8)>,
@@ -598,7 +597,6 @@ impl ShadowSession {
             last_skill_caller_def: [0; 2],
             active_gen_skill: [(0, 0); 2],
             pending_play_for_on_action: None,
-            pending_skill_plunging: None,
             pending_action_is_fast: false,
             own_pending_action_is_fast: None,
             pending_own_play_target: VecDeque::new(),
@@ -1335,14 +1333,6 @@ impl ShadowSession {
                                 self.can_charged[cur] =
                                     self.tracked_dice_len[cur].is_multiple_of(2);
                             }
-                        } else if he.event_name == "onUseSkill" {
-                            if let Some(pw) = self.pending_skill_plunging.take() {
-                                self.plunging[pw] = if self.plunging[pw] == PlungingKind::Eligible {
-                                    PlungingKind::Consumed
-                                } else {
-                                    PlungingKind::None
-                                };
-                            }
                         } else if he.event_name == "onSwitchActive"
                             && let Some(ref frame) = popped
                             && let Some(sw_who) = frame.active_switch_who
@@ -1382,14 +1372,6 @@ impl ShadowSession {
                                 self.own_pending_action_is_fast = None;
                             }
                             "onUseSkill" => {
-                                if let Some(pw) = self.pending_skill_plunging.take() {
-                                    self.plunging[pw] =
-                                        if self.plunging[pw] == PlungingKind::Eligible {
-                                            PlungingKind::Consumed
-                                        } else {
-                                            PlungingKind::None
-                                        };
-                                }
                                 if let Some((w, sid)) =
                                     self.top_frame_mut().queued_use_skills.pop_front()
                                     && sid == 21052
@@ -1419,14 +1401,6 @@ impl ShadowSession {
                                 }
                             }
                             "onAction" => {
-                                if let Some(pw) = self.pending_skill_plunging.take() {
-                                    self.plunging[pw] =
-                                        if self.plunging[pw] == PlungingKind::Eligible {
-                                            PlungingKind::Consumed
-                                        } else {
-                                            PlungingKind::None
-                                        };
-                                }
                                 if let Some(pc) = self.pending_play_for_on_action.take() {
                                     self.record_on_action_play_card_ext(pc.who, pc.def_id);
                                 }
@@ -1491,7 +1465,6 @@ impl ShadowSession {
                     self.clear_phase_logs();
                     self.reset_event_stack();
                     self.pending_play_for_on_action = None;
-                    self.pending_skill_plunging = None;
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.pending_own_play_target.clear();
@@ -1521,7 +1494,6 @@ impl ShadowSession {
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
-                    self.pending_skill_plunging = None;
                     // Upstream `game.ts:682-695` clears `skipNextTurn` when that player's turn
                     // is skipped in `actionPhase` (only when `!declaredEnd`).
                     if self.last_phase == pb::PhaseType::Action as i32
@@ -1826,10 +1798,15 @@ impl ShadowSession {
                             });
                         }
                         if !is_tech {
-                            // Upstream `skill_resolver.ts:115-124` updates `plungingStatus` AFTER
-                            // committing the skill's own mutations (so a `SwitchActiveEM` inside the
-                            // skill, e.g. Sethos 14132, does not stay stuck as `Eligible`).
-                            self.pending_skill_plunging = Some(w);
+                            // Upstream `skill_resolver.ts:115-124` updates `plungingStatus`
+                            // immediately after committing `skillUsedMutation` (BEFORE `onUseSkill`
+                            // and `onSwitchActive` listeners run, so Sethos `14132`'s internal
+                            // `SwitchActive` still leaves `plungingStatus = Eligible`).
+                            self.plunging[w] = if self.plunging[w] == PlungingKind::Eligible {
+                                PlungingKind::Consumed
+                            } else {
+                                PlungingKind::None
+                            };
                         }
                         let st_ref = notif.state.as_ref().or(self.prev_state.as_ref());
                         let active_cidx = st_ref
@@ -2975,15 +2952,7 @@ impl ShadowSession {
             } else {
                 self.can_charged[p_idx]
             };
-            ps.plunging = if self.pending_skill_plunging == Some(p_idx) {
-                if self.plunging(p_idx) == PlungingKind::Eligible {
-                    PlungingKind::Consumed
-                } else {
-                    PlungingKind::None
-                }
-            } else {
-                self.plunging(p_idx)
-            };
+            ps.plunging = self.plunging(p_idx);
             ps.has_defeated = self.has_defeated_this_round(p_idx);
             ps.skip_next_turn = self.skip_next_turn(p_idx);
             ps.round_skill_log = self.round_skill_log[p_idx];
