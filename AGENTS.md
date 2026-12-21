@@ -113,3 +113,18 @@ mise run sync        # wraps: cargo xtask sync --apply
 5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile; live/blind search (`blind_opp_deck: true`) uses rules-legal universal Bayesian determinization driven strictly by `OppDeckEvidence` (`ShadowSession::opp_seen_initial_counts()` + `ShadowSession::opp_known_hand_slots()`) without peeking at hidden opponent hand/pile cards.
 6. **100% legal live Protobuf responses**: `mise run e2e` and `mise run bridge-parity` must complete across all 28 v7.3.0 meta & classic decks with `0 GiTcgIoError` and `0 parity_errors`.
 7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs`, `.ts`, and `.py` file.
+
+---
+
+## 6. Research Chronicle & Multi-Agent Handoff
+
+- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, and 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`, append-only comments), Master Paper Ledger, Maintainer Baton, and TOC; GitHub Native Sub-Issues (`#1, #2, #3...`) = high-frequency audits/logs/RFCs. Never duplicate full narrative prose across `ROADMAP.md` and Issue #4.
+- **Cold-Start / Takeover Protocol** (taking over primary maintenance):
+  1. Read `ROADMAP.md` plus Issue #4 **body and last 2 comments only** (`gh issue view 4 --json updatedAt,body` + tail 2 comments; inspect older TOC entries on demand to avoid context bloat) and check native sub-issues (`gh api repos/piovium/retaim-invokation/issues/4/sub_issues`).
+  2. Reconcile `git log <baton_sha>..origin/main` and open sub-issues — **git `HEAD` always overrides a stale Baton**. Absorb unlogged commits or `runs/chronicle_drafts/` before starting new work.
+  3. Claim primary maintenance by editing **only** `<!-- BATON:START -->..<!-- BATON:END -->` in Issue #4 body (confirm `updatedAt` unchanged immediately before `gh issue edit 4`, retry once if raced). Never post an empty comment just to claim ownership.
+- **Publishing a Milestone Entry** (major phase, pivot, or multi-day run — not routine PRs):
+  1. Post an immutable comment on Issue #4 using the 4-section fenced-`yaml` template in Issue #4's collapsed `<details>` block (`E<N>-C*` claims, `E<N>-H*` dead ends; **omit** unmeasured fields like `compute_cost` — never fabricate; tag unverified external papers `[UNVERIFIED-AGENT]`). Corrections use `> **Amendment (YYYY-MM-DD, <sha>):**`.
+  2. Update `<!-- BATON:START -->`, `<!-- TOC:START -->`, and any changed Master Ledger rows in Issue #4 body via **one atomic soft-OCC `gh issue edit 4`** (keeping body `<= 12 KB`; roll over to Vol. 2 after 25 entries), and add a 1-line pointer (`See #4 Entry #N`) to `ROADMAP.md` Revision Log.
+  3. **Public sanitization & privacy gate**: strip local home paths (`/Users/`, `/home/`), credentials, internal IPs, player UIDs/`guest-*` IDs, and non-consenting opponent display handles before posting.
+- **Offline / Preempted / Spot-VM Fallback**: Before launching multi-hour/Spot runs, record the active run in the Baton (or `ROADMAP.md`) so preemption cannot trigger duplicate GPU jobs. If `gh` is unavailable or unauthenticated (never store long-lived GitHub PATs on Spot VMs), treat `origin/main` + `ROADMAP.md` as authoritative, save entry drafts to gitignored `runs/chronicle_drafts/YYYYMMDD_<sha>.md` (or checkpoint storage), and let the next `gh`-authenticated maintainer publish them.
