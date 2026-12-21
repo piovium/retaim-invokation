@@ -33,6 +33,55 @@ use crate::search_nn::BeliefSearchConfig;
 use crate::{LiveRoomConfig, civil_from_days, init_optimal_device, run_live_room_once};
 
 const DEFAULT_SERVER_URL: &str = "https://play.piovium.org";
+const SLOT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+struct SlotLockGuard {
+    _file: File,
+}
+
+fn acquire_slot_lock_or_stop(
+    runs_dir: &Path,
+    slot: usize,
+    shared: &SharedState,
+    is_alive: impl Fn() -> bool,
+    logger: Option<&SlotLogger>,
+) -> Result<Option<SlotLockGuard>, String> {
+    let lock_path = runs_dir.join(format!("slot{slot}.lock"));
+    // Never truncate or unlink the lockfile so competing processes lock the exact same inode.
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+    let mut waited = false;
+    while !shared.is_stopping() && is_alive() {
+        match file.try_lock() {
+            Ok(()) => {
+                if waited && let Some(log) = logger {
+                    log.log("Acquired slot lock; taking over slot for rolling handover.");
+                }
+                return Ok(Some(SlotLockGuard { _file: file }));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                if !waited {
+                    waited = true;
+                    if let Some(log) = logger {
+                        log.log(
+                            "Slot lock held by another koth process; waiting for rolling handover...",
+                        );
+                    }
+                }
+                let _ = shared.sleep_interruptible(SLOT_LOCK_POLL_INTERVAL);
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(format!("failed to lock {}: {e}", lock_path.display()));
+            }
+        }
+    }
+    Ok(None)
+}
 const DEFAULT_CHECKPOINT_TEMPLATE: &str = "checkpoints/pt_bw_d384_l6_univ_u{upd}.ema.safetensors";
 const DEFAULT_SHARE_ID_REL: &str =
     "vendor/genius-invokation/packages/assets-manager/src/data/share_id.json";
@@ -1440,6 +1489,25 @@ fn run_slot_loop(
         ..BeliefSearchConfig::default()
     });
 
+    let _slot_lock = match acquire_slot_lock_or_stop(
+        &cfg.runs_dir,
+        slot,
+        shared,
+        || client.is_alive(),
+        Some(logger),
+    ) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return,
+        Err(e) => {
+            logger.log(&format!("FATAL: {e}"));
+            return;
+        }
+    };
+    if let Err(e) = ensure_seed_deck(cfg, slot, &slot_deck_path) {
+        logger.log(&format!("FATAL: {e}"));
+        return;
+    }
+
     let mut no_room_backoff_attempts = 0u32;
     let mut match_no = 0usize;
 
@@ -1775,13 +1843,6 @@ pub fn run_koth_server(args: &[String]) {
             matches_dir.display()
         );
         std::process::exit(1);
-    }
-    for &slot in &cfg.slots {
-        let slot_deck_path = cfg.runs_dir.join(format!("slot{slot}_deck.json"));
-        if let Err(e) = ensure_seed_deck(&cfg, slot, &slot_deck_path) {
-            eprintln!("[RetaimAI koth] {e}");
-            std::process::exit(1);
-        }
     }
 
     let upd_path = cfg.runs_dir.join("current_deployed_upd.txt");
@@ -2309,5 +2370,102 @@ mod tests {
             123,
             t0 + Duration::from_secs(1)
         ));
+    }
+
+    fn test_shared_state() -> Arc<SharedState> {
+        Arc::new(SharedState {
+            shutdown: AtomicBool::new(false),
+            shutdown_lock: Mutex::new(()),
+            shutdown_cv: Condvar::new(),
+            active_rooms: Mutex::new(HashMap::new()),
+            retry_rooms: Mutex::new(Vec::new()),
+            in_match_flags: HashMap::new(),
+            deployed_model: Mutex::new(DeployedState {
+                model: ResolvedModel {
+                    ckpt_path: String::new(),
+                    tag: String::new(),
+                    upd_num: None,
+                },
+                last_failed: None,
+            }),
+            stolen_lock: Mutex::new(()),
+        })
+    }
+
+    #[test]
+    fn slot_lock_rolling_handover_transfers_exclusively_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_koth_lock_handover_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let shared = test_shared_state();
+        let guard_a = acquire_slot_lock_or_stop(&dir, 1, &shared, || true, None)
+            .expect("lock a ok")
+            .expect("lock a acquired");
+
+        let acquired_b = Arc::new(AtomicBool::new(false));
+        let acquired_b_tx = Arc::clone(&acquired_b);
+        let dir_b = dir.clone();
+        let shared_b = Arc::clone(&shared);
+        let handle_b = thread::spawn(move || {
+            let guard_b = acquire_slot_lock_or_stop(&dir_b, 1, &shared_b, || true, None)
+                .expect("lock b ok")
+                .expect("lock b acquired");
+            acquired_b_tx.store(true, Ordering::SeqCst);
+            drop(guard_b);
+        });
+
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !acquired_b.load(Ordering::SeqCst),
+            "slot lock must remain exclusive while owner holds it"
+        );
+
+        let drop_at = Instant::now();
+        drop(guard_a);
+        handle_b.join().expect("thread b join");
+        assert!(acquired_b.load(Ordering::SeqCst));
+        assert!(
+            drop_at.elapsed() < Duration::from_secs(2),
+            "rolling handover should acquire promptly after release"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slot_lock_wait_aborts_immediately_on_shutdown() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_koth_lock_shutdown_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let shared = test_shared_state();
+        let _guard_a = acquire_slot_lock_or_stop(&dir, 2, &shared, || true, None)
+            .expect("lock a ok")
+            .expect("lock a acquired");
+
+        let dir_b = dir.clone();
+        let shared_b = Arc::clone(&shared);
+        let handle_b = thread::spawn(move || {
+            acquire_slot_lock_or_stop(&dir_b, 2, &shared_b, || true, None).expect("wait ok")
+        });
+
+        thread::sleep(Duration::from_millis(120));
+        let stop_at = Instant::now();
+        shared.trigger_shutdown();
+        let res = handle_b.join().expect("thread b join");
+        assert!(res.is_none(), "shutdown must abort slot lock wait cleanly");
+        assert!(
+            stop_at.elapsed() < Duration::from_secs(1),
+            "shutdown wakeup must not wait full poll interval"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

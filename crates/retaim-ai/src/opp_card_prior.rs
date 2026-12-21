@@ -1409,11 +1409,19 @@ mod tests {
     #[test]
     fn burst_tilt_positive_boosts_unseen_burst_staples_and_respects_caps() {
         let lib = global_library();
-        // Find a team whose templates disagree on unseen burst-staple counts.
-        let team_key = lib
-            .team_ranges
-            .iter()
-            .find_map(|(&k, &(s, len))| {
+        let exp_burst = |p: &OppDeckPosterior| -> f32 {
+            BURST_STAPLE_IDS
+                .iter()
+                .map(|&bid| p.posterior_card_weight(bid).unwrap_or(0.0))
+                .sum()
+        };
+        // Pick a deterministic team whose baseline posterior is not already saturated at `max_b`.
+        let mut keys: Vec<[u32; 3]> = lib.team_ranges.keys().copied().collect();
+        keys.sort_unstable();
+        let (team_key, p0, e0) = keys
+            .into_iter()
+            .find_map(|k| {
+                let &(s, len) = lib.team_ranges.get(&k)?;
                 if len < 2 {
                     return None;
                 }
@@ -1429,25 +1437,22 @@ mod tests {
                     min_b = min_b.min(cnt);
                     max_b = max_b.max(cnt);
                 }
-                (max_b > min_b).then_some(k)
+                if max_b <= min_b {
+                    return None;
+                }
+                let p0 =
+                    OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(k, &[], false, 0.0);
+                let e0 = exp_burst(&p0);
+                (e0 + 0.01 < f32::from(max_b)).then_some((k, p0, e0))
             })
-            .expect("universal pool has a team with varying burst staple counts");
+            .expect("universal pool has a team with non-saturated varying burst staple counts");
 
-        let p0 =
-            OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 0.0);
         let p_hi =
             OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 2.0);
         let p_clamped =
             OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(team_key, &[], false, 99.0);
         assert_eq!(p_clamped.burst_tilt(), 3.0);
-
-        let exp_burst = |p: &OppDeckPosterior| -> f32 {
-            BURST_STAPLE_IDS
-                .iter()
-                .map(|&bid| p.posterior_card_weight(bid).unwrap_or(0.0))
-                .sum()
-        };
-        let e0 = exp_burst(&p0);
+        let _ = p0;
         let e_hi = exp_burst(&p_hi);
         assert!(
             e_hi > e0,
