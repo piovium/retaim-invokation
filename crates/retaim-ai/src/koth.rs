@@ -328,20 +328,26 @@ pub fn short_deck_tag(base_label: &str) -> String {
 }
 
 /// Build the public KOTH room title capped at 60 Unicode scalar values.
-pub fn format_room_title(base_label: &str, streak: u32, tag: &str, reveal_deck: bool) -> String {
+pub fn format_room_title(
+    slot: usize,
+    base_label: &str,
+    streak: u32,
+    tag: &str,
+    reveal_deck: bool,
+) -> String {
     let raw = if reveal_deck {
         let short_tag = short_deck_tag(base_label);
         let front = if streak >= 1 {
-            format!("🤖🔥{streak} {short_tag}")
+            format!("#{slot}🔥{streak} {short_tag}")
         } else {
-            format!("🤖{short_tag}")
+            format!("#{slot} {short_tag}")
         };
         format!("{front} · Retaim {tag} {base_label}")
     } else {
         let front = if streak >= 1 {
-            format!("🤖🔥{streak}")
+            format!("#{slot}🔥{streak}")
         } else {
-            "🤖".to_string()
+            format!("#{slot}")
         };
         format!("{front} · Retaim {tag}")
     };
@@ -1449,7 +1455,7 @@ fn run_slot_loop(
         let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
         let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
         let streak = deck_cfg.win_streak;
-        let room_name = format_room_title(base_label, streak, &model.tag, cfg.reveal_deck);
+        let room_name = format_room_title(slot, base_label, streak, &model.tag, cfg.reveal_deck);
         let ckpt_name = Path::new(&model.ckpt_path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1965,16 +1971,22 @@ mod tests {
     fn room_title_truncation_and_short_deck_tag() {
         assert_eq!(short_deck_tag("菲林斯/法尔伽/哥伦比娅"), "菲法哥");
         assert_eq!(short_deck_tag("单卡组长名字"), "单卡组");
-        let title = format_room_title("菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true);
-        assert!(title.starts_with("🤖🔥3 菲法哥 · Retaim v5-u5725"));
+        let title = format_room_title(1, "菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true);
+        assert!(title.starts_with("#1🔥3 菲法哥 · Retaim v5-u5725"));
         assert!(title.chars().count() <= 60);
 
+        let zero_streak = format_room_title(4, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", true);
+        assert!(zero_streak.starts_with("#4 菲法哥 · Retaim v5-u5725"));
+
         let long_label = "甲乙丙丁戊己庚辛壬癸/子丑寅卯辰巳午未申酉/一二三四五六七八九十";
-        let truncated = format_room_title(long_label, 12, "v5-u99999", true);
+        let truncated = format_room_title(8, long_label, 12, "v5-u99999", true);
         assert_eq!(truncated.chars().count(), 60);
 
-        let hidden = format_room_title("菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", false);
-        assert_eq!(hidden, "🤖 · Retaim v5-u5725");
+        let hidden = format_room_title(2, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", false);
+        assert_eq!(hidden, "#2 · Retaim v5-u5725");
+
+        let hidden_streak = format_room_title(3, "菲林斯/法尔伽/哥伦比娅", 5, "v5-u5725", false);
+        assert_eq!(hidden_streak, "#3🔥5 · Retaim v5-u5725");
     }
 
     #[test]
