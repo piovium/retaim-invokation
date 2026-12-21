@@ -41,6 +41,10 @@ pub struct ArenaSideConfig {
     pub c_puct: f32,
     /// `None` = deterministic sim-capped search (no wall-clock cutoff).
     pub deadline_ms: Option<u64>,
+    /// Use asymmetric oracle value head on opponent leaves (encodes observer's own hand/dice).
+    pub use_opp_oracle_leaf: bool,
+    /// Threshold on pre-halving `root_rel_lp` below which Action roots incur linear OOD tail penalty.
+    pub ood_tail_threshold: f32,
 }
 
 impl ArenaSideConfig {
@@ -52,6 +56,8 @@ impl ArenaSideConfig {
             max_considered_actions: self.max_considered_actions.max(1),
             deadline_ms: self.deadline_ms,
             blind_opp_deck: true,
+            use_opp_oracle_leaf: self.use_opp_oracle_leaf,
+            ood_tail_threshold: self.ood_tail_threshold,
         })
     }
 
@@ -63,8 +69,18 @@ impl ArenaSideConfig {
                 Some(ms) => format!("{ms}ms"),
                 None => "nodl".to_string(),
             };
+            let oracle_tag = if self.use_opp_oracle_leaf {
+                ", opp_oracle"
+            } else {
+                ""
+            };
+            let ood_tag = if (self.ood_tail_threshold - (-18.0)).abs() > 1e-4 {
+                format!(", ood={:.1}", self.ood_tail_threshold)
+            } else {
+                String::new()
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind)",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -701,6 +717,8 @@ pub fn run_arena(
                     "c_puct": cfg.side_a.c_puct,
                     "deadline_ms": cfg.side_a.deadline_ms,
                     "blind_opp_deck": true,
+                    "use_opp_oracle_leaf": cfg.side_a.use_opp_oracle_leaf,
+                    "ood_tail_threshold": cfg.side_a.ood_tail_threshold,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -710,6 +728,8 @@ pub fn run_arena(
                     "c_puct": cfg.side_b.c_puct,
                     "deadline_ms": cfg.side_b.deadline_ms,
                     "blind_opp_deck": true,
+                    "use_opp_oracle_leaf": cfg.side_b.use_opp_oracle_leaf,
+                    "ood_tail_threshold": cfg.side_b.ood_tail_threshold,
                 },
             },
             "results": {

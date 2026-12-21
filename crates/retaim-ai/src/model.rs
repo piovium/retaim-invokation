@@ -1798,11 +1798,7 @@ impl RetaimNet {
     }
 
     #[inline]
-    fn oracle_heads_from_ctx_and_priv(
-        &self,
-        ctx: Tensor<2>,
-        priv_vec: Tensor<2>,
-    ) -> (Tensor<2>, Tensor<1>) {
+    fn oracle_critic_hidden(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> (Tensor<2>, SplitKMode) {
         let w_dtype = self.weight_float_dtype();
         let id_dtype = self.id_emb.weight.val().dtype();
         let pure_f16_infer = id_dtype == DType::F16;
@@ -1818,6 +1814,16 @@ impl RetaimNet {
             linear_2d(&self.critic_fc1, critic_in, split_k),
             pure_f16_infer,
         ));
+        (v_h, split_k)
+    }
+
+    #[inline]
+    fn oracle_heads_from_ctx_and_priv(
+        &self,
+        ctx: Tensor<2>,
+        priv_vec: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>) {
+        let (v_h, split_k) = self.oracle_critic_hidden(ctx, priv_vec);
         let v_oracle_logits = cast_f32(linear_2d(&self.critic_hl, v_h.clone(), split_k));
         let oracle_win_logit =
             cast_f32(linear_2d(&self.critic_win, v_h, split_k).squeeze_dim::<1>(1));
@@ -1826,22 +1832,14 @@ impl RetaimNet {
 
     #[inline]
     fn oracle_hl_logits_only(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> Tensor<2> {
-        let w_dtype = self.weight_float_dtype();
-        let id_dtype = self.id_emb.weight.val().dtype();
-        let pure_f16_infer = id_dtype == DType::F16;
-        let pure_lowp_infer = matches!(id_dtype, DType::F16 | DType::BF16);
-        let split_k = split_k_mode(pure_lowp_infer);
-        let priv_vec = if priv_vec.dtype() != DType::from(w_dtype) {
-            priv_vec.cast(w_dtype)
-        } else {
-            priv_vec
-        };
-        let critic_in = Tensor::cat(vec![ctx, priv_vec], 1);
-        let v_h = silu(fast_rms_norm(
-            linear_2d(&self.critic_fc1, critic_in, split_k),
-            pure_f16_infer,
-        ));
+        let (v_h, split_k) = self.oracle_critic_hidden(ctx, priv_vec);
         cast_f32(linear_2d(&self.critic_hl, v_h, split_k))
+    }
+
+    #[inline]
+    fn oracle_win_logit_only(&self, ctx: Tensor<2>, priv_vec: Tensor<2>) -> Tensor<1> {
+        let (v_h, split_k) = self.oracle_critic_hidden(ctx, priv_vec);
+        cast_f32(linear_2d(&self.critic_win, v_h, split_k).squeeze_dim::<1>(1))
     }
 
     #[inline]
@@ -1976,6 +1974,32 @@ impl RetaimNet {
         let value = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
         let belief = self.belief_from_ctx(ctx);
         (log_probs, value, belief)
+    }
+
+    /// Returns `(log_probs [B, 122], p_win_val [B], oracle_win_val [B])` in FP32, where each value
+    /// is mapped via `2 * sigmoid(logit) - 1` into `[-1, 1]`.
+    pub fn forward_search_with_oracle(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        critic_priv: Tensor<2>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
+        let (ctx, core_out, ctx_tok, hand_bank_oh) =
+            self.encode_backbone(actor_obs, token_ids, char_equip_ids, true, true);
+        let log_probs = self.policy_from_backbone(
+            &ctx,
+            core_out.as_ref().unwrap(),
+            ctx_tok.as_ref().unwrap(),
+            hand_bank_oh.unwrap(),
+            action_mask,
+        );
+        let p_win_prob = sigmoid(self.pwin_logit_from_ctx(ctx.clone()));
+        let p_win_val = p_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
+        let oracle_win_prob = sigmoid(self.oracle_win_logit_only(ctx, critic_priv));
+        let oracle_win_val = oracle_win_prob.mul_scalar(2.0f32).sub_scalar(1.0f32);
+        (log_probs, p_win_val, oracle_win_val)
     }
 
     /// Full training forward pass including HL-Gauss oracle critic, public win logit, belief head,
@@ -2649,5 +2673,122 @@ mod tests {
 
         let _ = std::fs::remove_file(&ok_path);
         let _ = std::fs::remove_file(&bad_path);
+    }
+
+    #[test]
+    fn forward_search_with_oracle_matches_forward_all() {
+        let device = Device::default();
+        let bsz = 3usize;
+        let d = 32usize;
+
+        let mut obs_vec = vec![0.0f32; bsz * ACTOR_OBS_DIM];
+        let mut tok_vec = vec![0i32; bsz * NUM_ENTITY_TOKENS];
+        let mut eq_vec = vec![0i32; bsz * CHAR_EQUIP_SLOTS];
+        let mut priv_vec = vec![0.0f32; bsz * PRIVILEGED_DIM];
+        let mut mask_vec = vec![0.0f32; bsz * ACTION_SPACE_SIZE];
+
+        for b in 0..bsz {
+            let g_base = b * ACTOR_OBS_DIM;
+            for i in 0..GLOBAL_FEAT_DIM {
+                obs_vec[g_base + i] = ((b * 13 + i) as f32 * 0.17).sin() * 0.45;
+            }
+            for t in 0..NUM_ENTITY_TOKENS {
+                let row_base = g_base + GLOBAL_FEAT_DIM + t * TOKEN_FEAT_DIM;
+                let present = t < 29 || t == OPP_DECK_TOK_IDX || t == SELECT_CANDS_TOK_START;
+                obs_vec[row_base] = if present { 1.0 } else { 0.0 };
+                if present {
+                    obs_vec[row_base + 1] = ((t + b * 5) as f32 * 0.23).cos() * 0.35;
+                }
+                tok_vec[b * NUM_ENTITY_TOKENS + t] = match t {
+                    0..=5 => 1 + ((t + b) % 10) as i32,
+                    6..=15 => 200 + ((t + b * 3) % 50) as i32,
+                    OPP_DECK_TOK_IDX => 0,
+                    _ if present => 200 + (t % 30) as i32,
+                    _ => 0,
+                };
+            }
+            for bank in 0..5usize {
+                let row_base =
+                    g_base + GLOBAL_FEAT_DIM + (MY_HANDS_TOK_START + bank) * TOKEN_FEAT_DIM;
+                obs_vec[row_base + HAND_BANK_FEAT_START + bank] = 1.0;
+            }
+            eq_vec[b * CHAR_EQUIP_SLOTS] = 205;
+            for i in 0..PRIVILEGED_DIM {
+                priv_vec[b * PRIVILEGED_DIM + i] = ((b * 19 + i) as f32 * 0.29).sin() * 0.4;
+            }
+            let m_base = b * ACTION_SPACE_SIZE;
+            for &idx in &[0, 3, 7, 8, 57, 67, 100, 116, 121] {
+                mask_vec[m_base + idx] = 1.0;
+            }
+        }
+
+        let obs_t =
+            Tensor::<1>::from_data(obs_vec.as_slice(), &device).reshape([bsz, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(tok_vec.as_slice(), &device)
+            .reshape([bsz, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(eq_vec.as_slice(), &device)
+            .reshape([bsz, CHAR_EQUIP_SLOTS]);
+        let priv_t =
+            Tensor::<1>::from_data(priv_vec.as_slice(), &device).reshape([bsz, PRIVILEGED_DIM]);
+        let msk_t =
+            Tensor::<1>::from_data(mask_vec.as_slice(), &device).reshape([bsz, ACTION_SPACE_SIZE]);
+
+        for use_relu_sq in [false, true] {
+            let model = RetaimNetConfig::new()
+                .with_d_model(d)
+                .with_n_heads(4)
+                .with_n_layers(2)
+                .with_use_relu_sq(use_relu_sq)
+                .init(&device);
+
+            let full = model.forward_all(
+                obs_t.clone(),
+                tok_t.clone(),
+                eq_t.clone(),
+                priv_t.clone(),
+                msk_t.clone(),
+            );
+            let (s_lp, s_pwin, s_owin) = model.forward_search_with_oracle(
+                obs_t.clone(),
+                tok_t.clone(),
+                eq_t.clone(),
+                priv_t.clone(),
+                msk_t.clone(),
+            );
+
+            assert_eq!(s_lp.dims(), [bsz, ACTION_SPACE_SIZE]);
+            assert_eq!(s_pwin.dims(), [bsz]);
+            assert_eq!(s_owin.dims(), [bsz]);
+
+            let full_lp: Vec<f32> = full.log_probs.into_data().try_to_vec().unwrap();
+            let s_lp_v: Vec<f32> = s_lp.into_data().try_to_vec().unwrap();
+            let full_pw: Vec<f32> = full.p_win_logit.into_data().try_to_vec().unwrap();
+            let full_ow: Vec<f32> = full.oracle_win_logit.into_data().try_to_vec().unwrap();
+            let s_pw_v: Vec<f32> = s_pwin.into_data().try_to_vec().unwrap();
+            let s_ow_v: Vec<f32> = s_owin.into_data().try_to_vec().unwrap();
+
+            for (a, b) in full_lp.iter().zip(s_lp_v.iter()) {
+                assert!(
+                    (a - b).abs() < 1e-5,
+                    "log_probs mismatch (relu_sq={use_relu_sq}): {a} vs {b}"
+                );
+            }
+            for b in 0..bsz {
+                let exp_pw = 2.0 / (1.0 + (-full_pw[b]).exp()) - 1.0;
+                let exp_ow = 2.0 / (1.0 + (-full_ow[b]).exp()) - 1.0;
+                assert!(s_pw_v[b].is_finite() && (-1.0..=1.0).contains(&s_pw_v[b]));
+                assert!(s_ow_v[b].is_finite() && (-1.0..=1.0).contains(&s_ow_v[b]));
+                assert!(
+                    (s_pw_v[b] - exp_pw).abs() < 1e-5,
+                    "p_win_val mismatch (relu_sq={use_relu_sq}): {} vs {exp_pw}",
+                    s_pw_v[b]
+                );
+                assert!(
+                    (s_ow_v[b] - exp_ow).abs() < 1e-5,
+                    "oracle_win_val mismatch (relu_sq={use_relu_sq}): {} vs {exp_ow}",
+                    s_ow_v[b]
+                );
+            }
+        }
     }
 }

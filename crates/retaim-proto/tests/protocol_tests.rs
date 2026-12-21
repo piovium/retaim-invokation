@@ -5372,3 +5372,600 @@ fn equip_overridden_does_not_pollute_play_card_history() {
     let (seen, _) = session.opp_seen_initial_counts();
     assert_eq!(seen, vec![(312001, 1), (312004, 1)]);
 }
+
+#[test]
+fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 8];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    let emit_reset = |s: &mut ShadowSession,
+                      st: &pb::State,
+                      reason: pb::ResetDiceReason,
+                      dice_len: usize,
+                      hint: Option<pb::DiceType>| {
+        s.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: vec![pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; dice_len],
+                        reason: reason as i32,
+                        conversion_target_hint: hint.map(|h| h as i32),
+                    })),
+                }],
+            },
+            0,
+        );
+    };
+
+    // Unspecified hint must never increment any dice lane.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Unspecified),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Two Pyro tunes + one Omni convert => lane 0 (Omni) = 1, lane 3 (Pyro) = 2.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Pyro),
+    );
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Pyro),
+    );
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::Convert,
+        8,
+        Some(pb::DiceType::Omni),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 2, 0, 0, 0, 0]);
+
+    // Consume 1 masked die => saturating_sub(1) on every lane.
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 7];
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 7, None);
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+
+    // Add 1 Hydro tune (lane 2) => sum = 2.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        7,
+        Some(pb::DiceType::Hydro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 1, 0, 0, 0, 0]);
+
+    // Subset invariant: if remaining dice count < sum of lower bounds, fall back to [0; 8].
+    let mut st_short = st.clone();
+    st_short.player[1].dice = vec![pb::DiceType::Unspecified as i32; 1];
+    assert_eq!(session.opp_min_known_dice(&st_short), [0; 8]);
+    let mut st_empty = st.clone();
+    st_empty.player[1].dice.clear();
+    assert_eq!(session.opp_min_known_dice(&st_empty), [0; 8]);
+
+    // Consume 2 more dice => decays conservatively to all zeros.
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 5];
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 5, None);
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Reset on ChangePhase(Roll).
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        5,
+        Some(pb::DiceType::Hydro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 0, 0, 0, 0, 0]);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                    pb::ChangePhaseEm {
+                        new_phase: pb::PhaseType::Roll as i32,
+                        has_change: true,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Reset on ResetDiceReason::Roll.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Cryo),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 1, 0, 0, 0, 0, 0, 0]);
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Roll, 8, None);
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Reset on StepRound.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning,
+        8,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                    pb::StepRoundEm {},
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+}
+
+#[test]
+fn opp_legend_hint_tracks_slot0_only_impossible_and_mulligan_unconstrained() {
+    use retaim_proto::session::{OppLegendHint, ShadowSession};
+
+    let make_hidden_hand = |ids: &[i32]| -> Vec<pb::EntityState> {
+        ids.iter()
+            .map(|&id| pb::EntityState {
+                id,
+                definition_id: 0,
+                ..Default::default()
+            })
+            .collect()
+    };
+
+    // Subcase A: slot 0 latched -> shifted to slot 2 -> played as non-legend => Impossible.
+    let mut st = sample_pb_state();
+    st.round_number = 0;
+    st.phase = pb::PhaseType::InitHands as i32;
+    st.player[1].hand_card = make_hidden_hand(&[500, 501, 502, 503, 504]);
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    assert_eq!(session.opp_legend_hint(&st), OppLegendHint::OnlyHandSlot(0));
+
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.player[1].hand_card = make_hidden_hand(&[599, 501, 500, 502, 503]);
+    assert_eq!(session.opp_legend_hint(&st), OppLegendHint::OnlyHandSlot(2));
+
+    st.player[1].hand_card = make_hidden_hand(&[599, 501, 502, 503]);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 1,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 500,
+                            definition_id: 332004, // Strategize (non-Legend)
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(session.opp_legend_hint(&st), OppLegendHint::Impossible);
+
+    // Subcase B: slot 0 mulliganed back to pile without revealing def_id => Unconstrained.
+    let mut st_mul = sample_pb_state();
+    st_mul.round_number = 0;
+    st_mul.phase = pb::PhaseType::InitHands as i32;
+    st_mul.player[1].hand_card = make_hidden_hand(&[500, 501, 502, 503, 504]);
+    let mut session_mul = ShadowSession::new(0, None);
+    session_mul.observe_notification(
+        &pb::Notification {
+            state: Some(st_mul.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    st_mul.player[1].hand_card = make_hidden_hand(&[501, 502, 503, 504, 505]);
+    session_mul.observe_notification(
+        &pb::Notification {
+            state: Some(st_mul.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Pile as i32,
+                            reason: pb::MoveEntityReason::Switch as i32,
+                            entity: Some(pb::EntityState {
+                                id: 500,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchHandsDone(
+                        pb::SwitchHandsDoneEm { who: 1, count: 1 },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session_mul.opp_legend_hint(&st_mul),
+        OppLegendHint::Unconstrained
+    );
+
+    // Subcase C: legend_used => Impossible even while slot 0 remains in hand.
+    let mut st_used = sample_pb_state();
+    st_used.round_number = 0;
+    st_used.phase = pb::PhaseType::InitHands as i32;
+    st_used.player[1].hand_card = make_hidden_hand(&[500, 501, 502, 503, 504]);
+    let mut session_used = ShadowSession::new(0, None);
+    session_used.observe_notification(
+        &pb::Notification {
+            state: Some(st_used.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    st_used.player[1].legend_used = true;
+    assert_eq!(
+        session_used.opp_legend_hint(&st_used),
+        OppLegendHint::Impossible
+    );
+
+    // Subcase D: revealed Arcane Legend card (330001) discarded => Impossible.
+    let mut st_leg = sample_pb_state();
+    st_leg.round_number = 0;
+    st_leg.phase = pb::PhaseType::InitHands as i32;
+    st_leg.player[1].hand_card = make_hidden_hand(&[500, 501, 502, 503, 504]);
+    let mut session_leg = ShadowSession::new(0, None);
+    session_leg.observe_notification(
+        &pb::Notification {
+            state: Some(st_leg.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    st_leg.player[1].hand_card = make_hidden_hand(&[501, 502, 503, 504]);
+    session_leg.observe_notification(
+        &pb::Notification {
+            state: Some(st_leg.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 1,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::Discarded as i32,
+                        entity: Some(pb::EntityState {
+                            id: 500,
+                            definition_id: 330001, // Covenant of Rock (Arcane Legend)
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        session_leg.opp_legend_hint(&st_leg),
+        OppLegendHint::Impossible
+    );
+
+    // Subcase E: post-mulligan InitHands snapshot containing SwitchHandsDone must not latch.
+    let mut st_late = sample_pb_state();
+    st_late.round_number = 0;
+    st_late.phase = pb::PhaseType::InitHands as i32;
+    st_late.player[1].hand_card = make_hidden_hand(&[510, 511, 512, 513, 514]);
+    let mut session_late = ShadowSession::new(0, None);
+    session_late.observe_notification(
+        &pb::Notification {
+            state: Some(st_late.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SwitchHandsDone(
+                    pb::SwitchHandsDoneEm { who: 1, count: 1 },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        session_late.opp_legend_hint(&st_late),
+        OppLegendHint::Unconstrained
+    );
+}
+
+#[test]
+fn fail_closed_replay_recovers_select_card_and_mid_skill_choose_active_and_rejects_drift() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::encoder::encode_actor_features;
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::session::ShadowSession;
+
+    // 1. SelectCard continuation recovery via Arcane Legend 330012 (selects [300008, 300009]).
+    let mut st_action = sample_pb_state();
+    st_action.round_number = 2;
+    st_action.phase = pb::PhaseType::Action as i32;
+    st_action.current_turn = 0;
+    st_action.player[0].legend_used = false;
+    st_action.player[0].hand_card = vec![pb::EntityState {
+        id: 901,
+        definition_id: 330012,
+        ..Default::default()
+    }];
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 901,
+                    card_definition_id: 330012,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+
+    let mut session = ShadowSession::new(0, None);
+    // Simulate real wire order: prior state establishes `tracked_dice_len[0] = 8`, then closing
+    // `onBeforeAction` latches `can_charged[0] = true` from the even 8-die Action state.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_action.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_action.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    session.observe_own_response(&st_action, &act_req, IDX_PLAY_BASE);
+
+    let mut st_select = st_action.clone();
+    st_select.player[0].hand_card.clear();
+    st_select.player[0].legend_used = true;
+    st_select.player[0].status = pb::PlayerStatus::SelectingCards as i32;
+    let select_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![300008, 300009],
+        })),
+    };
+
+    let replayed = session
+        .try_replay_continuation_shadow(&st_select, &select_req)
+        .expect("replays SelectCard continuation");
+    let d0 = REGISTRY_V2.find_entity(300008).expect("300008 exists");
+    let d1 = REGISTRY_V2.find_entity(300009).expect("300009 exists");
+    match replayed.state.waiting {
+        WaitingV2::SelectCard {
+            who,
+            count,
+            candidates,
+            ..
+        } => {
+            assert_eq!(who, 0);
+            assert_eq!(count, 2);
+            assert_eq!(candidates[0], d0);
+            assert_eq!(candidates[1], d1);
+        }
+        other => panic!("expected WaitingV2::SelectCard, got {other:?}"),
+    }
+    match replayed.stack.pending_request {
+        Some(PendingRequestCtx::SelectCard {
+            who,
+            count,
+            candidates,
+            ..
+        }) => {
+            assert_eq!(who, 0);
+            assert_eq!(count, 2);
+            assert_eq!(candidates[0], d0);
+            assert_eq!(candidates[1], d1);
+        }
+        other => panic!("expected PendingRequestCtx::SelectCard, got {other:?}"),
+    }
+
+    // prepare_decision keeps actor_obs canonical while swapping replayed shadow_game for search.
+    let view = session.prepare_decision(&st_select, &select_req);
+    assert_eq!(view.shadow_mask_bits, view.mask_bits);
+    assert!(
+        view.shadow_game
+            .as_ref()
+            .and_then(|g| g.stack.pending_request)
+            .is_some()
+    );
+    let canonical = session
+        .build_shadow_game(&st_select, 0, Some(&select_req), None, true)
+        .expect("canonical shadow");
+    let mut canonical_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut canonical_toks = [0i32; NUM_ENTITY_TOKENS];
+    let mut canonical_equips = [0i32; CHAR_EQUIP_SLOTS];
+    encode_actor_features(
+        &REGISTRY_V2,
+        &canonical.state,
+        session.newest_first(),
+        view.mask_bits,
+        &mut canonical_obs,
+        &mut canonical_toks,
+        &mut canonical_equips,
+    );
+    assert_eq!(view.actor_obs, canonical_obs);
+
+    // HP drift and hand-count drift must fail closed.
+    let mut st_hp_drift = st_select.clone();
+    st_hp_drift.player[0].character[0].health = 9;
+    assert!(
+        session
+            .try_replay_continuation_shadow(&st_hp_drift, &select_req)
+            .is_none()
+    );
+    let view_drift = session.prepare_decision(&st_hp_drift, &select_req);
+    assert!(
+        view_drift
+            .shadow_game
+            .as_ref()
+            .and_then(|g| g.stack.pending_request)
+            .is_none()
+    );
+    let mut st_hand_drift = st_select.clone();
+    st_hand_drift.player[0].hand_card.push(pb::EntityState {
+        id: 999,
+        definition_id: 332004,
+        ..Default::default()
+    });
+    assert!(
+        session
+            .try_replay_continuation_shadow(&st_hand_drift, &select_req)
+            .is_none()
+    );
+
+    // 2. Mid-skill ChooseActive recovery via opponent Fischl (1401) Normal Attack (14011, 2 Phys).
+    let mut st_pre = sample_pb_state();
+    st_pre.round_number = 2;
+    st_pre.phase = pb::PhaseType::Action as i32;
+    st_pre.current_turn = 1;
+    st_pre.player[0].character[0].health = 2; // Diluc lethal to 2 Phys
+    st_pre.player[1].dice = vec![pb::DiceType::Unspecified as i32; 8];
+
+    let mut session2 = ShadowSession::new(0, None);
+    session2.observe_notification(
+        &pb::Notification {
+            state: Some(st_pre.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    let mut st_post = st_pre.clone();
+    st_post.player[0].character[0].health = 0;
+    st_post.player[0].character[0].defeated = true;
+    st_post.player[0].status = pb::PlayerStatus::ChoosingActive as i32;
+    st_post.player[1].character[0].energy = 1;
+    st_post.player[1].dice = vec![pb::DiceType::Unspecified as i32; 5];
+    session2.observe_notification(
+        &pb::Notification {
+            state: Some(st_post.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                    caller_id: 301,
+                    caller_definition_id: 1401,
+                    skill_definition_id: 14011,
+                    skill_type: pb::SkillType::Normal as i32,
+                    who: 1,
+                    triggered_on: Some("initiative".to_string()),
+                })),
+            }],
+        },
+        0,
+    );
+
+    let choose_req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![102], // Only Xingqiu alive
+            },
+        )),
+    };
+    let replayed_ca = session2
+        .try_replay_continuation_shadow(&st_post, &choose_req)
+        .expect("replays mid-skill ChooseActive");
+    assert_eq!(
+        replayed_ca.state.waiting,
+        WaitingV2::ChooseActive {
+            who: 0,
+            is_init: false,
+        }
+    );
+    let view_ca = session2.prepare_decision(&st_post, &choose_req);
+    assert_eq!(view_ca.shadow_mask_bits, view_ca.mask_bits);
+
+    // Drift, candidate mismatch, and InitActives phase must fail closed.
+    let mut st_ca_drift = st_post.clone();
+    st_ca_drift.player[0].character[1].health = 7;
+    assert!(
+        session2
+            .try_replay_continuation_shadow(&st_ca_drift, &choose_req)
+            .is_none()
+    );
+    let choose_req_bad = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![102, 103],
+            },
+        )),
+    };
+    assert!(
+        session2
+            .try_replay_continuation_shadow(&st_post, &choose_req_bad)
+            .is_none()
+    );
+    let mut st_init = st_post.clone();
+    st_init.phase = pb::PhaseType::InitActives as i32;
+    assert!(
+        session2
+            .try_replay_continuation_shadow(&st_init, &choose_req)
+            .is_none()
+    );
+}

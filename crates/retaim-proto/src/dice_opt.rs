@@ -1,0 +1,1168 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Exact wire-protocol payment optimizer matching upstream `genius-invokation`
+// `checkDice` (`packages/utils/src/dice.ts`) and `ElementalTuning` constraints
+// (`packages/core/src/game/game.ts`), plus partial-element reroll shortlist helper.
+
+use retaim_core::REGISTRY_V2;
+use retaim_core::v2::types::tag_bit;
+
+use crate::pb;
+
+/// Basic elements (`Cryo=1..=Dendro=7`) plus `Omni=8`.
+const NUM_DICE_COLORS: usize = 8;
+const OMNI_DICE: i32 = pb::DiceType::Omni as i32;
+const OMNI_IDX: usize = (OMNI_DICE - 1) as usize;
+const MAX_PAYMENT_CANDIDATES: usize = 64;
+
+/// Primary utility weights for distinct remaining affordable non-tuning actions.
+const WEIGHT_USE_SKILL: i64 = 100;
+const WEIGHT_PLAY_CARD: i64 = 60;
+const WEIGHT_SWITCH_ACTIVE: i64 = 20;
+
+/// Secondary tie-breaker utility weights on remaining dice counts.
+const BONUS_OMNI_DIE: i64 = 10;
+const BONUS_ACTIVE_ELEM_DIE: i64 = 4;
+const BONUS_STANDBY_ELEM_DIE: i64 = 2;
+const BONUS_COLOR_PAIR: i64 = 1;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ParsedCost {
+    has_aligned: bool,
+    aligned_count: i32,
+    exact: [u16; 7],
+    void_count: u16,
+    invalid: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PlayerElemInfo {
+    /// Active character basic element index `0..7` (for `DiceType 1..=7`), if known.
+    active_idx: Option<usize>,
+    /// Bitmask of distinct alive standby character basic elements (`1 << idx`, excluding `active_idx`).
+    standby_mask: u8,
+}
+
+#[inline]
+fn dice_to_color_idx(dice: i32) -> Option<usize> {
+    if (1..=8).contains(&dice) {
+        Some((dice - 1) as usize)
+    } else {
+        None
+    }
+}
+
+fn parse_cost(required_cost: &[pb::DiceRequirement]) -> ParsedCost {
+    let mut parsed = ParsedCost::default();
+    for req in required_cost {
+        if req.count < 0 {
+            parsed.invalid = true;
+            return parsed;
+        }
+        match req.r#type {
+            0 => parsed.void_count = parsed.void_count.saturating_add(req.count as u16),
+            1..=7 => {
+                let idx = (req.r#type - 1) as usize;
+                parsed.exact[idx] = parsed.exact[idx].saturating_add(req.count as u16);
+            }
+            8 => {
+                parsed.has_aligned = true;
+                parsed.aligned_count = parsed.aligned_count.saturating_add(req.count);
+            }
+            _ => {}
+        }
+    }
+    parsed
+}
+
+fn dice_to_counts_usize(dice: &[i32]) -> Option<[usize; NUM_DICE_COLORS]> {
+    let mut counts = [0usize; NUM_DICE_COLORS];
+    for &d in dice {
+        let idx = dice_to_color_idx(d)?;
+        counts[idx] += 1;
+    }
+    Some(counts)
+}
+
+fn dice_to_counts_avail_usize(dice: &[i32]) -> [usize; NUM_DICE_COLORS] {
+    let mut counts = [0usize; NUM_DICE_COLORS];
+    for &d in dice {
+        if let Some(idx) = dice_to_color_idx(d) {
+            counts[idx] += 1;
+        }
+    }
+    counts
+}
+
+fn dice_to_counts_u8(dice: &[i32]) -> Option<[u8; NUM_DICE_COLORS]> {
+    let mut counts = [0u8; NUM_DICE_COLORS];
+    for &d in dice {
+        let idx = dice_to_color_idx(d)?;
+        counts[idx] = counts[idx].checked_add(1)?;
+    }
+    Some(counts)
+}
+
+fn counts_to_dice_vec(counts: &[u8; NUM_DICE_COLORS]) -> Vec<i32> {
+    let total: usize = counts.iter().map(|&c| usize::from(c)).sum();
+    let mut out = Vec::with_capacity(total);
+    for (idx, &cnt) in counts.iter().enumerate() {
+        let die = (idx + 1) as i32;
+        out.resize(out.len() + usize::from(cnt), die);
+    }
+    out
+}
+
+fn check_dice_counts_usize(used: &[usize; NUM_DICE_COLORS], cost: &ParsedCost) -> bool {
+    if cost.invalid {
+        return false;
+    }
+    let total_used: usize = used.iter().sum();
+    if cost.has_aligned {
+        if cost.aligned_count < 0 {
+            return false;
+        }
+        let req_count = cost.aligned_count as usize;
+        if req_count != total_used {
+            return false;
+        }
+        let distinct = used.iter().filter(|&&c| c > 0).count();
+        let has_omni = used[OMNI_IDX] > 0;
+        return (distinct == 0 && req_count == 0) || distinct == 1 || (distinct == 2 && has_omni);
+    }
+
+    let mut omni_left = used[OMNI_IDX];
+    let mut remaining_total = 0usize;
+    for (&u, &req_u16) in used[..7].iter().zip(cost.exact.iter()) {
+        let req = usize::from(req_u16);
+        if u >= req {
+            remaining_total += u - req;
+        } else {
+            let need_omni = req - u;
+            if omni_left < need_omni {
+                return false;
+            }
+            omni_left -= need_omni;
+        }
+    }
+    remaining_total += omni_left;
+    remaining_total == usize::from(cost.void_count)
+}
+
+fn check_dice_counts_u8(
+    used: &[u8; NUM_DICE_COLORS],
+    cost: &ParsedCost,
+    tuning_constraint: Option<(bool, i32)>,
+) -> bool {
+    if let Some((false, target_dice)) = tuning_constraint {
+        if used[OMNI_IDX] > 0 {
+            return false;
+        }
+        if let Some(target_idx) = dice_to_color_idx(target_dice)
+            && used[target_idx] > 0
+        {
+            return false;
+        }
+    }
+    let used_usize = used.map(usize::from);
+    check_dice_counts_usize(&used_usize, cost)
+}
+
+/// Exact 1:1 replication of upstream `checkDice` (`packages/utils/src/dice.ts:158-200`)
+/// plus `ElementalTuning` restrictions (`packages/core/src/game/game.ts:772-781`)
+/// and strict sub-multiset validation against `available_dice`.
+pub fn check_dice_wire(
+    used_dice: &[i32],
+    required_cost: &[pb::DiceRequirement],
+    tuning_constraint: Option<(bool, i32)>,
+    available_dice: &[i32],
+) -> bool {
+    let Some(used_counts) = dice_to_counts_usize(used_dice) else {
+        return false;
+    };
+    let avail_counts = dice_to_counts_avail_usize(available_dice);
+    for (u, a) in used_counts.iter().zip(avail_counts.iter()) {
+        if u > a {
+            return false;
+        }
+    }
+
+    if let Some((false, target_dice)) = tuning_constraint
+        && let Some(&first_die) = used_dice.first()
+        && (first_die == OMNI_DICE || first_die == target_dice)
+    {
+        return false;
+    }
+
+    let cost = parse_cost(required_cost);
+    check_dice_counts_usize(&used_counts, &cost)
+}
+
+fn can_afford_cost_counts(avail: &[u8; NUM_DICE_COLORS], cost: &ParsedCost) -> bool {
+    if cost.invalid {
+        return false;
+    }
+    let omni = usize::from(avail[OMNI_IDX]);
+    if cost.has_aligned {
+        if cost.aligned_count <= 0 {
+            return true;
+        }
+        let need = cost.aligned_count as usize;
+        if omni >= need {
+            return true;
+        }
+        return avail[..7].iter().any(|&c| usize::from(c) + omni >= need);
+    }
+
+    let mut omni_left = omni;
+    let mut total_avail = omni;
+    let mut total_required = usize::from(cost.void_count);
+    for (&c_u8, &req_u16) in avail[..7].iter().zip(cost.exact.iter()) {
+        let c = usize::from(c_u8);
+        let req = usize::from(req_u16);
+        total_avail += c;
+        total_required += req;
+        if c < req {
+            let short = req - c;
+            if omni_left < short {
+                return false;
+            }
+            omni_left -= short;
+        }
+    }
+    total_avail >= total_required
+}
+
+fn player_elem_info(p_me: &pb::PlayerState) -> PlayerElemInfo {
+    let mut info = PlayerElemInfo::default();
+    let mut alive_team_mask = 0u8;
+    for ch in p_me.character.iter().take(3) {
+        let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
+            continue;
+        };
+        let elem = tag_bit::element_from_tags(REGISTRY_V2.characters[cidx as usize].tags);
+        if elem.is_basic_elem() {
+            let idx = (elem as u8 - 1) as usize;
+            let bit = 1u8 << idx;
+            if p_me.active_character_id == Some(ch.id) {
+                info.active_idx = Some(idx);
+            }
+            if !ch.defeated && ch.health > 0 {
+                alive_team_mask |= bit;
+            }
+        }
+    }
+    let active_bit = info.active_idx.map_or(0u8, |idx| 1u8 << idx);
+    info.standby_mask = alive_team_mask & !active_bit;
+    info
+}
+
+/// Preferred consumption order: off-element first, alive standby next, active next, Omni last.
+fn build_consumption_order(elem_info: PlayerElemInfo) -> [usize; NUM_DICE_COLORS] {
+    let mut order = [0usize; NUM_DICE_COLORS];
+    let mut len = 0usize;
+
+    // 1. Off-element colors
+    for idx in 0..7 {
+        let is_active = elem_info.active_idx == Some(idx);
+        let is_standby = (elem_info.standby_mask & (1u8 << idx)) != 0;
+        if !is_active && !is_standby {
+            order[len] = idx;
+            len += 1;
+        }
+    }
+    // 2. Alive standby character elements
+    for idx in 0..7 {
+        if (elem_info.standby_mask & (1u8 << idx)) != 0 {
+            order[len] = idx;
+            len += 1;
+        }
+    }
+    // 3. Active character element
+    if let Some(active_idx) = elem_info.active_idx {
+        order[len] = active_idx;
+        len += 1;
+    }
+    // 4. Omni last
+    order[len] = OMNI_IDX;
+    order
+}
+
+struct VoidBacktrackCtx<'a> {
+    rem_avail: &'a [u8; NUM_DICE_COLORS],
+    order: &'a [usize; NUM_DICE_COLORS],
+    suffix_avail: [u16; NUM_DICE_COLORS + 1],
+    cap: usize,
+}
+
+fn backtrack_void(
+    ctx: &VoidBacktrackCtx<'_>,
+    depth: usize,
+    need_left: u16,
+    cur: &mut [u8; NUM_DICE_COLORS],
+    out: &mut Vec<[u8; NUM_DICE_COLORS]>,
+) {
+    if out.len() >= ctx.cap {
+        return;
+    }
+    if need_left == 0 {
+        if !out.contains(cur) {
+            out.push(*cur);
+        }
+        return;
+    }
+    if depth >= NUM_DICE_COLORS || ctx.suffix_avail[depth] < need_left {
+        return;
+    }
+
+    let c = ctx.order[depth];
+    let max_take = u16::from(ctx.rem_avail[c]).min(need_left);
+    let rem_after = ctx.suffix_avail[depth + 1];
+    let min_take = need_left.saturating_sub(rem_after);
+
+    let mut take = max_take;
+    loop {
+        let take_u8 = take as u8;
+        cur[c] = cur[c].saturating_add(take_u8);
+        backtrack_void(ctx, depth + 1, need_left - take, cur, out);
+        cur[c] = cur[c].saturating_sub(take_u8);
+        if out.len() >= ctx.cap || take == min_take {
+            break;
+        }
+        take -= 1;
+    }
+}
+
+fn enumerate_payment_candidates(
+    avail: &[u8; NUM_DICE_COLORS],
+    cost: &ParsedCost,
+    tuning_constraint: Option<(bool, i32)>,
+    auto_counts: [u8; NUM_DICE_COLORS],
+    target_len: usize,
+    order: &[usize; NUM_DICE_COLORS],
+) -> Vec<[u8; NUM_DICE_COLORS]> {
+    let mut out = Vec::with_capacity(MAX_PAYMENT_CANDIDATES);
+    out.push(auto_counts);
+
+    if let Some((allow_any, target_dice)) = tuning_constraint {
+        if target_len != 1 {
+            return out;
+        }
+        let forbid_idx = if allow_any {
+            None
+        } else {
+            dice_to_color_idx(target_dice)
+        };
+        for &c in order {
+            if out.len() >= MAX_PAYMENT_CANDIDATES {
+                break;
+            }
+            if avail[c] == 0 {
+                continue;
+            }
+            if !allow_any && (c == OMNI_IDX || forbid_idx == Some(c)) {
+                continue;
+            }
+            let mut cand = [0u8; NUM_DICE_COLORS];
+            cand[c] = 1;
+            if check_dice_counts_u8(&cand, cost, tuning_constraint) && !out.contains(&cand) {
+                out.push(cand);
+            }
+        }
+        return out;
+    }
+
+    if cost.has_aligned {
+        if cost.aligned_count <= 0 || cost.aligned_count as usize != target_len {
+            return out;
+        }
+        let Ok(need) = u8::try_from(target_len) else {
+            return out;
+        };
+        let omni_avail = avail[OMNI_IDX];
+
+        // Try single-element + minimal-Omni mixtures in off-element-first order.
+        for &c in order {
+            if out.len() >= MAX_PAYMENT_CANDIDATES {
+                break;
+            }
+            if c == OMNI_IDX {
+                continue;
+            }
+            let max_e = avail[c].min(need);
+            let min_e = need.saturating_sub(omni_avail);
+            if min_e > max_e {
+                continue;
+            }
+            let mut take_e = max_e;
+            loop {
+                let mut cand = [0u8; NUM_DICE_COLORS];
+                cand[c] = take_e;
+                cand[OMNI_IDX] = need - take_e;
+                if !out.contains(&cand) {
+                    out.push(cand);
+                }
+                if out.len() >= MAX_PAYMENT_CANDIDATES || take_e == min_e {
+                    break;
+                }
+                take_e -= 1;
+            }
+        }
+
+        // All-Omni payment as final option.
+        if out.len() < MAX_PAYMENT_CANDIDATES && omni_avail >= need {
+            let mut cand = [0u8; NUM_DICE_COLORS];
+            cand[OMNI_IDX] = need;
+            if !out.contains(&cand) {
+                out.push(cand);
+            }
+        }
+        return out;
+    }
+
+    // Exact elemental + void requirements.
+    // Spend exact color before substituting Omni (Omni strictly dominates any single element).
+    let mut base = [0u8; NUM_DICE_COLORS];
+    let mut omni_needed = 0u16;
+    let mut exact_total = 0u16;
+    for (idx, &req) in cost.exact.iter().enumerate() {
+        exact_total = exact_total.saturating_add(req);
+        let take = u16::from(avail[idx]).min(req);
+        base[idx] = take as u8;
+        omni_needed = omni_needed.saturating_add(req - take);
+    }
+    if omni_needed > u16::from(avail[OMNI_IDX]) {
+        return out;
+    }
+    base[OMNI_IDX] = omni_needed as u8;
+
+    let expected_len = usize::from(exact_total) + usize::from(cost.void_count);
+    if expected_len != target_len {
+        return out;
+    }
+
+    if cost.void_count == 0 {
+        if !out.contains(&base) {
+            out.push(base);
+        }
+        return out;
+    }
+
+    let mut rem_avail = [0u8; NUM_DICE_COLORS];
+    for (r, (&a, &b)) in rem_avail.iter_mut().zip(avail.iter().zip(base.iter())) {
+        *r = a.saturating_sub(b);
+    }
+    let mut suffix_avail = [0u16; NUM_DICE_COLORS + 1];
+    for depth in (0..NUM_DICE_COLORS).rev() {
+        suffix_avail[depth] = suffix_avail[depth + 1] + u16::from(rem_avail[order[depth]]);
+    }
+    if suffix_avail[0] < cost.void_count {
+        return out;
+    }
+
+    let ctx = VoidBacktrackCtx {
+        rem_avail: &rem_avail,
+        order,
+        suffix_avail,
+        cap: MAX_PAYMENT_CANDIDATES,
+    };
+    let mut cur = base;
+    backtrack_void(&ctx, 0, cost.void_count, &mut cur, &mut out);
+    out
+}
+
+fn action_dedup_key_and_weight(action: &pb::Action) -> Option<((u8, i32), i64)> {
+    match action.action.as_ref()? {
+        pb::action::Action::UseSkill(sk) => Some(((0, sk.skill_definition_id), WEIGHT_USE_SKILL)),
+        pb::action::Action::PlayCard(pc) => Some(((1, pc.card_id), WEIGHT_PLAY_CARD)),
+        pb::action::Action::SwitchActive(sw) => Some(((2, sw.character_id), WEIGHT_SWITCH_ACTIVE)),
+        pb::action::Action::ElementalTuning(_) | pb::action::Action::DeclareEnd(_) => None,
+    }
+}
+
+fn collect_other_valid_actions(
+    act_req: &pb::ActionRequest,
+    chosen: &pb::Action,
+) -> Vec<(ParsedCost, i64)> {
+    let chosen_key = action_dedup_key_and_weight(chosen).map(|(k, _)| k);
+    let mut seen_keys: Vec<(u8, i32)> = Vec::new();
+    let mut others: Vec<(ParsedCost, i64)> = Vec::new();
+
+    for other in &act_req.action {
+        if std::ptr::eq(other, chosen) || other.validity != pb::ActionValidity::Valid as i32 {
+            continue;
+        }
+        let Some((key, weight)) = action_dedup_key_and_weight(other) else {
+            continue;
+        };
+        if chosen_key == Some(key) || seen_keys.contains(&key) {
+            continue;
+        }
+        let cost = parse_cost(&other.required_cost);
+        if cost.invalid {
+            continue;
+        }
+        seen_keys.push(key);
+        others.push((cost, weight));
+    }
+    others
+}
+
+fn score_remaining_dice(
+    avail: &[u8; NUM_DICE_COLORS],
+    used: &[u8; NUM_DICE_COLORS],
+    tuning_target_idx: Option<usize>,
+    other_actions: &[(ParsedCost, i64)],
+    elem_info: PlayerElemInfo,
+) -> i64 {
+    let mut rem = [0u8; NUM_DICE_COLORS];
+    for (r, (&a, &u)) in rem.iter_mut().zip(avail.iter().zip(used.iter())) {
+        *r = a.saturating_sub(u);
+    }
+    if let Some(tidx) = tuning_target_idx {
+        rem[tidx] = rem[tidx].saturating_add(1);
+    }
+
+    let mut score = 0i64;
+    for (cost, weight) in other_actions {
+        if can_afford_cost_counts(&rem, cost) {
+            score += *weight;
+        }
+    }
+
+    score += i64::from(rem[OMNI_IDX]) * BONUS_OMNI_DIE;
+    if let Some(active_idx) = elem_info.active_idx {
+        score += i64::from(rem[active_idx]) * BONUS_ACTIVE_ELEM_DIE;
+    }
+    for (idx, &cnt) in rem[..7].iter().enumerate() {
+        if (elem_info.standby_mask & (1u8 << idx)) != 0 {
+            score += i64::from(cnt) * BONUS_STANDBY_ELEM_DIE;
+        }
+        score += i64::from(cnt / 2) * BONUS_COLOR_PAIR;
+    }
+    score
+}
+
+/// Choose the highest-utility legal `used_dice` payment multiset for `chosen`.
+///
+/// Strictly validates candidates against `chosen.required_cost`, `p_me.dice`, and
+/// `ElementalTuning` restrictions, failing closed to `chosen.auto_selected_dice.clone()`
+/// on empty/0-cost actions, malformed inputs, or any verification mismatch.
+pub fn choose_optimal_used_dice(
+    p_me: &pb::PlayerState,
+    act_req: &pb::ActionRequest,
+    chosen: &pb::Action,
+) -> Vec<i32> {
+    if chosen.auto_selected_dice.is_empty() || chosen.required_cost.is_empty() {
+        return chosen.auto_selected_dice.clone();
+    }
+
+    let tuning_constraint = match chosen.action.as_ref() {
+        Some(pb::action::Action::ElementalTuning(et)) => {
+            Some((et.allow_tuning_any_dice, et.target_dice))
+        }
+        _ => None,
+    };
+
+    let cost = parse_cost(&chosen.required_cost);
+    if cost.invalid {
+        return chosen.auto_selected_dice.clone();
+    }
+
+    let Some(avail_counts) = dice_to_counts_u8(&p_me.dice) else {
+        return chosen.auto_selected_dice.clone();
+    };
+    let Some(auto_counts) = dice_to_counts_u8(&chosen.auto_selected_dice) else {
+        return chosen.auto_selected_dice.clone();
+    };
+    if !check_dice_wire(
+        &chosen.auto_selected_dice,
+        &chosen.required_cost,
+        tuning_constraint,
+        &p_me.dice,
+    ) {
+        return chosen.auto_selected_dice.clone();
+    }
+
+    let target_len = chosen.auto_selected_dice.len();
+    let elem_info = player_elem_info(p_me);
+    let order = build_consumption_order(elem_info);
+    let candidates = enumerate_payment_candidates(
+        &avail_counts,
+        &cost,
+        tuning_constraint,
+        auto_counts,
+        target_len,
+        &order,
+    );
+    if candidates.len() <= 1 {
+        return chosen.auto_selected_dice.clone();
+    }
+
+    let tuning_target_idx = tuning_constraint.and_then(|(_, td)| dice_to_color_idx(td));
+    let other_actions = collect_other_valid_actions(act_req, chosen);
+
+    // Candidate 0 is always `auto_counts`; strictly-greater replacement keeps auto on ties.
+    let mut best_counts = candidates[0];
+    let mut best_score = score_remaining_dice(
+        &avail_counts,
+        &best_counts,
+        tuning_target_idx,
+        &other_actions,
+        elem_info,
+    );
+
+    for &cand in &candidates[1..] {
+        let s = score_remaining_dice(
+            &avail_counts,
+            &cand,
+            tuning_target_idx,
+            &other_actions,
+            elem_info,
+        );
+        if s > best_score {
+            best_score = s;
+            best_counts = cand;
+        }
+    }
+
+    if best_counts == auto_counts {
+        return chosen.auto_selected_dice.clone();
+    }
+
+    let best_vec = counts_to_dice_vec(&best_counts);
+    if best_vec.len() == target_len
+        && check_dice_wire(
+            &best_vec,
+            &chosen.required_cost,
+            tuning_constraint,
+            &p_me.dice,
+        )
+    {
+        best_vec
+    } else {
+        chosen.auto_selected_dice.clone()
+    }
+}
+
+fn push_reroll_for_keep_mask(
+    avail: &[u8; NUM_DICE_COLORS],
+    keep_mask: u8,
+    keep_pairs: bool,
+    max_candidates: usize,
+    seen: &mut Vec<[u8; NUM_DICE_COLORS]>,
+    out: &mut Vec<Vec<i32>>,
+) {
+    if out.len() >= max_candidates {
+        return;
+    }
+    let mut reroll = [0u8; NUM_DICE_COLORS];
+    for (idx, (r, &a)) in reroll[..7].iter_mut().zip(avail[..7].iter()).enumerate() {
+        let keep = ((keep_mask & (1u8 << idx)) != 0) || (keep_pairs && a >= 2);
+        if !keep && a > 0 {
+            *r = a;
+        }
+    }
+    if reroll.iter().all(|&c| c == 0) || seen.contains(&reroll) {
+        return;
+    }
+    seen.push(reroll);
+    out.push(counts_to_dice_vec(&reroll));
+}
+
+/// Generate up to `max_candidates` deduplicated, non-empty, valid partial-element reroll
+/// multisets from `p_me.dice`. Never rerolls `Omni` dice.
+pub fn generate_reroll_shortlist(p_me: &pb::PlayerState, max_candidates: usize) -> Vec<Vec<i32>> {
+    if max_candidates == 0 {
+        return Vec::new();
+    }
+    let Some(avail) = dice_to_counts_u8(&p_me.dice) else {
+        return Vec::new();
+    };
+    let elem_info = player_elem_info(p_me);
+    let active_bit = elem_info.active_idx.map_or(0u8, |idx| 1u8 << idx);
+    let team_mask = active_bit | elem_info.standby_mask;
+
+    let mut seen: Vec<[u8; NUM_DICE_COLORS]> = Vec::with_capacity(max_candidates);
+    let mut out: Vec<Vec<i32>> = Vec::with_capacity(max_candidates);
+
+    // 1. Keep active character element (+ Omni)
+    push_reroll_for_keep_mask(
+        &avail,
+        active_bit,
+        false,
+        max_candidates,
+        &mut seen,
+        &mut out,
+    );
+    // 2. Keep all alive team elements (+ Omni)
+    push_reroll_for_keep_mask(
+        &avail,
+        team_mask,
+        false,
+        max_candidates,
+        &mut seen,
+        &mut out,
+    );
+    // 3. Keep alive team elements and pairs/multiples (+ Omni)
+    push_reroll_for_keep_mask(&avail, team_mask, true, max_candidates, &mut seen, &mut out);
+    // 4. Keep active + each distinct alive standby element individually (+ Omni)
+    for idx in 0..7 {
+        let bit = 1u8 << idx;
+        if (elem_info.standby_mask & bit) != 0 {
+            push_reroll_for_keep_mask(
+                &avail,
+                active_bit | bit,
+                false,
+                max_candidates,
+                &mut seen,
+                &mut out,
+            );
+        }
+    }
+    // 5. Full non-Omni reroll
+    push_reroll_for_keep_mask(&avail, 0x00, false, max_candidates, &mut seen, &mut out);
+
+    // 6. Single-color partial rerolls (off-element first, standby next, active last)
+    let order = build_consumption_order(elem_info);
+    for &c in &order {
+        if out.len() >= max_candidates {
+            break;
+        }
+        if c == OMNI_IDX || avail[c] == 0 {
+            continue;
+        }
+        let mut reroll = [0u8; NUM_DICE_COLORS];
+        reroll[c] = avail[c];
+        if !seen.contains(&reroll) {
+            seen.push(reroll);
+            out.push(counts_to_dice_vec(&reroll));
+        }
+    }
+
+    // 7. Keep only each single present basic element (+ Omni)
+    for (idx, &cnt) in avail[..7].iter().enumerate() {
+        if out.len() >= max_candidates {
+            break;
+        }
+        if cnt > 0 {
+            push_reroll_for_keep_mask(
+                &avail,
+                1u8 << idx,
+                false,
+                max_candidates,
+                &mut seen,
+                &mut out,
+            );
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(r#type: pb::DiceRequirementType, count: i32) -> pb::DiceRequirement {
+        pb::DiceRequirement {
+            r#type: r#type as i32,
+            count,
+        }
+    }
+
+    fn player_with_dice(dice: Vec<i32>) -> pb::PlayerState {
+        pb::PlayerState {
+            active_character_id: Some(101),
+            character: vec![
+                pb::CharacterState {
+                    id: 101,
+                    definition_id: 1301, // Diluc (Pyro)
+                    health: 10,
+                    max_health: 10,
+                    defeated: false,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 102,
+                    definition_id: 1202, // Xingqiu (Hydro)
+                    health: 10,
+                    max_health: 10,
+                    defeated: false,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 103,
+                    definition_id: 1303, // Bennett (Pyro, defeated)
+                    health: 0,
+                    max_health: 10,
+                    defeated: true,
+                    ..Default::default()
+                },
+            ],
+            dice,
+            ..Default::default()
+        }
+    }
+
+    fn skill_action(
+        skill_id: i32,
+        cost: Vec<pb::DiceRequirement>,
+        auto_dice: Vec<i32>,
+    ) -> pb::Action {
+        pb::Action {
+            action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                skill_definition_id: skill_id,
+                ..Default::default()
+            })),
+            required_cost: cost,
+            auto_selected_dice: auto_dice,
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        }
+    }
+
+    fn card_action(
+        card_id: i32,
+        target_id: Option<i32>,
+        cost: Vec<pb::DiceRequirement>,
+        auto_dice: Vec<i32>,
+    ) -> pb::Action {
+        pb::Action {
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id,
+                target_ids: target_id.into_iter().collect(),
+                ..Default::default()
+            })),
+            required_cost: cost,
+            auto_selected_dice: auto_dice,
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        }
+    }
+
+    fn switch_action(
+        char_id: i32,
+        cost: Vec<pb::DiceRequirement>,
+        auto_dice: Vec<i32>,
+    ) -> pb::Action {
+        pb::Action {
+            action: Some(pb::action::Action::SwitchActive(pb::SwitchActiveAction {
+                character_id: char_id,
+                ..Default::default()
+            })),
+            required_cost: cost,
+            auto_selected_dice: auto_dice,
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        }
+    }
+
+    fn tuning_action(
+        card_id: i32,
+        target_dice: i32,
+        allow_any: bool,
+        auto_dice: Vec<i32>,
+    ) -> pb::Action {
+        pb::Action {
+            action: Some(pb::action::Action::ElementalTuning(
+                pb::ElementalTuningAction {
+                    removed_card_id: card_id,
+                    target_dice,
+                    allow_tuning_any_dice: allow_any,
+                },
+            )),
+            required_cost: vec![req(pb::DiceRequirementType::Void, 1)],
+            auto_selected_dice: auto_dice,
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn check_dice_exact_and_void_and_omni() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let avail = [pyro, pyro, hydro, cryo, omni];
+
+        // Exact + Void + ignored Energy
+        let cost = vec![
+            req(pb::DiceRequirementType::Pyro, 1),
+            req(pb::DiceRequirementType::Void, 2),
+            req(pb::DiceRequirementType::Energy, 2),
+        ];
+        assert!(check_dice_wire(&[pyro, hydro, cryo], &cost, None, &avail));
+        assert!(check_dice_wire(&[omni, hydro, cryo], &cost, None, &avail));
+        assert!(!check_dice_wire(&[hydro, cryo], &cost, None, &avail));
+        assert!(!check_dice_wire(
+            &[pyro, hydro, cryo, omni],
+            &cost,
+            None,
+            &avail
+        ));
+
+        // Exact satisfied with Omni substitution
+        let exact_cost = vec![
+            req(pb::DiceRequirementType::Pyro, 2),
+            req(pb::DiceRequirementType::Hydro, 1),
+        ];
+        assert!(check_dice_wire(
+            &[pyro, pyro, omni],
+            &exact_cost,
+            None,
+            &avail
+        ));
+        assert!(!check_dice_wire(
+            &[pyro, pyro, cryo],
+            &exact_cost,
+            None,
+            &avail
+        ));
+
+        // Sub-multiset rejection & invalid dice rejection
+        assert!(!check_dice_wire(
+            &[omni, omni],
+            &[req(pb::DiceRequirementType::Void, 2)],
+            None,
+            &avail
+        ));
+        assert!(!check_dice_wire(
+            &[pb::DiceType::Unspecified as i32],
+            &[req(pb::DiceRequirementType::Void, 1)],
+            None,
+            &[pb::DiceType::Unspecified as i32]
+        ));
+    }
+
+    #[test]
+    fn check_dice_aligned_branch() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let avail = [pyro, pyro, pyro, hydro, omni, omni, omni];
+        let cost = vec![req(pb::DiceRequirementType::Aligned, 3)];
+
+        assert!(check_dice_wire(&[pyro, pyro, pyro], &cost, None, &avail));
+        assert!(check_dice_wire(&[pyro, pyro, omni], &cost, None, &avail));
+        assert!(check_dice_wire(&[omni, omni, omni], &cost, None, &avail));
+        assert!(!check_dice_wire(&[pyro, pyro, hydro], &cost, None, &avail));
+        assert!(!check_dice_wire(&[pyro, hydro, omni], &cost, None, &avail));
+        assert!(!check_dice_wire(&[pyro, pyro], &cost, None, &avail));
+
+        let zero_aligned = vec![req(pb::DiceRequirementType::Aligned, 0)];
+        assert!(check_dice_wire(&[], &zero_aligned, None, &avail));
+        assert!(!check_dice_wire(&[pyro], &zero_aligned, None, &avail));
+    }
+
+    #[test]
+    fn check_dice_tuning_constraints() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let avail = [pyro, cryo, omni];
+        let cost = vec![req(pb::DiceRequirementType::Void, 1)];
+
+        assert!(!check_dice_wire(
+            &[omni],
+            &cost,
+            Some((false, pyro)),
+            &avail
+        ));
+        assert!(!check_dice_wire(
+            &[pyro],
+            &cost,
+            Some((false, pyro)),
+            &avail
+        ));
+        assert!(check_dice_wire(&[cryo], &cost, Some((false, pyro)), &avail));
+        assert!(check_dice_wire(&[omni], &cost, Some((true, pyro)), &avail));
+        assert!(check_dice_wire(&[pyro], &cost, Some((true, pyro)), &avail));
+    }
+
+    #[test]
+    fn optimizer_preserves_omni_and_active_element() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let p_me = player_with_dice(vec![omni, pyro, pyro, geo, cryo]);
+
+        // Card costs 1 Void; naive auto selected Omni. Should pick Geo or Cryo instead,
+        // keeping Omni + Pyro for the 3-Pyro skill!
+        let play_card = card_action(
+            201,
+            None,
+            vec![req(pb::DiceRequirementType::Void, 1)],
+            vec![omni],
+        );
+        let pyro_skill = skill_action(
+            13012,
+            vec![req(pb::DiceRequirementType::Pyro, 3)],
+            vec![pyro, pyro, omni],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![play_card.clone(), pyro_skill],
+        };
+
+        let chosen = choose_optimal_used_dice(&p_me, &act_req, &play_card);
+        assert_eq!(chosen.len(), 1);
+        assert!(
+            chosen[0] == geo || chosen[0] == cryo,
+            "unexpected choice: {chosen:?}"
+        );
+        assert!(check_dice_wire(
+            &chosen,
+            &play_card.required_cost,
+            None,
+            &p_me.dice
+        ));
+    }
+
+    #[test]
+    fn optimizer_aligned_preserves_needed_skill_dice() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let p_me = player_with_dice(vec![pyro, pyro, pyro, geo, geo, hydro, omni]);
+
+        // 2-Aligned card; auto selected Pyro+Pyro, which breaks the 3-Pyro skill!
+        // Spending Geo+Geo preserves Pyro+Pyro+Pyro (and Omni + Hydro).
+        let play_card = card_action(
+            202,
+            None,
+            vec![req(pb::DiceRequirementType::Aligned, 2)],
+            vec![pyro, pyro],
+        );
+        let pyro_skill = skill_action(
+            13012,
+            vec![req(pb::DiceRequirementType::Pyro, 3)],
+            vec![pyro, pyro, pyro],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![play_card.clone(), pyro_skill],
+        };
+
+        let chosen = choose_optimal_used_dice(&p_me, &act_req, &play_card);
+        assert_eq!(chosen, vec![geo, geo]);
+    }
+
+    #[test]
+    fn optimizer_tuning_picks_least_useful_die() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let p_me = player_with_dice(vec![omni, pyro, hydro, geo]);
+
+        // Tuning to Pyro with allow_any = false; auto picked standby Hydro even though Geo is off-element.
+        let tune = tuning_action(203, pyro, false, vec![hydro]);
+        let act_req = pb::ActionRequest {
+            action: vec![tune.clone()],
+        };
+
+        let chosen = choose_optimal_used_dice(&p_me, &act_req, &tune);
+        assert_eq!(chosen, vec![geo]);
+    }
+
+    #[test]
+    fn optimizer_deduplicates_duplicate_target_cards_and_keeps_auto_on_tie() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let p_me = player_with_dice(vec![pyro, cryo, geo]);
+
+        // Duplicate targets for the same card_id=301 should not skew scoring vs tie.
+        let sw = switch_action(102, vec![req(pb::DiceRequirementType::Void, 1)], vec![cryo]);
+        let card_t1 = card_action(
+            301,
+            Some(101),
+            vec![req(pb::DiceRequirementType::Cryo, 1)],
+            vec![cryo],
+        );
+        let card_t2 = card_action(
+            301,
+            Some(102),
+            vec![req(pb::DiceRequirementType::Cryo, 1)],
+            vec![cryo],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![sw.clone(), card_t1, card_t2],
+        };
+        assert_eq!(choose_optimal_used_dice(&p_me, &act_req, &sw), vec![geo]);
+
+        // Pure tie between two off-element dice preserves auto_selected_dice.
+        let p_tie = player_with_dice(vec![cryo, geo]);
+        let sw_tie = switch_action(102, vec![req(pb::DiceRequirementType::Void, 1)], vec![geo]);
+        let req_tie = pb::ActionRequest {
+            action: vec![sw_tie.clone()],
+        };
+        assert_eq!(
+            choose_optimal_used_dice(&p_tie, &req_tie, &sw_tie),
+            vec![geo]
+        );
+    }
+
+    #[test]
+    fn optimizer_fails_closed_on_zero_cost_and_malformed_actions() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let p_me = player_with_dice(vec![pyro]);
+
+        // 0-cost / empty auto_selected_dice
+        let free_card = card_action(401, None, vec![], vec![]);
+        let req_free = pb::ActionRequest {
+            action: vec![free_card.clone()],
+        };
+        assert!(choose_optimal_used_dice(&p_me, &req_free, &free_card).is_empty());
+
+        // Malformed auto_selected_dice (not matching required_cost) returns auto unchanged.
+        let bad_auto = card_action(
+            402,
+            None,
+            vec![req(pb::DiceRequirementType::Hydro, 1)],
+            vec![pyro],
+        );
+        let req_bad = pb::ActionRequest {
+            action: vec![bad_auto.clone()],
+        };
+        assert_eq!(
+            choose_optimal_used_dice(&p_me, &req_bad, &bad_auto),
+            vec![pyro]
+        );
+    }
+
+    #[test]
+    fn reroll_shortlist_never_rerolls_omni_and_respects_bounds() {
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let omni = pb::DiceType::Omni as i32;
+        let p_me = player_with_dice(vec![omni, omni, pyro, hydro, geo, geo, cryo]);
+
+        let list = generate_reroll_shortlist(&p_me, 6);
+        assert!(!list.is_empty());
+        assert!(list.len() <= 6);
+
+        let avail = dice_to_counts_u8(&p_me.dice).unwrap();
+        let mut seen = Vec::new();
+        for cand in &list {
+            assert!(!cand.is_empty());
+            assert!(!cand.contains(&omni));
+            let c = dice_to_counts_u8(cand).unwrap();
+            for (u, a) in c.iter().zip(avail.iter()) {
+                assert!(u <= a);
+            }
+            assert!(!seen.contains(&c));
+            seen.push(c);
+        }
+
+        // Only Omni dice -> empty shortlist
+        let p_omni = player_with_dice(vec![omni, omni]);
+        assert!(generate_reroll_shortlist(&p_omni, 4).is_empty());
+        assert!(generate_reroll_shortlist(&p_me, 0).is_empty());
+    }
+}

@@ -167,7 +167,9 @@ pub fn rl_index_to_pb_response(
                                 response: Some(pb::response::Response::Action(
                                     pb::ActionResponse {
                                         chosen_action_index: i as i32,
-                                        used_dice: a.auto_selected_dice.clone(),
+                                        used_dice: crate::dice_opt::choose_optimal_used_dice(
+                                            pm, act_req, a,
+                                        ),
                                     },
                                 )),
                             };
@@ -181,7 +183,7 @@ pub fn rl_index_to_pb_response(
                     return pb::Response {
                         response: Some(pb::response::Response::Action(pb::ActionResponse {
                             chosen_action_index: i as i32,
-                            used_dice: a.auto_selected_dice.clone(),
+                            used_dice: crate::dice_opt::choose_optimal_used_dice(pm, act_req, a),
                         })),
                     };
                 }

@@ -10,32 +10,203 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::action::{ACTION_SPACE_SIZE, IDX_PLAY_BASE, IDX_TUNE_BASE};
+use retaim_core::action::{
+    ACTION_SPACE_SIZE, Action, IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+};
 use retaim_core::deck_pool::is_obtainable_action_card;
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
 };
 use retaim_core::fixed_vec::FixedVec;
+use retaim_core::v2::defs::RegistryV2;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::generated::meta::{VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2};
 use retaim_core::v2::primitives::ensure_listen_masks;
+use retaim_core::v2::resolver::PendingRequestCtx;
 use retaim_core::v2::rl::{HistoryEntry, MAX_HISTORY, history_kind};
 use retaim_core::v2::state::{
     AttachmentInst, CardInst, CharEntityInst, CharInst, CombatStatusInst, DicePoolV2,
     ExtensionsState, GameConfigV2, GameStateV2, MAX_ATTACHMENTS_PER_PLAYER, MAX_CHAR_ENTITIES,
-    MAX_COMBAT_STATUSES, MAX_HANDS, MAX_INITIAL_PILE, MAX_PHASE_DAMAGE_LOG, MAX_PHASE_REACTION_LOG,
-    MAX_PILE, MAX_ROUND_SKILL_LOG, MAX_SUMMONS, MAX_SUPPORTS, PhaseDamageHit, PhaseDamageRecord,
-    PhaseReactionRecord, PlayerStateV2, RngV2, RoundSkillEntry, SummonInst, SupportInst, WaitingV2,
+    MAX_COMBAT_STATUSES, MAX_DICE, MAX_HANDS, MAX_INITIAL_PILE, MAX_PHASE_DAMAGE_LOG,
+    MAX_PHASE_REACTION_LOG, MAX_PILE, MAX_ROUND_SKILL_LOG, MAX_SUMMONS, MAX_SUPPORTS,
+    PhaseDamageHit, PhaseDamageRecord, PhaseReactionRecord, PlayerStateV2, RngV2, RoundSkillEntry,
+    SummonInst, SupportInst, WaitingV2,
 };
 use retaim_core::v2::types::{
     AuraKind, DefIdx, DiceKind, EntityKind, EntryStatusKind, INVALID_DEF, INVALID_SKILL, PhaseKind,
-    PlungingKind, TriggerOn, Uid, common_id, tag_bit,
+    PlungingKind, SkillIdx, SkillKind, TriggerOn, Uid, common_id, tag_bit,
 };
 
 use crate::action_map::{fill_mask_from_pb_request, pb_target_slot};
 use crate::client::DeckPayload;
 use crate::entity_vars::{reconcile_char_extra_vars, reconcile_entity_vars};
 use crate::pb;
+
+/// Wire-derived Arcane Legend location constraint for opponent's hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OppLegendHint {
+    #[default]
+    Unconstrained,
+    OnlyHandSlot(usize),
+    Impossible,
+}
+
+#[inline]
+fn pb_dice_to_pool_lane(d: i32) -> Option<usize> {
+    if (1..=7).contains(&d) {
+        Some(d as usize)
+    } else if d == pb::DiceType::Omni as i32 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn pb_phase_to_kind(phase: i32) -> PhaseKind {
+    match phase {
+        0 => PhaseKind::InitHands,
+        1 => PhaseKind::InitActives,
+        2 => PhaseKind::Roll,
+        3 => PhaseKind::Action,
+        4 => PhaseKind::End,
+        _ => PhaseKind::GameEnd,
+    }
+}
+
+fn verify_replay_matches_canonical(
+    replayed: &GameStateV2,
+    canonical: &GameStateV2,
+    me: usize,
+) -> bool {
+    let opp = me ^ 1;
+    let rp = &replayed.players[me];
+    let cp = &canonical.players[me];
+    let ro = &replayed.players[opp];
+    let co = &canonical.players[opp];
+    if rp.dice.total() != cp.dice.total()
+        || ro.dice.total() != co.dice.total()
+        || rp.can_charged != cp.can_charged
+        || rp.hands.len() != cp.hands.len()
+        || rp.supports.len() != cp.supports.len()
+        || rp.summons.len() != cp.summons.len()
+        || replayed.extensions != canonical.extensions
+    {
+        return false;
+    }
+    let mut r_hand: [u16; MAX_HANDS] = [INVALID_DEF; MAX_HANDS];
+    let mut c_hand: [u16; MAX_HANDS] = [INVALID_DEF; MAX_HANDS];
+    for (i, card) in rp.hands.iter().enumerate() {
+        r_hand[i] = card.def_idx;
+    }
+    for (i, card) in cp.hands.iter().enumerate() {
+        c_hand[i] = card.def_idx;
+    }
+    r_hand[..rp.hands.len()].sort_unstable();
+    c_hand[..cp.hands.len()].sort_unstable();
+    if r_hand[..rp.hands.len()] != c_hand[..cp.hands.len()] {
+        return false;
+    }
+    for (a, b) in rp.supports.iter().zip(cp.supports.iter()) {
+        if a.def_idx != b.def_idx || a.vars != b.vars {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_replay_chars_match(
+    replayed: &GameStateV2,
+    me: usize,
+    pb_me: &pb::PlayerState,
+    pb_opp: &pb::PlayerState,
+    check_my_energy: bool,
+) -> bool {
+    let opp = me ^ 1;
+    for (ci, pb_ch) in pb_me.character.iter().take(3).enumerate() {
+        let ch = &replayed.players[me].characters[ci];
+        let pb_alive = !pb_ch.defeated && pb_ch.health > 0;
+        let pb_hp = pb_ch.health.max(0);
+        if ch.alive != pb_alive || ch.hp != pb_hp {
+            return false;
+        }
+        if check_my_energy && pb_ch.special_energy_name.is_none() {
+            let pb_energy = pb_ch.energy.clamp(0, pb_ch.max_energy.max(0));
+            if ch.energy != pb_energy {
+                return false;
+            }
+        }
+    }
+    for (ci, pb_ch) in pb_opp.character.iter().take(3).enumerate() {
+        let ch = &replayed.players[opp].characters[ci];
+        let pb_alive = !pb_ch.defeated && pb_ch.health > 0;
+        let pb_hp = pb_ch.health.max(0);
+        if ch.alive != pb_alive || ch.hp != pb_hp {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_choose_active_candidates(
+    replayed: &GameStateV2,
+    me: usize,
+    pb_me: &pb::PlayerState,
+    candidate_ids: &[i32],
+) -> bool {
+    let mut expected_mask = 0u8;
+    for &cid in candidate_ids {
+        let Some(slot) = pb_me.character.iter().take(3).position(|c| c.id == cid) else {
+            return false;
+        };
+        expected_mask |= 1u8 << slot;
+    }
+    let mut actual_mask = 0u8;
+    for (slot, ch) in replayed.players[me].characters.iter().enumerate() {
+        if ch.alive {
+            actual_mask |= 1u8 << slot;
+        }
+    }
+    expected_mask != 0 && expected_mask == actual_mask
+}
+
+fn map_active_skill_def_to_rl_idx(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    who: usize,
+    skill_def_id: u32,
+) -> Option<(usize, SkillIdx)> {
+    let p = state.players.get(who & 1)?;
+    let act_slot = p.active_slot()?;
+    let active_ch = &p.characters[act_slot];
+    // 1. Equipped Technique / entity initiative skills map to dedicated `IDX_TECHNIQUE` (121).
+    for ce in active_ch.entities.iter() {
+        let ed = &reg.entities[ce.def_idx as usize];
+        for &si in ed.skills {
+            let sk = &reg.skills[si as usize];
+            if sk.trigger_on == TriggerOn::Initiative
+                && sk.skill_kind != SkillKind::PlayCard
+                && !sk.init_cfg.is_some_and(|c| c.hidden)
+                && sk.official_id == skill_def_id
+            {
+                return Some((IDX_TECHNIQUE, si));
+            }
+        }
+    }
+    // 2. Active character's visible innate initiative skills map to `3..7`.
+    let cd = &reg.characters[active_ch.def_idx as usize];
+    let mut visible_slot = 0usize;
+    for &si in cd.declared_skills {
+        let sk = &reg.skills[si as usize];
+        if sk.trigger_on == TriggerOn::Initiative && !sk.init_cfg.is_some_and(|c| c.hidden) {
+            if sk.official_id == skill_def_id {
+                return (visible_slot < 4).then_some((IDX_SKILL_BASE + visible_slot, si));
+            }
+            visible_slot += 1;
+        }
+    }
+    None
+}
 
 /// Origin of a card entity tracked in `EntityLedger`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -336,6 +507,17 @@ pub struct ShadowSession {
     opp_seen_initial_by_pb_id: HashMap<i32, u32>,
     opp_hidden_initial_removed: u8,
     opp_hand_candidates: HashMap<i32, Vec<u32>>,
+    /// Conservative per-lane lower bound on opponent's remaining dice (`0=Omni, 1..=7=Cryo..=Dendro`).
+    opp_min_known_dice: [u8; 8],
+    /// Earliest pre-mulligan `pb_id` observed at opponent's `hand_card[0]`.
+    opp_init_slot0_pb_id: Option<i32>,
+    opp_switch_hands_done: bool,
+    /// Cached pre-action shadow game + chosen RL index for our most recent `Action` RPC.
+    prev_own_action_shadow: Option<(Box<GameV2>, usize)>,
+    /// Cached pre-skill shadow game captured immediately before opponent's `SkillUsed` in `Action` phase.
+    prev_opp_turn_shadow: Option<Box<GameV2>>,
+    /// Pending opponent initiative skill `official_id` recorded on `SkillUsed` in `Action` phase.
+    pending_opp_skill_def_id: Option<u32>,
     extensions: ExtensionsState,
     round_skill_log: [FixedVec<RoundSkillEntry, MAX_ROUND_SKILL_LOG>; 2],
     phase_damage_log: [Vec<TrackedDamageRecord>; 2],
@@ -385,6 +567,12 @@ impl ShadowSession {
             opp_seen_initial_by_pb_id: HashMap::new(),
             opp_hidden_initial_removed: 0,
             opp_hand_candidates: HashMap::new(),
+            opp_min_known_dice: [0; 8],
+            opp_init_slot0_pb_id: None,
+            opp_switch_hands_done: false,
+            prev_own_action_shadow: None,
+            prev_opp_turn_shadow: None,
+            pending_opp_skill_def_id: None,
             extensions: ExtensionsState::default(),
             round_skill_log: [FixedVec::new(), FixedVec::new()],
             phase_damage_log: [Vec::new(), Vec::new()],
@@ -480,6 +668,98 @@ impl ShadowSession {
             }
         }
         out
+    }
+
+    /// Conservative lower bound on opponent's remaining dice indexed identically to `DicePoolV2`
+    /// (`0 = Omni`, `1..=7 = Cryo..=Dendro`). Guaranteed to sum to `<= opp.dice.len()`.
+    pub fn opp_min_known_dice(&self, state: &pb::State) -> [u8; 8] {
+        let opp = self.my_who ^ 1;
+        let Some(pb_opp) = state.player.get(opp) else {
+            return [0; 8];
+        };
+        let dice_len = pb_opp.dice.len().min(u8::MAX as usize) as u8;
+        if dice_len == 0 {
+            return [0; 8];
+        }
+        let mut out = self.opp_min_known_dice;
+        let mut sum = 0u16;
+        for c in &mut out {
+            *c = (*c).min(dice_len);
+            sum += u16::from(*c);
+        }
+        if sum > u16::from(dice_len) {
+            return [0; 8];
+        }
+        out
+    }
+
+    #[inline]
+    fn is_legend_def(def_id: u32) -> bool {
+        let reg = &REGISTRY_V2;
+        reg.find_entity(def_id)
+            .is_some_and(|di| (reg.entities[di as usize].tags & tag_bit::LEGEND) != 0)
+    }
+
+    /// Wire-derived Arcane Legend location constraint for opponent's hand.
+    /// Relies on upstream `initPlayerState` (`game.ts:156-167`) placing any Arcane Legend at
+    /// `hand_card[0]` before mulligan, plus public `legend_used` and revealed entity identities.
+    pub fn opp_legend_hint(&self, state: &pb::State) -> OppLegendHint {
+        let opp = self.my_who ^ 1;
+        let Some(pb_opp) = state.player.get(opp) else {
+            return OppLegendHint::Unconstrained;
+        };
+        if pb_opp.legend_used
+            || self
+                .opp_seen_initial_by_pb_id
+                .values()
+                .any(|&def_id| Self::is_legend_def(def_id))
+        {
+            return OppLegendHint::Impossible;
+        }
+        if let Some(slot0_id) = self.opp_init_slot0_pb_id {
+            if let Some(idx) = pb_opp.hand_card.iter().position(|c| c.id == slot0_id) {
+                return OppLegendHint::OnlyHandSlot(idx);
+            }
+            let known_def = self
+                .opp_seen_initial_by_pb_id
+                .get(&slot0_id)
+                .copied()
+                .filter(|&d| d != 0)
+                .or_else(|| {
+                    self.entities
+                        .get(&slot0_id)
+                        .map(|r| r.def_id)
+                        .filter(|&d| d != 0)
+                });
+            if let Some(def_id) = known_def
+                && !Self::is_legend_def(def_id)
+            {
+                return OppLegendHint::Impossible;
+            }
+            return OppLegendHint::Unconstrained;
+        }
+        OppLegendHint::Unconstrained
+    }
+
+    fn maybe_latch_opp_init_slot0(&mut self, st: &pb::State) {
+        if self.opp_init_slot0_pb_id.is_some() || self.opp_switch_hands_done {
+            return;
+        }
+        let in_init_window = st.phase == pb::PhaseType::InitHands as i32
+            || (st.round_number <= 1 && st.phase < pb::PhaseType::InitActives as i32);
+        if !in_init_window {
+            return;
+        }
+        let opp = self.my_who ^ 1;
+        if let Some(slot0_id) = st
+            .player
+            .get(opp)
+            .and_then(|p| p.hand_card.first())
+            .map(|c| c.id)
+            && slot0_id != 0
+        {
+            self.opp_init_slot0_pb_id = Some(slot0_id);
+        }
     }
 
     #[inline]
@@ -850,6 +1130,7 @@ impl ShadowSession {
             }
         }
         self.index_visible_state(st);
+        self.maybe_latch_opp_init_slot0(st);
         self.prev_state = Some(st.clone());
     }
 
@@ -861,6 +1142,11 @@ impl ShadowSession {
         if notif.mutation.is_empty() {
             if let Some(st) = notif.state.as_ref() {
                 if self.seen_mutations {
+                    if st.phase == pb::PhaseType::Roll as i32
+                        || st.phase == pb::PhaseType::End as i32
+                    {
+                        self.opp_min_known_dice = [0; 8];
+                    }
                     self.sync_state_tail(st);
                 } else {
                     self.observe_state_only(st);
@@ -883,6 +1169,7 @@ impl ShadowSession {
         let mut batch_event_card_fallback: [Option<(u32, u32)>; 2] = [None; 2];
         let mut batch_skill_who_and_caller: Option<(usize, u32)> = None;
         let mut batch_event_card_who_and_caller: Option<(usize, u32)> = None;
+        let mut opp_active_skill_in_notif: Option<u32> = None;
         for em in &notif.mutation {
             let Some(m) = em.mutation.as_ref() else {
                 continue;
@@ -902,6 +1189,19 @@ impl ShadowSession {
                     }
                     if cid != 0 || batch_skill_who_and_caller.is_none() {
                         batch_skill_who_and_caller = Some((w, cid));
+                    }
+                    let is_init_trigger =
+                        matches!(sk.triggered_on.as_deref(), None | Some("initiative"));
+                    let is_active_cast = is_init_trigger
+                        && matches!(
+                            sk.skill_type,
+                            x if x == pb::SkillType::Normal as i32
+                                || x == pb::SkillType::Elemental as i32
+                                || x == pb::SkillType::Burst as i32
+                                || x == pb::SkillType::Technique as i32
+                        );
+                    if w != me && is_active_cast && sid != 0 {
+                        opp_active_skill_in_notif = Some(sid);
                     }
                 }
                 pb::exposed_mutation::Mutation::RemoveEntity(rem) => {
@@ -941,6 +1241,23 @@ impl ShadowSession {
         }
         if batch_skill_who_and_caller.is_none() {
             batch_skill_who_and_caller = batch_event_card_who_and_caller;
+        }
+
+        // Capture pre-skill shadow state for opponent's initiative skill in Action phase BEFORE
+        // the mutation loop updates `self` (`extensions`, `has_defeated`, `round_skill_log`, ...).
+        if let Some(opp_sid) = opp_active_skill_in_notif
+            && self.last_phase == pb::PhaseType::Action as i32
+            && let Some(ps) = self.prev_state.as_ref()
+            && ps.phase == pb::PhaseType::Action as i32
+        {
+            let opp = me ^ 1;
+            if let Some(mut g) = self.build_shadow_game_inner(ps, self.my_who, None, None, true) {
+                g.state.current_turn = opp as u8;
+                g.state.waiting = WaitingV2::Action { who: opp as u8 };
+                self.prev_opp_turn_shadow = Some(Box::new(g));
+                self.pending_opp_skill_def_id = Some(opp_sid);
+                self.prev_own_action_shadow = None;
+            }
         }
 
         let mut seg_batches = SegmentBatches::default();
@@ -1053,6 +1370,10 @@ impl ShadowSession {
                                         "cardPlayed",
                                         1,
                                     );
+                                } else {
+                                    // Equip-override or non-hand playCard still triggers `onPlayCard`.
+                                    self.extensions.lyresong_is_first
+                                        [(self.tracked_turn as usize) & 1] = false;
                                 }
                             }
                             "onAction" => {
@@ -1130,6 +1451,21 @@ impl ShadowSession {
                     }
                     // Note: `skip_next_turn` MUST survive `End -> StepRound -> Roll -> Action`
                     // (upstream `game.ts:951`, `fresh_wind_of_freedom.test.tsx:142`).
+                    if cp.new_phase == pb::PhaseType::Roll as i32
+                        || cp.new_phase == pb::PhaseType::End as i32
+                    {
+                        self.opp_min_known_dice = [0; 8];
+                    }
+                    if matches!(
+                        cp.new_phase,
+                        x if x == pb::PhaseType::Roll as i32
+                            || x == pb::PhaseType::End as i32
+                            || x == pb::PhaseType::GameEnd as i32
+                    ) {
+                        self.prev_own_action_shadow = None;
+                        self.prev_opp_turn_shadow = None;
+                        self.pending_opp_skill_def_id = None;
+                    }
                     self.last_phase = cp.new_phase;
                 }
                 pb::exposed_mutation::Mutation::SwitchTurn(_) => {
@@ -1150,9 +1486,18 @@ impl ShadowSession {
                         self.skip_next_turn[prev_turn] = false;
                     }
                     self.tracked_turn ^= 1;
+                    if (self.tracked_turn as usize) == me {
+                        self.prev_own_action_shadow = None;
+                        self.prev_opp_turn_shadow = None;
+                        self.pending_opp_skill_def_id = None;
+                    }
                 }
                 pb::exposed_mutation::Mutation::StepRound(_) => {
                     self.pending_dice_spent = [0; 2];
+                    self.opp_min_known_dice = [0; 8];
+                    self.prev_own_action_shadow = None;
+                    self.prev_opp_turn_shadow = None;
+                    self.pending_opp_skill_def_id = None;
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
@@ -1179,6 +1524,30 @@ impl ShadowSession {
                             .and_then(|st| st.player.get(w))
                             .map_or(0, |p| p.dice.len())
                     };
+                    if w != me {
+                        match rd.reason {
+                            x if x == pb::ResetDiceReason::Roll as i32 => {
+                                self.opp_min_known_dice = [0; 8];
+                            }
+                            x if x == pb::ResetDiceReason::ElementalTuning as i32
+                                || x == pb::ResetDiceReason::Convert as i32 =>
+                            {
+                                if let Some(hint) = rd.conversion_target_hint
+                                    && let Some(lane) = pb_dice_to_pool_lane(hint)
+                                {
+                                    self.opp_min_known_dice[lane] =
+                                        self.opp_min_known_dice[lane].saturating_add(1);
+                                }
+                            }
+                            x if x == pb::ResetDiceReason::Consume as i32 => {
+                                let spent = prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
+                                for c in &mut self.opp_min_known_dice {
+                                    *c = c.saturating_sub(spent);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if rd.reason == pb::ResetDiceReason::Consume as i32 {
                         self.pending_dice_spent[w] =
                             prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
@@ -1504,6 +1873,11 @@ impl ShadowSession {
                             dice_spent: self.pending_dice_spent[w],
                         });
                         self.pending_dice_spent[w] = 0;
+                    }
+                }
+                pb::exposed_mutation::Mutation::SwitchHandsDone(sh) => {
+                    if ((sh.who as usize) & 1) != me {
+                        self.opp_switch_hands_done = true;
                     }
                 }
                 pb::exposed_mutation::Mutation::ChooseActiveDone(_) => {
@@ -2000,6 +2374,11 @@ impl ShadowSession {
             self.pending_own_play_target
                 .push_back((pc.card_id, target_slot));
         }
+        self.prev_own_action_shadow = self
+            .build_shadow_game_inner(state, self.my_who, Some(req), None, false)
+            .map(|g| (Box::new(g), rl_idx));
+        self.prev_opp_turn_shadow = None;
+        self.pending_opp_skill_def_id = None;
     }
 
     /// Fallback state-diff observer when only `pb::State` snapshots (without `mutation`) are available.
@@ -2012,8 +2391,18 @@ impl ShadowSession {
             self.plunging = [PlungingKind::None; 2];
             self.has_defeated_this_round = [false; 2];
             self.skip_next_turn = [false; 2];
+            self.opp_min_known_dice = [0; 8];
+            self.prev_own_action_shadow = None;
+            self.prev_opp_turn_shadow = None;
+            self.pending_opp_skill_def_id = None;
             self.last_round = next.round_number;
+        } else if next.phase == pb::PhaseType::Roll as i32
+            || next.phase == pb::PhaseType::End as i32
+        {
+            self.opp_min_known_dice = [0; 8];
         }
+        self.last_phase = next.phase;
+        self.maybe_latch_opp_init_slot0(next);
         if let Some(prev) = self.prev_state.as_ref().cloned()
             && prev.player.len() >= 2
         {
@@ -2115,8 +2504,174 @@ impl ShadowSession {
         self.prev_state = Some(next.clone());
     }
 
+    /// Fail-closed continuation replay for `SelectCard` and mid-skill `ChooseActive` (`!is_init`).
+    /// Preserves the exact `ContStack` / `PendingRequestCtx` when every verified board invariant
+    /// matches the authoritative `pb::State` + `pb::Request`; otherwise returns `None`.
+    pub fn try_replay_continuation_shadow(
+        &self,
+        state: &pb::State,
+        req: &pb::Request,
+    ) -> Option<GameV2> {
+        if state.player.len() < 2 {
+            return None;
+        }
+        let me = self.my_who & 1;
+        let opp = me ^ 1;
+        let pb_me = &state.player[me];
+        let pb_opp = &state.player[opp];
+        if pb_me.character.len() < 3 || pb_opp.character.len() < 3 {
+            return None;
+        }
+        let expected_phase = pb_phase_to_kind(state.phase);
+        let expected_round = state.round_number.max(0) as u16;
+        let reg = &REGISTRY_V2;
+
+        match req.request.as_ref()? {
+            pb::request::Request::SelectCard(sc) => {
+                if sc.candidate_definition_ids.is_empty() {
+                    return None;
+                }
+                let (prev_game, chosen_rl_idx) = self.prev_own_action_shadow.as_ref()?;
+                let mut replayed = **prev_game;
+                if *chosen_rl_idx >= ACTION_SPACE_SIZE
+                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                {
+                    return None;
+                }
+                let action =
+                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
+                let _ = replayed.step_rl(reg, action);
+
+                if !matches!(
+                    replayed.state.waiting,
+                    WaitingV2::SelectCard { who, .. } if who as usize == me
+                ) || !matches!(
+                    replayed.stack.pending_request,
+                    Some(PendingRequestCtx::SelectCard { who, .. }) if who as usize == me
+                ) || replayed.state.round != expected_round
+                    || replayed.state.phase != expected_phase
+                    || !verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp, true)
+                    || replayed.state.players[me].hands.len()
+                        != pb_me.hand_card.len().min(MAX_HANDS)
+                    || replayed.state.players[me].summons.len()
+                        != pb_me.summon.len().min(MAX_SUMMONS)
+                    || replayed.state.players[me].supports.len()
+                        != pb_me.support.len().min(MAX_SUPPORTS)
+                {
+                    return None;
+                }
+
+                let mut patched_cands = [INVALID_DEF; 5];
+                let cnt = sc.candidate_definition_ids.len().clamp(1, 5);
+                for (i, &did) in sc.candidate_definition_ids.iter().take(5).enumerate() {
+                    patched_cands[i] = reg.find_entity(did as u32)?;
+                }
+                if let WaitingV2::SelectCard {
+                    count, candidates, ..
+                } = &mut replayed.state.waiting
+                {
+                    *count = cnt as u8;
+                    *candidates = patched_cands;
+                }
+                if let Some(PendingRequestCtx::SelectCard {
+                    count, candidates, ..
+                }) = &mut replayed.stack.pending_request
+                {
+                    *count = cnt as u8;
+                    *candidates = patched_cands;
+                }
+                Some(replayed)
+            }
+            pb::request::Request::ChooseActive(ca) => {
+                if state.phase == pb::PhaseType::InitActives as i32 {
+                    return None;
+                }
+                // Sub-branch 2a: own action triggered mid-skill ChooseActive.
+                if let Some((prev_game, chosen_rl_idx)) = self.prev_own_action_shadow.as_ref() {
+                    let mut replayed = **prev_game;
+                    if *chosen_rl_idx < ACTION_SPACE_SIZE
+                        && (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) != 0
+                        && let Some(action) = Action::from_index(
+                            *chosen_rl_idx,
+                            replayed.state.waiting.is_choose_active(),
+                        )
+                    {
+                        let _ = replayed.step_rl(reg, action);
+                        if matches!(
+                            replayed.state.waiting,
+                            WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
+                        ) && replayed.state.round == expected_round
+                            && replayed.state.phase == expected_phase
+                            && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp, false)
+                            && verify_choose_active_candidates(
+                                &replayed.state,
+                                me,
+                                pb_me,
+                                &ca.candidate_ids,
+                            )
+                        {
+                            return Some(replayed);
+                        }
+                    }
+                }
+                // Sub-branch 2b: opponent's initiative skill triggered mid-skill ChooseActive.
+                if let (Some(prev_game), Some(opp_sid)) = (
+                    self.prev_opp_turn_shadow.as_ref(),
+                    self.pending_opp_skill_def_id,
+                ) {
+                    let mut replayed = **prev_game;
+                    if let Some((rl_idx, skill_idx)) =
+                        map_active_skill_def_to_rl_idx(reg, &replayed.state, opp, opp_sid)
+                    {
+                        let cost_needed = reg.skills[skill_idx as usize]
+                            .init_cfg
+                            .map_or(0, |ic| ic.required_cost.dice_total());
+                        let orig_total = replayed.state.players[opp].dice.total();
+                        let target_omni = orig_total.max(cost_needed).min(MAX_DICE);
+                        let mut omni_pool = DicePoolV2::EMPTY;
+                        omni_pool.add(DiceKind::OmniOrAligned, target_omni);
+                        replayed.state.players[opp].dice = omni_pool;
+                        replayed.state.current_turn = opp as u8;
+                        replayed.state.waiting = WaitingV2::Action { who: opp as u8 };
+                        if (replayed.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
+                            && let Some(action) = Action::from_index(rl_idx, false)
+                        {
+                            let _ = replayed.step_rl(reg, action);
+                            if matches!(
+                                replayed.state.waiting,
+                                WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
+                            ) && replayed.state.round == expected_round
+                                && replayed.state.phase == expected_phase
+                                && verify_replay_chars_match(
+                                    &replayed.state,
+                                    me,
+                                    pb_me,
+                                    pb_opp,
+                                    false,
+                                )
+                                && verify_choose_active_candidates(
+                                    &replayed.state,
+                                    me,
+                                    pb_me,
+                                    &ca.candidate_ids,
+                                )
+                            {
+                                return Some(replayed);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// Single-pass RPC preparation: builds `shadow_game` ONCE, encodes actor observation features
     /// directly from it, fills authoritative `mask_bool`/`mask_bits`, and records `shadow_mask_bits`.
+    /// When `try_replay_continuation_shadow` succeeds with exact mask parity, replaces only
+    /// `view.shadow_game` (for search) while keeping `view.actor_obs` encoded from the canonical
+    /// shadow state (0.0 ULP train-serve parity).
     pub fn prepare_decision(&self, state: &pb::State, req: &pb::Request) -> DecisionView {
         let mut view = DecisionView::empty();
         view.mask_bits =
@@ -2134,8 +2689,25 @@ impl ShadowSession {
             &mut view.token_ids,
             &mut view.char_equip_ids,
         );
-        view.shadow_mask_bits = shadow.legal_action_bits(&REGISTRY_V2);
-        view.shadow_game = Some(shadow);
+        let canonical_mask = shadow.legal_action_bits(&REGISTRY_V2);
+        let chosen_shadow = match self.try_replay_continuation_shadow(state, req) {
+            Some(replayed)
+                if replayed.legal_action_bits(&REGISTRY_V2) == view.mask_bits
+                    && verify_replay_matches_canonical(
+                        &replayed.state,
+                        &shadow.state,
+                        self.my_who,
+                    ) =>
+            {
+                view.shadow_mask_bits = view.mask_bits;
+                replayed
+            }
+            _ => {
+                view.shadow_mask_bits = canonical_mask;
+                shadow
+            }
+        };
+        view.shadow_game = Some(chosen_shadow);
         view
     }
 
@@ -2172,14 +2744,7 @@ impl ShadowSession {
             u
         };
 
-        let phase = match state.phase {
-            0 => PhaseKind::InitHands,
-            1 => PhaseKind::InitActives,
-            2 => PhaseKind::Roll,
-            3 => PhaseKind::Action,
-            4 => PhaseKind::End,
-            _ => PhaseKind::GameEnd,
-        };
+        let phase = pb_phase_to_kind(state.phase);
 
         let waiting = match req.and_then(|r| r.request.as_ref()) {
             Some(pb::request::Request::SwitchHands(_)) => WaitingV2::SwitchHands { who: me as u8 },

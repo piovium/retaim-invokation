@@ -29,7 +29,7 @@ use retaim_core::deck_pool::{
 };
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, NUM_THREAT_BUCKETS, PRIVILEGED_DIM,
-    encode_actor_f32_mask, threat_bucket_for_def,
+    encode_actor_f32_mask, encode_critic_priv, threat_bucket_for_def,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
@@ -43,6 +43,7 @@ use retaim_core::v2::state::{
 use retaim_core::v2::types::{
     DefIdx, DiceKind, INVALID_DEF, INVALID_SKILL, PhaseKind, TriggerOn, Uid, tag_bit,
 };
+use retaim_proto::session::OppLegendHint;
 
 use crate::model::RetaimNet;
 
@@ -52,9 +53,10 @@ const MAX_WAVE_LEAVES: usize = 32;
 const LETHAL_DFS_MAX_DEPTH: usize = 6;
 const LETHAL_DFS_MAX_NODES: usize = 512;
 const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
-const DEFENSIVE_LETHAL_MAX_DEPTH: usize = 2;
-const DEFENSIVE_LETHAL_MAX_NODES: usize = 48;
-const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 2;
+const DEFENSIVE_LETHAL_MAX_DEPTH: usize = 3;
+const DEFENSIVE_LETHAL_MAX_NODES: usize = 160;
+const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 4;
+const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
 const MAX_PARTICLES: usize = 16;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
@@ -100,6 +102,11 @@ pub struct BeliefSearchConfig {
     /// When `true`, determinization never peeks at the opponent's hidden hand/pile/`initial_pile_defs`
     /// and instead samples a rules-legal Bayesian deck completion consistent with public evidence.
     pub blind_opp_deck: bool,
+    /// When `true`, opponent leaves (`leaf.actor != root_actor`) evaluate `oracle_win_val`
+    /// using `encode_critic_priv` (which encodes the observer's own exact hand/dice/pile — zero leak!).
+    pub use_opp_oracle_leaf: bool,
+    /// Threshold on pre-halving `root_rel_lp` below which Action roots incur linear OOD tail penalty.
+    pub ood_tail_threshold: f32,
 }
 
 impl Default for BeliefSearchConfig {
@@ -111,11 +118,13 @@ impl Default for BeliefSearchConfig {
             max_considered_actions: DEFAULT_MAX_CONSIDERED_ACTIONS,
             deadline_ms: None,
             blind_opp_deck: true,
+            use_opp_oracle_leaf: false,
+            ood_tail_threshold: DEFAULT_OOD_TAIL_THRESHOLD,
         }
     }
 }
 
-/// Public opponent initial-deck evidence supplied by `ShadowSession::opp_seen_initial_counts`.
+/// Public opponent initial-deck evidence supplied by `ShadowSession`.
 #[derive(Clone, Debug, Default)]
 pub struct OppDeckEvidence {
     pub seen_initial_counts: Vec<(u32, u8)>,
@@ -123,6 +132,10 @@ pub struct OppDeckEvidence {
     /// Publicly revealed or AOT-inferred opponent hand slots:
     /// `(slot_idx, candidate_official_ids, is_non_initial)`.
     pub known_hand_slots: Vec<(usize, Vec<u32>, bool)>,
+    /// Minimum known opponent dice counts per `DicePoolV2` lane (`0 = Omni, 1..=7 = Cryo..=Dendro`).
+    pub min_known_dice: [u8; 8],
+    /// Constraint on whether/where the opponent can hold an Arcane Legend card.
+    pub legend_hint: OppLegendHint,
 }
 
 /// Zero-alloc semantic move identity invariant to shifting hand-card indices:
@@ -987,6 +1000,43 @@ fn hash_public_obs(
     h
 }
 
+#[inline]
+fn hash_mix_priv(mut h: u64, priv_vec: &[f32; PRIVILEGED_DIM]) -> u64 {
+    for chunk in priv_vec.as_chunks::<2>().0 {
+        let w = (chunk[0].to_bits() as u64) | ((chunk[1].to_bits() as u64) << 32);
+        h ^= w;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[inline]
+const fn dice_kind_for_lane(lane: usize) -> DiceKind {
+    match lane {
+        1 => DiceKind::Cryo,
+        2 => DiceKind::Hydro,
+        3 => DiceKind::Pyro,
+        4 => DiceKind::Electro,
+        5 => DiceKind::Anemo,
+        6 => DiceKind::Geo,
+        7 => DiceKind::Dendro,
+        _ => DiceKind::OmniOrAligned,
+    }
+}
+
+/// Validate `min_known_dice` (indexed by `DicePoolV2` lane: `0 = Omni, 1..=7 = Cryo..=Dendro`)
+/// against `total_dice`. Clears all pins if the claimed sum exceeds `total_dice` so the pool
+/// never exceeds `total_dice` or enforces a contradictory hint.
+#[inline]
+fn resolve_pinned_dice(min_known_dice: [u8; 8], total_dice: u8) -> ([u8; 8], u8) {
+    let sum: usize = min_known_dice.iter().map(|&c| usize::from(c)).sum();
+    if sum == 0 || sum > usize::from(total_dice) {
+        ([0u8; 8], 0)
+    } else {
+        (min_known_dice, sum as u8)
+    }
+}
+
 struct OppCandidate {
     def_idx: DefIdx,
     is_legend: bool,
@@ -1006,6 +1056,8 @@ struct OppLegalCardPool {
     unseen_budget: usize,
     legend_already_seen: bool,
     known_hand_slots: Vec<(usize, Vec<DefIdx>, bool)>,
+    min_known_dice: [u8; 8],
+    legend_hint: OppLegendHint,
     opp_seen_n: u16,
     opp_hidden_rem: u16,
     opp_n_tmpls: u16,
@@ -1089,10 +1141,12 @@ impl OppLegalCardPool {
             hidden_removed = tuned_hidden;
         }
 
+        let min_known_dice = evidence.map_or([0u8; 8], |ev| ev.min_known_dice);
+        let legend_hint = evidence.map_or(OppLegendHint::Unconstrained, |ev| ev.legend_hint);
         let mut seen_defs: Vec<(DefIdx, u8)> = Vec::with_capacity(seen_counts.len());
         let mut seen_oid_pairs: Vec<(u32, u8)> = Vec::with_capacity(seen_counts.len());
         let mut total_seen_initial = 0usize;
-        let mut legend_already_seen = p_opp.legend_used;
+        let mut legend_already_seen = p_opp.legend_used || legend_hint == OppLegendHint::Impossible;
         for (&oid, cnt) in &mut seen_counts {
             if let Some(di) = reg.find_entity(oid) {
                 let ed = &reg.entities[usize::from(di)];
@@ -1206,6 +1260,8 @@ impl OppLegalCardPool {
             unseen_budget,
             legend_already_seen,
             known_hand_slots,
+            min_known_dice,
+            legend_hint,
             opp_seen_n: total_seen_initial.min(u16::MAX as usize) as u16,
             opp_hidden_rem: hidden_removed.min(u16::MAX as usize) as u16,
             opp_n_tmpls,
@@ -1250,14 +1306,30 @@ fn sample_belief_determinization_with_pool(
     // Always reseed RNG per determinization so rerolls, future rolls, and random draws vary across worlds.
     det.state.rng = RngV2::new_exact(rng.next_u32().max(1));
 
-    // 1. Sample opponent dice from Belief Head `[0..8]` (trained against `count * 0.25`) while conserving total dice count
+    // 1. Sample opponent dice from Belief Head `[0..8]` (trained against `count * 0.25`) while conserving total dice count.
+    //    Under ST-IBI (`blind_opp_deck`), pin `min_known_dice` FIRST (cleared safely if sum > total_dice)
+    //    and sample only the remaining `total_dice - pinned_total` dice.
     let mut total_dice = det.state.players[opp].dice.total();
     if det.state.phase == PhaseKind::Roll
         && matches!(det.state.waiting, WaitingV2::RerollDice { .. })
     {
         total_dice = 8;
     }
-    if total_dice >= 4 {
+    let (pinned_counts, pinned_total) = if blind_opp_deck && let Some(pool) = pool_opt {
+        resolve_pinned_dice(pool.min_known_dice, total_dice)
+    } else {
+        ([0u8; 8], 0)
+    };
+    let rem_dice = total_dice.saturating_sub(pinned_total);
+    let mut new_dice = DicePoolV2::EMPTY;
+    for (lane, &cnt) in pinned_counts.iter().enumerate() {
+        if cnt > 0 {
+            new_dice.add(dice_kind_for_lane(lane), cnt);
+        }
+    }
+    if rem_dice == 0 && pinned_total > 0 {
+        det.state.players[opp].dice = new_dice;
+    } else if total_dice >= 4 {
         // Multimodal post-reroll opponent dice sampler: preserves active-keep AND
         // standby-keep (31.2% R1, 40.7% rainbow) + rainbow R2+ Omni concentration.
         let p_opp = &det.state.players[opp];
@@ -1333,8 +1405,7 @@ fn sample_belief_determinization_with_pool(
                 n_distinct == 3 && root_belief[7].is_finite() && root_belief[7] > 0.35;
             let omni_reroll_w = if omni_elevated { 1.35f32 } else { 1.0f32 };
             let reroll_sum = 7.0 + omni_reroll_w;
-            let mut new_dice = DicePoolV2::EMPTY;
-            for _ in 0..total_dice {
+            for _ in 0..rem_dice {
                 let mut roll = rng.next_bound(8); // 0 = Omni, 1..=7 = elem
                 if roll != 0 && roll != target_elem {
                     let ru = ((rng.next_u32() as f32) / 2_147_483_647.0) * reroll_sum;
@@ -1353,8 +1424,7 @@ fn sample_belief_determinization_with_pool(
             }
             det.state.players[opp].dice = new_dice;
         } else {
-            let mut new_dice = DicePoolV2::EMPTY;
-            for _ in 0..total_dice {
+            for _ in 0..rem_dice {
                 let roll = rng.next_bound(8);
                 let dk = if roll == 0 {
                     DiceKind::OmniOrAligned
@@ -1365,7 +1435,7 @@ fn sample_belief_determinization_with_pool(
             }
             det.state.players[opp].dice = new_dice;
         }
-    } else if total_dice > 0 {
+    } else if rem_dice > 0 {
         let mut weights = [0.0f32; 8];
         let mut w_sum = 0.0f32;
         for (dst, &raw) in weights.iter_mut().zip(root_belief[..8].iter()) {
@@ -1377,8 +1447,7 @@ fn sample_belief_determinization_with_pool(
             *dst = w;
             w_sum += w;
         }
-        let mut new_dice = DicePoolV2::EMPTY;
-        for _ in 0..total_dice {
+        for _ in 0..rem_dice {
             let mut u = ((rng.next_u32() as f32) / 2_147_483_647.0) * w_sum;
             let mut chosen = 7usize;
             for (i, &w) in weights.iter().enumerate() {
@@ -1418,6 +1487,37 @@ fn sample_belief_determinization_with_pool(
             }
         }
         let unpinned_slots = (hand_len - pinned_count) + pile_len;
+        let is_legend_def = |didx: DefIdx| -> bool {
+            reg.entities
+                .get(usize::from(didx))
+                .is_some_and(|ed| (ed.tags & tag_bit::LEGEND) != 0)
+        };
+        let (forbid_unpinned_legend, only_legend_slot) = match pool.legend_hint {
+            OppLegendHint::Unconstrained => (pool.legend_already_seen, None),
+            OppLegendHint::Impossible => (true, None),
+            OppLegendHint::OnlyHandSlot(slot) => {
+                if slot < hand_len && pinned_slot[slot].is_none() && !pool.legend_already_seen {
+                    (false, Some(slot))
+                } else {
+                    // Out-of-bounds, already pinned, or legend already seen/used:
+                    // never overwrite a pinned slot; forbid Legends across all unpinned slots.
+                    (true, None)
+                }
+            }
+        };
+        let mut target_legend_k: Option<usize> = None;
+        if let Some(target_slot) = only_legend_slot {
+            let mut k_idx = 0usize;
+            for (s, pin) in pinned_slot.iter().enumerate().take(hand_len) {
+                if pin.is_none() {
+                    if s == target_slot {
+                        target_legend_k = Some(k_idx);
+                        break;
+                    }
+                    k_idx += 1;
+                }
+            }
+        }
 
         // Precompute universal functional threat-bucket modulation once per world.
         let mut bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
@@ -1442,7 +1542,7 @@ fn sample_belief_determinization_with_pool(
             let coherent_oids = pool.posterior.sample_coherent_deck(
                 initial_cap,
                 &weighted_slots,
-                pool.legend_already_seen,
+                forbid_unpinned_legend || pool.legend_already_seen,
                 rng,
             );
             for oid in coherent_oids {
@@ -1478,6 +1578,34 @@ fn sample_belief_determinization_with_pool(
         }
         while sampled.len() < unpinned_slots {
             sampled.push((fallback_card, true));
+        }
+
+        // Enforce ST-IBI `OppLegendHint` on unpinned slots without duplicating or overwriting pinned slots.
+        let non_leg_fallback = pool
+            .candidates
+            .iter()
+            .find(|c| !c.is_legend)
+            .map_or(fallback_card, |c| c.def_idx);
+        if let Some(target_k) = target_legend_k {
+            if let Some(leg_pos) = sampled.iter().position(|&(d, _)| is_legend_def(d))
+                && leg_pos != target_k
+                && target_k < sampled.len()
+            {
+                sampled.swap(leg_pos, target_k);
+            }
+            for (si, item) in sampled.iter_mut().enumerate() {
+                if si != target_k && is_legend_def(item.0) {
+                    item.0 = non_leg_fallback;
+                    item.1 = true;
+                }
+            }
+        } else if forbid_unpinned_legend {
+            for item in &mut sampled {
+                if is_legend_def(item.0) {
+                    item.0 = non_leg_fallback;
+                    item.1 = true;
+                }
+            }
         }
 
         let mut k = 0usize;
@@ -1608,13 +1736,13 @@ fn shuffle_own_pile(det: &mut GameV2, observer: u8, rng: &mut MinStdRng) {
     }
 }
 
-/// Mild linear tail penalty beyond `root_rel_lp < -18` on Action roots (e.g. `prior ≈ 6e-22`
+/// Mild linear tail penalty beyond `root_rel_lp < threshold` on Action roots (e.g. `prior ≈ 6e-22`
 /// 6-dice `DeclareEnd`), always measured against the pre-halving `root_max_lp` so eliminating the
 /// top-prior move never weakens the penalty on extreme-OOD survivors.
 #[inline]
-fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool) -> f32 {
-    if !stochastic_root && root_rel_lp < -18.0 {
-        ((root_rel_lp + 18.0) * 0.005).clamp(-0.20, 0.0)
+fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool, threshold: f32) -> f32 {
+    if !stochastic_root && root_rel_lp < threshold {
+        ((root_rel_lp - threshold) * 0.005).clamp(-0.20, 0.0)
     } else {
         0.0
     }
@@ -1623,10 +1751,34 @@ fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool) -> f32 {
 /// Bounded-prior Sequential Halving ranking score with phase-aware prior floor and extreme-OOD tail.
 /// Caps relative log-prob penalty to `[-4, 0]` and decays prior influence as visits grow
 /// so collapsed Action priors (`Δlp ≈ 15..20`) can never veto a demonstrably higher-Q move.
-/// Beyond `root_rel_lp < -18` on Action roots, applies [`ood_tail_penalty`] to deter OOD value-hacking.
+/// Beyond `root_rel_lp < ood_threshold` on Action roots, applies [`ood_tail_penalty`] to deter OOD value-hacking.
 /// On high-noise stochastic roots (`SwitchHands` / `RerollDice`), keeps a `0.022` prior floor;
 /// on `InitActives` (pre-R1 16-dice roll), keeps a mild `0.010` prior floor (max `-0.040 Q`)
 /// so tiny-prior actions cannot win on MC sampling noise alone.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn halving_score_with_phase_and_ood(
+    rel_lp: f32,
+    root_rel_lp: f32,
+    q: f32,
+    visits: u32,
+    max_visits: u32,
+    stochastic_root: bool,
+    prior_floor: f32,
+    ood_threshold: f32,
+) -> f32 {
+    let bounded_lp = rel_lp.clamp(-4.0, 0.0);
+    let ood_tail = ood_tail_penalty(root_rel_lp, stochastic_root, ood_threshold);
+    if visits == 0 {
+        return q + 0.1 * bounded_lp + ood_tail;
+    }
+    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 8.0);
+    let prior_w = base_prior_w.max(prior_floor);
+    let lcb = 0.12 / (visits as f32).sqrt();
+    q - lcb + prior_w * bounded_lp + ood_tail
+}
+
+#[cfg(test)]
 #[inline]
 fn halving_score_with_phase(
     rel_lp: f32,
@@ -1637,15 +1789,16 @@ fn halving_score_with_phase(
     stochastic_root: bool,
     prior_floor: f32,
 ) -> f32 {
-    let bounded_lp = rel_lp.clamp(-4.0, 0.0);
-    let ood_tail = ood_tail_penalty(root_rel_lp, stochastic_root);
-    if visits == 0 {
-        return q + 0.1 * bounded_lp + ood_tail;
-    }
-    let base_prior_w = 0.08 / (1.0 + (max_visits as f32) / 8.0);
-    let prior_w = base_prior_w.max(prior_floor);
-    let lcb = 0.12 / (visits as f32).sqrt();
-    q - lcb + prior_w * bounded_lp + ood_tail
+    halving_score_with_phase_and_ood(
+        rel_lp,
+        root_rel_lp,
+        q,
+        visits,
+        max_visits,
+        stochastic_root,
+        prior_floor,
+        DEFAULT_OOD_TAIL_THRESHOLD,
+    )
 }
 
 #[cfg(test)]
@@ -2337,12 +2490,14 @@ fn iterative_deepening_lethal_dfs_bounded(
     None
 }
 
-/// Defensive 2-ply public-board opponent-lethal guard (zero hidden-info peeking).
+/// Defensive 3-ply public-board opponent-lethal guard (zero hidden-info peeking).
 /// Active only in danger/endgame (`my_alive_chars == 1 || my_total_hp <= 12`).
 /// For each candidate action handing the turn to `opp` (or resolving End Phase on `DeclareEnd`),
-/// checks with empty opponent hand/pile and belief-expected dice (capped at `depth=2, 48 nodes, 2ms`)
+/// checks with known unambiguous opponent hand cards (empty when unknown) and pinned `min_known_dice`
+/// plus belief-expected remaining dice (capped at `depth=3, 160 nodes, 4ms`)
 /// whether the move walks into deterministic opponent board lethal.
 /// Returns a bit-aligned `Vec<bool>` of lethal candidates (never empties all candidates in caller).
+#[cfg(test)]
 fn find_defensive_opp_lethal_candidates(
     reg: &RegistryV2,
     game: &GameV2,
@@ -2350,6 +2505,26 @@ fn find_defensive_opp_lethal_candidates(
     root_belief: &[f32; PRIVILEGED_DIM],
     candidates: &[(usize, usize)],
     deadline: Option<Instant>,
+) -> Vec<bool> {
+    find_defensive_opp_lethal_candidates_with_evidence(
+        reg,
+        game,
+        observer,
+        root_belief,
+        candidates,
+        deadline,
+        None,
+    )
+}
+
+fn find_defensive_opp_lethal_candidates_with_evidence(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    candidates: &[(usize, usize)],
+    deadline: Option<Instant>,
+    opp_evidence: Option<&OppDeckEvidence>,
 ) -> Vec<bool> {
     let mut lethal_flags = vec![false; candidates.len()];
     if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
@@ -2387,13 +2562,48 @@ fn find_defensive_opp_lethal_candidates(
             break;
         }
         game.clone_into(&mut probe);
-        // Strip hidden opponent hand/pile/initial_pile_defs and replace dice faces with belief expectation.
+        // Strip hidden opponent hand/pile/initial_pile_defs and replace dice faces with
+        // pinned `min_known_dice` + belief expectation for remaining dice (zero hidden-info leak).
         let opp_dice_total = probe.state.players[opp as usize].dice.total();
         probe.state.players[opp as usize].hands.clear();
         probe.state.players[opp as usize].pile.clear();
         probe.state.players[opp as usize].initial_pile_defs.clear();
-        probe.state.players[opp as usize].dice =
-            expected_dice_from_belief(opp_dice_total, root_belief);
+        let (pinned_counts, pinned_total) = resolve_pinned_dice(
+            opp_evidence.map_or([0u8; 8], |ev| ev.min_known_dice),
+            opp_dice_total,
+        );
+        let mut opp_dice =
+            expected_dice_from_belief(opp_dice_total.saturating_sub(pinned_total), root_belief);
+        for (lane, &cnt) in pinned_counts.iter().enumerate() {
+            if cnt > 0 {
+                opp_dice.add(dice_kind_for_lane(lane), cnt);
+            }
+        }
+        probe.state.players[opp as usize].dice = opp_dice;
+        if let Some(ev) = opp_evidence {
+            // Only inject strictly unambiguous (single-candidate) publicly known hand cards.
+            for &(_, ref ids, is_non_initial) in &ev.known_hand_slots {
+                if ids.len() == 1
+                    && let Some(didx) = reg.find_entity(ids[0])
+                    && probe.state.players[opp as usize].hands.len() < MAX_HANDS
+                {
+                    let uid = probe.state.alloc_uid();
+                    probe.state.players[opp as usize].hands.push(CardInst {
+                        uid,
+                        def_idx: didx,
+                        not_initial: is_non_initial,
+                        uninit_vars: false,
+                        vars: retaim_core::v2::primitives::compute_inserted_vars(
+                            reg.entities[usize::from(didx)].var_configs,
+                            None,
+                            &[],
+                            false,
+                        ),
+                        ..CardInst::default()
+                    });
+                }
+            }
+        }
 
         let Some(act) = Action::from_index(action_idx, false) else {
             continue;
@@ -3073,15 +3283,16 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         candidates.truncate(m_init);
     }
 
-    // Defensive 2-ply public-board opponent-lethal guard (danger/endgame only, <= 2 ms).
+    // Defensive 3-ply public-board opponent-lethal guard (danger/endgame only, <= 4 ms).
     if !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
-        let lethal_flags = find_defensive_opp_lethal_candidates(
+        let lethal_flags = find_defensive_opp_lethal_candidates_with_evidence(
             reg,
             game,
             observer,
             &root_belief,
             &candidates,
             deadline,
+            evidence,
         );
         let safe_count = lethal_flags.iter().filter(|&&l| !l).count();
         if safe_count > 0 && safe_count < candidates.len() {
@@ -3187,11 +3398,20 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
         path: Vec<(usize, usize)>,
     }
 
+    let ood_threshold = if cfg.ood_tail_threshold.is_finite() {
+        cfg.ood_tail_threshold
+    } else {
+        DEFAULT_OOD_TAIL_THRESHOLD
+    };
+    let use_opp_oracle = cfg.use_opp_oracle_leaf;
+
     struct EncodedLeaf {
         obs: [f32; ACTOR_OBS_DIM],
         tok: [i32; NUM_ENTITY_TOKENS],
         eq: [i32; CHAR_EQUIP_SLOTS],
         mask: [f32; ACTION_SPACE_SIZE],
+        priv_vec: [f32; PRIVILEGED_DIM],
+        is_opp: bool,
         bits: u128,
         hash: u64,
     }
@@ -3204,6 +3424,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
     let mut batch_tok = Vec::with_capacity(MAX_WAVE_LEAVES * NUM_ENTITY_TOKENS);
     let mut batch_eq = Vec::with_capacity(MAX_WAVE_LEAVES * CHAR_EQUIP_SLOTS);
     let mut batch_mask = Vec::with_capacity(MAX_WAVE_LEAVES * ACTION_SPACE_SIZE);
+    let mut batch_priv = Vec::with_capacity(if use_opp_oracle {
+        MAX_WAVE_LEAVES * PRIVILEGED_DIM
+    } else {
+        0
+    });
+    let mut batch_is_opp = Vec::with_capacity(if use_opp_oracle { MAX_WAVE_LEAVES } else { 0 });
+    let mut batch_vals = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut path_scratch: Vec<(usize, usize)> = Vec::with_capacity(24);
     let mut sims_used = 0usize;
 
@@ -3357,6 +3584,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 let mut tok = [0i32; NUM_ENTITY_TOKENS];
                 let mut eq = [0i32; CHAR_EQUIP_SLOTS];
                 let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+                let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
                 let bits = encode_actor_f32_mask(
                     reg,
                     &item.leaf_state,
@@ -3365,12 +3593,19 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                     &mut eq,
                     &mut mask,
                 );
-                let hash = hash_public_obs(&obs, &tok, &eq, bits);
+                let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
+                let is_opp = use_opp_oracle && item.leaf_actor != observer;
+                if is_opp {
+                    encode_critic_priv(reg, &item.leaf_state.state, &mut priv_vec);
+                    hash = hash_mix_priv(hash, &priv_vec);
+                }
                 EncodedLeaf {
                     obs,
                     tok,
                     eq,
                     mask,
+                    priv_vec,
+                    is_opp,
                     bits,
                     hash,
                 }
@@ -3388,6 +3623,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             batch_tok.clear();
             batch_eq.clear();
             batch_mask.clear();
+            batch_priv.clear();
+            batch_is_opp.clear();
             for (item, enc) in to_encode.drain(..).zip(encoded) {
                 if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
                     stats.cache_hits = stats.cache_hits.saturating_add(1);
@@ -3426,6 +3663,10 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                         batch_tok.extend_from_slice(&enc.tok);
                         batch_eq.extend_from_slice(&enc.eq);
                         batch_mask.extend_from_slice(&enc.mask);
+                        if use_opp_oracle {
+                            batch_priv.extend_from_slice(&enc.priv_vec);
+                            batch_is_opp.push(enc.is_opp);
+                        }
                         slot
                     };
                 pending.push(PendingLeaf {
@@ -3453,11 +3694,17 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 let tok_start = (bsz - 1) * NUM_ENTITY_TOKENS;
                 let eq_start = (bsz - 1) * CHAR_EQUIP_SLOTS;
                 let msk_start = (bsz - 1) * ACTION_SPACE_SIZE;
+                let priv_start = (bsz - 1) * PRIVILEGED_DIM;
+                let last_is_opp = batch_is_opp.last().copied().unwrap_or(false);
                 for _ in bsz..padded_bsz {
                     batch_obs.extend_from_within(obs_start..obs_start + ACTOR_OBS_DIM);
                     batch_tok.extend_from_within(tok_start..tok_start + NUM_ENTITY_TOKENS);
                     batch_eq.extend_from_within(eq_start..eq_start + CHAR_EQUIP_SLOTS);
                     batch_mask.extend_from_within(msk_start..msk_start + ACTION_SPACE_SIZE);
+                    if use_opp_oracle {
+                        batch_priv.extend_from_within(priv_start..priv_start + PRIVILEGED_DIM);
+                        batch_is_opp.push(last_is_opp);
+                    }
                 }
             }
 
@@ -3485,36 +3732,60 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             let msk_t = Tensor::<1>::from_data(batch_mask.as_slice(), device)
                 .reshape([padded_bsz, ACTION_SPACE_SIZE]);
 
-            // Zero-covariate-shift `V_pub` evaluation!
-            let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
-            let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
-            let packed_vec: Vec<f32> = packed.into_data().try_to_vec().unwrap();
+            let (packed_vec, stride) = if use_opp_oracle {
+                let priv_t = Tensor::<1>::from_data(batch_priv.as_slice(), device)
+                    .reshape([padded_bsz, PRIVILEGED_DIM]);
+                let (lp_t, pwin_t, owin_t) =
+                    net.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
+                let packed = Tensor::cat(
+                    vec![
+                        lp_t,
+                        pwin_t.unsqueeze_dim::<2>(1),
+                        owin_t.unsqueeze_dim::<2>(1),
+                    ],
+                    1,
+                );
+                (
+                    packed.into_data().try_to_vec::<f32>().unwrap(),
+                    ACTION_SPACE_SIZE + 2,
+                )
+            } else {
+                // Zero-covariate-shift `V_pub` evaluation!
+                let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
+                let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
+                (
+                    packed.into_data().try_to_vec::<f32>().unwrap(),
+                    ACTION_SPACE_SIZE + 1,
+                )
+            };
             stats.gpu_ms = stats
                 .gpu_ms
                 .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
-            let stride = ACTION_SPACE_SIZE + 1;
 
             // Stage 6: cache & backpropagate only real entries `0..bsz`
+            batch_vals.clear();
             for (bi, &h) in batch_hashes.iter().enumerate() {
                 let row = &packed_vec[bi * stride..(bi + 1) * stride];
                 let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
                 lp_arr.copy_from_slice(&row[..ACTION_SPACE_SIZE]);
-                let v_clamped = if row[ACTION_SPACE_SIZE].is_finite() {
-                    row[ACTION_SPACE_SIZE].clamp(-1.0, 1.0)
+                let raw_v = if use_opp_oracle && batch_is_opp[bi] {
+                    row[ACTION_SPACE_SIZE + 1]
+                } else {
+                    row[ACTION_SPACE_SIZE]
+                };
+                let v_clamped = if raw_v.is_finite() {
+                    raw_v.clamp(-1.0, 1.0)
                 } else {
                     0.0
                 };
+                batch_vals.push(v_clamped);
                 eval_cache.insert(h, (lp_arr, v_clamped));
             }
 
             for p in &pending {
                 let row = &packed_vec[p.batch_slot * stride..(p.batch_slot + 1) * stride];
                 let lrow = &row[..ACTION_SPACE_SIZE];
-                let val = if row[ACTION_SPACE_SIZE].is_finite() {
-                    row[ACTION_SPACE_SIZE].clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
+                let val = batch_vals[p.batch_slot];
                 let rv = if p.leaf_actor == observer { val } else { -val } as f64;
                 w_v_count += 1;
                 let delta = rv - w_v_mean;
@@ -3619,7 +3890,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 -4.0
             };
-            let s1 = halving_score_with_phase(
+            let s1 = halving_score_with_phase_and_ood(
                 rel1,
                 root_rel1,
                 q1,
@@ -3627,8 +3898,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 max_visits,
                 is_stochastic_root,
                 prior_floor,
+                ood_threshold,
             );
-            let s2 = halving_score_with_phase(
+            let s2 = halving_score_with_phase_and_ood(
                 rel2,
                 root_rel2,
                 q2,
@@ -3636,6 +3908,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
                 max_visits,
                 is_stochastic_root,
                 prior_floor,
+                ood_threshold,
             );
             s2.total_cmp(&s1)
         });
@@ -3707,7 +3980,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence(
             } else {
                 -4.0
             };
-            let ood_tail = ood_tail_penalty(root_rel, is_stochastic_root);
+            let ood_tail = ood_tail_penalty(root_rel, is_stochastic_root, ood_threshold);
             if ood_tail < 0.0 {
                 stats.ood_penalized_cnt = stats.ood_penalized_cnt.saturating_add(1);
             }
@@ -4044,8 +4317,6 @@ mod tests {
 
     #[test]
     fn search_decision_reports_ordered_top_candidates() {
-        use crate::model::RetaimNetConfig;
-
         let reg = &REGISTRY_V2;
         let cards: Vec<u32> = (0..30).map(|i| 332001 + (i % 10)).collect();
         let game = GameV2::new_game(
@@ -4059,7 +4330,7 @@ mod tests {
         )
         .expect("valid test game");
         let device = Device::default();
-        let net = RetaimNetConfig::new()
+        let net = crate::model::RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1)
@@ -4457,8 +4728,6 @@ mod tests {
 
     #[test]
     fn fast_action_lethal_dfs_finds_multi_ply_tuning_then_skill_kill() {
-        use crate::model::RetaimNetConfig;
-
         let reg = &REGISTRY_V2;
         let cards = [332004u32; 30];
         let mut game = GameV2::new_game(
@@ -4502,7 +4771,7 @@ mod tests {
         );
 
         let device = Device::default();
-        let net = RetaimNetConfig::new()
+        let net = crate::model::RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1)
@@ -4762,6 +5031,7 @@ mod tests {
             seen_initial_counts: vec![(330001, 1), (332004, 2)],
             hidden_initial_removed: 25, // unseen_budget = 30 - 28 = 2
             known_hand_slots: Vec::new(),
+            ..OppDeckEvidence::default()
         };
         let pool_ev = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
         assert_eq!(pool_ev.unseen_budget, 2);
@@ -5034,6 +5304,7 @@ mod tests {
                 (0, vec![116143], true),
                 (1, vec![116146, 116147, 116149], true),
             ],
+            ..OppDeckEvidence::default()
         };
         let pool = OppLegalCardPool::build(reg, &game, 0, Some(&ev));
         let belief = [0.0f32; PRIVILEGED_DIM];
@@ -5790,8 +6061,6 @@ mod tests {
 
     #[test]
     fn multi_particle_search_reports_zero_opp_unseen_appended() {
-        use crate::model::RetaimNetConfig;
-
         let reg = &REGISTRY_V2;
         let cards: Vec<u32> = (0..30).map(|i| 332001 + (i % 10)).collect();
         let mut game = GameV2::new_game(
@@ -5814,7 +6083,7 @@ mod tests {
         game.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
 
         let device = Device::default();
-        let net = RetaimNetConfig::new()
+        let net = crate::model::RetaimNetConfig::new()
             .with_d_model(32)
             .with_n_heads(2)
             .with_n_layers(1)
@@ -5832,5 +6101,337 @@ mod tests {
         );
         assert_eq!(dec.stats.opp_unseen_visits, 0);
         assert_eq!(dec.stats.opp_unseen_picks, 0);
+    }
+
+    #[test]
+    fn st_ibi_pins_min_known_dice_within_total_budget() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            101,
+        )
+        .expect("valid test game");
+        let opp = 1usize;
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[opp].active_char_uid = game.state.players[opp].characters[0].uid;
+
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(2026);
+
+        // Case 1: multimodal path (total_dice = 8, pinned sum = 5).
+        game.state.players[opp].dice = DicePoolV2::EMPTY;
+        game.state.players[opp].dice.add(DiceKind::Anemo, 8);
+        let ev_mm = OppDeckEvidence {
+            min_known_dice: [2, 0, 1, 2, 0, 0, 0, 0], // Omni=2, Hydro=1, Pyro=2
+            ..OppDeckEvidence::default()
+        };
+        let pool_mm = OppLegalCardPool::build(reg, &game, 0, Some(&ev_mm));
+        for _ in 0..24 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_mm),
+                true,
+                &mut rng,
+            );
+            let d = det.state.players[opp].dice;
+            assert_eq!(d.total(), 8);
+            assert!(d.count_lane(0) >= 2, "Omni pin violated: {d:?}");
+            assert!(d.count_lane(2) >= 1, "Hydro pin violated: {d:?}");
+            assert!(d.count_lane(3) >= 2, "Pyro pin violated: {d:?}");
+        }
+
+        // Case 2: weighted low-dice path (total_dice = 3, pinned sum = 2).
+        game.state.players[opp].dice = DicePoolV2::EMPTY;
+        game.state.players[opp].dice.add(DiceKind::Anemo, 3);
+        let ev_low = OppDeckEvidence {
+            min_known_dice: [0, 1, 0, 1, 0, 0, 0, 0], // Cryo=1, Pyro=1
+            ..OppDeckEvidence::default()
+        };
+        let pool_low = OppLegalCardPool::build(reg, &game, 0, Some(&ev_low));
+        for _ in 0..24 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_low),
+                true,
+                &mut rng,
+            );
+            let d = det.state.players[opp].dice;
+            assert_eq!(d.total(), 3);
+            assert!(d.count_lane(1) >= 1, "Cryo pin violated: {d:?}");
+            assert!(d.count_lane(3) >= 1, "Pyro pin violated: {d:?}");
+        }
+
+        // Case 3: contradictory sum (10 > total_dice = 4) clears safely without overflowing total_dice.
+        game.state.players[opp].dice = DicePoolV2::EMPTY;
+        game.state.players[opp].dice.add(DiceKind::Anemo, 4);
+        let ev_bad = OppDeckEvidence {
+            min_known_dice: [3, 3, 2, 2, 0, 0, 0, 0],
+            ..OppDeckEvidence::default()
+        };
+        let pool_bad = OppLegalCardPool::build(reg, &game, 0, Some(&ev_bad));
+        for _ in 0..16 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_bad),
+                true,
+                &mut rng,
+            );
+            assert_eq!(det.state.players[opp].dice.total(), 4);
+        }
+    }
+
+    #[test]
+    fn st_ibi_legend_hint_impossible_and_only_hand_slot() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            202,
+        )
+        .expect("valid test game");
+        let opp = 1usize;
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[opp].active_char_uid = game.state.players[opp].characters[0].uid;
+        // Ensure at least 4 hand cards for slot 2 testing.
+        let fallback = reg.find_entity(332004).unwrap();
+        while game.state.players[opp].hands.len() < 4 {
+            let uid = game.state.alloc_uid();
+            game.state.players[opp].hands.push(CardInst {
+                uid,
+                def_idx: fallback,
+                ..CardInst::default()
+            });
+        }
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(3030);
+        let is_legend =
+            |didx: DefIdx| (reg.entities[usize::from(didx)].tags & tag_bit::LEGEND) != 0;
+
+        // Impossible: zero Arcane Legends anywhere in opp hand or pile.
+        let ev_imp = OppDeckEvidence {
+            legend_hint: OppLegendHint::Impossible,
+            ..OppDeckEvidence::default()
+        };
+        let pool_imp = OppLegalCardPool::build(reg, &game, 0, Some(&ev_imp));
+        assert!(pool_imp.legend_already_seen);
+        for _ in 0..32 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_imp),
+                true,
+                &mut rng,
+            );
+            for c in det.state.players[opp]
+                .hands
+                .as_slice()
+                .iter()
+                .chain(det.state.players[opp].pile.as_slice())
+            {
+                assert!(
+                    !is_legend(c.def_idx),
+                    "OppLegendHint::Impossible sampled a Legend card"
+                );
+            }
+        }
+
+        // OnlyHandSlot(2): Legends may appear ONLY at opp hand slot 2.
+        let ev_slot = OppDeckEvidence {
+            legend_hint: OppLegendHint::OnlyHandSlot(2),
+            ..OppDeckEvidence::default()
+        };
+        let pool_slot = OppLegalCardPool::build(reg, &game, 0, Some(&ev_slot));
+        for _ in 0..32 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_slot),
+                true,
+                &mut rng,
+            );
+            for (s, hc) in det.state.players[opp].hands.as_slice().iter().enumerate() {
+                if s != 2 {
+                    assert!(
+                        !is_legend(hc.def_idx),
+                        "OnlyHandSlot(2) placed Legend at hand slot {s}"
+                    );
+                }
+            }
+            for pc in det.state.players[opp].pile.as_slice() {
+                assert!(
+                    !is_legend(pc.def_idx),
+                    "OnlyHandSlot(2) placed Legend in pile"
+                );
+            }
+        }
+
+        // OnlyHandSlot(2) when slot 2 is already pinned to a non-legend card: never overwrite pin, 0 legends anywhere.
+        let ev_pinned = OppDeckEvidence {
+            known_hand_slots: vec![(2, vec![332004], false)],
+            legend_hint: OppLegendHint::OnlyHandSlot(2),
+            ..OppDeckEvidence::default()
+        };
+        let pool_pinned = OppLegalCardPool::build(reg, &game, 0, Some(&ev_pinned));
+        for _ in 0..24 {
+            let det = sample_belief_determinization_with_pool(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool_pinned),
+                true,
+                &mut rng,
+            );
+            assert_eq!(det.state.players[opp].hands.as_slice()[2].def_idx, fallback);
+            for c in det.state.players[opp]
+                .hands
+                .as_slice()
+                .iter()
+                .chain(det.state.players[opp].pile.as_slice())
+            {
+                assert!(
+                    !is_legend(c.def_idx),
+                    "pinned non-legend slot must forbid Legends across all unpinned slots"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn opp_oracle_leaf_runs_without_nan_and_matches_api() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            303,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+
+        let device = Device::default();
+        let net = crate::model::RetaimNetConfig::new()
+            .with_d_model(32)
+            .with_n_heads(2)
+            .with_n_layers(1)
+            .init(&device);
+        let cfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 8,
+            max_considered_actions: 4,
+            use_opp_oracle_leaf: true,
+            ood_tail_threshold: -14.0,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_detailed(reg, &game, &net, &device, cfg, 31, None);
+        assert!(dec.action_idx < ACTION_SPACE_SIZE);
+        assert!(dec.root_v_pub.is_finite());
+        assert!(dec.best_q.is_finite());
+        assert!(dec.sims_used > 0);
+        for c in &dec.top_candidates[..dec.top_len] {
+            assert!(c.q.is_finite() && c.prior.is_finite());
+        }
+
+        assert!(ood_tail_penalty(-15.0, false, -14.0) < 0.0);
+        assert_eq!(ood_tail_penalty(-15.0, false, -18.0), 0.0);
+        assert_eq!(ood_tail_penalty(-15.0, true, -14.0), 0.0);
+    }
+
+    #[test]
+    fn defensive_opp_lethal_guard_uses_depth3_budget() {
+        assert_eq!(DEFENSIVE_LETHAL_MAX_DEPTH, 3);
+        assert_eq!(DEFENSIVE_LETHAL_MAX_NODES, 160);
+        assert_eq!(DEFENSIVE_LETHAL_TIME_CAP_MS, 4);
+
+        // Verify pinned `min_known_dice` allows the guard to detect Diluc lethal on 3 HP
+        // without leaking raw hidden dice when `evidence` is None.
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1301, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            404,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[0].characters[0].hp = 3;
+        game.state.players[0].characters[1].hp = 0;
+        game.state.players[0].characters[1].alive = false;
+        game.state.players[0].characters[2].hp = 0;
+        game.state.players[0].characters[2].alive = false;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::Pyro, 3);
+
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let cands = vec![(IDX_DECLARE_END, 0usize)];
+        let no_ev = find_defensive_opp_lethal_candidates_with_evidence(
+            reg, &game, 0, &belief, &cands, None, None,
+        );
+        assert_eq!(no_ev, vec![false], "must not leak raw hidden Pyro dice");
+
+        let ev_known = OppDeckEvidence {
+            min_known_dice: [0, 0, 0, 3, 0, 0, 0, 0], // 3 known Pyro dice
+            ..OppDeckEvidence::default()
+        };
+        let with_ev = find_defensive_opp_lethal_candidates_with_evidence(
+            reg,
+            &game,
+            0,
+            &belief,
+            &cands,
+            None,
+            Some(&ev_known),
+        );
+        assert_eq!(
+            with_ev,
+            vec![true],
+            "3 known Pyro dice should flag Diluc Searing Onslaught lethal on 3 HP"
+        );
     }
 }

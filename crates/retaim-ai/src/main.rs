@@ -715,6 +715,8 @@ impl MatchThoughtLogger {
                 "max_considered_actions": sc.max_considered_actions,
                 "c_puct": sc.c_puct,
                 "deadline_ms": sc.deadline_ms,
+                "use_opp_oracle_leaf": sc.use_opp_oracle_leaf,
+                "ood_tail_threshold": sc.ood_tail_threshold,
             })
         });
         let rec = json!({
@@ -1004,13 +1006,15 @@ fn run_neural_server_bot(
                 rpc_count += 1;
                 session.borrow_mut().set_my_who(my_who);
                 let view = session.borrow().prepare_decision(state, req);
-                let is_select_prompt = matches!(
+                let is_select_card_prompt = matches!(
                     req.request.as_ref(),
-                    Some(
-                        retaim_proto::pb::request::Request::SelectCard(_)
-                            | retaim_proto::pb::request::Request::SelectOption(_)
-                    )
+                    Some(retaim_proto::pb::request::Request::SelectCard(_))
                 );
+                let is_select_option_prompt = matches!(
+                    req.request.as_ref(),
+                    Some(retaim_proto::pb::request::Request::SelectOption(_))
+                );
+                let is_select_prompt = is_select_card_prompt || is_select_option_prompt;
                 let mask_drift = !is_select_prompt
                     && view.shadow_game.is_some()
                     && view.shadow_mask_bits != view.mask_bits;
@@ -1028,12 +1032,20 @@ fn run_neural_server_bot(
                 let mut rpc_cap_ms: Option<u64> = None;
                 let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
                 let chosen_idx = if any_valid {
-                    let search_choice = if is_select_prompt {
+                    let search_choice = if is_select_option_prompt {
                         None
                     } else {
                         search_cfg.and_then(|scfg| {
                             let shadow = view.shadow_game.as_ref()?;
-                            if matches!(
+                            if is_select_card_prompt {
+                                if !matches!(
+                                    shadow.state.waiting,
+                                    retaim_core::v2::state::WaitingV2::SelectCard { .. }
+                                ) || shadow.stack.pending_request.is_none()
+                                {
+                                    return None;
+                                }
+                            } else if matches!(
                                 shadow.state.waiting,
                                 retaim_core::v2::state::WaitingV2::SelectCard { .. }
                                     | retaim_core::v2::state::WaitingV2::SelectOption { .. }
@@ -1057,10 +1069,14 @@ fn run_neural_server_bot(
                                 session.borrow().opp_seen_initial_counts();
                             last_opp_seen_snapshot.clone_from(&seen_initial_counts);
                             let known_hand_slots = session.borrow().opp_known_hand_slots(state);
+                            let min_known_dice = session.borrow().opp_min_known_dice(state);
+                            let legend_hint = session.borrow().opp_legend_hint(state);
                             let opp_evidence = OppDeckEvidence {
                                 seen_initial_counts,
                                 hidden_initial_removed,
                                 known_hand_slots,
+                                min_known_dice,
+                                legend_hint,
                             };
                             let dec = belief_puct_search_detailed_masked_with_evidence(
                                 &REGISTRY_V2,
@@ -1901,6 +1917,9 @@ fn main() {
             let search_max_actions = arg_val(&args, "--search-max-actions")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(BeliefSearchConfig::default().max_considered_actions);
+            let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
+            let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
+                .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
             let net_cfg = RetaimNetConfig::new()
                 .with_d_model(d_model)
                 .with_n_heads(n_heads)
@@ -1916,6 +1935,8 @@ fn main() {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
                     max_considered_actions: search_max_actions,
+                    use_opp_oracle_leaf,
+                    ood_tail_threshold,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -2066,10 +2087,15 @@ fn main() {
                 let search_max_actions = arg_val(&args, "--search-max-actions")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(12usize);
+                let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
+                let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
+                    .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
                     max_considered_actions: search_max_actions,
+                    use_opp_oracle_leaf,
+                    ood_tail_threshold,
                     ..BeliefSearchConfig::default()
                 });
                 let is_private = args.iter().any(|a| a == "--private");
@@ -2107,12 +2133,16 @@ fn main() {
                 parse_arg(&args, "--c-puct").unwrap_or(BeliefSearchConfig::default().c_puct);
             let deadline_ms: Option<u64> =
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
+            let default_ood_thresh = BeliefSearchConfig::default().ood_tail_threshold;
             let side_a = ArenaSideConfig {
                 num_worlds: parse_arg(&args, "--search-worlds-a").unwrap_or(16),
                 sims_per_world: parse_arg(&args, "--search-sims-a").unwrap_or(0),
                 max_considered_actions: parse_arg(&args, "--search-max-actions-a").unwrap_or(16),
                 c_puct,
                 deadline_ms,
+                use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-a"),
+                ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-a")
+                    .unwrap_or(default_ood_thresh),
             };
             let side_b = ArenaSideConfig {
                 num_worlds: parse_arg(&args, "--search-worlds-b").unwrap_or(16),
@@ -2120,6 +2150,9 @@ fn main() {
                 max_considered_actions: parse_arg(&args, "--search-max-actions-b").unwrap_or(16),
                 c_puct,
                 deadline_ms,
+                use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-b"),
+                ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-b")
+                    .unwrap_or(default_ood_thresh),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,

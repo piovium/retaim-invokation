@@ -55,6 +55,11 @@ from .pfsp import (
     copy_state_into_net_,
     write_json_atomic,
 )
+from .sliced_muon import (
+    SlicedMuon,
+    build_sliced_muon_param_groups,
+    sliced_muon_coverage,
+)
 
 PPO_TARGET_KL = 0.025
 GLOBAL_GRAD_CLIP_NORM = 0.5
@@ -85,6 +90,68 @@ AUX_EOR_SURV_COEF = 0.05
 AUX_EOR_KO_COEF = 0.05
 
 
+def compute_lr(
+    update_idx: int,
+    total_updates: int,
+    peak_lr: float,
+    warmup_updates: int,
+    min_lr_frac: float = 0.10,
+    schedule: str = "cosine",
+) -> float:
+    """Compute per-update learning rate for 0-based `update_idx` in `[0, total_updates)`.
+
+    Supported schedules:
+    - `"cosine"`: linear warmup -> cosine decay to `peak_lr * min_lr_frac`.
+    - `"wsd"`: linear warmup -> flat plateau at `peak_lr` -> cosine decay over final 15%.
+    """
+    total = max(1, total_updates)
+    idx = max(0, min(update_idx, total - 1))
+    step = idx + 1
+    if warmup_updates > 0 and step <= warmup_updates:
+        return float(peak_lr * (step / warmup_updates))
+    if schedule == "cosine":
+        progress = idx / total
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return float(peak_lr * (min_lr_frac + (1.0 - min_lr_frac) * cosine))
+    if schedule == "wsd":
+        decay_steps = max(1, int(round(total * 0.15)))
+        decay_start = max(warmup_updates, total - decay_steps)
+        if idx < decay_start:
+            return float(peak_lr)
+        if total - 1 <= decay_start:
+            decay_prog = 1.0
+        else:
+            decay_prog = (idx - decay_start) / (total - 1 - decay_start)
+        decay_prog = max(0.0, min(1.0, decay_prog))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * decay_prog))
+        return float(peak_lr * (min_lr_frac + (1.0 - min_lr_frac) * cosine))
+    raise ValueError(f"Unknown lr schedule: {schedule}")
+
+
+def compute_rnad_eta(
+    update_idx: int,
+    total_updates: int,
+    eta_start: float,
+    eta_end: float | None,
+    ent_start: float,
+    ent_end: float,
+) -> float:
+    """Compute R-NaD regularization eta, optionally co-decaying with the entropy schedule."""
+    if eta_end is None:
+        return float(eta_start)
+    total = max(1, total_updates)
+    idx = max(0, min(update_idx, total - 1))
+    progress = idx / total
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    ent_cur = ent_end + (ent_start - ent_end) * cosine
+    ent_span = ent_start - ent_end
+    if abs(ent_span) > 1e-12:
+        frac = max(0.0, min(1.0, (ent_cur - ent_end) / ent_span))
+    else:
+        frac = cosine
+    return float(eta_end + (eta_start - eta_end) * frac)
+
+
 @dataclass
 class TrainConfig:
     preset: str = "blackwell"
@@ -94,14 +161,20 @@ class TrainConfig:
     minibatch_size: int = 16384
     ppo_epochs: int = 2
     lr: float = 3e-4
+    lr_schedule: str = "cosine"  # "cosine" | "wsd"
     gamma: float = 0.999
     gae_lambda: float = 0.95
     clip_coef: float = 0.2
     ent_coef: float = 0.015
+    ent_coef_end: float | None = None
     vf_coef: float = 0.18
     belief_coef: float = 0.25
     rnad_eta: float = 0.02
+    rnad_eta_end: float | None = None
     rnad_sync_every: int = 50
+    reg_ema_tau: float = 0.0
+    sp_only_value_loss: bool = False
+    pwin_z_weight: float = 0.50
     hp_shaping: float = 0.015
     d_model: int = 256
     n_heads: int = 8
@@ -110,7 +183,7 @@ class TrainConfig:
     attn_backend: str = "efficient"
     compile_mode: str = "default"  # "none" | "default" | "reduce-overhead" | "max-autotune-no-cudagraphs"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
-    optimizer: str = "adamw"  # "adamw" | "muon"
+    optimizer: str = "adamw"  # "adamw" | "muon" | "sliced-muon"
     muon_momentum: float = 0.95
     weight_decay: float = 1e-4
     warmup_updates: int = 25
@@ -226,6 +299,41 @@ def preset_config(preset: str) -> TrainConfig:
             n_layers=6,
             save_path="checkpoints/pt_bw_d512_v50",
         )
+    if preset == "blackwell-v6-prep":
+        return TrainConfig(
+            preset="blackwell-v6-prep",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=5725,
+            minibatch_size=16384,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-3,
+            warmup_updates=50,
+            gamma=1.0,
+            ent_coef=0.015,
+            ent_coef_end=0.004,
+            rnad_eta=0.025,
+            rnad_eta_end=0.005,
+            rnad_sync_every=50,
+            reg_ema_tau=0.02,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.75,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            optimizer="sliced-muon",
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_v6_prep",
+        )
     raise ValueError(f"Unknown preset: {preset}")
 
 
@@ -324,6 +432,36 @@ def build_optimizers(
         else:
             adam_nodecay.append(p)
 
+    if cfg.optimizer == "sliced-muon":
+        muon_groups, adam_groups = build_sliced_muon_param_groups(
+            model,
+            lr=cfg.lr,
+            momentum=cfg.muon_momentum,
+            weight_decay=cfg.weight_decay,
+            adamw_lr=cfg.lr,
+            adamw_wd=cfg.weight_decay,
+        )
+        opts: list[torch.optim.Optimizer] = []
+        if muon_groups:
+            opts.append(
+                SlicedMuon(
+                    muon_groups,
+                    lr=cfg.lr,
+                    momentum=cfg.muon_momentum,
+                    weight_decay=cfg.weight_decay,
+                    nesterov=True,
+                    ns_steps=5,
+                )
+            )
+        if adam_groups:
+            opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, fused=fused))
+        muon_params = [p for grp in muon_groups for p in grp["params"]]
+        cov = sliced_muon_coverage(model, muon_groups)
+        print(
+            f"[Retaim-PT] SlicedMuon coverage: {cov['muon_params']:,}/{cov['total_params']:,} "
+            f"({cov['coverage_frac'] * 100:.1f}%) | slices={cov['slice_tensor_counts']}"
+        )
+        return opts, muon_params
     if cfg.optimizer == "muon":
         if not hasattr(torch.optim, "Muon"):
             raise RuntimeError(
@@ -433,6 +571,8 @@ def _compute_ppo_loss(
     cur_ent_coef: float,
     lambda_kl: float,
     amp_dtype: torch.dtype | None,
+    sp_only_value_loss: bool = False,
+    pwin_z_weight: float = 0.50,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
@@ -457,15 +597,21 @@ def _compute_ppo_loss(
     pg_loss = -(torch.minimum(surr1, surr2) * lm).sum() / lm_denom
 
     # 1. HL-Gauss 31-bin CE + 0.5 * oracle_win_logit BCE
+    val_mask = sp if sp_only_value_loss else lm
+    val_denom = val_mask.sum().clamp_min(1.0)
     v_log_probs = F.log_softmax(out.v_oracle_logits, dim=1)
     hl_ce_row = -(hl_tgt * v_log_probs).sum(dim=1)
-    v_oracle_hl_loss = (hl_ce_row * lm).sum() / lm_denom
-    oracle_win_loss = (F.binary_cross_entropy_with_logits(out.oracle_win_logit, z_t, reduction="none") * lm).sum() / lm_denom
+    v_oracle_hl_loss = (hl_ce_row * val_mask).sum() / val_denom
+    oracle_win_loss = (
+        F.binary_cross_entropy_with_logits(out.oracle_win_logit, z_t, reduction="none") * val_mask
+    ).sum() / val_denom
     v_oracle_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss
 
-    # 2. Decoupled public win head: 50% exact z_t + 50% sg(sigmoid(oracle_win_logit))
-    p_win_tgt = 0.5 * z_t + 0.5 * torch.sigmoid(out.oracle_win_logit.detach())
-    v_pub_loss = (F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * lm).sum() / lm_denom
+    # 2. Decoupled public win head: w * exact z_t + (1 - w) * sg(sigmoid(oracle_win_logit))
+    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(out.oracle_win_logit.detach())
+    v_pub_loss = (
+        F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * val_mask
+    ).sum() / val_denom
 
     # 3. KataGo EOR auxiliary losses
     aux_mask = lm * aux_valid
@@ -563,6 +709,7 @@ def _save_full_checkpoint(
     model: RetaimNet,
     ema_params: list[torch.Tensor] | None,
     reg_net: RetaimNet,
+    reg_ema_params: list[torch.Tensor] | None,
     optimizers: list[torch.optim.Optimizer],
     pfsp_pool: StratifiedPfspPool,
     cfg: TrainConfig,
@@ -591,6 +738,9 @@ def _save_full_checkpoint(
         {
             "optimizers": [o.state_dict() for o in optimizers],
             "reg_state": {k: v.detach().cpu() for k, v in raw_reg.state_dict().items()},
+            "reg_ema_params": (
+                [p.detach().cpu() for p in reg_ema_params] if reg_ema_params is not None else None
+            ),
             "ema_params": [p.detach().cpu() for p in ema_params] if ema_params is not None else None,
         },
         train_tmp,
@@ -633,8 +783,14 @@ def _save_full_checkpoint(
         "use_relu_sq": cfg.use_relu_sq,
         "ema_decay": cfg.ema_decay,
         "exploiter_ratio": cfg.exploiter_ratio,
-        "exploiter_active": bool(cfg.focus_decks_path is not None and cfg.exploiter_ratio > 0.0),
+        "exploiter_active": bool(cfg.exploiter_ratio > 0.0 and cfg.pfsp_pool_size > 0),
         "rnad_eta": cfg.rnad_eta,
+        "rnad_eta_end": cfg.rnad_eta_end,
+        "ent_coef_end": cfg.ent_coef_end,
+        "lr_schedule": cfg.lr_schedule,
+        "sp_only_value_loss": cfg.sp_only_value_loss,
+        "pwin_z_weight": cfg.pwin_z_weight,
+        "reg_ema_tau": cfg.reg_ema_tau,
     }
     write_json_atomic(Path(f"{stem}.meta.json"), meta_json)
 
@@ -690,9 +846,15 @@ def run_training(cfg: TrainConfig) -> None:
 
     maybe_enable_fp8_(model, cfg, device)
     optimizers, trunk_2d = build_optimizers(model, cfg, device)
+    use_rnad = cfg.rnad_eta > 0.0 or (cfg.rnad_eta_end is not None and cfg.rnad_eta_end > 0.0)
     ema_params: list[torch.Tensor] | None = (
         [p.detach().float().clone() for p in model.parameters()]
         if cfg.ema_decay > 0.0
+        else None
+    )
+    reg_ema_params: list[torch.Tensor] | None = (
+        [p.detach().float().clone() for p in reg_net.parameters()]
+        if (use_rnad and cfg.reg_ema_tau > 0.0 and amp_dtype is not None)
         else None
     )
 
@@ -721,23 +883,34 @@ def run_training(cfg: TrainConfig) -> None:
                 pfsp_pool.load_from_state(stem, st["pfsp_pool"])
         train_pt = Path(f"{stem}.train.pt")
         ema_restored = False
+        reg_ema_restored = False
         if train_pt.exists():
             ck = torch.load(train_pt, map_location=device, weights_only=False)
             for opt, osd in zip(optimizers, ck["optimizers"]):
                 opt.load_state_dict(osd)
             reg_net.load_state_dict(ck["reg_state"], strict=True)
+            if reg_ema_params is not None and ck.get("reg_ema_params") is not None:
+                for dst, src in zip(reg_ema_params, ck["reg_ema_params"]):
+                    dst.copy_(src.to(device=device, dtype=torch.float32))
+                reg_ema_restored = True
             if ema_params is not None and ck.get("ema_params") is not None:
                 for dst, src in zip(ema_params, ck["ema_params"]):
                     dst.copy_(src.to(device=device, dtype=torch.float32))
                 ema_restored = True
         else:
             copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
+        if reg_ema_params is not None and not reg_ema_restored:
+            for dst, src in zip(reg_ema_params, reg_net.parameters()):
+                dst.copy_(src.detach().float())
         if ema_params is not None and not ema_restored:
             for dst, src in zip(ema_params, model.parameters()):
                 dst.copy_(src.detach().float())
         print(f"[Retaim-PT] Resumed from {stem} (update={start_update}, global_steps={global_steps})")
     else:
         copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
+        if reg_ema_params is not None:
+            for dst, src in zip(reg_ema_params, reg_net.parameters()):
+                dst.copy_(src.detach().float())
 
     copy_state_into_net_(infer_net, {n: p.detach() for n, p in model.named_parameters()})
 
@@ -778,12 +951,12 @@ def run_training(cfg: TrainConfig) -> None:
     gpu_mask = torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
     gpu_old_lp = (
         torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
-        if cfg.rnad_eta > 0.0
+        if use_rnad
         else None
     )
     gpu_reg_lp = (
         torch.empty((batch_total, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
-        if cfg.rnad_eta > 0.0
+        if use_rnad
         else None
     )
     reg_matches_infer = cfg.resume_path is None
@@ -902,6 +1075,8 @@ def run_training(cfg: TrainConfig) -> None:
             model, obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m,
             belief_col_w, hl_bin_centers, cfg.clip_coef, cfg.vf_coef, cfg.belief_coef,
             ent_c, lam_kl, amp_dtype,
+            sp_only_value_loss=cfg.sp_only_value_loss,
+            pwin_z_weight=cfg.pwin_z_weight,
         )
         loss.backward()
         return metrics.clone()
@@ -932,15 +1107,16 @@ def run_training(cfg: TrainConfig) -> None:
     with metrics_path.open("a", encoding="utf-8") as mf:
         mf.write(json.dumps({"type": "config", "arch": native.ARCH_NAME, **asdict(cfg)}) + "\n")
 
-    if cfg.exploiter_ratio > 0.0 and cfg.focus_decks_path is None:
+    if cfg.exploiter_ratio > 0.0 and cfg.focus_decks_path is None and cfg.pfsp_pool_size > 0:
         print(
-            f"[WARN] exploiter_ratio={cfg.exploiter_ratio} is INACTIVE because focus_decks_path=None "
-            "(all PFSP picks use priority sampling; focus_games will stay 0)."
+            f"[Retaim-PT] exploiter_ratio={cfg.exploiter_ratio} active on overall lowest ema_wr "
+            "(focus_decks_path=None)."
         )
     print(
-        f"[Retaim-PT v5.0] torch={torch.__version__} device={device} amp={amp_dtype} "
-        f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} fp8={cfg.fp8} "
-        f"simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} pingpong={use_ping_pong} | "
+        f"[Retaim-PT] torch={torch.__version__} device={device} amp={amp_dtype} "
+        f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} sched={cfg.lr_schedule} "
+        f"sp_val={cfg.sp_only_value_loss} pz={cfg.pwin_z_weight} reg_tau={cfg.reg_ema_tau} "
+        f"fp8={cfg.fp8} simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} pingpong={use_ping_pong} | "
         f"envs={n} T={t_steps} mb={cfg.minibatch_size} d={cfg.d_model} h={cfg.n_heads} L={cfg.n_layers} | "
         f"decks={env.deck_source()} ({env.num_decks()})"
     )
@@ -1068,18 +1244,32 @@ def run_training(cfg: TrainConfig) -> None:
             update = upd + 1
             progress = upd / max(1, total_target_updates)
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
-            if (
-                start_update == 0
-                and cfg.total_updates >= max(50, cfg.warmup_updates * 2)
-                and update <= cfg.warmup_updates
-            ):
-                cur_lr = cfg.lr * (update / max(1, cfg.warmup_updates))
-            else:
-                cur_lr = cfg.lr * (0.1 + 0.9 * cosine)
+            eff_warmup = (
+                cfg.warmup_updates
+                if (start_update == 0 and cfg.total_updates >= max(50, cfg.warmup_updates * 2))
+                else 0
+            )
+            cur_lr = compute_lr(
+                upd,
+                total_target_updates,
+                cfg.lr,
+                eff_warmup,
+                min_lr_frac=0.10,
+                schedule=cfg.lr_schedule,
+            )
             for opt in optimizers:
                 for pg in opt.param_groups:
                     pg["lr"] = cur_lr
-            cur_ent_coef = cfg.ent_coef * (0.15 + 0.85 * cosine)
+            ent_end_eff = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
+            cur_ent_coef = ent_end_eff + (cfg.ent_coef - ent_end_eff) * cosine
+            cur_rnad_eta = compute_rnad_eta(
+                upd,
+                total_target_updates,
+                cfg.rnad_eta,
+                cfg.rnad_eta_end,
+                cfg.ent_coef,
+                ent_end_eff,
+            )
 
             # Linearly anneal potential-based `hp_shaping` -> 0.0 over first 25M absolute steps
             # (and disable immediately on `--resume`).
@@ -1090,10 +1280,11 @@ def run_training(cfg: TrainConfig) -> None:
             )
             env.set_hp_shaping(cfg.hp_shaping * shape_scale)
 
-            # Sync R-NaD reference policy BEFORE rollout (matching `ppo.rs:1998-2005`)
+            # Sync R-NaD reference policy BEFORE rollout (hard sync when `reg_ema_tau <= 0.0`).
             raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
             if (
-                cfg.rnad_eta > 0.0
+                use_rnad
+                and cfg.reg_ema_tau <= 0.0
                 and cfg.rnad_sync_every > 0
                 and update > 1
                 and (update - 1) % cfg.rnad_sync_every == 0
@@ -1369,7 +1560,7 @@ def run_training(cfg: TrainConfig) -> None:
                     reg_3d[:, sp_start:, :].copy_(reg_sp_flat.view(t_steps, sp_n, ACTION_SPACE_SIZE))
                     kt_cpu = kt_all.view(t_steps, sp_n).cpu()
                     kt_clean = torch.where(torch.isfinite(kt_cpu), kt_cpu.clamp(0.0, 20.0), torch.zeros_like(kt_cpu))
-                    h_rew[:, sp_start:].sub_(cfg.rnad_eta * kt_clean)
+                    h_rew[:, sp_start:].sub_(cur_rnad_eta * kt_clean)
             if cfg.profile and use_cuda:
                 torch.cuda.synchronize(device)
             prof_rnad_ms = (time.perf_counter() - t_rnad0) * 1000.0
@@ -1411,7 +1602,7 @@ def run_training(cfg: TrainConfig) -> None:
             adv_scale = float(gae_sum["adv_scale"])
             pwin_brier = float(gae_sum["pwin_brier"])
             adv_std_raw = float(gae_sum["adv_std"])
-            lambda_kl = cfg.rnad_eta / adv_scale
+            lambda_kl = cur_rnad_eta / adv_scale
             kl_to_ent_ratio = lambda_kl / max(cur_ent_coef, 1e-8)
             hp_shaping_eff = cfg.hp_shaping * shape_scale
             prof_gae_ms = (time.perf_counter() - t_gae0) * 1000.0
@@ -1472,8 +1663,19 @@ def run_training(cfg: TrainConfig) -> None:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
 
-            # In-place sync shadow `infer_net` & update FP32 EMA
+            # In-place sync shadow `infer_net`, optional EMA `reg_net`, & update FP32 EMA
             copy_state_into_net_(infer_net, {k: v.detach() for k, v in raw_model.named_parameters()})
+            if use_rnad and cfg.reg_ema_tau > 0.0:
+                with torch.no_grad():
+                    if reg_ema_params is not None:
+                        for p_m, p_reg, p_src in zip(
+                            reg_ema_params, reg_net.parameters(), raw_model.parameters()
+                        ):
+                            p_m.lerp_(p_src.detach().float(), cfg.reg_ema_tau)
+                            p_reg.copy_(p_m.to(dtype=p_reg.dtype), non_blocking=True)
+                    else:
+                        for p_reg, p_src in zip(reg_net.parameters(), raw_model.parameters()):
+                            p_reg.lerp_(p_src.detach().to(dtype=p_reg.dtype), cfg.reg_ema_tau)
             reg_matches_infer = False
             if ema_params is not None:
                 with torch.no_grad():
@@ -1562,7 +1764,7 @@ def run_training(cfg: TrainConfig) -> None:
                     "lr": cur_lr,
                     "ent_coef": cur_ent_coef,
                     "hp_shaping_eff": hp_shaping_eff,
-                    "rnad_eta_eff": cfg.rnad_eta,
+                    "rnad_eta_eff": cur_rnad_eta,
                     "lambda_kl": lambda_kl,
                     "kl_to_ent_ratio": kl_to_ent_ratio,
                     "epochs_run": epochs_run,
@@ -1649,7 +1851,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == total_target_updates):
                 _save_full_checkpoint(
-                    model, ema_params, reg_net, optimizers, pfsp_pool, cfg, net_cfg,
+                    model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                     done_upd, global_steps, ema_adv_std,
                 )
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,train.pt,state.json,meta.json}}")
@@ -1658,7 +1860,7 @@ def run_training(cfg: TrainConfig) -> None:
             executor.shutdown(wait=True)
         if stop_requested and cfg.save_every > 0:
             _save_full_checkpoint(
-                model, ema_params, reg_net, optimizers, pfsp_pool, cfg, net_cfg,
+                model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                 last_done_upd, global_steps, ema_adv_std,
             )
 
@@ -1668,7 +1870,15 @@ def main() -> None:
     parser.add_argument(
         "--preset",
         default="blackwell",
-        choices=["cpu", "l4", "blackwell", "blackwell-384", "blackwell-384-l6", "blackwell-512"],
+        choices=[
+            "cpu",
+            "l4",
+            "blackwell",
+            "blackwell-384",
+            "blackwell-384-l6",
+            "blackwell-512",
+            "blackwell-v6-prep",
+        ],
     )
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--rollout-steps", type=int)
@@ -1676,9 +1886,13 @@ def main() -> None:
     parser.add_argument("--minibatch", type=int)
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--lr", type=float)
+    parser.add_argument("--lr-schedule", choices=["cosine", "wsd"])
     parser.add_argument("--weight-decay", type=float)
     parser.add_argument("--warmup-updates", type=int)
     parser.add_argument("--ent-coef", type=float)
+    parser.add_argument("--ent-coef-end", type=float)
+    parser.add_argument("--sp-only-value-loss", action="store_true")
+    parser.add_argument("--pwin-z-weight", type=float)
     parser.add_argument("--hp-shaping", type=float)
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--d-model", type=int)
@@ -1689,7 +1903,7 @@ def main() -> None:
     parser.add_argument("--attn", choices=["efficient", "sdpa", "flex", "math"])
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
-    parser.add_argument("--optimizer", choices=["adamw", "muon"])
+    parser.add_argument("--optimizer", choices=["adamw", "muon", "sliced-muon"])
     parser.add_argument("--muon-momentum", type=float)
     parser.add_argument("--muon-include-qkv", action="store_true")
     parser.add_argument("--simba-proj", action="store_true")
@@ -1700,7 +1914,9 @@ def main() -> None:
     parser.add_argument("--pfsp-snapshot-every", type=int)
     parser.add_argument("--pfsp-switch-every", type=int)
     parser.add_argument("--rnad-eta", type=float)
+    parser.add_argument("--rnad-eta-end", type=float)
     parser.add_argument("--rnad-sync", type=int)
+    parser.add_argument("--reg-ema-tau", type=float)
     parser.add_argument("--decks", type=str)
     parser.add_argument("--focus-decks", type=str)
     parser.add_argument("--focus-ratio", type=float)
@@ -1724,9 +1940,12 @@ def main() -> None:
         ("minibatch_size", "minibatch"),
         ("ppo_epochs", "epochs"),
         ("lr", "lr"),
+        ("lr_schedule", "lr_schedule"),
         ("weight_decay", "weight_decay"),
         ("warmup_updates", "warmup_updates"),
         ("ent_coef", "ent_coef"),
+        ("ent_coef_end", "ent_coef_end"),
+        ("pwin_z_weight", "pwin_z_weight"),
         ("hp_shaping", "hp_shaping"),
         ("gamma", "gamma"),
         ("d_model", "d_model"),
@@ -1743,7 +1962,9 @@ def main() -> None:
         ("pfsp_snapshot_every", "pfsp_snapshot_every"),
         ("pfsp_switch_every", "pfsp_switch_every"),
         ("rnad_eta", "rnad_eta"),
+        ("rnad_eta_end", "rnad_eta_end"),
         ("rnad_sync_every", "rnad_sync"),
+        ("reg_ema_tau", "reg_ema_tau"),
         ("decks_path", "decks"),
         ("focus_decks_path", "focus_decks"),
         ("focus_ratio", "focus_ratio"),
@@ -1762,6 +1983,8 @@ def main() -> None:
             setattr(cfg, attr, val)
     if args.muon_include_qkv:
         cfg.muon_include_qkv = True
+    if args.sp_only_value_loss:
+        cfg.sp_only_value_loss = True
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

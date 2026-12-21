@@ -12,5 +12,6 @@ pub mod action_map;
 pub mod bridge;
 pub mod client;
 pub mod codec;
+pub mod dice_opt;
 pub mod entity_vars;
 pub mod session;

@@ -4,12 +4,14 @@
 // King-of-the-Hill ("擂台") room supervisor (native Node v26 TypeScript):
 // keeps one live play.piovium.org room open.
 // - Instant forfeit (R0, or R1 with rpc<=8 and opp 3 alive / HP>=24):
-//   keep_forfeit — keeps the current deck and preserves win_streak.
+//   swap_forfeit by default — swaps to the opponent's deck (win_streak reset
+//   to 0) so players can intentionally feed/swap decks (pass --keep-forfeit
+//   to keep the current deck and preserve win_streak instead).
 // - Normal WIN: keeps the current deck and increments win_streak.
 // - LOSS / DRAW: swaps to the opponent's deck (win_streak reset to 0).
 // - UNKNOWN outcome: keeps the current deck unchanged.
-// Hides exact deck names from the public room title by default (--reveal-deck
-// to opt in), applies jittered exponential backoff (15s->30s->60s + 0..3s) on
+// Shows deck character names in the public room title by default (--hide-deck
+// to omit them), applies jittered exponential backoff (15s->30s->60s + 0..3s) on
 // no-room / 409 Conflict exits, logs extracted opponent decks to
 // <runs-dir>/stolen_decks.jsonl, and picks up new checkpoints gracefully when
 // <runs-dir>/current_deployed_upd.txt changes and the child receives SIGINT.
@@ -39,6 +41,7 @@ interface CliConfig {
   preset: string | null;
   precision: string | null;
   revealDeck: boolean;
+  keepForfeit: boolean;
 }
 
 interface SlotDeckConfig {
@@ -71,7 +74,9 @@ Options:
   --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
   --preset <name>              Optional preset passed through to retaim-ai bot
   --precision <f16|bf16|f32>   Optional precision override passed through to retaim-ai bot
-  --reveal-deck                Include deck character names in the public room title (default: hidden)
+  --hide-deck                  Omit deck character names from the public room title (default: shown)
+  --reveal-deck                Include deck character names in the public room title (default)
+  --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
   -h, --help                   Show this help message and exit`);
 }
 
@@ -111,7 +116,8 @@ function parseArgs(argv: readonly string[]): CliConfig {
     searchMaxActions: 16,
     preset: null,
     precision: null,
-    revealDeck: false,
+    revealDeck: true,
+    keepForfeit: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -185,8 +191,14 @@ function parseArgs(argv: readonly string[]): CliConfig {
         i++;
         break;
       }
+      case "--hide-deck":
+        cfg.revealDeck = false;
+        break;
       case "--reveal-deck":
         cfg.revealDeck = true;
+        break;
+      case "--keep-forfeit":
+        cfg.keepForfeit = true;
         break;
       default:
         console.error(`Unknown option: ${arg}`);
@@ -456,7 +468,7 @@ while (!stopping) {
           fs.existsSync(thinkPath) ? thinkPath : null,
         );
         const nowIso = new Date().toISOString();
-        let decision: "keep_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
+        let decision: "keep_forfeit" | "swap_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
         let swapped = false;
         let resultingStreak = streak;
 
@@ -464,10 +476,28 @@ while (!stopping) {
         const prevAge = Math.max(0, Math.floor(deck.deck_age_matches ?? 0));
         let resultingAge = prevAge;
         if (extracted.is_instant_forfeit) {
-          decision = "keep_forfeit";
-          swapped = false;
-          resultingStreak = streak;
-          resultingAge = prevAge;
+          if (cfg.keepForfeit) {
+            decision = "keep_forfeit";
+            swapped = false;
+            resultingStreak = streak;
+            resultingAge = prevAge;
+          } else {
+            decision = "swap_forfeit";
+            swapped = true;
+            resultingStreak = 0;
+            resultingAge = 0;
+            writeJsonAtomic(slotDeckPath, {
+              share_code: extracted.share_code,
+              label: extracted.label,
+              win_streak: 0,
+              deck_source: "stolen",
+              deck_age_matches: 0,
+              parent_room_id: Number(createdRoomId),
+              source_room: Number(createdRoomId),
+              source_opp: extracted.opp_name,
+              updated_at: nowIso,
+            });
+          }
         } else if (extracted.outcome === "WIN") {
           decision = "keep_win";
           swapped = false;

@@ -55,13 +55,13 @@ class PfspEntry:
     def record_batch(
         self, n_games: int, score_sum: float, n_focus: int = 0, focus_score_sum: float = 0.0
     ) -> None:
-        """Update PFSP EMAs over a full update batch (matching `crates/retaim-ai/src/ppo.rs`)."""
+        """Update PFSP EMAs over a full update batch (capped alpha <= 0.15 once matured)."""
         if n_games > 0:
             batch_wr = score_sum / float(n_games)
             if self.games < 20.0:
                 w = float(n_games) / (self.games + float(n_games))
             else:
-                w = 1.0 - (0.95 ** min(n_games, 40))
+                w = min(0.15, float(n_games) / (self.games + float(n_games)))
             self.ema_wr = (1.0 - w) * self.ema_wr + w * batch_wr
             self.games += float(n_games)
         if n_focus > 0:
@@ -69,7 +69,7 @@ class PfspEntry:
             if self.focus_games < 20.0:
                 fw = float(n_focus) / (self.focus_games + float(n_focus))
             else:
-                fw = 1.0 - (0.95 ** min(n_focus, 40))
+                fw = min(0.15, float(n_focus) / (self.focus_games + float(n_focus)))
             self.ema_focus_wr = (1.0 - fw) * self.ema_focus_wr + fw * f_wr
             self.focus_games += float(n_focus)
         n_gen = max(0, n_games - n_focus)
@@ -79,7 +79,7 @@ class PfspEntry:
             if gen_games < 20.0:
                 gw = float(n_gen) / (gen_games + float(n_gen))
             else:
-                gw = 1.0 - (0.95 ** min(n_gen, 40))
+                gw = min(0.15, float(n_gen) / (gen_games + float(n_gen)))
             self.ema_general_wr = (1.0 - gw) * self.ema_general_wr + gw * g_wr
 
     def to_meta_json(self, tier: str) -> dict[str, Any]:
@@ -239,12 +239,24 @@ class StratifiedPfspPool:
                 best = (i, e.ema_focus_wr)
         return best[0] if best is not None else None
 
+    def pick_hardest_opponent(self, use_focus: bool) -> int | None:
+        if use_focus:
+            focus_best = self.pick_hardest_focus_opponent()
+            if focus_best is not None:
+                return focus_best
+        best: tuple[int, float] | None = None
+        for i in range(len(self)):
+            e = self.get(i)
+            if e.games > 0.0 and (best is None or e.ema_wr < best[1]):
+                best = (i, e.ema_wr)
+        return best[0] if best is not None else None
+
     def sample_opponent(self, rng: random.Random, exploiter_ratio: float, use_focus: bool) -> int | None:
         total = len(self)
         if total == 0:
             return None
-        if use_focus and exploiter_ratio > 0.0 and rng.random() < exploiter_ratio:
-            hardest = self.pick_hardest_focus_opponent()
+        if exploiter_ratio > 0.0 and rng.random() < exploiter_ratio:
+            hardest = self.pick_hardest_opponent(use_focus)
             if hardest is not None:
                 self.picks_exploiter += 1
                 return hardest

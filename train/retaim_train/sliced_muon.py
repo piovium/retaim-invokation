@@ -1,0 +1,267 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""SlicedMuon optimizer: per-projection Newton-Schulz-5 orthogonalization for fused matrices.
+
+Standard Muon orthogonalizes fused `qkv [3d, d]` or `cross_kv [2d, d]` weights as a single matrix,
+coupling the singular spectra of Q, K, and V projections. `SlicedMuon` splits the momentum-adjusted
+gradient along `dim=0` into `slice_dim0` equal chunks, runs quintic Newton-Schulz-5 independently
+on each projection (scaled by `sqrt(max(1.0, rows / cols))`), and concatenates before applying
+decoupled weight decay and the step update.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable
+
+import torch
+
+_NS_A = 3.4445
+_NS_B = -4.7750
+_NS_C = 2.0315
+
+_EXCLUDED_NAME_SUBSTRS = ("emb", "embed", "norm", "bias", "vocab", "lm_head")
+
+
+def _zeropower_via_newtonschulz5(
+    g: torch.Tensor,
+    steps: int = 5,
+    eps: float = 1e-7,
+) -> torch.Tensor:
+    """Approximate `G -> U V^T` via quintic Newton-Schulz iteration.
+
+    Runs in BF16 on CUDA for Tensor Core throughput and keeps FP32/FP64 on CPU
+    (upcasting FP16/BF16 CPU tensors to FP32 for numerical safety).
+    """
+    if g.ndim != 2:
+        raise ValueError(f"Expected 2D matrix for Newton-Schulz-5, got shape {tuple(g.shape)}")
+    orig_dtype = g.dtype
+    if g.is_cuda:
+        work_dtype = torch.bfloat16
+    elif orig_dtype in (torch.float16, torch.bfloat16):
+        work_dtype = torch.float32
+    else:
+        work_dtype = orig_dtype
+
+    x = g.to(dtype=work_dtype)
+    transposed = x.size(0) > x.size(1)
+    if transposed:
+        x = x.mT
+    x = x / (x.norm(dim=(-2, -1), keepdim=True) + eps)
+    for _ in range(steps):
+        a = x @ x.mT
+        b = _NS_B * a + _NS_C * (a @ a)
+        x = _NS_A * x + b @ x
+    if transposed:
+        x = x.mT
+    return x.to(dtype=orig_dtype)
+
+
+class SlicedMuon(torch.optim.Optimizer):
+    """Self-contained Muon optimizer supporting per-projection `dim=0` slicing."""
+
+    def __init__(
+        self,
+        params: Iterable[torch.nn.Parameter] | Iterable[dict[str, Any]],
+        lr: float = 3e-4,
+        momentum: float = 0.95,
+        weight_decay: float = 0.0,
+        nesterov: bool = True,
+        ns_steps: int = 5,
+        slice_dim0: int = 1,
+        eps: float = 1e-7,
+    ) -> None:
+        if lr < 0.0:
+            raise ValueError(f"Invalid learning rate: {lr}")
+        if not 0.0 <= momentum < 1.0:
+            raise ValueError(f"Invalid momentum value: {momentum}")
+        if weight_decay < 0.0:
+            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
+        if ns_steps < 1:
+            raise ValueError(f"Invalid ns_steps value: {ns_steps}")
+        if slice_dim0 < 1:
+            raise ValueError(f"Invalid slice_dim0 value: {slice_dim0}")
+        if eps <= 0.0:
+            raise ValueError(f"Invalid eps value: {eps}")
+
+        defaults = dict(
+            lr=lr,
+            momentum=momentum,
+            weight_decay=weight_decay,
+            nesterov=nesterov,
+            ns_steps=ns_steps,
+            slice_dim0=slice_dim0,
+            eps=eps,
+        )
+        super().__init__(params, defaults)
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        for group in self.param_groups:
+            lr: float = group["lr"]
+            momentum: float = group["momentum"]
+            weight_decay: float = group["weight_decay"]
+            nesterov: bool = group["nesterov"]
+            ns_steps: int = group["ns_steps"]
+            slice_dim0: int = group["slice_dim0"]
+            eps: float = group["eps"]
+
+            for p in group["params"]:
+                grad = p.grad
+                if grad is None:
+                    continue
+                if p.ndim != 2:
+                    raise ValueError(
+                        f"SlicedMuon only supports 2D weight matrices, got shape {tuple(p.shape)}"
+                    )
+                if grad.is_sparse:
+                    raise RuntimeError("SlicedMuon does not support sparse gradients")
+
+                state = self.state[p]
+                if len(state) == 0:
+                    state["momentum_buffer"] = torch.zeros_like(
+                        p, memory_format=torch.preserve_format
+                    )
+                buf: torch.Tensor = state["momentum_buffer"]
+                buf.lerp_(grad, 1.0 - momentum)
+                update = grad.lerp(buf, momentum) if nesterov else buf
+
+                if slice_dim0 > 1 and p.shape[0] % slice_dim0 == 0:
+                    ortho_slices: list[torch.Tensor] = []
+                    for s in update.chunk(slice_dim0, dim=0):
+                        rows, cols = s.shape
+                        scale = math.sqrt(max(1.0, rows / cols))
+                        ortho_slices.append(
+                            _zeropower_via_newtonschulz5(s, steps=ns_steps, eps=eps) * scale
+                        )
+                    ortho = torch.cat(ortho_slices, dim=0)
+                else:
+                    rows, cols = update.shape
+                    scale = math.sqrt(max(1.0, rows / cols))
+                    ortho = _zeropower_via_newtonschulz5(update, steps=ns_steps, eps=eps) * scale
+
+                if weight_decay != 0.0:
+                    p.mul_(1.0 - lr * weight_decay)
+                p.add_(ortho.to(dtype=p.dtype), alpha=-lr)
+
+        return loss
+
+
+def build_sliced_muon_param_groups(
+    model: torch.nn.Module,
+    lr: float,
+    momentum: float = 0.95,
+    weight_decay: float = 0.0,
+    adamw_lr: float | None = None,
+    adamw_wd: float | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Partition `model.named_parameters()` into `(muon_param_groups, adamw_param_groups)`.
+
+    Routing rules (for parameters with `requires_grad=True`):
+    - Fused `qkv` 2D weights (`"qkv"` in name, `shape[0] == 3 * shape[1]`) -> `slice_dim0=3`.
+    - Fused `cross_kv` / `kv` 2D weights (`"kv"` in name, `shape[0] == 2 * shape[1]`) -> `slice_dim0=2`.
+    - Other 2D hidden weights excluding embeddings, norms, biases, vocab/output heads, and
+      tiny matrices with `min(shape) < 32` -> `slice_dim0=1`.
+    - Everything else -> `AdamW` (with weight decay on 2D non-embedding matrices, 0.0 otherwise).
+    """
+    eff_adamw_lr = lr if adamw_lr is None else adamw_lr
+    eff_adamw_wd = weight_decay if adamw_wd is None else adamw_wd
+
+    slice3: list[torch.nn.Parameter] = []
+    slice2: list[torch.nn.Parameter] = []
+    slice1: list[torch.nn.Parameter] = []
+    adamw_decay: list[torch.nn.Parameter] = []
+    adamw_nodecay: list[torch.nn.Parameter] = []
+
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        lname = name.lower()
+        is_excluded_name = any(tok in lname for tok in _EXCLUDED_NAME_SUBSTRS)
+
+        if p.ndim != 2 or is_excluded_name:
+            if p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname:
+                adamw_decay.append(p)
+            else:
+                adamw_nodecay.append(p)
+            continue
+
+        rows, cols = p.shape
+        if min(rows, cols) < 32:
+            adamw_decay.append(p)
+        elif "qkv" in lname and rows == 3 * cols:
+            slice3.append(p)
+        elif "kv" in lname and rows == 2 * cols:
+            slice2.append(p)
+        else:
+            slice1.append(p)
+
+    muon_groups: list[dict[str, Any]] = []
+    for slice_dim0, params in ((3, slice3), (2, slice2), (1, slice1)):
+        if params:
+            muon_groups.append(
+                {
+                    "params": params,
+                    "lr": lr,
+                    "momentum": momentum,
+                    "weight_decay": weight_decay,
+                    "nesterov": True,
+                    "ns_steps": 5,
+                    "slice_dim0": slice_dim0,
+                }
+            )
+
+    adamw_groups: list[dict[str, Any]] = []
+    if adamw_decay:
+        adamw_groups.append(
+            {"params": adamw_decay, "lr": eff_adamw_lr, "weight_decay": eff_adamw_wd}
+        )
+    if adamw_nodecay:
+        adamw_groups.append(
+            {"params": adamw_nodecay, "lr": eff_adamw_lr, "weight_decay": 0.0}
+        )
+
+    return muon_groups, adamw_groups
+
+
+def sliced_muon_coverage(
+    model: torch.nn.Module,
+    muon_param_groups: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Summarize parameter count and fraction covered by `SlicedMuon` vs `AdamW`."""
+    muon_slice_by_id: dict[int, int] = {}
+    for grp in muon_param_groups:
+        s = int(grp.get("slice_dim0", 1))
+        for p in grp["params"]:
+            muon_slice_by_id[id(p)] = s
+
+    total_params = 0
+    muon_params = 0
+    slice_tensor_counts: dict[int, int] = {}
+    slice_param_counts: dict[int, int] = {}
+
+    for _, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        n = p.numel()
+        total_params += n
+        s = muon_slice_by_id.get(id(p))
+        if s is not None:
+            muon_params += n
+            slice_tensor_counts[s] = slice_tensor_counts.get(s, 0) + 1
+            slice_param_counts[s] = slice_param_counts.get(s, 0) + n
+
+    return {
+        "total_params": total_params,
+        "muon_params": muon_params,
+        "adamw_params": total_params - muon_params,
+        "coverage_frac": (muon_params / total_params) if total_params > 0 else 0.0,
+        "slice_tensor_counts": dict(sorted(slice_tensor_counts.items())),
+        "slice_param_counts": dict(sorted(slice_param_counts.items())),
+    }
