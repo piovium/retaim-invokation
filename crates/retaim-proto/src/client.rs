@@ -178,11 +178,7 @@ impl RoomCleanupHandle {
     /// Delete the room only if it is still in `waiting` state and owned by our guest host.
     /// Distinguishes `Deleted` (2xx), `NotFound` (404), and `NotWaiting` (409: playing/finished).
     pub fn delete_if_waiting(&self) -> Result<DeleteRoomOutcome, String> {
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(4))
-            .build()
-            .map_err(|e| format!("failed to build cleanup HTTP client: {e}"))?;
+        let http = shared_http_client()?;
         let url = format!("{}/rooms/{}", self.base_url, self.room_id);
         let resp = http
             .delete(&url)
@@ -210,6 +206,15 @@ pub struct ServerBotClient {
     access_token: String,
     room_id: i64,
     player_id: String,
+}
+
+fn shared_http_client() -> Result<Client, String> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = build_http_client()?;
+    Ok(CLIENT.get_or_init(|| c).clone())
 }
 
 fn build_http_client() -> Result<Client, String> {
@@ -249,11 +254,7 @@ impl ServerBotClient {
     /// Lightweight reachability check (`GET /api/rooms`) used before creating live rooms
     /// so server outages do not churn GPU initialization or room-creation backoff.
     pub fn probe_server(base_url: &str) -> Result<(), String> {
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| format!("failed to build probe HTTP client: {e}"))?;
+        let http = shared_http_client()?;
         let url = format!("{}/rooms", normalize_api_base(base_url));
         let resp = http.get(&url).send().map_err(|e| e.to_string())?;
         let status = resp.status();
@@ -280,7 +281,7 @@ impl ServerBotClient {
         deck: &DeckPayload,
         options: &CreateRoomOptions,
     ) -> Result<(Self, i64), String> {
-        let http = build_http_client()?;
+        let http = shared_http_client()?;
         let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms");
@@ -318,7 +319,7 @@ impl ServerBotClient {
         name: &str,
         deck: &DeckPayload,
     ) -> Result<Self, String> {
-        let http = build_http_client()?;
+        let http = shared_http_client()?;
         let sse_http = build_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms/{room_id}/players");
@@ -539,14 +540,7 @@ impl ServerBotClient {
                         continue;
                     }
                 };
-                if stream_opened.elapsed() >= Duration::from_secs(5)
-                    || matches!(
-                        ev,
-                        SseEvent::Initialized { .. }
-                            | SseEvent::Notification { .. }
-                            | SseEvent::Rpc { data: Some(_) }
-                    )
-                {
+                if stream_opened.elapsed() >= Duration::from_secs(5) {
                     consecutive_failures = 0;
                 }
                 match ev {
@@ -557,6 +551,7 @@ impl ServerBotClient {
                         if last_notif_b64.as_deref() == Some(data.as_str()) {
                             continue;
                         }
+                        consecutive_failures = 0;
                         last_notif_b64 = Some(data.clone());
                         let notif = decode_notification_b64(&data)?;
                         on_notification(&notif, my_who);
@@ -573,6 +568,7 @@ impl ServerBotClient {
                         if rpc.id <= last_answered_rpc_id {
                             continue;
                         }
+                        consecutive_failures = 0;
                         let req = decode_request_b64(&rpc.request)?;
                         let pb_resp = decide(&latest_state, my_who, &req, rpc.timer);
                         self.post_action_response(rpc.id, &pb_resp)?;

@@ -48,7 +48,9 @@ use crate::checkpoint::{
     PresetConfig, SavedArchCfg, evaluate_generalization_suite, evaluate_net_with_pool,
     load_checkpoint_for_inference, load_meta_net_cfg, resolve_deck_pool,
 };
-use crate::inference::{SearchEvaluator, warmup_net};
+use crate::inference::SearchEvaluator;
+#[cfg(test)]
+use crate::inference::warmup_net;
 use crate::model::{
     RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
@@ -877,6 +879,7 @@ fn compute_adaptive_move_cap(
         .min(Duration::from_secs_f64(cap_secs))
 }
 
+#[cfg(test)]
 fn warmup_inference_net(net: &RetaimNet, device: &Device) {
     warmup_net(net, device);
 }
@@ -894,9 +897,43 @@ pub(crate) struct LiveRoomConfig<'a> {
     pub log_prefix: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MatchOutcome {
+    Win,
+    Loss,
+    Draw,
+    Unknown,
+}
+
+impl MatchOutcome {
+    pub const fn from_game_end(my_who: Option<usize>, winner: Option<i32>) -> Self {
+        match (my_who, winner) {
+            (Some(me), Some(w)) if w == me as i32 => Self::Win,
+            (Some(_), Some(_)) => Self::Loss,
+            (Some(_), None) => Self::Draw,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Win => "WIN",
+            Self::Loss => "LOSS",
+            Self::Draw => "DRAW",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+impl std::fmt::Display for MatchOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 pub(crate) struct LiveMatchOutcome {
     pub room_id: Option<i64>,
-    pub outcome: String,
+    pub outcome: MatchOutcome,
     pub my_who: Option<usize>,
     pub rpc_count: usize,
     pub final_round: Option<i32>,
@@ -940,7 +977,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 Err(e) => {
                     return LiveMatchOutcome {
                         room_id: None,
-                        outcome: "UNKNOWN".to_string(),
+                        outcome: MatchOutcome::Unknown,
                         my_who: None,
                         rpc_count: 0,
                         final_round: None,
@@ -958,7 +995,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             if shutdown_requested.load(Ordering::SeqCst) {
                 return LiveMatchOutcome {
                     room_id: None,
-                    outcome: "UNKNOWN".to_string(),
+                    outcome: MatchOutcome::Unknown,
                     my_who: None,
                     rpc_count: 0,
                     final_round: None,
@@ -994,7 +1031,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         }
                         return LiveMatchOutcome {
                             room_id: Some(rid),
-                            outcome: "UNKNOWN".to_string(),
+                            outcome: MatchOutcome::Unknown,
                             my_who: None,
                             rpc_count: 0,
                             final_round: None,
@@ -1021,7 +1058,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 Err(e) => {
                     return LiveMatchOutcome {
                         room_id: None,
-                        outcome: "UNKNOWN".to_string(),
+                        outcome: MatchOutcome::Unknown,
                         my_who: None,
                         rpc_count: 0,
                         final_round: None,
@@ -1468,23 +1505,26 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
         },
     );
 
-    let was_in_match = in_match.swap(false, Ordering::SeqCst);
-    on_room_done();
+    let was_in_match = in_match.load(Ordering::SeqCst);
     match match_res {
         Ok(winner) => {
-            let outcome = match (last_my_who.get(), winner) {
-                (Some(me), Some(w)) if w == me as i32 => "WIN",
-                (Some(_), Some(_)) => "LOSS",
-                _ => "DRAW/UNKNOWN",
-            };
+            on_room_done();
+            let outcome = MatchOutcome::from_game_end(last_my_who.get(), winner);
+            let outcome_str = outcome.as_str();
             println!(
-                "[RetaimAI]{tag_sp}{pfx} Match finished after {rpc_count} neural RPCs! my_who={:?} Winner: {winner:?} ({outcome})",
+                "[RetaimAI]{tag_sp}{pfx} Match finished after {rpc_count} neural RPCs! my_who={:?} Winner: {winner:?} ({outcome_str})",
                 last_my_who.get()
             );
             let _ = std::io::stdout().flush();
             let stem = {
                 let mut lg = logger.borrow_mut();
-                lg.finish(cur_room_id, last_my_who.get(), winner, outcome, rpc_count);
+                lg.finish(
+                    cur_room_id,
+                    last_my_who.get(),
+                    winner,
+                    outcome_str,
+                    rpc_count,
+                );
                 lg.stem.clone()
             };
             let saved = cfg
@@ -1494,9 +1534,12 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 Some((p, j)) => (Some(p), Some(j)),
                 None => (None, None),
             };
+            // Keep `in_match == true` until log flush & official gameLog fetch complete so
+            // SIGINT/duration watchdogs never `exit(0)` mid-persistence.
+            in_match.store(false, Ordering::SeqCst);
             LiveMatchOutcome {
                 room_id: Some(cur_room_id),
-                outcome: outcome.to_string(),
+                outcome,
                 my_who: last_my_who.get(),
                 rpc_count,
                 final_round: last_round.get(),
@@ -1509,6 +1552,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             }
         }
         Err(e) => {
+            let mut keep_handle_for_retry = false;
             if !was_in_match && cfg.room_id.is_none() {
                 match client.cleanup_handle().delete_if_waiting() {
                     Ok(DeleteRoomOutcome::Deleted) => {
@@ -1518,15 +1562,20 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     }
                     Ok(DeleteRoomOutcome::NotFound | DeleteRoomOutcome::NotWaiting) => {}
                     Err(de) => {
+                        keep_handle_for_retry = true;
                         println!(
-                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop; failed to delete old room {cur_room_id}: {de}"
+                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop; failed to delete old room {cur_room_id}: {de} (retaining handle for retry)"
                         );
                     }
                 }
             }
+            if !keep_handle_for_retry {
+                on_room_done();
+            }
+            in_match.store(false, Ordering::SeqCst);
             LiveMatchOutcome {
                 room_id: Some(cur_room_id),
-                outcome: "UNKNOWN".to_string(),
+                outcome: MatchOutcome::Unknown,
                 my_who: last_my_who.get(),
                 rpc_count,
                 final_round: last_round.get(),
@@ -1556,7 +1605,11 @@ fn run_neural_server_bot(
     duration_mins: Option<u64>,
     log_dir: Option<&Path>,
 ) {
-    warmup_inference_net(net, device);
+    inference::warmup_net_opts(
+        net,
+        device,
+        search_cfg.is_some_and(|c| c.use_opp_oracle_leaf),
+    );
     let in_match = Arc::new(AtomicBool::new(false));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
@@ -1785,13 +1838,17 @@ fn check_tensor_close(name: &str, got: &[f32], expected: &[f32], tol: f32) -> f3
     max_diff
 }
 
-fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
+fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Option<&str>) {
     use burn::tensor::FloatDType;
     use retaim_core::encoder::{
         ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
     };
 
     let cpu_device = init_optimal_device();
+    let target_dtype = match precision {
+        Some(spec) => checkpoint::parse_precision_dtype(spec).unwrap_or_else(|e| panic!("{e}")),
+        None => FloatDType::F32,
+    };
     let ckpt_p = Path::new(ckpt_path);
     let golden_p = Path::new(golden_path);
     let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
@@ -1840,7 +1897,7 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
         .with_critic_h3_blocks(critic_h3_blocks);
     let net = net_cfg
         .init(&cpu_device)
-        .load_safetensors(ckpt_path, FloatDType::F32)
+        .load_safetensors(ckpt_path, target_dtype)
         .unwrap_or_else(|e| panic!("failed to load safetensors {ckpt_path}: {e}"));
 
     let g_hdr = read_safetensors_header(golden_p).expect("read golden safetensors header");
@@ -1880,6 +1937,11 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32) {
             let idx = b * ACTION_SPACE_SIZE + a;
             let is_legal = msk_v[idx] > 0.5;
             if is_legal {
+                assert!(
+                    got_lp[idx].is_finite(),
+                    "non-finite log_prob on legal action ({b}, {a}): {}",
+                    got_lp[idx]
+                );
                 let d = (got_lp[idx] - ref_lp[idx]).abs();
                 if d > max_lp_diff {
                     max_lp_diff = d;
@@ -2167,7 +2229,8 @@ fn main() {
             let search_worlds: usize = parse_arg(&args, "--search-worlds").unwrap_or(8);
             validate_search_worlds(search_worlds, "--search-worlds");
             let search_max_actions: usize = parse_arg(&args, "--search-max-actions")
-                .unwrap_or(BeliefSearchConfig::default().max_considered_actions);
+                .unwrap_or(BeliefSearchConfig::default().max_considered_actions)
+                .max(1);
             let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
             let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
                 .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
@@ -2370,6 +2433,10 @@ fn main() {
                 ) {
                     Ok(w) => w,
                     Err(e) => {
+                        if !in_match.load(Ordering::SeqCst) {
+                            let _ =
+                                try_reclaim_empty_room(&active_room, "Heuristic bot error cleanup");
+                        }
                         eprintln!("[RetaimAI] match error: {e}");
                         std::process::exit(1);
                     }
@@ -2395,8 +2462,9 @@ fn main() {
                 let search_sims: usize = parse_arg(&args, "--search-sims").unwrap_or(0);
                 let search_worlds: usize = parse_arg(&args, "--search-worlds").unwrap_or(8);
                 validate_search_worlds(search_worlds, "--search-worlds");
-                let search_max_actions: usize =
-                    parse_arg(&args, "--search-max-actions").unwrap_or(12);
+                let search_max_actions: usize = parse_arg(&args, "--search-max-actions")
+                    .unwrap_or(12)
+                    .max(1);
                 let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
                 let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
                     .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
@@ -2600,7 +2668,7 @@ fn main() {
             validate_cli_flags(
                 "verify-parity",
                 args.get(2..).unwrap_or(&[]),
-                &["--checkpoint", "--golden", "--tol"],
+                &["--checkpoint", "--golden", "--tol", "--precision"],
                 &[],
             );
             let ckpt = arg_val(&args, "--checkpoint")
@@ -2608,7 +2676,8 @@ fn main() {
             let golden = arg_val(&args, "--golden")
                 .expect("verify-parity requires --golden <golden.safetensors>");
             let tol: f32 = parse_arg(&args, "--tol").unwrap_or(1e-4);
-            run_verify_parity(&ckpt, &golden, tol);
+            let precision = arg_val(&args, "--precision");
+            run_verify_parity(&ckpt, &golden, tol, precision.as_deref());
         }
         _ => {
             eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
@@ -2883,11 +2952,11 @@ mod tests {
         #[cfg(not(any(feature = "metal", feature = "cuda", feature = "wgpu")))]
         assert_eq!(default_infer_dtype(), FloatDType::F32);
 
-        assert_eq!(parse_precision_dtype("f16"), FloatDType::F16);
-        assert_eq!(parse_precision_dtype("FP16"), FloatDType::F16);
-        assert_eq!(parse_precision_dtype("bf16"), FloatDType::BF16);
-        assert_eq!(parse_precision_dtype("f32"), FloatDType::F32);
-        assert_eq!(parse_precision_dtype("unknown"), FloatDType::F32);
+        assert_eq!(parse_precision_dtype("f16").unwrap(), FloatDType::F16);
+        assert_eq!(parse_precision_dtype("FP16").unwrap(), FloatDType::F16);
+        assert_eq!(parse_precision_dtype("bf16").unwrap(), FloatDType::BF16);
+        assert_eq!(parse_precision_dtype("f32").unwrap(), FloatDType::F32);
+        assert!(parse_precision_dtype("unknown").is_err());
 
         // Adaptive move cap scales by bank time, phase, round, and branching factor.
         let t_rich = crate::RpcTimer {

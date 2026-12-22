@@ -96,12 +96,49 @@ pub fn default_infer_dtype() -> FloatDType {
     }
 }
 
-pub fn parse_precision_dtype(spec: &str) -> FloatDType {
-    match spec.to_ascii_lowercase().as_str() {
-        "f16" | "fp16" | "half" => FloatDType::F16,
-        "bf16" | "bfloat16" => FloatDType::BF16,
-        _ => FloatDType::F32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InferPrecision {
+    F16,
+    Bf16,
+    F32,
+}
+
+impl InferPrecision {
+    pub const fn to_burn_dtype(self) -> FloatDType {
+        match self {
+            Self::F16 => FloatDType::F16,
+            Self::Bf16 => FloatDType::BF16,
+            Self::F32 => FloatDType::F32,
+        }
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::Bf16 => "bf16",
+            Self::F32 => "f32",
+        }
+    }
+}
+
+impl std::str::FromStr for InferPrecision {
+    type Err = String;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        match spec.to_ascii_lowercase().as_str() {
+            "f16" | "fp16" | "half" => Ok(Self::F16),
+            "bf16" | "bfloat16" => Ok(Self::Bf16),
+            "f32" | "fp32" | "float32" => Ok(Self::F32),
+            other => Err(format!(
+                "invalid value for --precision: `{other}` (expected f16, bf16, or f32)"
+            )),
+        }
+    }
+}
+
+pub fn parse_precision_dtype(spec: &str) -> Result<FloatDType, String> {
+    spec.parse::<InferPrecision>()
+        .map(InferPrecision::to_burn_dtype)
 }
 
 pub fn argmax_masked(log_probs_row: &[f32], mask_row: &[f32]) -> usize {
@@ -411,9 +448,8 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
         let p = std::path::PathBuf::from(format!("{raw_stem}.safetensors"));
         p.exists().then_some(p)
     };
-    if let Some(st_path) = st_candidate
-        && let Ok(hdr) = read_safetensors_header(&st_path)
-    {
+    if let Some(st_path) = st_candidate {
+        let hdr = read_safetensors_header(&st_path)?;
         let meta = safetensors_metadata(&hdr);
         if let Some(sh) = meta.get("vocab_hash")
             && sh != &expected_hash
@@ -588,7 +624,7 @@ pub fn load_checkpoint_for_inference(
     precision_override: Option<&str>,
 ) -> RetaimNet {
     let target_dtype = match precision_override {
-        Some(spec) => parse_precision_dtype(spec),
+        Some(spec) => parse_precision_dtype(spec).unwrap_or_else(|e| panic!("{e}")),
         None => default_infer_dtype(),
     };
     let st_path = if path.ends_with(".safetensors") {

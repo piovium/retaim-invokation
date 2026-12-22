@@ -485,12 +485,25 @@ fn collect_other_valid_actions(
     act_req: &pb::ActionRequest,
     chosen: &pb::Action,
 ) -> Vec<(ParsedCost, i64)> {
-    let chosen_key = action_dedup_key_and_weight(chosen).map(|(k, _)| k);
+    let is_tuning = matches!(
+        chosen.action.as_ref(),
+        Some(pb::action::Action::ElementalTuning(_))
+    );
+    let chosen_key = match chosen.action.as_ref() {
+        // When tuning a card away, do NOT reserve dice for playing the card being discarded.
+        Some(pb::action::Action::ElementalTuning(et)) => Some((1u8, et.removed_card_id)),
+        _ => action_dedup_key_and_weight(chosen).map(|(k, _)| k),
+    };
     let mut seen_keys: Vec<(u8, i32)> = Vec::new();
     let mut others: Vec<(ParsedCost, i64)> = Vec::new();
 
     for other in &act_req.action {
-        if std::ptr::eq(other, chosen) || other.validity != pb::ActionValidity::Valid as i32 {
+        if std::ptr::eq(other, chosen) {
+            continue;
+        }
+        let ok_validity = other.validity == pb::ActionValidity::Valid as i32
+            || (is_tuning && other.validity == pb::ActionValidity::NoDice as i32);
+        if !ok_validity {
             continue;
         }
         let Some((key, weight)) = action_dedup_key_and_weight(other) else {
@@ -1017,5 +1030,48 @@ mod tests {
             choose_optimal_used_dice(&p_me, &req_bad, &bad_auto),
             vec![pyro]
         );
+    }
+
+    #[test]
+    fn tuning_excludes_discarded_card_and_scores_unlocked_no_dice_action() {
+        let cryo = pb::DiceType::Cryo as i32;
+        let pyro = pb::DiceType::Pyro as i32;
+        let geo = pb::DiceType::Geo as i32;
+        let p_me = player_with_dice(vec![cryo, geo]);
+        let tune = pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            required_cost: vec![],
+            auto_selected_dice: vec![geo],
+            action: Some(pb::action::Action::ElementalTuning(
+                pb::ElementalTuningAction {
+                    removed_card_id: 9001,
+                    target_dice: pyro,
+                    allow_tuning_any_dice: true,
+                },
+            )),
+            ..Default::default()
+        };
+        // Card 9001 is being discarded; should NOT protect Cryo to pay for 9001.
+        let discarded_card = card_action(
+            9001,
+            None,
+            vec![req(pb::DiceRequirementType::Cryo, 1)],
+            vec![],
+        );
+        // Skill 777 is currently NoDice (needs 1 Cryo + 1 Pyro), unlocked after tuning Geo->Pyro!
+        let mut unlocked_skill = skill_action(
+            777,
+            vec![
+                req(pb::DiceRequirementType::Cryo, 1),
+                req(pb::DiceRequirementType::Pyro, 1),
+            ],
+            vec![],
+        );
+        unlocked_skill.validity = pb::ActionValidity::NoDice as i32;
+        let act_req = pb::ActionRequest {
+            action: vec![tune.clone(), discarded_card, unlocked_skill],
+        };
+        // Tuning Geo (instead of Cryo) keeps Cryo + new Pyro -> unlocks skill 777!
+        assert_eq!(choose_optimal_used_dice(&p_me, &act_req, &tune), vec![geo]);
     }
 }

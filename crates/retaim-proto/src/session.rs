@@ -104,7 +104,7 @@ fn verify_replay_matches_canonical(
     let cp = &canonical.players[me];
     let ro = &replayed.players[opp];
     let co = &canonical.players[opp];
-    if rp.dice.total() != cp.dice.total()
+    if rp.dice != cp.dice
         || ro.dice.total() != co.dice.total()
         || rp.can_charged != cp.can_charged
         || rp.hands.len() != cp.hands.len()
@@ -273,6 +273,10 @@ pub struct EntityRecord {
     pub origin: CardOrigin,
     pub vars: Vec<(u8, i32)>,
     pub entry_status: EntryStatusKind,
+    /// True strictly when this card's identity in hand has been publicly revealed
+    /// (board-to-hand return, cross-player steal/swap, or wire `definition_id != 0`).
+    /// Never set by `CreateEntity(Pile)` or `TransformDefinition` of hidden cards.
+    pub is_revealed: bool,
 }
 
 impl EntityRecord {
@@ -1638,7 +1642,9 @@ impl ShadowSession {
                                     self.opp_min_known_dice[lane] = cnt;
                                 }
                             }
-                            x if x == pb::ResetDiceReason::Consume as i32 => {
+                            x if x == pb::ResetDiceReason::Consume as i32
+                                || x == pb::ResetDiceReason::Absorb as i32 =>
+                            {
                                 let spent = prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
                                 for c in &mut self.opp_min_known_dice {
                                     *c = c.saturating_sub(spent);
@@ -2106,9 +2112,13 @@ impl ShadowSession {
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         self.record_public_played_bucket(w, def_idx);
                         if self.event_depth() == 0 {
-                            let st_snap = notif.state.clone().or_else(|| self.prev_state.clone());
+                            let st_snap = if notif.state.is_some() {
+                                None
+                            } else {
+                                self.prev_state.clone()
+                            };
                             self.set_support_hidden_var(
-                                st_snap.as_ref(),
+                                notif.state.as_ref().or(st_snap.as_ref()),
                                 Some(w & 1),
                                 323008,
                                 "cardPlayed",
@@ -2167,6 +2177,40 @@ impl ShadowSession {
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         self.record_public_played_bucket(w, def_idx);
+                        let pc_info = PlayCardInfo {
+                            who: w,
+                            ent_id,
+                            def_id: did,
+                        };
+                        self.top_frame_mut().queued_play_cards.push_back(pc_info);
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or_else(|| {
+                                reg.find_entity(did)
+                                    .map(|di| reg.entities[di as usize].play_skill)
+                                    .filter(|&si| si != INVALID_SKILL)
+                                    .and_then(|si| reg.skills[si as usize].init_cfg)
+                                    .is_some_and(|ic| ic.should_fast)
+                            });
+                            self.pending_play_for_on_action = Some(pc_info);
+                            let param = if w == me {
+                                self.take_pending_own_play_target(ent_id).unwrap_or(0)
+                            } else {
+                                0
+                            };
+                            self.push_entry(HistoryEntry {
+                                kind: history_kind::PLAY_CARD,
+                                actor: w as u8,
+                                def_idx,
+                                param,
+                                dice_spent: self.pending_dice_spent[w],
+                            });
+                            self.pending_dice_spent[w] = 0;
+                        }
                     } else if w == me
                         && did != 0
                         && !is_non_initial
@@ -2264,8 +2308,11 @@ impl ShadowSession {
                             }
                         }
                         if ent_id != 0 {
-                            self.entities.entry(ent_id).or_default().origin =
-                                CardOrigin::StolenFromOther;
+                            let rec = self.entities.entry(ent_id).or_default();
+                            rec.origin = CardOrigin::StolenFromOther;
+                            if mv.to_where == pb::EntityArea::Hand as i32 {
+                                rec.is_revealed = true;
+                            }
                         }
                     } else {
                         if from_w == me && ent_id != 0 && did != 0 {
@@ -2283,6 +2330,18 @@ impl ShadowSession {
                             })
                         {
                             self.record_opp_initial_seen(ent_id, did);
+                        }
+                        if ent_id != 0
+                            && mv.to_where == pb::EntityArea::Hand as i32
+                            && matches!(
+                                mv.from_where,
+                                x if x == pb::EntityArea::Character as i32
+                                    || x == pb::EntityArea::Support as i32
+                                    || x == pb::EntityArea::Summon as i32
+                                    || x == pb::EntityArea::CombatStatus as i32
+                            )
+                        {
+                            self.entities.entry(ent_id).or_default().is_revealed = true;
                         }
                         // Match `GameV2::unequip` / `move_entity_to_area(Hands)` (`context.rs:3321,3461`):
                         // `CharEntityInst` / `SupportInst` carry no `not_initial` flag, so returning
@@ -2544,7 +2603,6 @@ impl ShadowSession {
             self.first_end_player = 255;
             self.plunging = [PlungingKind::None; 2];
             self.has_defeated_this_round = [false; 2];
-            self.skip_next_turn = [false; 2];
             self.opp_min_known_dice = [0; 8];
             self.prev_own_action_shadow = None;
             self.prev_opp_turn_shadow = None;
@@ -3109,8 +3167,14 @@ impl ShadowSession {
                     (def_idx, v, ni, false)
                 } else {
                     let wire_did = hc.definition_id as u32;
-                    let tracked_did = self.entities.get(&hc.id).map_or(0, |r| r.def_id);
-                    let revealed_did = if wire_did != 0 { wire_did } else { tracked_did };
+                    let rec_opt = self.entities.get(&hc.id);
+                    let revealed_did = if wire_did != 0 {
+                        wire_did
+                    } else if rec_opt.is_some_and(|r| r.is_revealed) {
+                        rec_opt.map_or(0, |r| r.def_id)
+                    } else {
+                        0
+                    };
                     if revealed_did != 0
                         && let Some(def_idx) = reg.find_entity(revealed_did)
                     {

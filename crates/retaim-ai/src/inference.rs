@@ -122,6 +122,7 @@ pub trait SearchEvaluator {
 }
 
 /// Pre-warm all inference batch buckets so lazy GPU/CubeCL kernels compile before RPC #1.
+#[cfg(test)]
 pub(crate) fn warmup_net(net: &RetaimNet, device: &Device) {
     warmup_net_opts(net, device, false);
 }
@@ -135,18 +136,22 @@ pub(crate) fn warmup_net_opts(net: &RetaimNet, device: &Device, warm_oracle: boo
         let eq = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
         let mask = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
 
-        let (lp, val, _bel) =
-            net.forward_search_with_belief(obs.clone(), tok.clone(), eq.clone(), mask.clone());
-        let _ = lp.slice([0..1, 0..1]).into_data();
-        let _ = val.slice(0..1).into_data();
+        if bsz == 1 {
+            let (lp, val, bel) =
+                net.forward_search_with_belief(obs.clone(), tok.clone(), eq.clone(), mask.clone());
+            let _ = Tensor::cat(vec![lp, val.unsqueeze_dim::<2>(1), bel], 1)
+                .slice([0..1, 0..1])
+                .into_data();
+        }
 
         let (lp_s, val_s) = if warm_oracle {
             net.forward_search(obs.clone(), tok.clone(), eq.clone(), mask.clone())
         } else {
             net.forward_search(obs, tok, eq, mask)
         };
-        let _ = lp_s.slice([0..1, 0..1]).into_data();
-        let _ = val_s.slice(0..1).into_data();
+        let _ = Tensor::cat(vec![lp_s, val_s.unsqueeze_dim::<2>(1)], 1)
+            .slice([0..1, 0..1])
+            .into_data();
 
         if warm_oracle {
             let obs_o = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
@@ -156,9 +161,16 @@ pub(crate) fn warmup_net_opts(net: &RetaimNet, device: &Device, warm_oracle: boo
             let mask_o = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
             let (lp_o, pwin_o, owin_o) =
                 net.forward_search_with_oracle(obs_o, tok_o, eq_o, priv_o, mask_o);
-            let _ = lp_o.slice([0..1, 0..1]).into_data();
-            let _ = pwin_o.slice(0..1).into_data();
-            let _ = owin_o.slice(0..1).into_data();
+            let _ = Tensor::cat(
+                vec![
+                    lp_o,
+                    pwin_o.unsqueeze_dim::<2>(1),
+                    owin_o.unsqueeze_dim::<2>(1),
+                ],
+                1,
+            )
+            .slice([0..1, 0..1])
+            .into_data();
         }
     }
     println!(
@@ -381,18 +393,7 @@ pub(crate) fn try_load_checkpoint_on_device(
         .with_critic_h3_blocks(critic_h3_blocks);
 
     let target_dtype = match precision {
-        Some(spec) => {
-            let lower = spec.to_ascii_lowercase();
-            if !matches!(
-                lower.as_str(),
-                "f16" | "fp16" | "half" | "bf16" | "bfloat16" | "f32" | "fp32"
-            ) {
-                return Err(format!(
-                    "invalid precision `{spec}` (expected f16, bf16, or f32)"
-                ));
-            }
-            parse_precision_dtype(spec)
-        }
+        Some(spec) => parse_precision_dtype(spec)?,
         None if cfg!(feature = "cuda") => FloatDType::BF16,
         None if cfg!(any(feature = "metal", feature = "wgpu")) => FloatDType::F16,
         None => FloatDType::F32,
@@ -465,6 +466,7 @@ enum EvalMsg {
 /// `true` on any abnormal exit (panic or unexpected termination).
 struct WorkerDeathGuard {
     worker_dead: Arc<AtomicBool>,
+    on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
     clean_shutdown: bool,
 }
 
@@ -482,6 +484,9 @@ impl Drop for WorkerDeathGuard {
                 );
             }
             let _ = std::io::Write::flush(&mut std::io::stderr());
+            if let Some(ref cb) = self.on_fatal {
+                cb();
+            }
         }
     }
 }
@@ -642,8 +647,21 @@ impl InferenceServer {
     }
 
     /// Spawn the inference worker thread with explicit oracle-leaf warmup control.
+    #[cfg(test)]
     pub fn spawn_with_init_opts<F>(
         warm_oracle: bool,
+        init_fn: F,
+    ) -> Result<(Self, InferenceClient), String>
+    where
+        F: FnOnce() -> Result<(Device, RetaimNet), String> + Send + 'static,
+    {
+        Self::spawn_with_init_opts_and_fatal(warm_oracle, None, init_fn)
+    }
+
+    /// Spawn the inference worker thread with oracle-leaf warmup and an abnormal-exit callback.
+    pub fn spawn_with_init_opts_and_fatal<F>(
+        warm_oracle: bool,
+        on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
         init_fn: F,
     ) -> Result<(Self, InferenceClient), String>
     where
@@ -665,6 +683,7 @@ impl InferenceServer {
                 };
                 let mut guard = WorkerDeathGuard {
                     worker_dead: Arc::clone(&worker_dead_thread),
+                    on_fatal,
                     clean_shutdown: false,
                 };
                 warmup_net_opts(&net, &device, warm_oracle);
@@ -714,12 +733,47 @@ impl Drop for InferenceServer {
     }
 }
 
+#[derive(Default)]
+struct WorkerStagingBuf {
+    obs: Vec<f32>,
+    tok: Vec<i32>,
+    eq: Vec<i32>,
+    mask: Vec<f32>,
+}
+
+impl WorkerStagingBuf {
+    fn with_capacity() -> Self {
+        Self {
+            obs: Vec::with_capacity(MAX_COALESCE_BATCH * ACTOR_OBS_DIM),
+            tok: Vec::with_capacity(MAX_COALESCE_BATCH * NUM_ENTITY_TOKENS),
+            eq: Vec::with_capacity(MAX_COALESCE_BATCH * CHAR_EQUIP_SLOTS),
+            mask: Vec::with_capacity(MAX_COALESCE_BATCH * ACTION_SPACE_SIZE),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.obs.clear();
+        self.tok.clear();
+        self.eq.clear();
+        self.mask.clear();
+    }
+}
+
+fn pad_in_place<T: Copy + Default>(buf: &mut Vec<T>, bsz: usize, padded_bsz: usize, stride: usize) {
+    if padded_bsz <= bsz {
+        return;
+    }
+    let extra = (padded_bsz - bsz) * stride;
+    buf.resize(buf.len() + extra, T::default());
+}
+
 fn process_leaves_batch(
     net: &RetaimNet,
     device: &Device,
     first: LeavesReq,
     rx: &Receiver<EvalMsg>,
     pending: &mut VecDeque<EvalMsg>,
+    staging: &mut WorkerStagingBuf,
 ) {
     let mut group = vec![first];
     let mut combined_bsz = group[0].bsz;
@@ -754,26 +808,45 @@ fn process_leaves_batch(
         return;
     }
 
-    let mut cat_obs = Vec::with_capacity(combined_bsz * ACTOR_OBS_DIM);
-    let mut cat_tok = Vec::with_capacity(combined_bsz * NUM_ENTITY_TOKENS);
-    let mut cat_eq = Vec::with_capacity(combined_bsz * CHAR_EQUIP_SLOTS);
-    let mut cat_mask = Vec::with_capacity(combined_bsz * ACTION_SPACE_SIZE);
+    staging.clear();
     for req in &group {
-        cat_obs.extend_from_slice(&req.obs);
-        cat_tok.extend_from_slice(&req.tok);
-        cat_eq.extend_from_slice(&req.eq);
-        cat_mask.extend_from_slice(&req.mask);
+        staging.obs.extend_from_slice(&req.obs);
+        staging.tok.extend_from_slice(&req.tok);
+        staging.eq.extend_from_slice(&req.eq);
+        staging.mask.extend_from_slice(&req.mask);
     }
-
-    let packed = run_leaves(
-        net,
-        device,
-        &cat_obs,
-        &cat_tok,
-        &cat_eq,
-        &cat_mask,
+    let padded_bsz = eval_batch_bucket(combined_bsz);
+    pad_in_place(&mut staging.obs, combined_bsz, padded_bsz, ACTOR_OBS_DIM);
+    pad_in_place(
+        &mut staging.tok,
         combined_bsz,
+        padded_bsz,
+        NUM_ENTITY_TOKENS,
     );
+    pad_in_place(&mut staging.eq, combined_bsz, padded_bsz, CHAR_EQUIP_SLOTS);
+    pad_in_place(
+        &mut staging.mask,
+        combined_bsz,
+        padded_bsz,
+        ACTION_SPACE_SIZE,
+    );
+
+    let obs_t =
+        Tensor::<1>::from_data(staging.obs.as_slice(), device).reshape([padded_bsz, ACTOR_OBS_DIM]);
+    let tok_t = Tensor::<1, Int>::from_data(staging.tok.as_slice(), device)
+        .reshape([padded_bsz, NUM_ENTITY_TOKENS]);
+    let eq_t = Tensor::<1, Int>::from_data(staging.eq.as_slice(), device)
+        .reshape([padded_bsz, CHAR_EQUIP_SLOTS]);
+    let msk_t = Tensor::<1>::from_data(staging.mask.as_slice(), device)
+        .reshape([padded_bsz, ACTION_SPACE_SIZE]);
+    let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
+    let packed_t = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
+    let mut packed: Vec<f32> = packed_t
+        .into_data()
+        .try_to_vec()
+        .unwrap_or_else(|e| panic!("inference leaves readback failed: {e:?}"));
+    packed.truncate(combined_bsz * LEAVES_STRIDE);
+
     let mut offset = 0usize;
     for req in group {
         let len = req.bsz * LEAVES_STRIDE;
@@ -790,6 +863,7 @@ fn worker_loop(
     warm_oracle: bool,
 ) -> bool {
     let mut pending: VecDeque<EvalMsg> = VecDeque::new();
+    let mut staging = WorkerStagingBuf::with_capacity();
     loop {
         let msg = if let Some(queued) = pending.pop_front() {
             queued
@@ -827,7 +901,7 @@ fn worker_loop(
             }
             EvalMsg::Leaves(req) => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    process_leaves_batch(&net, &device, req, &rx, &mut pending);
+                    process_leaves_batch(&net, &device, req, &rx, &mut pending, &mut staging);
                 }));
                 if let Err(payload) = res {
                     eprintln!(
@@ -1140,7 +1214,8 @@ mod tests {
         });
         tx.send(EvalMsg::Leaves(req8)).unwrap();
 
-        process_leaves_batch(&net, &device, req40, &rx, &mut pending);
+        let mut staging = WorkerStagingBuf::with_capacity();
+        process_leaves_batch(&net, &device, req40, &rx, &mut pending, &mut staging);
         assert_eq!(rx40.recv().unwrap().len(), 40 * LEAVES_STRIDE);
         assert!(
             rx8.try_recv().is_err(),
@@ -1151,7 +1226,7 @@ mod tests {
         let Some(EvalMsg::Leaves(popped30)) = pending.pop_front() else {
             panic!("expected Leaves(30) at front of pending");
         };
-        process_leaves_batch(&net, &device, popped30, &rx, &mut pending);
+        process_leaves_batch(&net, &device, popped30, &rx, &mut pending, &mut staging);
         assert_eq!(rx30.recv().unwrap().len(), 30 * LEAVES_STRIDE);
         assert!(
             rx8.try_recv().is_err(),
@@ -1180,7 +1255,7 @@ mod tests {
         .unwrap();
         tx2.send(EvalMsg::Leaves(req8_b)).unwrap();
 
-        process_leaves_batch(&net, &device, req40_b, &rx2, &mut pending2);
+        process_leaves_batch(&net, &device, req40_b, &rx2, &mut pending2, &mut staging);
         assert_eq!(rx40_b.recv().unwrap().len(), 40 * LEAVES_STRIDE);
         assert_eq!(pending2.len(), 1);
         assert!(matches!(pending2.front(), Some(EvalMsg::Leaves(_))));
@@ -1196,6 +1271,7 @@ mod tests {
         {
             let _g = WorkerDeathGuard {
                 worker_dead: Arc::clone(&dead),
+                on_fatal: None,
                 clean_shutdown: false,
             };
         }
@@ -1205,6 +1281,7 @@ mod tests {
         {
             let mut g = WorkerDeathGuard {
                 worker_dead: Arc::clone(&alive),
+                on_fatal: None,
                 clean_shutdown: false,
             };
             g.clean_shutdown = true;

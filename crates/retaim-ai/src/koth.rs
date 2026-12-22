@@ -973,7 +973,7 @@ pub fn extract_opponent_deck_from_gamelog_json(
         )
     })?;
 
-    let last_phase = get_field_ref(store, last_s, "phase").and_then(Value::as_str);
+    let _last_phase = get_field_ref(store, last_s, "phase").and_then(Value::as_str);
     let last_winner = get_field_ref(store, last_s, "winner").and_then(Value::as_i64);
     let last_round = get_field_ref(store, last_s, "roundNumber").and_then(Value::as_i64);
 
@@ -1014,9 +1014,7 @@ pub fn extract_opponent_deck_from_gamelog_json(
     };
     let final_round = hints.final_round.or(last_round).unwrap_or(0);
     let rpc_count = hints.rpc_count.unwrap_or(0);
-    let opp_conceded = outcome == "WIN"
-        && ((last_phase == Some("gameEnd") && last_winner == Some(my_who as i64))
-            || opp_alive_count > 0);
+    let opp_conceded = outcome == "WIN" && opp_alive_count > 0;
     let instant_forfeit = is_instant_forfeit(
         &outcome,
         opp_conceded,
@@ -1260,12 +1258,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
             }
             "--precision" => {
                 let raw = require_flag_val(args, &mut i, arg)?;
-                if !matches!(raw.as_str(), "f16" | "bf16" | "f32") {
-                    return Err(format!(
-                        "invalid value for --precision: `{raw}` (expected f16, bf16, or f32)"
-                    ));
-                }
-                cfg.precision = Some(raw);
+                let parsed: crate::checkpoint::InferPrecision = raw.parse()?;
+                cfg.precision = Some(parsed.as_str().to_string());
             }
             "--hide-deck" => cfg.reveal_deck = false,
             "--reveal-deck" => cfg.reveal_deck = true,
@@ -1317,19 +1311,13 @@ struct ResolvedModel {
 
 fn parse_upd_from_filename(path: &Path) -> Option<u64> {
     let fname = path.file_name()?.to_string_lossy();
-    let bytes = fname.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'u' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if let Ok(n) = fname[i + 1..j].parse::<u64>() {
-                return Some(n);
-            }
-        }
+    let idx = fname.rfind("_u")?;
+    let rest = &fname[idx + 2..];
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
     }
-    None
+    rest[..digits_len].parse::<u64>().ok()
 }
 
 fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<ResolvedModel, String> {
@@ -1440,6 +1428,7 @@ struct SharedState {
     shutdown_cv: Condvar,
     active_rooms: Mutex<HashMap<usize, RoomCleanupHandle>>,
     retry_rooms: Mutex<Vec<(usize, RoomCleanupHandle)>>,
+    reclaim_handle: Mutex<Option<thread::JoinHandle<()>>>,
     in_match_flags: HashMap<usize, Arc<AtomicBool>>,
     deployed_model: Mutex<DeployedState>,
     stolen_lock: Mutex<()>,
@@ -1790,7 +1779,9 @@ fn run_slot_loop(
         }
         let model = maybe_hot_reload(cfg, &upd_path, preset_cfg, shared, client, logger);
         if !client.is_alive() {
-            logger.log("FATAL: inference worker died; exiting slot loop.");
+            logger.log("FATAL: inference worker died; shutting down KOTH and reclaiming rooms.");
+            shared.trigger_shutdown();
+            shared.reclaim_idle_rooms("Fatal GPU worker exit");
             break;
         }
         let deck_cfg = match read_slot_deck(&slot_deck_path) {
@@ -1893,11 +1884,11 @@ fn run_slot_loop(
         if let Some(ref gamelog_json) = outcome.game_log_json
             && let Some(room_id) = outcome.room_id
         {
-            let outcome_hint = match outcome.outcome.as_str() {
-                "WIN" => Some("WIN"),
-                "LOSS" => Some("LOSS"),
-                "DRAW" => Some("DRAW"),
-                _ => None,
+            let outcome_hint = match outcome.outcome {
+                crate::MatchOutcome::Win => Some("WIN"),
+                crate::MatchOutcome::Loss => Some("LOSS"),
+                crate::MatchOutcome::Draw => Some("DRAW"),
+                crate::MatchOutcome::Unknown => None,
             };
             let hints = ExtractHints {
                 my_who: outcome.my_who,
@@ -1975,7 +1966,8 @@ fn run_slot_loop(
                             .open(&stolen_path)
                         {
                             Ok(mut f) => {
-                                if let Err(e) = writeln!(f, "{rec}") {
+                                let line = format!("{rec}\n");
+                                if let Err(e) = f.write_all(line.as_bytes()) {
                                     logger.log(&format!(
                                         "Failed to append {}: {e}",
                                         stolen_path.display()
@@ -2168,11 +2160,37 @@ pub fn run_koth_server(args: &[String]) {
             .flatten()
     };
 
+    let mut in_match_flags = HashMap::with_capacity(cfg.slots.len());
+    for &slot in &cfg.slots {
+        in_match_flags.insert(slot, Arc::new(AtomicBool::new(false)));
+    }
+    let shared = Arc::new(SharedState {
+        shutdown: AtomicBool::new(false),
+        shutdown_lock: Mutex::new(()),
+        shutdown_cv: Condvar::new(),
+        active_rooms: Mutex::new(HashMap::new()),
+        retry_rooms: Mutex::new(Vec::new()),
+        reclaim_handle: Mutex::new(None),
+        in_match_flags,
+        deployed_model: Mutex::new(DeployedState {
+            model: initial_model.clone(),
+            last_failed: None,
+        }),
+        stolen_lock: Mutex::new(()),
+    });
+
     // Start the single-device inference server strictly inside its own worker thread.
     let init_ckpt = initial_model.ckpt_path.clone();
     let init_prec = cfg.precision.clone();
-    let (infer_server, infer_client) =
-        match InferenceServer::spawn_with_init_opts(cfg.opp_oracle_leaf, move || {
+    let fatal_shared = Arc::clone(&shared);
+    let on_fatal: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        fatal_shared.trigger_shutdown();
+        fatal_shared.reclaim_idle_rooms("Fatal inference worker exit");
+    });
+    let (infer_server, infer_client) = match InferenceServer::spawn_with_init_opts_and_fatal(
+        cfg.opp_oracle_leaf,
+        Some(on_fatal),
+        move || {
             let device = init_optimal_device();
             let net = try_load_checkpoint_on_device(
                 &init_ckpt,
@@ -2184,31 +2202,14 @@ pub fn run_koth_server(args: &[String]) {
                 &device,
             )?;
             Ok((device, net))
-        }) {
-            Ok(pair) => pair,
-            Err(e) => {
-                eprintln!("[RetaimAI koth] failed to start inference server: {e}");
-                std::process::exit(1);
-            }
-        };
-
-    let mut in_match_flags = HashMap::with_capacity(cfg.slots.len());
-    for &slot in &cfg.slots {
-        in_match_flags.insert(slot, Arc::new(AtomicBool::new(false)));
-    }
-    let shared = Arc::new(SharedState {
-        shutdown: AtomicBool::new(false),
-        shutdown_lock: Mutex::new(()),
-        shutdown_cv: Condvar::new(),
-        active_rooms: Mutex::new(HashMap::new()),
-        retry_rooms: Mutex::new(Vec::new()),
-        in_match_flags,
-        deployed_model: Mutex::new(DeployedState {
-            model: initial_model,
-            last_failed: None,
-        }),
-        stolen_lock: Mutex::new(()),
-    });
+        },
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] failed to start inference server: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Unified SIGINT/SIGTERM handler: immediately deletes all idle waiting rooms across slots
     // while allowing active matches to finish naturally.
@@ -2218,9 +2219,15 @@ pub fn run_koth_server(args: &[String]) {
             std::process::exit(130);
         }
         let reclaim_shared = Arc::clone(&sig_shared);
-        let _ = std::thread::Builder::new()
+        if let Ok(jh) = std::thread::Builder::new()
             .name("retaim-reclaim".to_string())
-            .spawn(move || reclaim_shared.reclaim_idle_rooms("Shutdown signal received"));
+            .spawn(move || reclaim_shared.reclaim_idle_rooms("Shutdown signal received"))
+        {
+            *sig_shared
+                .reclaim_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(jh);
+        }
     });
 
     println!(
@@ -2307,6 +2314,14 @@ pub fn run_koth_server(args: &[String]) {
 
     for h in handles {
         let _ = h.join();
+    }
+    if let Some(jh) = shared
+        .reclaim_handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        let _ = jh.join();
     }
     shared.reclaim_idle_rooms("Final cleanup");
     infer_server.shutdown();
@@ -2668,6 +2683,7 @@ mod tests {
             shutdown_cv: Condvar::new(),
             active_rooms: Mutex::new(HashMap::new()),
             retry_rooms: Mutex::new(Vec::new()),
+            reclaim_handle: Mutex::new(None),
             in_match_flags: HashMap::new(),
             deployed_model: Mutex::new(DeployedState {
                 model: ResolvedModel {

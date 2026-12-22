@@ -479,6 +479,10 @@ fn fast_rms_inv<const D: usize>(x: &Tensor<D>, pure_f16_infer: bool) -> Tensor<D
             let mean_sq = x.clone().cast(FloatDType::F32).square().mean_dim(D - 1);
             (mean_sq + 1e-5f32).sqrt().recip().cast(FloatDType::F16)
         }
+    } else if x.dtype() == DType::BF16 {
+        // Match PyTorch BF16 autocast `F.rms_norm`: accumulate variance and normalize in F32.
+        let mean_sq = x.clone().cast(FloatDType::F32).square().mean_dim(D - 1);
+        (mean_sq + 1e-5f32).sqrt().recip().cast(FloatDType::BF16)
     } else {
         let mean_sq = x.clone().square().mean_dim(D - 1);
         (mean_sq + 1e-5f32).sqrt().recip()
@@ -502,8 +506,8 @@ fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
 
 #[inline]
 fn safe_attn_softmax(scores: Tensor<4>, w_dtype: FloatDType) -> Tensor<4> {
-    if w_dtype == FloatDType::F16 {
-        softmax(scores.cast(FloatDType::F32), 3).cast(FloatDType::F16)
+    if matches!(w_dtype, FloatDType::F16 | FloatDType::BF16) {
+        softmax(scores.cast(FloatDType::F32), 3).cast(w_dtype)
     } else {
         softmax(scores, 3)
     }
