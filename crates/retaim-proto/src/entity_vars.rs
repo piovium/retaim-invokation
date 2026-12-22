@@ -95,7 +95,9 @@ pub fn reconcile_entity_vars<const K: usize>(
         }
     }
 
-    // 3. Authoritative `has_usage_per_round == false` zeroes all `usagePerRound*` vars
+    // 3. Authoritative `has_usage_per_round == false` zeroes all `usagePerRound*` vars;
+    // when `has_usage_per_round == true` on a single-`usagePerRound*` entity, self-heal
+    // any stale `<= 0` tracked value back to `initial.max(1)`.
     if !ent.has_usage_per_round {
         for (uslot, vc) in ed.var_configs.iter().enumerate() {
             if uslot < K
@@ -106,6 +108,27 @@ pub fn reconcile_entity_vars<const K: usize>(
             {
                 vars[uslot] = 0;
             }
+        }
+    } else {
+        let mut usage_count = 0usize;
+        let mut single_slot = None;
+        for (uslot, vc) in ed.var_configs.iter().enumerate() {
+            if uslot < K
+                && (vc.var_id == VAR_USAGEPERROUND
+                    || vc.var_id == VAR_USAGEPERROUND1
+                    || vc.var_id == VAR_USAGEPERROUND2)
+            {
+                usage_count += 1;
+                single_slot = Some(uslot);
+            }
+        }
+        if usage_count == 1
+            && let Some(uslot) = single_slot
+            && explicitly_set_slot != Some(uslot)
+            && vars[uslot] <= 0
+        {
+            let vc = &ed.var_configs[uslot];
+            vars[uslot] = vc.initial.max(1).clamp(vc.lower, vc.upper);
         }
     }
 

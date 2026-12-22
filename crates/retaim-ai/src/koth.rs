@@ -2076,19 +2076,37 @@ fn run_slot_loop(
                 "fetch_game_log skipped/unavailable for room #{room_id} (outcome={}, exit_ok={}, err={:?})",
                 outcome.outcome, outcome.exit_ok, outcome.error
             ));
+        } else if !outcome.was_in_match
+            && !outcome.exit_ok
+            && (!is_not_found_404(outcome.error.as_deref())
+                || session_duration < Duration::from_secs(HEALTHY_SESSION_SECS))
+        {
+            logger.log(&format!(
+                "Pre-match SSE disconnect (room={:?}, dur={:.1}s, err={:?})",
+                outcome.room_id,
+                session_duration.as_secs_f64(),
+                outcome.error
+            ));
         }
 
         if shared.is_stopping() || !client.is_alive() {
             break;
         }
 
+        let rapid_pre_match_err = is_rapid_pre_match_error(
+            outcome.was_in_match,
+            outcome.exit_ok,
+            session_duration,
+            outcome.error.as_deref(),
+        );
         let healthy = outcome.room_id.is_some()
             && (extracted_ok
                 || (!outcome.saw_conflict_409
                     && outcome.exit_ok
                     && session_duration >= Duration::from_secs(HEALTHY_SESSION_SECS)));
         let had_room_failure = outcome.room_id.is_none()
-            || (outcome.saw_conflict_409 && !extracted_ok && !outcome.exit_ok);
+            || (outcome.saw_conflict_409 && !extracted_ok && !outcome.exit_ok)
+            || rapid_pre_match_err;
 
         if healthy {
             no_room_backoff_attempts = 0;
@@ -2128,6 +2146,25 @@ fn run_slot_loop(
             }
         }
     }
+}
+
+fn is_not_found_404(err: Option<&str>) -> bool {
+    err.is_some_and(|e| {
+        let lower = e.to_ascii_lowercase();
+        lower.contains("404") || lower.contains("not found")
+    })
+}
+
+fn is_rapid_pre_match_error(
+    was_in_match: bool,
+    exit_ok: bool,
+    session_duration: Duration,
+    err: Option<&str>,
+) -> bool {
+    !was_in_match
+        && !exit_ok
+        && session_duration < Duration::from_secs(HEALTHY_SESSION_SECS)
+        && !is_not_found_404(err)
 }
 
 /// Entry point for `retaim-ai koth [OPTIONS]`.
@@ -3089,5 +3126,49 @@ mod tests {
         .expect("standalone R15 draw should parse");
         assert_eq!(draw_ext.outcome, "DRAW");
         assert!(!draw_ext.opp_conceded);
+    }
+
+    #[test]
+    fn rapid_pre_match_error_excludes_normal_404_and_long_sessions() {
+        assert!(is_not_found_404(Some(
+            "HTTP status client error (404 Not Found)"
+        )));
+        assert!(is_not_found_404(Some("room not found")));
+        assert!(!is_not_found_404(Some("502 Bad Gateway")));
+        assert!(!is_not_found_404(None));
+
+        // Rapid non-404 pre-match disconnect triggers backoff.
+        assert!(is_rapid_pre_match_error(
+            false,
+            false,
+            Duration::from_secs(5),
+            Some("502 Bad Gateway")
+        ));
+        // Normal 5-min 404 expiry never triggers backoff.
+        assert!(!is_rapid_pre_match_error(
+            false,
+            false,
+            Duration::from_secs(304),
+            Some("HTTP 404 Not Found")
+        ));
+        // Young 404 or long non-404 or clean exit never triggers backoff.
+        assert!(!is_rapid_pre_match_error(
+            false,
+            false,
+            Duration::from_secs(10),
+            Some("404 Not Found")
+        ));
+        assert!(!is_rapid_pre_match_error(
+            false,
+            false,
+            Duration::from_secs(120),
+            Some("idle timeout")
+        ));
+        assert!(!is_rapid_pre_match_error(
+            true,
+            false,
+            Duration::from_secs(5),
+            Some("502 Bad Gateway")
+        ));
     }
 }

@@ -5774,7 +5774,7 @@ fn opp_legend_hint_tracks_slot0_only_impossible_and_mulligan_unconstrained() {
     );
     assert_eq!(session.opp_legend_hint(&st), OppLegendHint::Impossible);
 
-    // Subcase B: slot 0 mulliganed back to pile without revealing def_id => Unconstrained.
+    // Subcase B: slot 0 mulliganed back to pile without revealing def_id (pile exposes id: 500) => Unconstrained.
     let mut st_mul = sample_pb_state();
     st_mul.round_number = 0;
     st_mul.phase = pb::PhaseType::InitHands as i32;
@@ -5788,6 +5788,7 @@ fn opp_legend_hint_tracks_slot0_only_impossible_and_mulligan_unconstrained() {
         0,
     );
     st_mul.player[1].hand_card = make_hidden_hand(&[501, 502, 503, 504, 505]);
+    st_mul.player[1].pile_card = make_hidden_hand(&[500]);
     session_mul.observe_notification(
         &pb::Notification {
             state: Some(st_mul.clone()),
@@ -5821,6 +5822,27 @@ fn opp_legend_hint_tracks_slot0_only_impossible_and_mulligan_unconstrained() {
     assert_eq!(
         session_mul.opp_legend_hint(&st_mul),
         OppLegendHint::Unconstrained
+    );
+
+    // Subcase B2: slot 0 hidden-removed (e.g. ElementalTuning / Discard) and absent from both
+    // hand_card and pile_card => Impossible.
+    let mut st_tuned = sample_pb_state();
+    st_tuned.round_number = 0;
+    st_tuned.phase = pb::PhaseType::InitHands as i32;
+    st_tuned.player[1].hand_card = make_hidden_hand(&[500, 501, 502, 503, 504]);
+    st_tuned.player[1].pile_card = make_hidden_hand(&[600, 601]);
+    let mut session_tuned = ShadowSession::new(0, None);
+    session_tuned.observe_notification(
+        &pb::Notification {
+            state: Some(st_tuned.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    st_tuned.player[1].hand_card = make_hidden_hand(&[501, 502, 503, 504]);
+    assert_eq!(
+        session_tuned.opp_legend_hint(&st_tuned),
+        OppLegendHint::Impossible
     );
 
     // Subcase C: legend_used => Impossible even while slot 0 remains in hand.
@@ -7016,5 +7038,310 @@ fn v6_final_regression_plunging_uninit_overflow_round_first_and_steal_swap() {
                 .iter()
                 .all(|c| c.is_revealed),
         "swapped hand cards must all be marked is_revealed=true"
+    );
+}
+
+#[test]
+fn auto_dec_usage_per_round_tracks_hidden_var_dedups_and_resets() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::generated::meta::VAR_USAGEPERROUND;
+    use retaim_proto::entity_vars::reconcile_entity_vars;
+    use retaim_proto::session::ShadowSession;
+
+    let reg = &REGISTRY_V2;
+    let eidx = reg.find_entity(312043).expect("312043 Nymph's Dream");
+
+    // 1. `reconcile_entity_vars` self-heals a single-slot stale `<= 0` var when `has_usage_per_round == true`.
+    let ent_true = pb::EntityState {
+        id: 701,
+        definition_id: 312043,
+        has_usage_per_round: true,
+        ..Default::default()
+    };
+    let healed = reconcile_entity_vars::<6>(reg, eidx, &ent_true, &[(VAR_USAGEPERROUND, 0)]);
+    assert_eq!(
+        healed[0], 2,
+        "single-slot stale 0 must self-heal to initial=2"
+    );
+
+    // 2. Hidden `AUTO_DEC_USAGE_PER_ROUND` decrements on `SkillUsed` (2 -> 1), dedups Pass-1
+    // `ModifyEntityVar`, resets on closing `onRoundEnd`, and clears on `Unequip`.
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[0].character[0].entity.push(ent_true.clone());
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    let skill_used_em = || pb::ExposedMutation {
+        mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+            who: 0,
+            caller_id: 701,
+            caller_definition_id: 312043,
+            skill_definition_id: 312043,
+            skill_type: pb::SkillType::Triggered as i32,
+            triggered_on: Some("onUseSkill".to_string()),
+        })),
+    };
+
+    // First SkillUsed without ModifyEntityVar: 2 -> 1.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![skill_used_em()],
+        },
+        0,
+    );
+    let vars = session
+        .tracked_entity_vars(701)
+        .expect("entity 701 tracked");
+    assert_eq!(
+        vars.iter()
+            .find(|(k, _)| *k == VAR_USAGEPERROUND)
+            .map(|(_, v)| *v),
+        Some(1)
+    );
+
+    // Same-notification ModifyEntityVar + SkillUsed must NOT double-decrement (stays 1).
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                        pb::ModifyEntityVarEm {
+                            entity_id: 701,
+                            entity_definition_id: 312043,
+                            variable_name: "usagePerRound".to_string(),
+                            variable_value: 1,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                skill_used_em(),
+            ],
+        },
+        0,
+    );
+    let vars = session.tracked_entity_vars(701).unwrap();
+    assert_eq!(
+        vars.iter()
+            .find(|(k, _)| *k == VAR_USAGEPERROUND)
+            .map(|(_, v)| *v),
+        Some(1)
+    );
+
+    // Closing `onRoundEnd` resets usagePerRound back to initial=2.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onRoundEnd".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let vars = session.tracked_entity_vars(701).unwrap();
+    assert_eq!(
+        vars.iter()
+            .find(|(k, _)| *k == VAR_USAGEPERROUND)
+            .map(|(_, v)| *v),
+        Some(2)
+    );
+
+    // `MoveEntity(Unequip)` clears tracked vars so re-equip starts fresh.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        from_who: 0,
+                        from_where: pb::EntityArea::Character as i32,
+                        to_who: 0,
+                        to_where: pb::EntityArea::Hand as i32,
+                        reason: pb::MoveEntityReason::Unequip as i32,
+                        entity: Some(ent_true),
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert!(session.tracked_entity_vars(701).unwrap().is_empty());
+}
+
+#[test]
+fn chained_select_card_advances_continuation_shadow_and_clears_on_drift() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::session::ShadowSession;
+
+    // 331006 (Bloom Blessing) is triggered on Dendro/Hydro reaction and enqueues EndPhase SelectCard?
+    // Verify using `ChangePhase(End)` + `prev_state` holding an EndPhase-free or active shadow:
+    // specifically test that `end_phase_shadow` uses `allow_missing_req = true` and preserves `can_charged`.
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    // Give player 0 an odd number of dice (3) while `can_charged[0]` was latched true (even=8).
+    st.player[0].dice = vec![pb::DiceType::Omni as i32; 3];
+    st.player[0].declared_end = true;
+    st.player[1].declared_end = true;
+    // Set up an EndPhase SelectCard prompt on a synthetic 331006 card choice? Wait: we can trigger
+    // `end_phase_shadow` cleanly via `331006` only if an EndPhase reaction fires; instead verify
+    // the exact `try_replay_continuation_shadow` SelectCard candidate-patching contract via `332040`
+    // chained Action-phase `SelectCard` (step 1 -> step 2) AND verify random-draw `332057` clears it.
+    let mut session = ShadowSession::new(0, None);
+    st.player[0].dice = vec![pb::DiceType::Omni as i32; 6];
+    st.player[0].declared_end = false;
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 950,
+        definition_id: 332040, // Eremite Teatime: up to 3 chained SelectCards!
+        ..Default::default()
+    }];
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 950,
+                    card_definition_id: 332040,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    // Record Action choice (PlayCard 332040 at IDX_PLAY_BASE).
+    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE);
+
+    // Step 1 SelectCard prompt from 332040 (real wire: 2 dice consumed + EventCardPlayed emitted).
+    let mut st_sel1 = st.clone();
+    st_sel1.player[0].dice = vec![pb::DiceType::Omni as i32; 4];
+    st_sel1.player[0].hand_card.clear();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_sel1.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 950,
+                            definition_id: 332040,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let req_sel1 = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![333001, 333002],
+        })),
+    };
+    let g1 = session
+        .try_replay_continuation_shadow(&st_sel1, &req_sel1)
+        .expect("step 1 SelectCard replay must succeed for 332040");
+    assert!(matches!(
+        g1.state.waiting,
+        WaitingV2::SelectCard {
+            who: 0,
+            count: 2,
+            ..
+        }
+    ));
+    assert!(matches!(
+        g1.stack.pending_request,
+        Some(PendingRequestCtx::SelectCard {
+            who: 0,
+            count: 2,
+            ..
+        })
+    ));
+
+    // Advance `prev_own_action_shadow` via `observe_own_response` choosing option 0 (idx 116).
+    let choice_idx = 116usize;
+    assert_ne!(
+        g1.legal_action_bits(&REGISTRY_V2) & (1u128 << choice_idx),
+        0
+    );
+    session.observe_own_response(&st_sel1, &req_sel1, choice_idx);
+
+    // Step 2 SelectCard prompt after picking 333001 (added to hand).
+    let mut st_sel2 = st_sel1.clone();
+    st_sel2.player[0].hand_card.push(pb::EntityState {
+        id: 951,
+        definition_id: 333001,
+        ..Default::default()
+    });
+    let req_sel2 = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![311101, 311201],
+        })),
+    };
+    let g2 = session
+        .try_replay_continuation_shadow(&st_sel2, &req_sel2)
+        .expect("step 2 chained SelectCard replay must succeed");
+    assert!(matches!(
+        g2.state.waiting,
+        WaitingV2::SelectCard {
+            who: 0,
+            count: 2,
+            ..
+        }
+    ));
+
+    // Drift on step 2 (wrong hand def_id) must fail-closed AND clear `prev_own_action_shadow`.
+    let mut st_drift = st_sel2.clone();
+    st_drift.player[0].hand_card[0].definition_id = 333004;
+    session.observe_own_response(&st_drift, &req_sel2, choice_idx);
+    assert!(
+        session
+            .try_replay_continuation_shadow(&st_sel2, &req_sel2)
+            .is_none(),
+        "drifted SelectCard in observe_own_response must clear prev_own_action_shadow"
     );
 }

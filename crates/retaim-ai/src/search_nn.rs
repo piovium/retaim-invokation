@@ -1614,9 +1614,12 @@ fn sample_belief_determinization_with_prepped(
     } else if rem_dice > 0 {
         let mut weights = [0.0f32; 8];
         let mut w_sum = 0.0f32;
-        for (dst, &raw) in weights.iter_mut().zip(root_belief[..8].iter()) {
+        for (i, (dst, &raw)) in weights.iter_mut().zip(root_belief[..8].iter()).enumerate() {
+            let pinned_lane = if i == 7 { 0 } else { i + 1 };
             let w = if raw.is_finite() {
-                raw.clamp(0.0, 4.0) * 4.0 + 0.005 * (total_dice as f32)
+                let residual =
+                    (raw.clamp(0.0, 4.0) * 4.0 - f32::from(pinned_counts[pinned_lane])).max(0.0);
+                residual + 0.005 * f32::from(rem_dice)
             } else {
                 0.125
             };
@@ -7649,5 +7652,56 @@ mod tests {
         assert_eq!(rem_pool.count(DiceKind::OmniOrAligned), 0);
         assert_eq!(rem_pool.count(DiceKind::Pyro), 2);
         assert_eq!(rem_pool.total(), 2);
+    }
+
+    #[test]
+    fn sample_belief_det_small_dice_subtracts_pinned_counts() {
+        let reg = &retaim_core::REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            retaim_core::v2::state::GameConfigV2::default(),
+            7,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 3);
+
+        // Belief predicts 1 Omni (0.25*4=1.0) and 2 Pyro (0.5*4=2.0).
+        // With 1 Omni already pinned, remaining 2 dice should overwhelmingly be Pyro,
+        // not double-counting Omni.
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        belief[2] = 0.5; // Pyro (lane 3)
+        belief[7] = 0.25; // Omni (lane 0)
+        let mut pool = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+        pool.min_known_dice = [0u8; 8];
+        pool.min_known_dice[0] = 1; // 1 Omni pinned
+
+        let mut rng = MinStdRng::new(12345);
+        let mut total_omni = 0u32;
+        let mut total_pyro = 0u32;
+        for _ in 0..200 {
+            let det = sample_belief_determinization_with_prepped(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool),
+                None,
+                true,
+                &mut rng,
+            );
+            total_omni += u32::from(det.state.players[1].dice.count(DiceKind::OmniOrAligned));
+            total_pyro += u32::from(det.state.players[1].dice.count(DiceKind::Pyro));
+        }
+        // Only the 200 pinned Omni dice should appear (+ tiny ~0.005 epsilon noise).
+        assert!(total_omni <= 210, "expected ~200 omni, got {total_omni}");
+        assert!(total_pyro >= 380, "expected ~400 pyro, got {total_pyro}");
     }
 }

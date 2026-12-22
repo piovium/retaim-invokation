@@ -228,13 +228,25 @@ fn build_http_client() -> Result<Client, String> {
         .map_err(|e| format!("failed to build HTTP client: {e}"))
 }
 
+fn shared_sse_client() -> Result<Client, String> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = build_sse_client()?;
+    Ok(CLIENT.get_or_init(|| c).clone())
+}
+
 fn build_sse_client() -> Result<Client, String> {
     // Keep SSE timeout-free (`timeout(None)`); idle-read timeout is enforced per-line in
     // `run_match_full_with_idle_timeout` via `mpsc::Receiver::recv_timeout` because
     // `reqwest::blocking::ClientBuilder` has no `.read_timeout()` and local TUN proxies
     // can ACK TCP keepalives while upstream is dead.
+    // Disable idle pooling so completed SSE sockets are never reused past the server's
+    // 65s `keepAliveTimeout`.
     Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(0)
         .tcp_keepalive(Some(Duration::from_secs(15)))
         .timeout(None)
         .build()
@@ -282,7 +294,7 @@ impl ServerBotClient {
         options: &CreateRoomOptions,
     ) -> Result<(Self, i64), String> {
         let http = shared_http_client()?;
-        let sse_http = build_sse_client()?;
+        let sse_http = shared_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms");
         let resp: GuestCreateResp = http
@@ -320,7 +332,7 @@ impl ServerBotClient {
         deck: &DeckPayload,
     ) -> Result<Self, String> {
         let http = shared_http_client()?;
-        let sse_http = build_sse_client()?;
+        let sse_http = shared_sse_client()?;
         let api_base = normalize_api_base(base_url);
         let url = format!("{api_base}/rooms/{room_id}/players");
         let resp: GuestJoinResp = http

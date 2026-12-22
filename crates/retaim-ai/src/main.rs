@@ -1567,7 +1567,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 match client.cleanup_handle().delete_if_waiting() {
                     Ok(DeleteRoomOutcome::Deleted) => {
                         println!(
-                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop; deleted old waiting room {cur_room_id} before recreating."
+                            "[RetaimAI]{tag_sp}{pfx} Idle SSE drop ({e}); deleted old waiting room {cur_room_id} before recreating."
                         );
                     }
                     Ok(DeleteRoomOutcome::NotFound | DeleteRoomOutcome::NotWaiting) => {}
