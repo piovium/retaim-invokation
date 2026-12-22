@@ -3102,7 +3102,7 @@ impl ShadowSession {
                     }
                     let def_idx = reg.find_entity(did).unwrap_or(fallback_card);
                     let tracked_vars = rec_opt.map_or(&[][..], |r| r.vars.as_slice());
-                    let v = reconcile_entity_vars::<3>(reg, def_idx, hc, tracked_vars);
+                    let v = reconcile_entity_vars::<4>(reg, def_idx, hc, tracked_vars);
                     let ni = is_gen
                         || (!ps.initial_pile_defs.is_empty()
                             && !ps.initial_pile_defs.as_slice().contains(&def_idx));
@@ -3122,9 +3122,9 @@ impl ShadowSession {
                                     | CardOrigin::ReturnedGeneratedToInitial
                             )
                         });
-                        (def_idx, [0; 3], is_non_initial, true)
+                        (def_idx, [0; 4], is_non_initial, true)
                     } else {
-                        (fallback_card, [0; 3], false, false)
+                        (fallback_card, [0; 4], false, false)
                     }
                 };
                 let card_uid = alloc_uid();
@@ -3263,9 +3263,9 @@ impl ShadowSession {
                             _ => (false, false),
                         };
                         let vars = if uninit_vars {
-                            [0; 3]
+                            [0; 4]
                         } else {
-                            reconcile_entity_vars::<3>(reg, def_idx, pb_c, rec.vars.as_slice())
+                            reconcile_entity_vars::<4>(reg, def_idx, pb_c, rec.vars.as_slice())
                         };
                         resolved_slots.push(Some(CardInst {
                             uid: alloc_uid(),
@@ -3336,7 +3336,7 @@ impl ShadowSession {
                             not_initial: false,
                             uninit_vars: false,
                             is_revealed: false,
-                            vars: [0; 3],
+                            vars: [0; 4],
                         });
                     }
                 }
@@ -3349,7 +3349,7 @@ impl ShadowSession {
                         not_initial: false,
                         uninit_vars: false,
                         is_revealed: false,
-                        vars: [0; 3],
+                        vars: [0; 4],
                     });
                 }
             }

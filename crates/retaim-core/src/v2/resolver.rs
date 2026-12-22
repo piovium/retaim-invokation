@@ -286,23 +286,29 @@ impl ContStack {
         if slice.is_empty() {
             return;
         }
+        if (self.frames_len as usize) >= MAX_CONT_FRAMES {
+            debug_assert!(false, "ContStack frame arena overflow in push_events_slice");
+            return;
+        }
         let start = self.events_len;
         let mut cur = start as usize;
         for &ev in slice {
             if cur >= MAX_EVENT_ARENA {
+                debug_assert!(false, "ContStack event arena overflow");
                 break;
             }
             self.events[cur] = ev;
             cur += 1;
         }
         let end = cur as u8;
-        if end > start {
-            self.events_len = end;
-            self.push_frame(ContFrame::ResolveEvents {
+        if end > start
+            && self.push_frame(ContFrame::ResolveEvents {
                 ev_start: start,
                 ev_cur: start,
                 ev_end: end,
-            });
+            })
+        {
+            self.events_len = end;
         }
     }
 
@@ -318,24 +324,30 @@ impl ContStack {
         entries: &[TriggerEntry],
         post_clear_plunging_who: u8,
     ) {
+        if (self.frames_len as usize) >= MAX_CONT_FRAMES {
+            debug_assert!(false, "ContStack frame arena overflow in push_triggers");
+            return;
+        }
         let start = self.triggers_len;
         let mut cur = start as usize;
         for &tr in entries {
             if cur >= MAX_TRIGGER_ARENA {
+                debug_assert!(false, "ContStack trigger arena overflow");
                 break;
             }
             self.triggers[cur] = tr;
             cur += 1;
         }
         let end = cur as u16;
-        self.triggers_len = end;
-        self.push_frame(ContFrame::IterTriggers {
+        if self.push_frame(ContFrame::IterTriggers {
             event,
             trig_start: start,
             trig_cur: start,
             trig_end: end,
             post_clear_plunging_who,
-        });
+        }) {
+            self.triggers_len = end;
+        }
     }
 }
 

@@ -2443,7 +2443,7 @@ mod tests {
                     uid: crate::v2::types::Uid(500 + i as u16),
                     def_idx: REGISTRY_V2.find_entity(oid).unwrap(),
                     entry_status: crate::v2::types::EntryStatusKind::Settled,
-                    vars: [0; 3],
+                    vars: [0; 4],
                     not_initial: false,
                     uninit_vars: false,
                     is_revealed: false,
@@ -2856,7 +2856,7 @@ mod tests {
                 not_initial: false,
                 uninit_vars: false,
                 is_revealed: false,
-                vars: [1, 2, 3],
+                vars: [1, 2, 3, 0],
             });
         game.state.players[0]
             .hands
@@ -2867,7 +2867,7 @@ mod tests {
                 not_initial: true,
                 uninit_vars: false,
                 is_revealed: true,
-                vars: [4, 5, 6],
+                vars: [4, 5, 6, 0],
             });
 
         let mut a0 = [0.0f32; ACTOR_OBS_DIM];
@@ -2903,8 +2903,8 @@ mod tests {
 
         // Zero leak: mutating unrevealed card def_idx + revealed card vars/not_initial must NOT alter obs
         game.state.players[0].hands.as_mut_slice()[0].def_idx = sweet_madame;
-        game.state.players[0].hands.as_mut_slice()[0].vars = [9, 9, 9];
-        game.state.players[0].hands.as_mut_slice()[1].vars = [8, 8, 8];
+        game.state.players[0].hands.as_mut_slice()[0].vars = [9, 9, 9, 0];
+        game.state.players[0].hands.as_mut_slice()[1].vars = [8, 8, 8, 0];
         game.state.players[0].hands.as_mut_slice()[1].not_initial = false;
         let mut a1 = [0.0f32; ACTOR_OBS_DIM];
         let mut t1 = [0i32; NUM_ENTITY_TOKENS];
@@ -3076,21 +3076,21 @@ mod tests {
             hc.def_idx = legend_def;
             hc.not_initial = !hc.not_initial;
             hc.uninit_vars = !hc.uninit_vars;
-            hc.vars = [7, 8, 9];
+            hc.vars = [7, 8, 9, 0];
         }
         // 3. Opponent pile card def_idx / not_initial / uninit_vars / vars + initial_pile_defs
         if let Some(pc) = mut_st.players[1].pile.as_mut_slice().first_mut() {
             pc.def_idx = paimon;
             pc.not_initial = !pc.not_initial;
             pc.uninit_vars = !pc.uninit_vars;
-            pc.vars = [3, 4, 5];
+            pc.vars = [3, 4, 5, 0];
         }
         mut_st.players[1].initial_pile_defs.clear();
         mut_st.players[1].initial_pile_defs.push(sweet_madame);
         // 4. Own hand vars/uninit_vars & own pile permutation
         if let Some(hc) = mut_st.players[0].hands.as_mut_slice().first_mut() {
             hc.uninit_vars = !hc.uninit_vars;
-            hc.vars = [5, 6, 7];
+            hc.vars = [5, 6, 7, 0];
         }
         if mut_st.players[0].pile.len() >= 2 {
             mut_st.players[0].pile.as_mut_slice().swap(0, 1);
@@ -3291,7 +3291,7 @@ mod tests {
                     not_initial: false,
                     uninit_vars: false,
                     is_revealed: false,
-                    vars: [i as i32, (i + 1) as i32, (i + 2) as i32],
+                    vars: [i as i32, (i + 1) as i32, (i + 2) as i32, 0],
                 });
             }
             st.players[1].supports.push(SupportInst {
@@ -3333,14 +3333,14 @@ mod tests {
                 if !hc.is_revealed {
                     let pick = ((seed as usize) + i * 3 + 5) % alt_card_defs.len();
                     hc.def_idx = alt_card_defs[pick];
-                    hc.vars = [99 + i as i32, -42, 777];
+                    hc.vars = [99 + i as i32, -42, 777, 0];
                 }
             }
             let pile = mut_st.players[1].pile.as_mut_slice();
             if pile.len() >= 2 {
                 pile.reverse();
                 pile[0].def_idx = alt_card_defs[((seed as usize) + 7) % alt_card_defs.len()];
-                pile[0].vars = [12, 34, 56];
+                pile[0].vars = [12, 34, 56, 0];
             }
             mut_st.waiting = WaitingV2::RerollDice {
                 who: 0,

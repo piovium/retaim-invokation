@@ -462,7 +462,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
                     .as_object()
                     .map(|m| vars_from_json(reg, m))
                     .unwrap_or_default();
-                let vars = compute_inserted_vars::<3>(ed.var_configs, None, &ov, false);
+                let vars = compute_inserted_vars::<4>(ed.var_configs, None, &ov, false);
                 let not_initial = match init_counts.get_mut(&didx) {
                     Some(c) if *c > 0 => {
                         *c -= 1;
@@ -511,7 +511,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
                     .as_object()
                     .map(|m| vars_from_json(reg, m))
                     .unwrap_or_default();
-                let vars = compute_inserted_vars::<3>(ed.var_configs, None, &ov, false);
+                let vars = compute_inserted_vars::<4>(ed.var_configs, None, &ov, false);
                 let not_initial = match init_counts.get_mut(&didx) {
                     Some(c) if *c > 0 => {
                         *c -= 1;

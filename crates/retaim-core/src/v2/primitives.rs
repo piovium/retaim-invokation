@@ -301,7 +301,7 @@ pub fn write_var_raw(
                 let slot = find_var_slot(edef.var_configs, var_id)?;
                 let vc = edef.var_configs[slot];
                 let clamped = new_val.clamp(vc.lower, vc.upper);
-                let old = hc.vars[slot];
+                let old = *hc.vars.get(slot)?;
                 hc.vars[slot] = clamped;
                 return Some((
                     old,
@@ -320,7 +320,7 @@ pub fn write_var_raw(
                 let slot = find_var_slot(edef.var_configs, var_id)?;
                 let vc = edef.var_configs[slot];
                 let clamped = new_val.clamp(vc.lower, vc.upper);
-                let old = pc.vars[slot];
+                let old = *pc.vars.get(slot)?;
                 pc.vars[slot] = clamped;
                 return Some((
                     old,
@@ -694,7 +694,7 @@ pub fn remove_entity_to_graveyard(
             let p = &mut state.players[who as usize];
             let ent = p.hands.remove(pos);
             let mut vars = [0i32; 6];
-            vars[..3].copy_from_slice(&ent.vars);
+            vars[..4].copy_from_slice(&ent.vars);
             let area = EntityArea {
                 who,
                 kind: AreaKind::Hands,
@@ -721,7 +721,7 @@ pub fn remove_entity_to_graveyard(
             let p = &mut state.players[who as usize];
             let ent = p.pile.remove(pos);
             let mut vars = [0i32; 6];
-            vars[..3].copy_from_slice(&ent.vars);
+            vars[..4].copy_from_slice(&ent.vars);
             let area = EntityArea {
                 who,
                 kind: AreaKind::Pile,

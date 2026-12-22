@@ -531,8 +531,9 @@ impl GameV2 {
             let mut pile_attached = [false; MAX_PILE];
             for (i, &c) in p.hands.as_slice().iter().enumerate() {
                 let has_att = p.attachments.iter().any(|a| a.host_uid == c.uid);
-                hand_attached[i] = has_att;
-                if !has_att {
+                let pinned = has_att || c.is_revealed;
+                hand_attached[i] = pinned;
+                if !pinned {
                     pool[pool_n] = c;
                     pool_n += 1;
                 }

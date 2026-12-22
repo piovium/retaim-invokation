@@ -58,6 +58,17 @@ impl<T: Copy, const N: usize> FixedVec<T, N> {
         true
     }
 
+    /// Push element, asserting non-overflow in debug/test builds while degrading cleanly in release.
+    #[inline(always)]
+    pub fn push_checked(&mut self, value: T) -> bool {
+        debug_assert!(
+            (self.len as usize) < N,
+            "FixedVec<_, {N}> overflow (len={})",
+            self.len
+        );
+        self.push(value)
+    }
+
     #[inline(always)]
     pub fn pop(&mut self) -> Option<T> {
         if self.len == 0 {

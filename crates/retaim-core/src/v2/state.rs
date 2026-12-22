@@ -354,7 +354,7 @@ pub struct CardInst {
     /// (e.g. returned from board via `unequip`/`unsupport`, stolen, or explicit wire `def_id != 0`).
     /// Never serialized into canonical JSON; matches `ShadowSession` 1:1 for zero-leak train-serve parity.
     pub is_revealed: bool,
-    pub vars: [i32; 3],
+    pub vars: [i32; 4],
 }
 
 /// Pooled attachment instance (all 6 attachment types have at most 1 var: `layer`).
@@ -553,7 +553,49 @@ impl PlayerStateV2 {
         }
         mask
     }
+
+    #[inline(always)]
+    pub fn invalidate_listen(&mut self) {
+        self.listen_dirty = true;
+    }
+
+    #[inline(always)]
+    pub fn add_on_stage_listen(&mut self, mask: u64) {
+        self.listen_mask |= mask;
+    }
+
+    #[inline(always)]
+    pub fn add_hand_pile_listen(&mut self, mask: u64) {
+        self.listen_mask |= mask;
+        self.hand_pile_listen_mask |= mask;
+    }
 }
+
+// Compile-time capacity proofs over `REGISTRY_V2`: fail `cargo build` immediately if any
+// future upstream patch introduces an entity whose variable count overflows its inline array.
+const _: () = {
+    let reg = &crate::REGISTRY_V2;
+    let mut i = 0;
+    while i < reg.entities.len() {
+        let ed = &reg.entities[i];
+        let vlen = ed.var_configs.len();
+        let cap = match ed.kind {
+            EntityKind::EventCard => 4,
+            EntityKind::Equipment => 3,
+            EntityKind::Support => 4,
+            EntityKind::Summon => 4,
+            EntityKind::Status => 3,
+            EntityKind::CombatStatus => 6,
+            EntityKind::Attachment => 1,
+            _ => 6,
+        };
+        assert!(
+            vlen <= cap,
+            "entity var_configs exceeds inline vars capacity"
+        );
+        i += 1;
+    }
+};
 
 /// Runtime config matching upstream `GameConfig` (`packages/core/src/base/state.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

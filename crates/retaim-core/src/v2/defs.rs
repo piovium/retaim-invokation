@@ -303,6 +303,22 @@ impl RegistryV2 {
             .map(|i| i as SkillIdx)
     }
 
+    /// Safely fetch a skill definition, returning `None` for `INVALID_SKILL` or out-of-range indices.
+    #[inline]
+    pub fn skill(&self, idx: SkillIdx) -> Option<&SkillDefV2> {
+        if idx == INVALID_SKILL {
+            None
+        } else {
+            self.skills.get(idx as usize)
+        }
+    }
+
+    /// Safely fetch a skill's `OfficialId`, returning `0` for `INVALID_SKILL`.
+    #[inline]
+    pub fn skill_official_id(&self, idx: SkillIdx) -> OfficialId {
+        self.skill(idx).map_or(0, |s| s.official_id)
+    }
+
     #[inline]
     pub fn generated_hand_cards_for(
         &self,

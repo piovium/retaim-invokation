@@ -195,3 +195,243 @@ fn determinize_preserves_public_state_and_card_multisets() {
     assert!(best.to_index().is_some());
     assert!(val.is_finite());
 }
+
+#[test]
+fn skill_ref_default_is_invalid_and_tuning_dispose_via_is_null() {
+    use retaim_core::v2::events::SkillRef;
+    use retaim_core::v2::types::{INVALID_DEF, INVALID_SKILL};
+
+    let s = SkillRef::default();
+    assert_eq!(s.skill_idx, INVALID_SKILL);
+    assert_eq!(s.caller_def_idx, INVALID_DEF);
+    assert!(REGISTRY_V2.skill(s.skill_idx).is_none());
+    assert_eq!(REGISTRY_V2.skill_official_id(s.skill_idx), 0);
+}
+
+#[test]
+fn four_var_support_321032_writes_var_slot3_in_hand_without_panic() {
+    use retaim_core::v2::primitives::{get_var_raw, write_var_raw};
+
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::builtin_classic();
+    let mut g = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        pool.decks[1].characters,
+        &pool.decks[1].cards,
+        GameConfigV2::default(),
+        7,
+    )
+    .unwrap();
+    let def_idx = reg.find_entity(321032).expect("321032 exists");
+    let ed = &reg.entities[def_idx as usize];
+    assert!(ed.var_configs.len() >= 4, "321032 must have >= 4 vars");
+    let slot3_var_id = ed.var_configs[3].var_id;
+    let card_uid = {
+        let c = &mut g.state.players[0].hands.as_mut_slice()[0];
+        c.def_idx = def_idx;
+        c.vars = [0; 4];
+        c.uid
+    };
+    let wrote = write_var_raw(reg, &mut g.state, card_uid, slot3_var_id, 1);
+    assert!(wrote.is_some());
+    assert_eq!(get_var_raw(reg, &g.state, card_uid, slot3_var_id), Some(1));
+}
+
+#[test]
+fn swap_player_hand_cards_keeps_pile_attachments_with_owner() {
+    use retaim_core::v2::context::{CurrentEvent, EngineCtx};
+    use retaim_core::v2::events::{EventBatchV2, SkillRef};
+    use retaim_core::v2::state::AttachmentInst;
+    use retaim_core::v2::types::{EntryStatusKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::builtin_classic();
+    let mut g = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        pool.decks[1].characters,
+        &pool.decks[1].cards,
+        GameConfigV2::default(),
+        13,
+    )
+    .unwrap();
+    let p0_hand_uid = g.state.players[0].hands.as_slice()[0].uid;
+    let p0_pile_uid = g.state.players[0].pile.as_slice()[0].uid;
+    let p1_hand_uid = g.state.players[1].hands.as_slice()[0].uid;
+    let att_def = reg.common_defs.cost_reduction;
+    let a0 = g.state.alloc_uid();
+    let a1 = g.state.alloc_uid();
+    let a2 = g.state.alloc_uid();
+    g.state.players[0].attachments.push(AttachmentInst {
+        uid: a0,
+        host_uid: p0_hand_uid,
+        def_idx: att_def,
+        entry_status: EntryStatusKind::Settled,
+        layer: 1,
+    });
+    g.state.players[0].attachments.push(AttachmentInst {
+        uid: a1,
+        host_uid: p0_pile_uid,
+        def_idx: att_def,
+        entry_status: EntryStatusKind::Settled,
+        layer: 1,
+    });
+    g.state.players[1].attachments.push(AttachmentInst {
+        uid: a2,
+        host_uid: p1_hand_uid,
+        def_idx: att_def,
+        entry_status: EntryStatusKind::Settled,
+        layer: 1,
+    });
+    let mut batch = EventBatchV2::default();
+    let mut ctx = EngineCtx {
+        reg,
+        state: &mut g.state,
+        batch: &mut batch,
+        skill_ref: SkillRef::default(),
+        self_uid: Uid::NONE,
+        self_who: 0,
+        targets: [Uid::NONE; 2],
+        target_len: 0,
+        event: CurrentEvent::None,
+        from_reaction: None,
+        is_charged_use: false,
+        is_plunging_use: false,
+        is_preview: false,
+        preview_aborted: false,
+    };
+    ctx.swap_player_hand_cards();
+
+    assert!(
+        g.state.players[0]
+            .attachments
+            .iter()
+            .any(|a| a.uid == a1 && a.host_uid == p0_pile_uid),
+        "p0 pile attachment must stay on p0"
+    );
+    assert!(
+        g.state.players[0]
+            .attachments
+            .iter()
+            .any(|a| a.uid == a2 && a.host_uid == p1_hand_uid),
+        "p1 hand attachment must move to p0 with swapped hand"
+    );
+    assert!(
+        g.state.players[1]
+            .attachments
+            .iter()
+            .any(|a| a.uid == a0 && a.host_uid == p0_hand_uid),
+        "p0 hand attachment must move to p1 with swapped hand"
+    );
+}
+
+#[test]
+fn determinize_for_observer_pins_is_revealed_opp_hand_card() {
+    let pool = DeckPool::builtin_classic();
+    let mut orig = GameV2::new_game(
+        &REGISTRY_V2,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        pool.decks[1].characters,
+        &pool.decks[1].cards,
+        GameConfigV2::default(),
+        42,
+    )
+    .unwrap();
+    orig.state.players[1].hands.as_mut_slice()[2].is_revealed = true;
+    let revealed_card = orig.state.players[1].hands.as_slice()[2];
+    for seed in 1..20u32 {
+        let mut r = MinStdRng::new(seed * 7919);
+        let mut det = orig;
+        det.determinize_for_observer(0, &mut r);
+        assert_eq!(det.state.players[1].hands.as_slice()[2], revealed_card);
+    }
+}
+
+#[test]
+fn azhdaha_first_swirlable_type_and_flying_squad_dispose_area_work() {
+    use retaim_core::v2::context::{CurrentEvent, EngineCtx};
+    use retaim_core::v2::events::{
+        DamageSetV2, EventBatchV2, QueuedEventV2, RecordedDamageV2, SkillRef,
+    };
+    use retaim_core::v2::hook_rt::{HVal, h_call_method, h_get_prop};
+    use retaim_core::v2::types::{AreaKind, DamageKind, DisposeReason, EntityArea, HealKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::builtin_classic();
+    let mut g = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        pool.decks[1].characters,
+        &pool.decks[1].cards,
+        GameConfigV2::default(),
+        99,
+    )
+    .unwrap();
+    let mut batch = EventBatchV2::default();
+    let mut ds = DamageSetV2::default();
+    ds.hits[0] = RecordedDamageV2 {
+        dmg_type: DamageKind::Hydro,
+        value: 2,
+        ..RecordedDamageV2::default()
+    };
+    ds.count = 1;
+    let active_uid = g.state.players[0].active_char_uid;
+    let dmg_q = QueuedEventV2::DamageOrHeal {
+        is_heal: false,
+        target_uid: active_uid,
+        target_area: EntityArea::default(),
+        heal_via: SkillRef::default(),
+        heal_kind: HealKind::Normal,
+        heal_value: 0,
+        damage_set: ds,
+        cause_defeated: false,
+    };
+    let disp_q = QueuedEventV2::Dispose {
+        entity_uid: g.state.players[0].hands.as_slice()[0].uid,
+        entity_def: g.state.players[0].hands.as_slice()[0].def_idx,
+        entity_area: EntityArea {
+            who: 0,
+            kind: AreaKind::Hands,
+            host_uid: Uid::NONE,
+        },
+        reason: DisposeReason::Discard,
+        snapshot_dice_cost: 0,
+        via: SkillRef::default(),
+    };
+    let mut ctx = EngineCtx {
+        reg,
+        state: &mut g.state,
+        batch: &mut batch,
+        skill_ref: SkillRef::default(),
+        self_uid: active_uid,
+        self_who: 0,
+        targets: [Uid::NONE; 2],
+        target_len: 0,
+        event: CurrentEvent::Queued(&dmg_q),
+        from_reaction: None,
+        is_charged_use: false,
+        is_plunging_use: false,
+        is_preview: false,
+        preview_aborted: false,
+    };
+    let sw = h_call_method(&mut ctx, &HVal::Event, "firstSwirlableType", &[]);
+    assert_eq!(sw.as_i32(), DamageKind::Hydro as i32);
+
+    ctx.event = CurrentEvent::Queued(&disp_q);
+    let area = h_get_prop(&ctx, &HVal::Event, "area");
+    assert_eq!(
+        area.get_obj_field("type").map(HVal::as_str),
+        Some("hands"),
+        "Dispose.area.type must return \"hands\" for Flying Squad 332046"
+    );
+    let via = h_get_prop(&ctx, &HVal::Event, "via");
+    assert!(
+        matches!(via, HVal::Null),
+        "default SkillRef via must be Null"
+    );
+}

@@ -170,16 +170,16 @@ pub fn encode_raw_share_ids(ids: &[u16; 33], salt: u8) -> String {
     base64_encode_51(&buf)
 }
 
-/// Encode 33 official 12-bit share IDs into a 68-char share code, searching `salt in 0..255`
+/// Encode 33 official 12-bit share IDs into a 68-char share code, searching `salt in 0..=255`
 /// to avoid upstream `BLOCK_WORDS_RE` substrings (`packages/assets-manager/src/sharing.ts`).
 pub fn encode_raw_share_ids_clean(ids: &[u16; 33]) -> Result<String, String> {
-    for salt in 0u8..255 {
+    for salt in 0u8..=255 {
         let code = encode_raw_share_ids(ids, salt);
         if !contains_block_word(&code) {
             return Ok(code);
         }
     }
-    Err("no clean share code salt found in 0..255".to_string())
+    Err("no clean share code salt found in 0..=255".to_string())
 }
 
 /// Decode a 68-char Genshin Impact TCG share code into `(characters, cards)` official IDs

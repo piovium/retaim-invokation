@@ -363,8 +363,8 @@ pub fn eval_detailed_event(
             DetailedEvent::BeforeSkill | DetailedEvent::UseSkill,
             CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
-            !reg.skills[via.skill_idx as usize]
-                .init_cfg
+            !reg.skill(via.skill_idx)
+                .and_then(|s| s.init_cfg)
                 .is_some_and(|ic| ic.omit_events)
                 && via.skill_kind.is_character_initiative(false)
                 && check_relative(
@@ -379,8 +379,8 @@ pub fn eval_detailed_event(
             DetailedEvent::BeforeTechnique | DetailedEvent::UseTechnique,
             CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
-            !reg.skills[via.skill_idx as usize]
-                .init_cfg
+            !reg.skill(via.skill_idx)
+                .and_then(|s| s.init_cfg)
                 .is_some_and(|ic| ic.omit_events)
                 && via.skill_kind == SkillKind::Technique
                 && check_relative(
@@ -395,8 +395,8 @@ pub fn eval_detailed_event(
             DetailedEvent::UseSkillOrTechnique,
             CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
-            !reg.skills[via.skill_idx as usize]
-                .init_cfg
+            !reg.skill(via.skill_idx)
+                .and_then(|s| s.init_cfg)
                 .is_some_and(|ic| ic.omit_events)
                 && via.skill_kind.is_character_initiative(true)
                 && check_relative(
@@ -2564,7 +2564,7 @@ impl<'a> EngineCtx<'a> {
     pub fn create_hand_card(&mut self, who: u8, def_idx: DefIdx, for_immediate_play: bool) -> Uid {
         let ed = &self.reg.entities[def_idx as usize];
         let uid = self.state.alloc_uid();
-        let vars = compute_inserted_vars::<3>(ed.var_configs, None, &[], false);
+        let vars = compute_inserted_vars::<4>(ed.var_configs, None, &[], false);
         let card = CardInst {
             uid,
             def_idx,
@@ -2606,7 +2606,7 @@ impl<'a> EngineCtx<'a> {
             );
             strip_card_attachments(self.state, who, overflowed.uid);
             let mut vars6 = [0i32; 6];
-            vars6[..3].copy_from_slice(&overflowed.vars);
+            vars6[..4].copy_from_slice(&overflowed.vars);
             self.state.players[who as usize]
                 .removed_entities
                 .push(RemovedInst {
@@ -2631,7 +2631,7 @@ impl<'a> EngineCtx<'a> {
         let ed = &self.reg.entities[def_idx as usize];
         for _ in 0..n {
             let uid = self.state.alloc_uid();
-            let vars = compute_inserted_vars::<3>(ed.var_configs, None, &[], false);
+            let vars = compute_inserted_vars::<4>(ed.var_configs, None, &[], false);
             cards.push(CardInst {
                 uid,
                 def_idx,
@@ -2832,14 +2832,29 @@ impl<'a> EngineCtx<'a> {
         for c in h1.as_mut_slice() {
             c.is_revealed = true;
         }
-        let a0 = self.state.players[0].attachments;
-        let a1 = self.state.players[1].attachments;
+        // Only swap attachments hosted on hand cards — keep pile-hosted attachments with their owner!
+        let mut new_a0 = FixedVec::<AttachmentInst, MAX_ATTACHMENTS_PER_PLAYER>::new();
+        let mut new_a1 = FixedVec::<AttachmentInst, MAX_ATTACHMENTS_PER_PLAYER>::new();
+        for &a in self.state.players[0].attachments.as_slice() {
+            if h0.iter().any(|c| c.uid == a.host_uid) {
+                let _ = new_a1.push(a);
+            } else {
+                let _ = new_a0.push(a);
+            }
+        }
+        for &a in self.state.players[1].attachments.as_slice() {
+            if h1.iter().any(|c| c.uid == a.host_uid) {
+                let _ = new_a0.push(a);
+            } else {
+                let _ = new_a1.push(a);
+            }
+        }
         self.state.players[0].hands = h1;
         self.state.players[1].hands = h0;
-        self.state.players[0].attachments = a1;
-        self.state.players[1].attachments = a0;
-        self.state.players[0].listen_dirty = true;
-        self.state.players[1].listen_dirty = true;
+        self.state.players[0].attachments = new_a0;
+        self.state.players[1].attachments = new_a1;
+        self.state.players[0].invalidate_listen();
+        self.state.players[1].invalidate_listen();
     }
 
     pub fn swap_character_position(&mut self, who: u8, uid_a: Uid, uid_b: Uid) {
@@ -3054,20 +3069,21 @@ impl<'a> EngineCtx<'a> {
             entry_status: EntryStatusKind::Settled,
             layer: vars[0],
         });
-        p.listen_mask |= ed.listen_mask;
-        p.hand_pile_listen_mask |= ed.listen_mask;
-        self.batch.pending_events.push(QueuedEventV2::Enter {
-            entity_uid: uid,
-            entity_area: EntityArea {
-                who,
-                kind: info.area.kind,
-                host_uid,
-            },
-            entity_def: att_def_idx,
-            overridden: false,
-            overridden_vars: [0; 6],
-            via: self.skill_ref,
-        });
+        p.add_on_stage_listen(ed.listen_mask);
+        self.batch
+            .pending_events
+            .push_checked(QueuedEventV2::Enter {
+                entity_uid: uid,
+                entity_area: EntityArea {
+                    who,
+                    kind: info.area.kind,
+                    host_uid,
+                },
+                entity_def: att_def_idx,
+                overridden: false,
+                overridden_vars: [0; 6],
+                via: self.skill_ref,
+            });
         Some(uid)
     }
 
@@ -3191,20 +3207,21 @@ impl<'a> EngineCtx<'a> {
             entry_status: EntryStatusKind::Settled,
             vars,
         });
-        p.listen_mask |= ed.listen_mask;
-        p.hand_pile_listen_mask |= ed.listen_mask;
-        self.batch.pending_events.push(QueuedEventV2::Enter {
-            entity_uid: uid,
-            entity_area: EntityArea {
-                who: target_who,
-                kind: AreaKind::Characters,
-                host_uid: target_char_uid,
-            },
-            entity_def: def_idx,
-            overridden: false,
-            overridden_vars: [0; 6],
-            via: self.skill_ref,
-        });
+        p.add_on_stage_listen(ed.listen_mask);
+        self.batch
+            .pending_events
+            .push_checked(QueuedEventV2::Enter {
+                entity_uid: uid,
+                entity_area: EntityArea {
+                    who: target_who,
+                    kind: AreaKind::Characters,
+                    host_uid: target_char_uid,
+                },
+                entity_def: def_idx,
+                overridden: false,
+                overridden_vars: [0; 6],
+                via: self.skill_ref,
+            });
         Some(uid)
     }
 
@@ -3252,6 +3269,14 @@ impl<'a> EngineCtx<'a> {
             self.state.players[card_info.area.who as usize].listen_dirty = true;
             return Some(uid);
         }
+        // Check destination capacity BEFORE removing from source zone (no silent entity erasure!).
+        if self.state.players[target_who as usize].characters[target_slot]
+            .entities
+            .len()
+            >= MAX_CHAR_ENTITIES
+        {
+            return None;
+        }
         // Remove card from its source zone (hand / pile / other char) without emitting onDispose
         let mut vars3 = [0i32; 3];
         let mut removed_ok = false;
@@ -3264,7 +3289,7 @@ impl<'a> EngineCtx<'a> {
                     .position(|c| c.uid == card_uid)
                 {
                     let c = self.state.players[src_who].hands.remove(pos);
-                    vars3 = c.vars;
+                    vars3.copy_from_slice(&c.vars[..3]);
                     strip_card_attachments(self.state, card_info.area.who, card_uid);
                     removed_ok = true;
                 }
@@ -3291,18 +3316,14 @@ impl<'a> EngineCtx<'a> {
             vars
         };
         let p = &mut self.state.players[target_who as usize];
-        if p.characters[target_slot].entities.len() >= MAX_CHAR_ENTITIES {
-            return None;
-        }
         p.characters[target_slot].entities.push(CharEntityInst {
             uid: card_uid,
             def_idx: card_info.def_idx,
             entry_status: EntryStatusKind::Settled,
             vars: final_vars,
         });
-        p.listen_mask |= ed.listen_mask;
-        p.hand_pile_listen_mask |= ed.listen_mask;
-        self.state.players[src_who].listen_dirty = true;
+        p.add_on_stage_listen(ed.listen_mask);
+        self.state.players[src_who].invalidate_listen();
         Some(card_uid)
     }
 
@@ -3327,7 +3348,7 @@ impl<'a> EngineCtx<'a> {
             return false;
         };
         let ed = &self.reg.entities[ent.def_idx as usize];
-        let reset_vars = compute_inserted_vars::<3>(ed.var_configs, None, &[], false);
+        let reset_vars = compute_inserted_vars::<4>(ed.var_configs, None, &[], false);
         let in_init = self.state.players[who as usize]
             .initial_pile_defs
             .as_slice()
@@ -3361,6 +3382,27 @@ impl<'a> EngineCtx<'a> {
         };
         let src_who = info.area.who as usize;
         let def_idx = info.def_idx;
+        let dst = target_who as usize;
+        // Validate destination zone & capacity BEFORE removing from source zone!
+        let target_char_slot = match target_kind {
+            AreaKind::Characters => {
+                let Some((_, slot)) = self.find_char_pos(target_host_uid) else {
+                    return false;
+                };
+                if self.state.players[dst].characters[slot].entities.len() >= MAX_CHAR_ENTITIES {
+                    return false;
+                }
+                Some(slot)
+            }
+            AreaKind::Supports => {
+                if self.state.players[dst].supports.len() >= MAX_SUPPORTS {
+                    return false;
+                }
+                None
+            }
+            AreaKind::Hands => None,
+            _ => return false,
+        };
         let mut vars6 = [0i32; 6];
         let mut removed = false;
         match info.area.kind {
@@ -3414,7 +3456,7 @@ impl<'a> EngineCtx<'a> {
                     .position(|c| c.uid == uid)
                 {
                     let c = self.state.players[src_who].hands.remove(pos);
-                    vars6[..3].copy_from_slice(&c.vars);
+                    vars6[..4].copy_from_slice(&c.vars);
                     strip_card_attachments(self.state, info.area.who, uid);
                     removed = true;
                 }
@@ -3424,35 +3466,26 @@ impl<'a> EngineCtx<'a> {
         if !removed {
             return false;
         }
-        self.state.players[src_who].listen_dirty = true;
+        self.state.players[src_who].invalidate_listen();
         let ed = &self.reg.entities[def_idx as usize];
-        let dst = target_who as usize;
         match target_kind {
             AreaKind::Characters => {
-                if let Some((_, slot)) = self.find_char_pos(target_host_uid) {
-                    let p = &mut self.state.players[dst];
-                    if p.characters[slot].entities.len() < MAX_CHAR_ENTITIES {
-                        let mut v3 = [0i32; 3];
-                        v3.copy_from_slice(&vars6[..3]);
-                        p.characters[slot].entities.push(CharEntityInst {
-                            uid,
-                            def_idx,
-                            entry_status: EntryStatusKind::Settled,
-                            vars: v3,
-                        });
-                        p.listen_mask |= ed.listen_mask;
-                        p.hand_pile_listen_mask |= ed.listen_mask;
-                        p.listen_dirty = true;
-                        return true;
-                    }
-                }
-                false
+                let slot = target_char_slot.unwrap();
+                let p = &mut self.state.players[dst];
+                let mut v3 = [0i32; 3];
+                v3.copy_from_slice(&vars6[..3]);
+                p.characters[slot].entities.push(CharEntityInst {
+                    uid,
+                    def_idx,
+                    entry_status: EntryStatusKind::Settled,
+                    vars: v3,
+                });
+                p.add_on_stage_listen(ed.listen_mask);
+                p.invalidate_listen();
+                true
             }
             AreaKind::Supports => {
                 let p = &mut self.state.players[dst];
-                if p.supports.len() >= MAX_SUPPORTS {
-                    return false;
-                }
                 let mut v4 = [0i32; 4];
                 v4.copy_from_slice(&vars6[..4]);
                 p.supports.push(SupportInst {
@@ -3461,14 +3494,13 @@ impl<'a> EngineCtx<'a> {
                     entry_status: EntryStatusKind::Settled,
                     vars: v4,
                 });
-                p.listen_mask |= ed.listen_mask;
-                p.hand_pile_listen_mask |= ed.listen_mask;
-                p.listen_dirty = true;
+                p.add_on_stage_listen(ed.listen_mask);
+                p.invalidate_listen();
                 true
             }
             AreaKind::Hands => {
-                let mut v3 = [0i32; 3];
-                v3.copy_from_slice(&vars6[..3]);
+                let mut v4 = [0i32; 4];
+                v4.copy_from_slice(&vars6[..4]);
                 let in_init = self.state.players[dst]
                     .initial_pile_defs
                     .as_slice()
@@ -3480,7 +3512,7 @@ impl<'a> EngineCtx<'a> {
                     not_initial: !in_init,
                     uninit_vars: false,
                     is_revealed: true,
-                    vars: v3,
+                    vars: v4,
                 };
                 self.insert_card_into_hands(target_who, card, EntryStatusKind::Pending, false);
                 true
@@ -3511,9 +3543,8 @@ impl<'a> EngineCtx<'a> {
             entry_status: EntryStatusKind::Settled,
             vars,
         });
-        p.listen_mask |= ed.listen_mask;
-        p.hand_pile_listen_mask |= ed.listen_mask;
-        p.listen_dirty = true;
+        p.add_on_stage_listen(ed.listen_mask);
+        p.invalidate_listen();
         true
     }
 

@@ -8,7 +8,7 @@ use super::types::*;
 use crate::fixed_vec::FixedVec;
 
 /// Reference to a skill invocation (`caller` + `skill_idx`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkillRef {
     pub caller_uid: Uid,
     pub caller_area: EntityArea,
@@ -20,6 +20,23 @@ pub struct SkillRef {
     pub request_by_caller_uid: Uid,
     pub request_by_caller_def: DefIdx,
     pub request_by_owner_kind: EntityKind,
+}
+
+impl Default for SkillRef {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            caller_uid: Uid::NONE,
+            caller_area: EntityArea::default(),
+            caller_def_idx: INVALID_DEF,
+            skill_idx: INVALID_SKILL,
+            owner_kind: EntityKind::Character,
+            skill_kind: SkillKind::default(),
+            request_by_caller_uid: Uid::NONE,
+            request_by_caller_def: INVALID_DEF,
+            request_by_owner_kind: EntityKind::Character,
+        }
+    }
 }
 
 /// Compact recorded single damage hit inside an `EventBatch` (24 bytes, `Copy`).

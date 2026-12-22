@@ -263,7 +263,7 @@ impl GameV2 {
             for &def_idx in deck_defs.iter() {
                 let ed = &reg.entities[def_idx as usize];
                 let uid = state.alloc_uid();
-                let vars = compute_inserted_vars::<3>(ed.var_configs, None, &[], false);
+                let vars = compute_inserted_vars::<4>(ed.var_configs, None, &[], false);
                 pile.push(CardInst {
                     uid,
                     def_idx,
@@ -727,13 +727,14 @@ impl GameV2 {
                     kind,
                     target_mode,
                     via,
-                }) = self.stack.pending_request.take()
+                }) = self.stack.pending_request
                 else {
                     return Err("no pending selectCard request");
                 };
                 if req_who != who || candidate_idx >= count || candidate_idx >= req_count {
                     return Err("invalid selectCard choice");
                 }
+                self.stack.pending_request = None;
                 let chosen_def = candidates[candidate_idx as usize];
                 apply_select_card_choice(
                     reg,
@@ -751,13 +752,14 @@ impl GameV2 {
 
             (WaitingV2::SelectOption { who, count }, CoreActionV2::SelectOption { option_idx }) => {
                 let Some(PendingRequestCtx::SelectOption { who: req_who, via }) =
-                    self.stack.pending_request.take()
+                    self.stack.pending_request
                 else {
                     return Err("no pending selectOption request");
                 };
                 if req_who != who || option_idx >= count {
                     return Err("invalid selectOption choice");
                 }
+                self.stack.pending_request = None;
                 self.stack
                     .push_single_event(QueuedEventV2::SelectOptionDone {
                         who,

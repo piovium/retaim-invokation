@@ -719,7 +719,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                     ("caller", HVal::Uid(via.caller_uid)),
                     (
                         "definition",
-                        HVal::DefObj(ctx.reg.skills[via.skill_idx as usize].official_id, false),
+                        HVal::DefObj(ctx.reg.skill_official_id(via.skill_idx), false),
                     ),
                 ]),
                 _ => HVal::Null,
@@ -1011,7 +1011,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                     ("caller", HVal::Uid(via.caller_uid)),
                     (
                         "definition",
-                        HVal::DefObj(ctx.reg.skills[via.skill_idx as usize].official_id, false),
+                        HVal::DefObj(ctx.reg.skill_official_id(via.skill_idx), false),
                     ),
                 ]),
                 _ => HVal::Null,
@@ -1307,7 +1307,7 @@ pub fn h_get_event_prop(ctx: &EngineCtx<'_>, prop: &str) -> HVal {
                         HVal::Null
                     }
                 }
-                "from" => HVal::Obj(vec![
+                "from" | "area" => HVal::Obj(vec![
                     ("who", HVal::Int(i32::from(entity_area.who))),
                     ("type", HVal::Str(area_kind_to_str(entity_area.kind))),
                 ]),
@@ -2651,296 +2651,8 @@ fn h_call_event_method(ctx: &mut EngineCtx<'_>, method: &str, args: &[HVal]) -> 
             ctx.e_add_reroll_count(args.first().map_or(1, HVal::as_i32) as u8);
             HVal::Null
         }
-        // Read-only event predicates (used heavily in filters!)
-        "isSkillType" | "viaSkillType" => {
-            let want_kind = match args.first().map_or("", HVal::as_str) {
-                "normal" => SkillKind::Normal,
-                "elemental" => SkillKind::Elemental,
-                "burst" => SkillKind::Burst,
-                "technique" => SkillKind::Technique,
-                "playCard" => SkillKind::PlayCard,
-                _ => return HVal::Bool(false),
-            };
-            let actual = match &ctx.event {
-                CurrentEvent::Inline(InlineEventArg::ModifyDamage { via, .. }) => {
-                    Some(via.skill_kind)
-                }
-                CurrentEvent::Inline(InlineEventArg::ModifyHeal { via, .. }) => {
-                    Some(via.skill_kind)
-                }
-                CurrentEvent::Inline(InlineEventArg::ModifyReaction { via, .. }) => {
-                    Some(via.skill_kind)
-                }
-                CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }) => Some(via.skill_kind),
-                CurrentEvent::Queued(QueuedEventV2::Reaction { via, .. }) => Some(via.skill_kind),
-                CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
-                    is_heal,
-                    heal_via,
-                    damage_set,
-                    ..
-                }) => {
-                    if *is_heal {
-                        Some(heal_via.skill_kind)
-                    } else {
-                        damage_set.first_source().map(|s| s.skill_kind)
-                    }
-                }
-                CurrentEvent::ModifyAction(a) => {
-                    if a.skill_idx != INVALID_SKILL {
-                        Some(ctx.reg.skills[a.skill_idx as usize].skill_kind)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            HVal::Bool(actual == Some(want_kind))
-        }
-        "isSkillOrTalentOf" => HVal::Bool(eval_is_skill_or_talent_of(ctx, args)),
-        "hasCardTag" | "hasOneOfCardTag" => {
-            let def_idx = match &ctx.event {
-                CurrentEvent::ModifyAction(a) if a.action_kind == 1 => Some(a.card_or_skill_def),
-                CurrentEvent::Queued(QueuedEventV2::PlayCard { card_def, .. }) => Some(*card_def),
-                CurrentEvent::Queued(QueuedEventV2::Dispose { entity_def, .. }) => {
-                    Some(*entity_def)
-                }
-                CurrentEvent::Queued(QueuedEventV2::EntrySettled { entity_def, .. }) => {
-                    Some(*entity_def)
-                }
-                _ => None,
-            };
-            let Some(didx) = def_idx.filter(|&d| d != INVALID_DEF) else {
-                return HVal::Bool(false);
-            };
-            let tags = ctx.reg.entities[didx as usize].tags;
-            if method == "hasCardTag" {
-                let bit = tag_str_to_bit(args.first().map_or("", HVal::as_str));
-                HVal::Bool((tags & bit) != 0)
-            } else {
-                let mut any = false;
-                for a in args {
-                    if let HVal::List(xs) = a {
-                        for x in xs {
-                            if (tags & tag_str_to_bit(x.as_str())) != 0 {
-                                any = true;
-                            }
-                        }
-                    } else if (tags & tag_str_to_bit(a.as_str())) != 0 {
-                        any = true;
-                    }
-                }
-                HVal::Bool(any)
-            }
-        }
-        "canDeductCostOfType" => {
-            let dk = DiceKind::from_u8(args.first().map_or(0, HVal::as_i32) as u8);
-            let ok = match &ctx.event {
-                CurrentEvent::ModifyAction(a) => match dk {
-                    DiceKind::OmniOrAligned => a.cost.dice_total() > 0,
-                    DiceKind::Void => a.cost.counts[DiceKind::Void as usize] > 0,
-                    _ => {
-                        a.cost.counts[dk as usize] > 0 || a.cost.counts[DiceKind::Void as usize] > 0
-                    }
-                },
-                _ => false,
-            };
-            HVal::Bool(ok)
-        }
-        "originalPlayCost" => match &ctx.event {
-            CurrentEvent::Queued(QueuedEventV2::PlayCard {
-                snapshot_dice_cost, ..
-            }) => HVal::Int(i32::from(*snapshot_dice_cost)),
-            CurrentEvent::ModifyAction(a) => HVal::Int(i32::from(a.snapshot_dice_cost)),
-            _ => HVal::Int(0),
-        },
-        "playCost" | "diceCost" | "diceCostSize" => match &ctx.event {
-            CurrentEvent::ModifyAction(a) => HVal::Int(i32::from(a.cost.dice_total())),
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
-                snapshot_dice_cost, ..
-            }) => HVal::Int(i32::from(*snapshot_dice_cost)),
-            CurrentEvent::Queued(QueuedEventV2::PlayCard {
-                snapshot_dice_cost, ..
-            }) => HVal::Int(i32::from(*snapshot_dice_cost)),
-            _ => HVal::Int(0),
-        },
-        "currentDiceCostSize" => match &ctx.event {
-            CurrentEvent::ModifyAction(a) => HVal::Int(i32::from(a.snapshot_dice_cost)),
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
-                snapshot_dice_cost, ..
-            }) => HVal::Int(i32::from(*snapshot_dice_cost)),
-            CurrentEvent::Queued(QueuedEventV2::PlayCard {
-                snapshot_dice_cost, ..
-            }) => HVal::Int(i32::from(*snapshot_dice_cost)),
-            _ => HVal::Int(0),
-        },
-        "costSize" => match &ctx.event {
-            CurrentEvent::ModifyAction(a) => HVal::Int(i32::from(a.cost.total_all())),
-            _ => HVal::Int(0),
-        },
-        "canDeductCost" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::ModifyAction(a) if a.cost.dice_total() > 0
-        )),
-        "canDeductVoidCost" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::ModifyAction(a) if a.cost.counts[DiceKind::Void as usize] > 0
-        )),
-        "isFast" => HVal::Bool(match &ctx.event {
-            CurrentEvent::ModifyAction(a) => a.is_fast,
-            CurrentEvent::Queued(QueuedEventV2::Action { is_fast, .. }) => *is_fast,
-            CurrentEvent::Queued(QueuedEventV2::SwitchActive { fast, .. }) => *fast,
-            _ => false,
-        }),
-        "isDiscard" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
-                reason: DisposeReason::Discard | DisposeReason::Overflow,
-                ..
-            })
-        )),
-        "isTuning" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
-                reason: DisposeReason::ElementalTuning,
-                ..
-            })
-        )),
-        "isDamage" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal { is_heal: false, .. })
-        )),
-        "isDiscardOrTuning" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
-                reason: DisposeReason::Discard
-                    | DisposeReason::Overflow
-                    | DisposeReason::ElementalTuning,
-                ..
-            })
-        )),
-        "isSwitchActive" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Action { action_kind: 0, .. })
-                | CurrentEvent::ModifyAction(ModifyActionArg { action_kind: 0, .. })
-        )),
-        "isPlayCard" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Action { action_kind: 1, .. })
-                | CurrentEvent::ModifyAction(ModifyActionArg { action_kind: 1, .. })
-        )),
-        "isUseSkill" => HVal::Bool(matches!(
-            &ctx.event,
-            CurrentEvent::Queued(QueuedEventV2::Action {
-                action_kind: 2 | 3,
-                ..
-            }) | CurrentEvent::ModifyAction(ModifyActionArg {
-                action_kind: 2 | 3,
-                ..
-            })
-        )),
-        "hasElementalType" => {
-            let mask = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
-                    is_heal: false,
-                    damage_set,
-                    ..
-                }) => damage_set.dmg_types_mask,
-                CurrentEvent::Inline(InlineEventArg::ModifyDamage { dmg_type, .. }) => {
-                    1u16 << (*dmg_type as u8)
-                }
-                _ => 0,
-            };
-            // Elemental = Cryo(1)..=Dendro(7)
-            HVal::Bool((mask & 0b1111_1110) != 0)
-        }
-        "isSwirl" => {
-            let r = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::Reaction { reaction, .. }) => Some(*reaction),
-                CurrentEvent::Inline(InlineEventArg::ModifyReaction { reaction, .. }) => {
-                    Some(*reaction)
-                }
-                _ => None,
-            };
-            HVal::Bool(r.is_some_and(|rx| rx.swirled_element().is_some()))
-        }
-        "relatedTo" => {
-            let dt = DamageKind::from_u8(args.first().map_or(0, HVal::as_i32) as u8);
-            let r = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::Reaction { reaction, .. }) => Some(*reaction),
-                CurrentEvent::Inline(InlineEventArg::ModifyReaction { reaction, .. }) => {
-                    Some(*reaction)
-                }
-                _ => None,
-            };
-            HVal::Bool(r.is_some_and(|rx| rx.related_to(dt)))
-        }
-        "getReaction" => {
-            let r = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::Reaction { reaction, .. }) => Some(*reaction),
-                CurrentEvent::Inline(InlineEventArg::ModifyReaction { reaction, .. }) => {
-                    Some(*reaction)
-                }
-                CurrentEvent::Inline(InlineEventArg::ModifyDamage { reaction, .. }) => *reaction,
-                CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
-                    is_heal: false,
-                    damage_set,
-                    ..
-                }) => damage_set.hits[..damage_set.count as usize]
-                    .iter()
-                    .find_map(|h| h.reaction_kind()),
-                _ => None,
-            };
-            match r {
-                Some(rx) => HVal::Int(rx as i32),
-                None => HVal::Null,
-            }
-        }
-        "hasReaction" => {
-            let want = args.first().map(HVal::as_i32);
-            let mask = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
-                    is_heal: false,
-                    damage_set,
-                    ..
-                }) => damage_set.reactions_mask,
-                CurrentEvent::Queued(QueuedEventV2::Reaction { reaction, .. })
-                | CurrentEvent::Inline(InlineEventArg::ModifyReaction { reaction, .. }) => {
-                    reaction_to_bit(*reaction)
-                }
-                CurrentEvent::Inline(InlineEventArg::ModifyDamage { reaction, .. }) => {
-                    reaction.map_or(0, reaction_to_bit)
-                }
-                _ => 0,
-            };
-            match want {
-                None => HVal::Bool(mask != 0),
-                Some(rv) => {
-                    let hit =
-                        reaction_from_i32(rv).is_some_and(|rx| (mask & reaction_to_bit(rx)) != 0);
-                    HVal::Bool(hit)
-                }
-            }
-        }
-        "isReactionRelatedTo" | "hasReactionRelatedTo" => {
-            let elem = DamageKind::from_u8(args.first().map_or(0, HVal::as_i32) as u8);
-            let mask = match &ctx.event {
-                CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
-                    is_heal: false,
-                    damage_set,
-                    ..
-                }) => damage_set.reactions_mask,
-                CurrentEvent::Queued(QueuedEventV2::Reaction { reaction, .. })
-                | CurrentEvent::Inline(InlineEventArg::ModifyReaction { reaction, .. }) => {
-                    reaction_to_bit(*reaction)
-                }
-                CurrentEvent::Inline(InlineEventArg::ModifyDamage { reaction, .. }) => {
-                    reaction.map_or(0, reaction_to_bit)
-                }
-                _ => 0,
-            };
-            HVal::Bool((mask & reactions_related_to_elem(elem)) != 0)
-        }
-        _ => HVal::Null,
+        // Single-source delegation for ALL read-only event methods (incl. `firstSwirlableType`!).
+        _ => h_call_event_method_ro(ctx, method, args),
     }
 }
 
@@ -3423,10 +3135,7 @@ pub fn h_skill_info(ctx: &EngineCtx<'_>) -> HVal {
         ("caller", HVal::Uid(ctx.self_uid)),
         (
             "definition",
-            HVal::DefObj(
-                ctx.reg.skills[ctx.skill_ref.skill_idx as usize].official_id,
-                false,
-            ),
+            HVal::DefObj(ctx.reg.skill_official_id(ctx.skill_ref.skill_idx), false),
         ),
         ("requestBy", req_by),
     ])
