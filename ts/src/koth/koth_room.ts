@@ -275,7 +275,7 @@ const CHAR_SHORT_ALIASES: Readonly<Record<string, string>> = {
   "深渊咏者·紫电": "雷",
   "深渊咏者·紫": "雷",
   魔偶剑鬼: "剑",
-  特瓦林: "风",
+  特瓦林: "特",
   圣骸飞蛇: "蛇",
   "黑蛇骑士·斩风之剑": "斩",
   若陀龙王: "龙",
@@ -289,6 +289,11 @@ const CHAR_SHORT_ALIASES: Readonly<Record<string, string>> = {
   圣骸牙兽: "虎",
   丽莎: "莎",
   无相之冰: "冰",
+  神里绫华: "绫",
+  神里绫人: "绫",
+  奈芙尔: "蛇",
+  "纯水精灵·洛蒂娅": "水",
+  "纯水精灵·": "水",
 };
 
 function shortDeckTag(baseLabel: string): string {

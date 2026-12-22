@@ -436,7 +436,7 @@ pub fn char_short_alias_by_id(char_id: u32) -> Option<&'static str> {
         2405 => "蝎", // 圣骸毒蝎
         2406 => "雷", // 深渊咏者·紫电
         2501 => "剑", // 魔偶剑鬼
-        2502 => "风", // 特瓦林
+        2502 => "特", // 特瓦林
         2503 => "蛇", // 圣骸飞蛇
         2504 => "斩", // 黑蛇骑士·斩风之剑
         2602 => "龙", // 若陀龙王
@@ -448,6 +448,10 @@ pub fn char_short_alias_by_id(char_id: u32) -> Option<&'static str> {
         2705 => "虎", // 圣骸牙兽
         1409 => "莎", // 丽莎
         2103 => "冰", // 无相之冰
+        1105 => "绫", // 神里绫华
+        1206 => "绫", // 神里绫人
+        1712 => "蛇", // 奈芙尔
+        2201 => "水", // 纯水精灵·洛蒂娅
         _ => return None,
     })
 }
@@ -497,7 +501,7 @@ pub fn char_short_alias_by_name(raw: &str) -> Option<&'static str> {
         "圣骸毒蝎" => "蝎",
         "深渊咏者·紫电" | "深渊咏者·紫" => "雷",
         "魔偶剑鬼" => "剑",
-        "特瓦林" => "风",
+        "特瓦林" => "特",
         "圣骸飞蛇" => "蛇",
         "黑蛇骑士·斩风之剑" => "斩",
         "若陀龙王" => "龙",
@@ -509,6 +513,10 @@ pub fn char_short_alias_by_name(raw: &str) -> Option<&'static str> {
         "圣骸牙兽" => "虎",
         "丽莎" => "莎",
         "无相之冰" => "冰",
+        "神里绫华" => "绫",
+        "神里绫人" => "绫",
+        "奈芙尔" => "蛇",
+        "纯水精灵·洛蒂娅" | "纯水精灵·" => "水",
         _ => return None,
     })
 }
@@ -547,37 +555,12 @@ pub fn short_deck_tag(base_label: &str) -> String {
     }
 }
 
-/// Iconic unordered 3-character GI-TCG archetype override names curated from community pools.
-pub fn team_short_alias_by_ids(chars: &[u32; 3]) -> Option<&'static str> {
-    if chars
-        .iter()
-        .all(|id| matches!(id, 2207 | 2405 | 2503 | 2705))
-    {
-        return Some("圣骸兽");
-    }
-    let mut sorted = *chars;
-    sorted.sort_unstable();
-    Some(match sorted {
-        [1117, 1711, 1712] => "月米卡",
-        [1217, 1417, 1418] => "月感电",
-        [1217, 1418, 1517] => "月电团",
-        [1217, 1711, 1712] | [1211, 1217, 1711] => "月绽放",
-        [1307, 1610, 1611] => "突角桃",
-        [1414, 1418, 1611] => "突角灯",
-        [1306, 1604, 2605] | [1604, 2301, 2605] => "大风车",
-        _ => return None,
-    })
-}
-
 /// Derive short deck tag preferring exact official character IDs (immune to legacy truncation).
 pub fn short_deck_tag_for_chars(
     chars: &[u32; 3],
     base_label: &str,
     names_map: &HashMap<String, String>,
 ) -> String {
-    if let Some(team_alias) = team_short_alias_by_ids(chars) {
-        return team_alias.to_string();
-    }
     let label_parts: Vec<&str> = base_label
         .split('/')
         .map(str::trim)
@@ -2829,7 +2812,7 @@ mod tests {
             (2405, "圣骸毒蝎", "蝎"),
             (2406, "深渊咏者·紫电", "雷"),
             (2501, "魔偶剑鬼", "剑"),
-            (2502, "特瓦林", "风"),
+            (2502, "特瓦林", "特"),
             (2503, "圣骸飞蛇", "蛇"),
             (2504, "黑蛇骑士·斩风之剑", "斩"),
             (2602, "若陀龙王", "龙"),
@@ -2841,8 +2824,12 @@ mod tests {
             (2705, "圣骸牙兽", "虎"),
             (1409, "丽莎", "莎"),
             (2103, "无相之冰", "冰"),
+            (1105, "神里绫华", "绫"),
+            (1206, "神里绫人", "绫"),
+            (1712, "奈芙尔", "蛇"),
+            (2201, "纯水精灵·洛蒂娅", "水"),
         ];
-        assert_eq!(table.len(), 52);
+        assert_eq!(table.len(), 56);
         for &(id, name, expected) in table {
             assert_eq!(char_short_alias_by_id(id), Some(expected), "id={id}");
             assert_eq!(
@@ -2864,17 +2851,7 @@ mod tests {
             ),
             "#1斩摧债v6u2000"
         );
-        // Iconic unordered 3-char archetype overrides
-        assert_eq!(team_short_alias_by_ids(&[1712, 1117, 1711]), Some("月米卡"));
-        assert_eq!(team_short_alias_by_ids(&[1418, 1217, 1417]), Some("月感电"));
-        assert_eq!(team_short_alias_by_ids(&[1517, 1418, 1217]), Some("月电团"));
-        assert_eq!(team_short_alias_by_ids(&[1217, 1711, 1712]), Some("月绽放"));
-        assert_eq!(team_short_alias_by_ids(&[1711, 1211, 1217]), Some("月绽放"));
-        assert_eq!(team_short_alias_by_ids(&[1611, 1307, 1610]), Some("突角桃"));
-        assert_eq!(team_short_alias_by_ids(&[1611, 1418, 1414]), Some("突角灯"));
-        assert_eq!(team_short_alias_by_ids(&[2605, 1604, 1306]), Some("大风车"));
-        assert_eq!(team_short_alias_by_ids(&[2605, 2301, 1604]), Some("大风车"));
-        assert_eq!(team_short_alias_by_ids(&[2405, 2207, 2705]), Some("圣骸兽"));
+        // Uniform 3 single-char titles (no team archetype overrides).
         assert_eq!(
             format_room_title_for_chars(
                 2,
@@ -2885,7 +2862,19 @@ mod tests {
                 true,
                 &empty_names,
             ),
-            "#2🔥3月电团v6u2000"
+            "#2🔥3法少灯v6u2000"
+        );
+        assert_eq!(
+            format_room_title_for_chars(
+                3,
+                &[1712, 1117, 1711],
+                "奈芙尔/米卡/菈乌玛",
+                0,
+                "v6-u2000",
+                true,
+                &empty_names,
+            ),
+            "#3蛇米鹿v6u2000"
         );
     }
 
