@@ -617,6 +617,21 @@ fn load_universal_pool() -> DeckPool {
     DeckPool::builtin_v73()
 }
 
+fn load_live_meta_pool() -> Option<DeckPool> {
+    let candidates = [
+        Path::new("decks/live_meta.toml").to_path_buf(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/live_meta.toml"),
+    ];
+    for p in &candidates {
+        if p.exists()
+            && let Ok(pool) = DeckPool::from_file(&REGISTRY_V2, p)
+        {
+            return Some(pool);
+        }
+    }
+    None
+}
+
 fn flatten_index<K: Eq + std::hash::Hash>(
     map: HashMap<K, Vec<u32>>,
 ) -> (Vec<u32>, HashMap<K, (u32, u32)>) {
@@ -634,7 +649,25 @@ fn flatten_index<K: Eq + std::hash::Hash>(
 fn global_library() -> &'static UniversalDeckLibrary {
     static LIB: OnceLock<UniversalDeckLibrary> = OnceLock::new();
     LIB.get_or_init(|| {
-        let pool = load_universal_pool();
+        let mut pool = load_universal_pool();
+        let mut seen_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])> = pool
+            .decks
+            .iter()
+            .map(|d| {
+                let mut cards = d.cards;
+                cards.sort_unstable();
+                (canonical_team_key(d.characters), cards)
+            })
+            .collect();
+        if let Some(live_pool) = load_live_meta_pool() {
+            for deck in live_pool.decks {
+                let mut cards = deck.cards;
+                cards.sort_unstable();
+                if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+                    pool.decks.push(deck);
+                }
+            }
+        }
         let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
         let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
         let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
@@ -1694,5 +1727,24 @@ mod tests {
             hi_front > lo_front,
             "expected high-belief card in hand prefix more often ({hi_front} vs {lo_front})"
         );
+    }
+
+    #[test]
+    fn live_meta_pool_loads_and_merges_exact_team_templates() {
+        let live = load_live_meta_pool().expect("decks/live_meta.toml must load cleanly");
+        assert!(
+            !live.decks.is_empty(),
+            "decks/live_meta.toml should contain sanitized live-meta decks"
+        );
+        let lib = global_library();
+        for deck in live.decks.iter().take(10) {
+            let key = canonical_team_key(deck.characters);
+            let entry = lib.team_ranges.get(&key);
+            assert!(
+                entry.is_some_and(|&(_, len)| len > 0),
+                "team {:?} from decks/live_meta.toml missing from global_library",
+                key
+            );
+        }
     }
 }

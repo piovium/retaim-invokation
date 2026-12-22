@@ -84,6 +84,7 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/classic.toml",
         "decks/community.toml",
         "decks/focus_linnea.toml",
+        "decks/live_meta.toml",
         "decks/universal.toml",
         "decks/universal_v6.toml",
         "decks/v6_curriculum.toml",

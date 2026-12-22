@@ -2576,6 +2576,8 @@ fn main() {
                     "--belief-hand-order-b",
                     "--weight-opp-templates-a",
                     "--weight-opp-templates-b",
+                    "--raw-tactical-a",
+                    "--raw-tactical-b",
                     "--relu-sq-a",
                     "--relu-sq-b",
                 ],
@@ -2623,6 +2625,7 @@ fn main() {
                 adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-a"),
                 belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-a"),
                 weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-a"),
+                raw_tactical: args.iter().any(|a| a == "--raw-tactical-a"),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2643,6 +2646,7 @@ fn main() {
                 adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-b"),
                 belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-b"),
                 weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-b"),
+                raw_tactical: args.iter().any(|a| a == "--raw-tactical-b"),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,

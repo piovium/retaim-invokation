@@ -55,6 +55,8 @@ pub struct ArenaSideConfig {
     pub belief_hand_order: bool,
     /// Opt-in `deck.weight` prior weighting inside `OppDeckPosterior` template scoring.
     pub weight_opp_templates: bool,
+    /// Opt-in 6-ply Lethal DFS + `min_known_dice` `def_guard` around raw 0-sim policy argmax.
+    pub raw_tactical: bool,
 }
 
 impl ArenaSideConfig {
@@ -78,7 +80,11 @@ impl ArenaSideConfig {
 
     pub fn label(self) -> String {
         if self.sims_per_world == 0 {
-            "policy(0-sim)".to_string()
+            if self.raw_tactical {
+                "policy(0-sim+tactical)".to_string()
+            } else {
+                "policy(0-sim)".to_string()
+            }
         } else {
             let dl = match self.deadline_ms {
                 Some(ms) => format!("{ms}ms"),
@@ -377,6 +383,7 @@ fn choose_action(
     net: &RetaimNet,
     device: &Device,
     search_cfg: Option<BeliefSearchConfig>,
+    raw_tactical: bool,
     move_seed: u32,
     scratch: &mut MoveScratch,
 ) -> (usize, Option<f32>) {
@@ -433,7 +440,12 @@ fn choose_action(
         let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
         let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
         let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
-        let best = argmax_masked(&lp_vec, &scratch.mask_f32);
+        let best = if raw_tactical {
+            let actor = game.state.current_actor().unwrap_or(0);
+            crate::search_nn::choose_raw_tactical_action(&REGISTRY_V2, game, actor, bits, &lp_vec).0
+        } else {
+            argmax_masked(&lp_vec, &scratch.mask_f32)
+        };
         let v_pub = val_vec[0];
         let p_win = (bits.count_ones() > 1 && v_pub.is_finite())
             .then(|| (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0));
@@ -448,6 +460,8 @@ fn play_single_game(
     device: &Device,
     scfg_a: Option<BeliefSearchConfig>,
     scfg_b: Option<BeliefSearchConfig>,
+    raw_tactical_a: bool,
+    raw_tactical_b: bool,
     d0: &retaim_core::deck_pool::OwnedDeckSpec,
     d1: &retaim_core::deck_pool::OwnedDeckSpec,
     game_seed: u32,
@@ -485,9 +499,25 @@ fn play_single_game(
             .wrapping_add(1);
         let t0 = Instant::now();
         let (chosen_idx, p_win) = if is_a {
-            choose_action(&game, net_a, device, scfg_a, move_seed, scratch)
+            choose_action(
+                &game,
+                net_a,
+                device,
+                scfg_a,
+                raw_tactical_a,
+                move_seed,
+                scratch,
+            )
         } else {
-            choose_action(&game, net_b, device, scfg_b, move_seed, scratch)
+            choose_action(
+                &game,
+                net_b,
+                device,
+                scfg_b,
+                raw_tactical_b,
+                move_seed,
+                scratch,
+            )
         };
         let dt = t0.elapsed().as_nanos();
         if is_a {
@@ -610,6 +640,8 @@ pub fn run_arena(
                 device,
                 scfg_a,
                 scfg_b,
+                cfg.side_a.raw_tactical,
+                cfg.side_b.raw_tactical,
                 d0,
                 d1,
                 game_seed,

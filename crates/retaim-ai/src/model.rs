@@ -37,8 +37,10 @@ use burn::store::{
     FloatCastAdapter, ModuleAdapter, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore,
 };
 use burn::tensor::{
-    DType, FloatDType,
-    activation::{log_softmax, relu, sigmoid, silu, softmax},
+    Bool, DType, FloatDType,
+    activation::{log_softmax, relu, sigmoid, silu},
+    module::attention as burn_attention,
+    ops::AttentionModuleOptions,
 };
 use retaim_core::action::{ACTION_SPACE_SIZE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD};
 use retaim_core::encoder::{
@@ -504,15 +506,6 @@ fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
     x.swap_dims(1, 2) * inv_rms.swap_dims(1, 2)
 }
 
-#[inline]
-fn safe_attn_softmax(scores: Tensor<4>, w_dtype: FloatDType) -> Tensor<4> {
-    if matches!(w_dtype, FloatDType::F16 | FloatDType::BF16) {
-        softmax(scores.cast(FloatDType::F32), 3).cast(w_dtype)
-    } else {
-        softmax(scores, 3)
-    }
-}
-
 /// Fused 5-bank card-to-target pointer scoring:
 /// concatenates `[my_char(3), 0(1), opp_char(3), 0(1), my_supp(4), my_summ(4), opp_summ(4)]`
 /// directly into `[B, 20, PTR_DIM]`, executes a single BMM `[B, 10, 32] @ [B, 32, 20]`,
@@ -628,7 +621,6 @@ struct HybridBlock {
     relu_fc2: Option<Linear>,
     n_heads: usize,
     head_dim: usize,
-    scale: f32,
 }
 
 impl HybridBlock {
@@ -695,7 +687,6 @@ impl HybridBlock {
             relu_fc2,
             n_heads,
             head_dim,
-            scale: (head_dim as f32).sqrt().recip(),
         }
     }
 
@@ -704,17 +695,17 @@ impl HybridBlock {
     fn forward(
         &self,
         mut x: Tensor<3>,
-        k_ctx_t: &Tensor<4>,
+        k_ctx: &Tensor<4>,
         v_ctx: &Tensor<4>,
-        ctx_bias: &Tensor<4>,
-        w_dtype: FloatDType,
+        ctx_mask_bool: &Tensor<4, Bool>,
+        _w_dtype: FloatDType,
         pure_f16_infer: bool,
         split_k: SplitKMode,
         return_kv: bool,
     ) -> (Tensor<3>, Option<(Tensor<4>, Tensor<4>)>) {
         let [bsz, seq, d] = x.dims();
 
-        // 1. Core -> Context Cross-Attention (32 x 64, shared projected K/V, additive bias, Qwen gate)
+        // 1. Core -> Context Cross-Attention (32 x 64, shared projected K/V, bool mask, Qwen gate)
         if let (Some(cross_q), Some(cross_gate), Some(cross_o)) =
             (&self.cross_q, &self.cross_gate, &self.cross_o)
         {
@@ -728,9 +719,18 @@ impl HybridBlock {
                 ]),
                 pure_f16_infer,
             );
-            let c_scores = q_c.matmul(k_ctx_t.clone()).mul_scalar(self.scale) + ctx_bias.clone();
-            let c_attn = safe_attn_softmax(c_scores, w_dtype);
-            let cross_out = c_attn.matmul(v_ctx.clone()).swap_dims(1, 2); // [B, S, H, Dh]
+            let c_mask = ctx_mask_bool
+                .clone()
+                .expand([bsz, self.n_heads, seq, CONTEXT_TOKENS]);
+            let cross_out = burn_attention(
+                q_c,
+                k_ctx.clone(),
+                v_ctx.clone(),
+                Some(c_mask),
+                None,
+                AttentionModuleOptions::default(),
+            )
+            .swap_dims(1, 2); // [B, S, H, Dh]
             let c_gate = sigmoid(linear_3d(cross_gate, h_c, split_k)).unsqueeze_dim::<4>(3);
             x = x + linear_3d(
                 cross_o,
@@ -760,9 +760,8 @@ impl HybridBlock {
                 pure_f16_infer,
             );
             let saved_kv = return_kv.then(|| (k.clone(), v.clone()));
-            let scores = q.matmul(k.swap_dims(2, 3)).mul_scalar(self.scale);
-            let attn = safe_attn_softmax(scores, w_dtype);
-            let self_out = attn.matmul(v).swap_dims(1, 2); // [B, S, H, Dh]
+            let self_out = burn_attention(q, k, v, None, None, AttentionModuleOptions::default())
+                .swap_dims(1, 2); // [B, S, H, Dh]
             let s_gate = sigmoid(linear_3d(self_gate, h_s, split_k)).unsqueeze_dim::<4>(3);
             x = x + linear_3d(o_proj, (self_out * s_gate).reshape([bsz, seq, d]), split_k);
             saved_kv
@@ -1220,20 +1219,12 @@ impl RetaimNet {
             .float()
             .cast(w_dtype); // [B, 31, 1]
 
-        // Context 64 additive padding bias (`OPP_DECK_TOK_IDX = 95` is always present)
-        let mask_scale = if w_dtype == FloatDType::F16 {
-            1e4f32
-        } else {
-            1e9f32
-        };
+        // Context 64 bool padding mask (`true` = masked out to -inf; `OPP_DECK_TOK_IDX = 95` is always present)
         let ctx_present = t_feat
             .clone()
             .slice([0..bsz, CORE_TOKENS..NUM_ENTITY_TOKENS, 0..1]);
-        let ctx_bias = ctx_present
+        let ctx_mask_bool = ctx_present
             .lower_elem(0.5)
-            .float()
-            .cast(w_dtype)
-            .mul_scalar(-mask_scale)
             .reshape([bsz, 1, 1, CONTEXT_TOKENS]);
 
         // Extract 5-bank target routing one-hot (`t_feat[:, 6..16, 14..19]`)
@@ -1324,20 +1315,19 @@ impl RetaimNet {
         let v_ctx = vc_raw
             .reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim])
             .swap_dims(1, 2);
-        let k_ctx_t = fast_rms_norm_swap12(
+        let k_ctx = fast_rms_norm_swap12(
             kc_raw.reshape([bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim]),
             pure_f16_infer,
-        )
-        .swap_dims(2, 3);
+        );
         let n_blocks = self.blocks.len();
         let mut last_self_kv: Option<(Tensor<4>, Tensor<4>)> = None;
         for (i, blk) in self.blocks.iter().enumerate() {
             let return_kv = need_policy_tensors && i + 1 == n_blocks;
             let (next_core, kv_opt) = blk.forward(
                 core,
-                &k_ctx_t,
+                &k_ctx,
                 &v_ctx,
-                &ctx_bias,
+                &ctx_mask_bool,
                 w_dtype,
                 pure_f16_infer,
                 split_k,
@@ -1365,10 +1355,15 @@ impl RetaimNet {
                 ]),
                 pure_f16_infer,
             );
-            let attn_scale = (self.head_dim as f32).sqrt().recip();
-            let p_scores = q_p.matmul(k_last.swap_dims(2, 3)).mul_scalar(attn_scale);
-            let p_attn = safe_attn_softmax(p_scores, w_dtype);
-            let p_out = p_attn.matmul(v_last).swap_dims(1, 2); // [B, 9, H, Dh]
+            let p_out = burn_attention(
+                q_p,
+                k_last,
+                v_last,
+                None,
+                None,
+                AttentionModuleOptions::default(),
+            )
+            .swap_dims(1, 2); // [B, 9, H, Dh]
             let p_gate = sigmoid(linear_3d(&self.ptr_ctx_gate, h_p, split_k)).unsqueeze_dim::<4>(3);
             Some(
                 ptr_ctx_raw

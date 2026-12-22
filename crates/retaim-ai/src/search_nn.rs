@@ -2858,6 +2858,60 @@ fn expected_dice_from_belief(
     pool
 }
 
+/// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
+/// runs exact 6-ply Lethal DFS first, then `min_known_dice`-only endgame `def_guard`
+/// over the top-4 policy candidates before falling back to raw argmax.
+pub fn choose_raw_tactical_action(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor: u8,
+    mask_bits: u128,
+    log_probs: &[f32],
+) -> (usize, bool) {
+    if mask_bits.count_ones() <= 1 {
+        return (mask_bits.trailing_zeros() as usize, false);
+    }
+    if let Some(lethal_idx) = iterative_deepening_lethal_dfs(reg, game, actor, mask_bits, None) {
+        return (lethal_idx, true);
+    }
+    let mut ranked: Vec<(usize, f32)> = Vec::new();
+    let mut b = mask_bits;
+    while b != 0 {
+        let idx = b.trailing_zeros() as usize;
+        b &= b - 1;
+        if idx < ACTION_SPACE_SIZE {
+            let lp = log_probs.get(idx).copied().unwrap_or(f32::NEG_INFINITY);
+            ranked.push((idx, lp));
+        }
+    }
+    ranked.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    if ranked.is_empty() {
+        return (IDX_DECLARE_END, false);
+    }
+    let top_idx = ranked[0].0;
+    if matches!(game.state.waiting, WaitingV2::Action { who } if who == actor) && ranked.len() > 1 {
+        let top4: Vec<(usize, usize)> = ranked.iter().take(4).map(|&(i, _)| (i, 0)).collect();
+        let zero_belief = [0.0f32; PRIVILEGED_DIM];
+        let (verdicts, _, _) = find_defensive_opp_lethal_candidates_tracked(
+            reg,
+            game,
+            actor,
+            &zero_belief,
+            &top4,
+            None,
+            None,
+        );
+        if verdicts.first() == Some(&DefGuardVerdict::OppLethal)
+            && let Some(safe_pos) = verdicts
+                .iter()
+                .position(|&v| v != DefGuardVerdict::OppLethal)
+        {
+            return (top4[safe_pos].0, true);
+        }
+    }
+    (top_idx, false)
+}
+
 /// Bounded iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, max 512 nodes, hard 10 ms cap).
 /// Supports `ElementalTuning`/`Switch` reachability, `DeclareEnd` end-phase summon kills when
 /// `opp.declared_end == true`, and universal quantification (`∀` alive opponent standbys) on
