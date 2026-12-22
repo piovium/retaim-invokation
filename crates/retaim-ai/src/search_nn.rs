@@ -13,7 +13,7 @@
 // - Zero-virtual-loss root waves via Gumbel Sequential Halving (`g = 0` deterministic test-time ranking)
 // - Hard `Instant` deadline bounding compatible with live `SSERpc.timer` + finer GPU buckets `[8, 16, 24, 32, 48, 64]`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use burn::prelude::*;
@@ -313,6 +313,25 @@ fn semantic_move_key_for_node(
 }
 
 #[inline]
+const fn child_route_key_stoch(
+    outcome_key: u16,
+    next_actor: u8,
+    root_actor: u8,
+    parent_particle_id: u8,
+    particle_id: u8,
+    force_particle: bool,
+) -> (u32, u8) {
+    let child_pid =
+        if force_particle || next_actor != root_actor || parent_particle_id != SHARED_PARTICLE {
+            particle_id
+        } else {
+            SHARED_PARTICLE
+        };
+    ((outcome_key as u32) | ((child_pid as u32) << 16), child_pid)
+}
+
+#[cfg(test)]
+#[inline]
 const fn child_route_key(
     outcome_key: u16,
     next_actor: u8,
@@ -320,12 +339,14 @@ const fn child_route_key(
     parent_particle_id: u8,
     particle_id: u8,
 ) -> (u32, u8) {
-    let child_pid = if next_actor != root_actor || parent_particle_id != SHARED_PARTICLE {
-        particle_id
-    } else {
-        SHARED_PARTICLE
-    };
-    ((outcome_key as u32) | ((child_pid as u32) << 16), child_pid)
+    child_route_key_stoch(
+        outcome_key,
+        next_actor,
+        root_actor,
+        parent_particle_id,
+        particle_id,
+        false,
+    )
 }
 
 /// Flat arena entry storing one outcome child edge for a `SoEdge`.
@@ -647,64 +668,78 @@ impl SoTree {
     fn descend_from_root_edge_with_particle(
         &mut self,
         reg: &RegistryV2,
-        det_game: GameV2,
+        mut det_game: GameV2,
         root_edge_idx: usize,
         particle_id: u8,
         c_puct: f32,
         path: &mut Vec<(usize, usize)>,
     ) -> (Option<usize>, GameV2, u8, Option<f32>) {
         let mut dummy_stats = SearchStats::default();
-        self.descend_from_root_edge_inner(
-            reg,
-            det_game,
-            root_edge_idx,
-            particle_id,
-            c_puct,
-            path,
-            false,
-            &mut dummy_stats,
-        )
-        .expect("skip_in_flight_expand=false never skips")
+        let (leaf_node, actor, term_opt) = self
+            .descend_from_root_edge_inner(
+                reg,
+                &mut det_game,
+                root_edge_idx,
+                particle_id,
+                c_puct,
+                path,
+                false,
+                false,
+                &mut dummy_stats,
+            )
+            .expect("skip_in_flight_expand=false never skips");
+        (leaf_node, det_game, actor, term_opt)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn descend_from_root_edge_inner(
         &mut self,
         reg: &RegistryV2,
-        mut det_game: GameV2,
+        det_game: &mut GameV2,
         root_edge_idx: usize,
         particle_id: u8,
         c_puct: f32,
         path: &mut Vec<(usize, usize)>,
         skip_in_flight_expand: bool,
+        resample_rng_per_wave: bool,
         stats: &mut SearchStats,
-    ) -> Option<(Option<usize>, GameV2, u8, Option<f32>)> {
+    ) -> Option<(Option<usize>, u8, Option<f32>)> {
         path.clear();
         let root_actor = self.nodes[0].actor;
         let root_act_idx = self.edges[root_edge_idx].action_idx as usize;
         self.edges[root_edge_idx].avail_count += 1;
         path.push((0, root_edge_idx));
 
+        let pre_rng = det_game.state.rng;
+        let pre_pile_len = det_game.state.players[(root_actor & 1) as usize].pile.len();
         if let Some(act) =
             Action::from_index(root_act_idx, det_game.state.waiting.is_choose_active())
         {
             det_game.step_rl(reg, act);
         }
-        advance_forced_1_action(reg, &mut det_game);
+        let mut cur_bits = advance_forced_1_action(reg, det_game);
+        let root_step_stoch = det_game.state.rng != pre_rng
+            || det_game.state.players[(root_actor & 1) as usize].pile.len() != pre_pile_len;
 
         if det_game.state.is_terminal() {
             let tv = terminal_val_for(&det_game.state, root_actor);
-            return Some((None, det_game, root_actor, Some(tv)));
+            return Some((None, root_actor, Some(tv)));
         }
 
         let okey = outcome_bucket_key(&det_game.state);
         let next_actor = det_game.state.current_actor().unwrap_or(0);
-        let (rkey, child_pid) =
-            child_route_key(okey, next_actor, root_actor, SHARED_PARTICLE, particle_id);
+        let (rkey, child_pid) = child_route_key_stoch(
+            okey,
+            next_actor,
+            root_actor,
+            SHARED_PARTICLE,
+            particle_id,
+            !resample_rng_per_wave && root_step_stoch,
+        );
         let (mut cur, created) =
             self.get_or_insert_child(root_edge_idx, rkey, next_actor, child_pid);
         if created {
-            return Some((Some(cur), det_game, next_actor, None));
+            return Some((Some(cur), next_actor, None));
         }
 
         let mut legal_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
@@ -715,7 +750,7 @@ impl SoTree {
             let n_expanded = self.nodes[cur].expanded;
             if !n_expanded {
                 if self.nodes[cur].actor != cur_actor {
-                    return Some((None, det_game, cur_actor, None));
+                    return Some((None, cur_actor, None));
                 }
                 if skip_in_flight_expand && self.nodes[cur].in_flight_expand {
                     for &(_, ei) in path.iter() {
@@ -724,15 +759,14 @@ impl SoTree {
                     return None;
                 }
                 self.nodes[cur].in_flight_expand = true;
-                return Some((Some(cur), det_game, cur_actor, None));
+                return Some((Some(cur), cur_actor, None));
             }
             if self.nodes[cur].actor != cur_actor {
-                return Some((None, det_game, cur_actor, None));
+                return Some((None, cur_actor, None));
             }
 
-            let cur_bits = det_game.legal_action_bits(reg);
             if cur_bits == 0 {
-                return Some((None, det_game, cur_actor, Some(0.0)));
+                return Some((None, cur_actor, Some(0.0)));
             }
             let is_opp_node = cur_actor != root_actor;
             let n_reps = build_legal_semantic_reps(
@@ -779,10 +813,15 @@ impl SoTree {
                 };
                 ((unseen_budget / (n_unseen.max(1) as f32)).min(0.04), 0.0)
             } else if n_existing_legal > 0 && existing_legal_prior_sum > 0.0 {
-                (
-                    0.0,
-                    (existing_legal_prior_sum / (n_existing_legal as f32)).clamp(1e-6, 0.01),
-                )
+                let avg = existing_legal_prior_sum / (n_existing_legal as f32);
+                let u = if resample_rng_per_wave {
+                    avg.clamp(1e-4, 0.25)
+                } else {
+                    avg.clamp(1e-6, 0.01)
+                };
+                (0.0, u)
+            } else if resample_rng_per_wave {
+                (0.0, 0.08)
             } else {
                 (0.0, 0.01)
             };
@@ -872,36 +911,47 @@ impl SoTree {
             }
 
             let Some((chosen_edge, act_idx)) = best_edge else {
-                return Some((None, det_game, cur_actor, None));
+                return Some((None, cur_actor, None));
             };
 
             path.push((cur, chosen_edge));
+            let inner_pre_rng = det_game.state.rng;
+            let inner_pre_pile_len = det_game.state.players[(root_actor & 1) as usize].pile.len();
             if let Some(act) =
                 Action::from_index(act_idx, det_game.state.waiting.is_choose_active())
             {
                 det_game.step_rl(reg, act);
             }
-            advance_forced_1_action(reg, &mut det_game);
+            cur_bits = advance_forced_1_action(reg, det_game);
+            let inner_step_stoch = det_game.state.rng != inner_pre_rng
+                || det_game.state.players[(root_actor & 1) as usize].pile.len()
+                    != inner_pre_pile_len;
 
             if det_game.state.is_terminal() {
                 let tv = terminal_val_for(&det_game.state, cur_actor);
-                return Some((None, det_game, cur_actor, Some(tv)));
+                return Some((None, cur_actor, Some(tv)));
             }
 
             let okey = outcome_bucket_key(&det_game.state);
             let next_actor = det_game.state.current_actor().unwrap_or(0);
-            let (rkey, child_pid) =
-                child_route_key(okey, next_actor, root_actor, cur_pid, particle_id);
+            let (rkey, child_pid) = child_route_key_stoch(
+                okey,
+                next_actor,
+                root_actor,
+                cur_pid,
+                particle_id,
+                !resample_rng_per_wave && inner_step_stoch,
+            );
             let (child_idx, created) =
                 self.get_or_insert_child(chosen_edge, rkey, next_actor, child_pid);
             if created {
-                return Some((Some(child_idx), det_game, next_actor, None));
+                return Some((Some(child_idx), next_actor, None));
             }
             cur = child_idx;
         }
 
         let actor = det_game.state.current_actor().unwrap_or(0);
-        Some((None, det_game, actor, None))
+        Some((None, actor, None))
     }
 
     fn apply_virtual_loss(&mut self, path: &[(usize, usize)]) {
@@ -939,21 +989,26 @@ impl SoTree {
 }
 
 #[inline]
-fn advance_forced_1_action(reg: &RegistryV2, game: &mut GameV2) {
+fn advance_forced_1_action(reg: &RegistryV2, game: &mut GameV2) -> u128 {
     for _ in 0..8 {
         if game.state.is_terminal() {
-            break;
+            return 0;
         }
         let bits = game.legal_action_bits(reg);
         if bits.count_ones() != 1 {
-            break;
+            return bits;
         }
         let only = bits.trailing_zeros() as usize;
         if let Some(a) = Action::from_index(only, game.state.waiting.is_choose_active()) {
             game.step_rl(reg, a);
         } else {
-            break;
+            return bits;
         }
+    }
+    if game.state.is_terminal() {
+        0
+    } else {
+        game.legal_action_bits(reg)
     }
 }
 
@@ -1057,7 +1112,7 @@ struct OppLegalCardPool {
     seen_defs: Vec<(DefIdx, u8)>,
     unseen_budget: usize,
     legend_already_seen: bool,
-    known_hand_slots: Vec<(usize, Vec<DefIdx>, bool)>,
+    known_hand_slots: Vec<(usize, Vec<DefIdx>, bool, bool)>,
     min_known_dice: [u8; 8],
     legend_hint: OppLegendHint,
     opp_seen_n: u16,
@@ -1255,7 +1310,7 @@ impl OppLegalCardPool {
             }
         }
 
-        let mut known_hand_slots: Vec<(usize, Vec<DefIdx>, bool)> = Vec::new();
+        let mut known_hand_slots: Vec<(usize, Vec<DefIdx>, bool, bool)> = Vec::new();
         if let Some(ev) = evidence {
             for &(slot, ref ids, is_non_initial) in &ev.known_hand_slots {
                 if slot >= MAX_HANDS {
@@ -1268,8 +1323,21 @@ impl OppLegalCardPool {
                     }
                 }
                 if !resolved.is_empty() {
-                    known_hand_slots.push((slot, resolved, is_non_initial));
+                    let is_rev = p_opp
+                        .hands
+                        .as_slice()
+                        .get(slot)
+                        .is_some_and(|hc| hc.is_revealed);
+                    known_hand_slots.push((slot, resolved, is_non_initial, is_rev));
                 }
+            }
+        }
+        for (slot, hc) in p_opp.hands.as_slice().iter().enumerate() {
+            if hc.is_revealed
+                && slot < MAX_HANDS
+                && !known_hand_slots.iter().any(|&(s, _, _, _)| s == slot)
+            {
+                known_hand_slots.push((slot, vec![hc.def_idx], hc.not_initial, true));
             }
         }
 
@@ -1425,7 +1493,14 @@ fn sample_belief_determinization_with_prepped(
         // standby-keep (31.2% R1, 40.7% rainbow) + rainbow R2+ Omni concentration.
         let p_opp = &det.state.players[opp];
         let active_slot = p_opp.active_slot().unwrap_or(0).min(2);
-        let mut active_elem = 0usize;
+        let active_elem = p_opp
+            .characters
+            .get(active_slot)
+            .filter(|ch| ch.alive)
+            .and_then(|ch| reg.characters.get(usize::from(ch.def_idx)))
+            .map(|cdef| tag_bit::element_from_tags(cdef.tags) as usize)
+            .filter(|e| (1..=7).contains(e))
+            .unwrap_or(0);
         let mut distinct_elems = [0usize; 3];
         let mut n_distinct = 0usize;
         let mut standby_elems = [0usize; 2];
@@ -1441,9 +1516,8 @@ fn sample_belief_determinization_with_prepped(
                         distinct_elems[n_distinct] = elem;
                         n_distinct += 1;
                     }
-                    if slot == active_slot {
-                        active_elem = elem;
-                    } else if elem != active_elem
+                    if slot != active_slot
+                        && elem != active_elem
                         && !standby_elems[..n_standby].contains(&elem)
                         && n_standby < 2
                     {
@@ -1571,7 +1645,7 @@ fn sample_belief_determinization_with_prepped(
         let p_opp = &mut det.state.players[opp];
         let mut pinned_slot: [Option<usize>; MAX_HANDS] = [None; MAX_HANDS];
         let mut pinned_count = 0usize;
-        for (pi, &(slot, _, _)) in pool.known_hand_slots.iter().enumerate() {
+        for (pi, &(slot, _, _, _)) in pool.known_hand_slots.iter().enumerate() {
             if slot < hand_len && pinned_slot[slot].is_none() {
                 pinned_slot[slot] = Some(pi);
                 pinned_count += 1;
@@ -1698,19 +1772,25 @@ fn sample_belief_determinization_with_prepped(
             }
         }
 
+        let unpinned_hand_slots = hand_len.saturating_sub(pinned_count);
+        if unpinned_hand_slots < sampled.len() {
+            rng.shuffle(&mut sampled[unpinned_hand_slots..]);
+        }
+
         let mut k = 0usize;
         for (slot, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
-            let (didx, is_extra) = if let Some(pi) = pinned_slot[slot] {
-                let (_, ref cands, is_non_initial) = pool.known_hand_slots[pi];
+            let (didx, is_extra, is_rev) = if let Some(pi) = pinned_slot[slot] {
+                let (_, ref cands, is_non_initial, is_revealed_pin) = pool.known_hand_slots[pi];
                 let d = cands[rng.next_bound(cands.len())];
-                (d, is_non_initial)
+                (d, is_non_initial, is_revealed_pin)
             } else {
-                let pair = sampled[k];
+                let (d, ex) = sampled[k];
                 k += 1;
-                pair
+                (d, ex, false)
             };
             hc.def_idx = didx;
             hc.not_initial = is_extra;
+            hc.is_revealed = is_rev;
             hc.uninit_vars = false;
             hc.vars = retaim_core::v2::primitives::compute_inserted_vars(
                 reg.entities[usize::from(didx)].var_configs,
@@ -1723,6 +1803,7 @@ fn sample_belief_determinization_with_prepped(
             let (didx, is_extra) = sampled[k];
             pc.def_idx = didx;
             pc.not_initial = is_extra;
+            pc.is_revealed = false;
             pc.uninit_vars = false;
             pc.vars = retaim_core::v2::primitives::compute_inserted_vars(
                 reg.entities[usize::from(didx)].var_configs,
@@ -2072,7 +2153,7 @@ fn dedup_reroll_candidates(
     candidates: &mut Vec<(usize, usize)>,
 ) {
     let obs_dice = game.state.players[(observer & 1) as usize].dice;
-    let mut groups: HashMap<[u8; 7], Vec<(usize, usize)>> = HashMap::new();
+    let mut groups: BTreeMap<[u8; 7], Vec<(usize, usize)>> = BTreeMap::new();
     let mut kept: Vec<(usize, usize)> = Vec::with_capacity(candidates.len());
 
     for &(a, ei) in candidates.iter() {
@@ -2112,7 +2193,7 @@ fn dedup_reroll_candidates(
             };
             lps.push(lp);
             prior_sum += tree.edges[ei].prior;
-            if lp > best_lp {
+            if lp > best_lp || (lp == best_lp && a < best_a) {
                 best_lp = lp;
                 best_a = a;
                 best_ei = ei;
@@ -2144,7 +2225,7 @@ fn dedup_mulligan_candidates(
 ) {
     let hand = game.state.players[(observer & 1) as usize].hands.as_slice();
     let hlen = hand.len().min(5);
-    let mut groups: HashMap<[DefIdx; 5], Vec<(usize, usize)>> = HashMap::new();
+    let mut groups: BTreeMap<[DefIdx; 5], Vec<(usize, usize)>> = BTreeMap::new();
     let mut kept: Vec<(usize, usize)> = Vec::with_capacity(candidates.len());
 
     for &(a, ei) in candidates.iter() {
@@ -2187,7 +2268,7 @@ fn dedup_mulligan_candidates(
             };
             lps.push(lp);
             prior_sum += tree.edges[ei].prior;
-            if lp > best_lp {
+            if lp > best_lp || (lp == best_lp && a < best_a) {
                 best_lp = lp;
                 best_a = a;
                 best_ei = ei;
@@ -2286,8 +2367,44 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
                 | (u64::from(p.can_charged) << 2)
                 | (u64::from(p.has_defeated) << 3)
                 | (u64::from(p.skip_next_turn) << 4)
-                | ((p.plunging as u64) << 5),
+                | ((p.plunging as u64) << 5)
+                | (u64::from(p.defeated_switching) << 7),
         );
+        mix(&mut h, p.phase_damage_log.len() as u64);
+        for d in p.phase_damage_log.as_slice() {
+            mix(
+                &mut h,
+                u64::from(d.target_who)
+                    | (u64::from(d.target_def_idx) << 8)
+                    | (u64::from(d.flags) << 24)
+                    | (u64::from(d.dmg_types_mask) << 32)
+                    | (u64::from(d.total_value as u16) << 48),
+            );
+        }
+        mix(&mut h, p.phase_reaction_log.len() as u64);
+        for r in p.phase_reaction_log.as_slice() {
+            mix(
+                &mut h,
+                u64::from(r.via_who)
+                    | (u64::from(r.target_who) << 8)
+                    | (u64::from(r.target_slot) << 16)
+                    | (u64::from(r.from_damage) << 24)
+                    | (u64::from(r.reaction) << 32),
+            );
+            mix(&mut h, u64::from(r.caller_def_id));
+        }
+        mix(&mut h, p.removed_entities.len() as u64);
+        for rm in p.removed_entities.as_slice() {
+            mix(
+                &mut h,
+                u64::from(rm.def_idx)
+                    | (u64::from(rm.not_initial) << 16)
+                    | (u64::from(rm.snapshot_dice_cost) << 24),
+            );
+            for &v in &rm.vars {
+                mix(&mut h, v as u64);
+            }
+        }
         for ch in &p.characters {
             mix(&mut h, u64::from(ch.def_idx));
             mix(&mut h, (ch.hp as u64) ^ ((ch.max_hp as u64) << 16));
@@ -2808,6 +2925,23 @@ fn find_defensive_opp_lethal_candidates(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UncheckedReason {
+    DangerGateInactive,
+    TimedOut,
+    InvalidAction,
+    ChooseActiveFollowup,
+    OtherWaiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefGuardVerdict {
+    VerifiedSafe,
+    OppLethal,
+    FastAction,
+    Unchecked(UncheckedReason),
+}
+
 #[cfg(test)]
 fn find_defensive_opp_lethal_candidates_with_evidence(
     reg: &RegistryV2,
@@ -2828,6 +2962,9 @@ fn find_defensive_opp_lethal_candidates_with_evidence(
         opp_evidence,
     )
     .0
+    .into_iter()
+    .map(|v| v == DefGuardVerdict::OppLethal)
+    .collect()
 }
 
 fn find_defensive_opp_lethal_candidates_tracked(
@@ -2838,11 +2975,11 @@ fn find_defensive_opp_lethal_candidates_tracked(
     candidates: &[(usize, usize)],
     deadline: Option<Instant>,
     opp_evidence: Option<&OppDeckEvidence>,
-) -> (Vec<bool>, Vec<bool>, u8, u8) {
-    let mut lethal_flags = vec![false; candidates.len()];
-    let mut fast_flags = vec![false; candidates.len()];
+) -> (Vec<DefGuardVerdict>, u8, u8) {
+    let mut verdicts =
+        vec![DefGuardVerdict::Unchecked(UncheckedReason::DangerGateInactive); candidates.len()];
     if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
-        return (lethal_flags, fast_flags, 0, 0);
+        return (verdicts, 0, 0);
     }
     let my_p = &game.state.players[(observer & 1) as usize];
     let my_alive_chars = my_p
@@ -2857,7 +2994,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
         .map(|c| c.hp.max(0))
         .sum();
     if my_alive_chars != 1 && my_total_hp > 12 {
-        return (lethal_flags, fast_flags, 0, 0);
+        return (verdicts, 0, 0);
     }
     let mut guard_cap = Instant::now() + Duration::from_millis(DEFENSIVE_LETHAL_TIME_CAP_MS);
     if let Some(d) = deadline
@@ -2866,12 +3003,8 @@ fn find_defensive_opp_lethal_candidates_tracked(
         guard_cap = d;
     }
     if Instant::now() >= guard_cap {
-        return (
-            lethal_flags,
-            fast_flags,
-            0,
-            candidates.len().min(u8::MAX as usize) as u8,
-        );
+        verdicts.fill(DefGuardVerdict::Unchecked(UncheckedReason::TimedOut));
+        return (verdicts, 0, candidates.len().min(u8::MAX as usize) as u8);
     }
 
     let opp = observer ^ 1;
@@ -2881,6 +3014,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
     for (ci, &(action_idx, _)) in candidates.iter().enumerate() {
         let now = Instant::now();
         if now >= guard_cap {
+            verdicts[ci..].fill(DefGuardVerdict::Unchecked(UncheckedReason::TimedOut));
             timed_out = timed_out
                 .saturating_add(candidates.len().saturating_sub(ci).min(u8::MAX as usize) as u8);
             break;
@@ -2930,23 +3064,28 @@ fn find_defensive_opp_lethal_candidates_tracked(
                 }
             }
         }
+        probe.state.players[opp as usize].invalidate_listen();
 
         let Some(act) = Action::from_index(action_idx, false) else {
+            verdicts[ci] = DefGuardVerdict::Unchecked(UncheckedReason::InvalidAction);
             continue;
         };
         probe.step_rl(reg, act);
         if probe.state.is_terminal() {
-            if probe.state.winner == opp {
-                lethal_flags[ci] = true;
-            }
+            verdicts[ci] = if probe.state.winner == opp {
+                DefGuardVerdict::OppLethal
+            } else {
+                DefGuardVerdict::VerifiedSafe
+            };
             continue;
         }
-        if matches!(probe.state.waiting, WaitingV2::Action { who } if who == observer) {
-            fast_flags[ci] = true;
-        } else if matches!(probe.state.waiting, WaitingV2::Action { who } if who == opp) {
-            let opp_bits = probe.legal_action_bits(reg);
-            if opp_bits != 0 {
-                if iterative_deepening_lethal_dfs_bounded(
+        verdicts[ci] = match probe.state.waiting {
+            WaitingV2::Action { who } if who == observer => DefGuardVerdict::FastAction,
+            WaitingV2::Action { who } if who == opp => {
+                let opp_bits = probe.legal_action_bits(reg);
+                if opp_bits == 0 {
+                    DefGuardVerdict::VerifiedSafe
+                } else if iterative_deepening_lethal_dfs_bounded(
                     reg,
                     &probe,
                     opp,
@@ -2958,14 +3097,21 @@ fn find_defensive_opp_lethal_candidates_tracked(
                 )
                 .is_some()
                 {
-                    lethal_flags[ci] = true;
+                    DefGuardVerdict::OppLethal
                 } else if Instant::now() >= cand_cap {
                     timed_out = timed_out.saturating_add(1);
+                    DefGuardVerdict::Unchecked(UncheckedReason::TimedOut)
+                } else {
+                    DefGuardVerdict::VerifiedSafe
                 }
             }
-        }
+            WaitingV2::ChooseActive { .. } => {
+                DefGuardVerdict::Unchecked(UncheckedReason::ChooseActiveFollowup)
+            }
+            _ => DefGuardVerdict::Unchecked(UncheckedReason::OtherWaiting),
+        };
     }
-    (lethal_flags, fast_flags, checked, timed_out)
+    (verdicts, checked, timed_out)
 }
 
 /// Maximum number of root search candidates reported in `SearchDecision`.
@@ -3561,7 +3707,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         } else {
             f32::NEG_INFINITY
         };
-        l2.total_cmp(&l1)
+        l2.total_cmp(&l1).then_with(|| a1.cmp(&a2))
     });
     let prior_floor: f32 = if is_stochastic_root {
         0.022
@@ -3652,46 +3798,49 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     let n_root_edges = tree.edges.len();
     let mut def_penalized_edges: Vec<bool> = vec![false; n_root_edges];
     if !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
-        let (lethal_flags, fast_flags, checked, timed_out) =
-            find_defensive_opp_lethal_candidates_tracked(
-                reg,
-                game,
-                observer,
-                &root_belief,
-                &candidates,
-                deadline,
-                evidence,
-            );
+        let (verdicts, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
+            reg,
+            game,
+            observer,
+            &root_belief,
+            &candidates,
+            deadline,
+            evidence,
+        );
         stats.def_guard_checked = checked;
         stats.def_guard_timed_out = timed_out;
-        let lethal_count = lethal_flags.iter().filter(|&&l| l).count();
-        let safe_non_fast_count = (0..candidates.len())
-            .filter(|&i| !lethal_flags[i] && !fast_flags[i])
+        let lethal_count = verdicts
+            .iter()
+            .filter(|&&v| v == DefGuardVerdict::OppLethal)
             .count();
-        if lethal_count > 0 && safe_non_fast_count == 0 {
+        let non_fast_non_lethal_count = verdicts
+            .iter()
+            .filter(|&&v| !matches!(v, DefGuardVerdict::OppLethal | DefGuardVerdict::FastAction))
+            .count();
+        if lethal_count > 0 && non_fast_non_lethal_count == 0 {
             // Only unchecked fast actions (or zero actions) appear safe: keep all candidates and
             // apply a soft penalty to flagged lethal edges so SO-ISMCTS actually searches continuations.
             for (i, &(_, ei)) in candidates.iter().enumerate() {
-                if lethal_flags[i] && ei < def_penalized_edges.len() {
+                if verdicts[i] == DefGuardVerdict::OppLethal && ei < def_penalized_edges.len() {
                     def_penalized_edges[ei] = true;
                     stats.def_vetoed_cnt = stats.def_vetoed_cnt.saturating_add(1);
                 }
             }
-        } else if safe_non_fast_count > 0 && lethal_count > 0 {
+        } else if non_fast_non_lethal_count > 0 && lethal_count > 0 {
             let mut safe = Vec::with_capacity(candidates.len() - lethal_count);
-            let mut sole_is_fast = false;
+            let mut sole_verdict = DefGuardVerdict::Unchecked(UncheckedReason::DangerGateInactive);
             for (i, &(a, ei)) in candidates.iter().enumerate() {
-                if lethal_flags[i] {
+                if verdicts[i] == DefGuardVerdict::OppLethal {
                     tree.edges[ei].visits = 1;
                     tree.edges[ei].value_sum = -1.0;
                     stats.def_vetoed_cnt = stats.def_vetoed_cnt.saturating_add(1);
                 } else {
-                    sole_is_fast = fast_flags[i];
+                    sole_verdict = verdicts[i];
                     safe.push((a, ei));
                 }
             }
             candidates = safe;
-            if candidates.len() == 1 && !sole_is_fast {
+            if candidates.len() == 1 && sole_verdict == DefGuardVerdict::VerifiedSafe {
                 let (only_a, only_ei) = candidates[0];
                 let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
                 top_candidates[0] = SearchCandidate {
@@ -3779,7 +3928,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
 
     struct ToEncode {
         leaf_node: Option<usize>,
-        leaf_state: GameV2,
+        det_idx: usize,
         leaf_actor: u8,
         root_ei: usize,
         pid: u8,
@@ -3845,6 +3994,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     }
     let resample_rng_per_wave = is_stochastic_root || is_init_active;
     let mut particle_cursor = 0usize;
+    let mut det_scratch: Vec<GameV2> = Vec::with_capacity(MAX_WAVE_LEAVES);
+    let mut last_finalist_pair: Option<(usize, usize)> = None;
 
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     'phase_loop: for phase in 0..num_phases {
@@ -3867,7 +4018,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         while cand_done < visits_per_cand {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 stats.stop_reason = "deadline";
-                break;
+                break 'phase_loop;
             }
             let max_reps = if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
                 if cand_done < 8 {
@@ -3928,29 +4079,31 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                         tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
                     }
                 }
-                let dets: Vec<(usize, u8, GameV2)> = tasks
-                    .iter()
-                    .map(|&(root_ei, pid, task_seed)| {
-                        let mut det = particles[pid as usize];
-                        if resample_rng_per_wave {
-                            let mut local_rng = MinStdRng::new(task_seed);
-                            det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
-                            if is_mulligan {
-                                shuffle_own_pile(&mut det, observer, &mut local_rng);
-                            }
+                if det_scratch.len() < tasks.len() {
+                    let seed_game = particles[0];
+                    det_scratch.resize(tasks.len(), seed_game);
+                }
+                for (ti, &(_, pid, task_seed)) in tasks.iter().enumerate() {
+                    let det = &mut det_scratch[ti];
+                    particles[pid as usize].clone_into(det);
+                    if resample_rng_per_wave {
+                        let mut local_rng = MinStdRng::new(task_seed);
+                        det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
+                        if is_mulligan {
+                            shuffle_own_pile(det, observer, &mut local_rng);
                         }
-                        (root_ei, pid, det)
-                    })
-                    .collect();
+                    }
+                }
 
                 // Stage 2: sequential tree descent with inner-wave deadline check
                 to_encode.clear();
-                for (root_ei, pid, det) in dets {
+                for (ti, &(root_ei, pid, _)) in tasks.iter().enumerate() {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
                         stats.stop_reason = "deadline";
                         break;
                     }
-                    let Some((leaf_node, leaf_state, leaf_actor, term_opt)) = tree
+                    let det = &mut det_scratch[ti];
+                    let Some((leaf_node, leaf_actor, term_opt)) = tree
                         .descend_from_root_edge_inner(
                             reg,
                             det,
@@ -3959,6 +4112,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             cfg.c_puct,
                             &mut path_scratch,
                             true,
+                            resample_rng_per_wave,
                             &mut stats,
                         )
                     else {
@@ -3985,7 +4139,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     tree.apply_virtual_loss(&path_scratch);
                     to_encode.push(ToEncode {
                         leaf_node,
-                        leaf_state,
+                        det_idx: ti,
                         leaf_actor,
                         root_ei,
                         pid,
@@ -3995,24 +4149,21 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
 
                 if !to_encode.is_empty() {
                     // Stage 3: encode & hash non-terminal leaves (rayon-parallel for >= 16 leaves)
+                    let det_slice = &det_scratch[..tasks.len()];
                     let encode_one = |item: &ToEncode| -> EncodedLeaf {
                         let mut obs = [0.0f32; ACTOR_OBS_DIM];
                         let mut tok = [0i32; NUM_ENTITY_TOKENS];
                         let mut eq = [0i32; CHAR_EQUIP_SLOTS];
                         let mut mask = [0.0f32; ACTION_SPACE_SIZE];
                         let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
+                        let leaf_game = &det_slice[item.det_idx];
                         let bits = encode_actor_f32_mask(
-                            reg,
-                            &item.leaf_state,
-                            &mut obs,
-                            &mut tok,
-                            &mut eq,
-                            &mut mask,
+                            reg, leaf_game, &mut obs, &mut tok, &mut eq, &mut mask,
                         );
                         let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
                         let is_opp = use_opp_oracle && item.leaf_actor != observer;
                         if is_opp {
-                            encode_critic_priv(reg, &item.leaf_state.state, &mut priv_vec);
+                            encode_critic_priv(reg, &leaf_game.state, &mut priv_vec);
                             hash = hash_mix_priv(hash, &priv_vec);
                         }
                         EncodedLeaf {
@@ -4034,6 +4185,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
 
                     // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
                     for (item, enc) in to_encode.drain(..).zip(encoded) {
+                        let leaf_state = &det_slice[item.det_idx].state;
                         if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
                             stats.cache_hits = stats.cache_hits.saturating_add(1);
                             let rv = if item.leaf_actor == observer {
@@ -4051,7 +4203,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                                     ln,
                                     item.leaf_actor,
                                     reg,
-                                    &item.leaf_state.state,
+                                    leaf_state,
                                     cached_lp,
                                     enc.bits,
                                     *cached_val,
@@ -4081,7 +4233,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                         };
                         pending.push(PendingLeaf {
                             leaf_node: item.leaf_node,
-                            leaf_state: item.leaf_state.state,
+                            leaf_state: *leaf_state,
                             leaf_actor: item.leaf_actor,
                             root_ei: item.root_ei,
                             pid: item.pid,
@@ -4119,86 +4271,85 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 break;
             }
 
-            if batch_hashes.is_empty() {
-                continue;
-            }
-            let bsz = batch_hashes.len();
-            // Stage 5: align GPU batch bucketing with `inference::eval_batch_bucket`.
-            let padded_bsz = eval_batch_bucket(bsz);
+            if !batch_hashes.is_empty() {
+                let bsz = batch_hashes.len();
+                // Stage 5: align GPU batch bucketing with `inference::eval_batch_bucket`.
+                let padded_bsz = eval_batch_bucket(bsz);
 
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                stats.stop_reason = "deadline";
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    stats.stop_reason = "deadline";
+                    for p in &pending {
+                        if let Some(ln) = p.leaf_node {
+                            tree.nodes[ln].in_flight_expand = false;
+                        }
+                        tree.revert_virtual_loss(&p.path);
+                    }
+                    break 'phase_loop;
+                }
+                stats.gpu_evals = stats.gpu_evals.saturating_add(bsz as u32);
+                stats.padded_evals = stats
+                    .padded_evals
+                    .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
+                let t_gpu0 = Instant::now();
+                let (packed_vec, stride) = if use_opp_oracle {
+                    (
+                        eval.eval_leaves_with_oracle(
+                            &batch_obs,
+                            &batch_tok,
+                            &batch_eq,
+                            &batch_priv,
+                            &batch_mask,
+                            bsz,
+                        ),
+                        LEAVES_ORACLE_STRIDE,
+                    )
+                } else {
+                    // Zero-covariate-shift `V_pub` evaluation!
+                    (
+                        eval.eval_leaves(&batch_obs, &batch_tok, &batch_eq, &batch_mask, bsz),
+                        LEAVES_STRIDE,
+                    )
+                };
+                stats.gpu_ms = stats
+                    .gpu_ms
+                    .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
+
+                // Stage 6: cache & backpropagate only real entries `0..bsz`
+                batch_vals.clear();
+                for (bi, &h) in batch_hashes.iter().enumerate() {
+                    let row = &packed_vec[bi * stride..(bi + 1) * stride];
+                    let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
+                    lp_arr.copy_from_slice(&row[..ACTION_SPACE_SIZE]);
+                    let raw_v = if use_opp_oracle && batch_is_opp[bi] {
+                        row[ACTION_SPACE_SIZE + 1]
+                    } else {
+                        row[ACTION_SPACE_SIZE]
+                    };
+                    let v_clamped = if raw_v.is_finite() {
+                        raw_v.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    batch_vals.push(v_clamped);
+                    eval_cache.insert(h, (lp_arr, v_clamped));
+                }
+
                 for p in &pending {
+                    let row = &packed_vec[p.batch_slot * stride..(p.batch_slot + 1) * stride];
+                    let lrow = &row[..ACTION_SPACE_SIZE];
+                    let val = batch_vals[p.batch_slot];
+                    let rv = if p.leaf_actor == observer { val } else { -val } as f64;
+                    if p.root_ei < n_root_edges && (p.pid as usize) < k_particles {
+                        let idx = p.root_ei * k_particles + (p.pid as usize);
+                        pq_sum[idx] += rv;
+                        pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
+                    }
                     if let Some(ln) = p.leaf_node {
-                        tree.nodes[ln].in_flight_expand = false;
+                        tree.expand_node(ln, p.leaf_actor, reg, &p.leaf_state, lrow, p.bits, val);
                     }
                     tree.revert_virtual_loss(&p.path);
+                    tree.backup(&p.path, p.leaf_actor, val);
                 }
-                break 'phase_loop;
-            }
-            stats.gpu_evals = stats.gpu_evals.saturating_add(bsz as u32);
-            stats.padded_evals = stats
-                .padded_evals
-                .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
-            let t_gpu0 = Instant::now();
-            let (packed_vec, stride) = if use_opp_oracle {
-                (
-                    eval.eval_leaves_with_oracle(
-                        &batch_obs,
-                        &batch_tok,
-                        &batch_eq,
-                        &batch_priv,
-                        &batch_mask,
-                        bsz,
-                    ),
-                    LEAVES_ORACLE_STRIDE,
-                )
-            } else {
-                // Zero-covariate-shift `V_pub` evaluation!
-                (
-                    eval.eval_leaves(&batch_obs, &batch_tok, &batch_eq, &batch_mask, bsz),
-                    LEAVES_STRIDE,
-                )
-            };
-            stats.gpu_ms = stats
-                .gpu_ms
-                .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
-
-            // Stage 6: cache & backpropagate only real entries `0..bsz`
-            batch_vals.clear();
-            for (bi, &h) in batch_hashes.iter().enumerate() {
-                let row = &packed_vec[bi * stride..(bi + 1) * stride];
-                let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
-                lp_arr.copy_from_slice(&row[..ACTION_SPACE_SIZE]);
-                let raw_v = if use_opp_oracle && batch_is_opp[bi] {
-                    row[ACTION_SPACE_SIZE + 1]
-                } else {
-                    row[ACTION_SPACE_SIZE]
-                };
-                let v_clamped = if raw_v.is_finite() {
-                    raw_v.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                batch_vals.push(v_clamped);
-                eval_cache.insert(h, (lp_arr, v_clamped));
-            }
-
-            for p in &pending {
-                let row = &packed_vec[p.batch_slot * stride..(p.batch_slot + 1) * stride];
-                let lrow = &row[..ACTION_SPACE_SIZE];
-                let val = batch_vals[p.batch_slot];
-                let rv = if p.leaf_actor == observer { val } else { -val } as f64;
-                if p.root_ei < n_root_edges && (p.pid as usize) < k_particles {
-                    let idx = p.root_ei * k_particles + (p.pid as usize);
-                    pq_sum[idx] += rv;
-                    pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
-                }
-                if let Some(ln) = p.leaf_node {
-                    tree.expand_node(ln, p.leaf_actor, reg, &p.leaf_state, lrow, p.bits, val);
-                }
-                tree.revert_virtual_loss(&p.path);
-                tree.backup(&p.path, p.leaf_actor, val);
             }
 
             // Safe intra-phase early stopping (fixes dead post-truncate check on m_cur == 2).
@@ -4330,8 +4481,11 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             if ei2 < def_penalized_edges.len() && def_penalized_edges[ei2] {
                 s2 -= 0.18;
             }
-            s2.total_cmp(&s1)
+            s2.total_cmp(&s1).then_with(|| a1.cmp(&a2))
         });
+        if candidates.len() >= 2 {
+            last_finalist_pair = Some((candidates[0].1, candidates[1].1));
+        }
         // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
         if (deadline.is_some() || cfg.adaptive_budget)
             && total_budget >= 512
@@ -4415,7 +4569,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 0.0
             };
             let score = q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen;
-            if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
+            if best_finalist.is_none_or(|(ba, _, bs)| score > bs || (score == bs && a < ba)) {
                 best_finalist = Some((a, q, score));
             }
         }
@@ -4450,6 +4604,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             .then_with(|| b.visits.cmp(&a.visits))
             .then_with(|| b.q.total_cmp(&a.q))
             .then_with(|| b.prior.total_cmp(&a.prior))
+            .then_with(|| a.action_idx.cmp(&b.action_idx))
     });
     let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
     let top_len = all_root.len().min(MAX_REPORTED_CANDIDATES);
@@ -4487,14 +4642,16 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         if total_cnt > 0 {
             stats.world_v_mean = (total_sum / (total_cnt as f64)) as f32;
         }
-        if candidates.len() >= 2 {
-            let ei_a = candidates[0].1;
-            let ei_b = candidates[1].1;
-            if let Some(s) =
+        let pair = if candidates.len() >= 2 {
+            Some((candidates[0].1, candidates[1].1))
+        } else {
+            last_finalist_pair
+        };
+        if let Some((ei_a, ei_b)) = pair
+            && let Some(s) =
                 paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei_a, ei_b)
-            {
-                stats.world_q_std = s;
-            }
+        {
+            stats.world_q_std = s;
         }
     }
     // Count visits on unseen opponent edges (`prior_count == 0`).
@@ -5828,17 +5985,29 @@ mod tests {
         let mut path = Vec::new();
         let mut stats = SearchStats::default();
         let first = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, &mut stats,
+            )
             .expect("first descent creates child and succeeds");
         let child_idx = first.0.expect("must return unexpanded child node");
-        assert_eq!(first.2, 0, "tuning keeps turn on observer 0");
+        assert_eq!(first.1, 0, "tuning keeps turn on observer 0");
         assert!(tree.nodes[child_idx].in_flight_expand);
         assert_eq!(tree.edges[root_ei].avail_count, 1);
 
         // Second descent in the same wave hits the in-flight observer child and is skipped
         // without bumping `avail_count`.
-        let second = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats);
+        let mut game_dup = game;
+        let second = tree.descend_from_root_edge_inner(
+            reg,
+            &mut game_dup,
+            root_ei,
+            0,
+            1.5,
+            &mut path,
+            true,
+            false,
+            &mut stats,
+        );
         assert!(
             second.is_none(),
             "duplicate in-flight observer node must be skipped"
@@ -5846,12 +6015,22 @@ mod tests {
         assert_eq!(tree.edges[root_ei].avail_count, 1);
 
         // Expanding clears `in_flight_expand` so subsequent waves descend through it.
-        let child_bits = first.1.legal_action_bits(reg);
-        tree.expand_node(child_idx, 0, reg, &first.1.state, &lp, child_bits, 0.0);
+        let child_bits = game.legal_action_bits(reg);
+        tree.expand_node(child_idx, 0, reg, &game.state, &lp, child_bits, 0.0);
         assert!(!tree.nodes[child_idx].in_flight_expand);
         assert!(tree.nodes[child_idx].expanded);
         let third = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg,
+                &mut game_dup,
+                root_ei,
+                0,
+                1.5,
+                &mut path,
+                true,
+                false,
+                &mut stats,
+            )
             .expect("descent after expand must succeed");
         assert!(
             path.len() >= 2,
@@ -6285,37 +6464,59 @@ mod tests {
         let mut stats = SearchStats::default();
 
         // Particle 0 creates & expands opponent node O_0 with exact full priors.
+        let mut g_p0_work = g_p0;
         let r0 = tree
-            .descend_from_root_edge_inner(reg, g_p0, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg,
+                &mut g_p0_work,
+                root_ei,
+                0,
+                1.5,
+                &mut path,
+                true,
+                false,
+                &mut stats,
+            )
             .expect("p0 first descend");
         let o0 = r0.0.expect("creates O_0");
-        assert_eq!(r0.2, 1);
+        assert_eq!(r0.1, 1);
         assert_eq!(tree.nodes[o0].particle_id, 0);
         tree.expand_node(
             o0,
             1,
             reg,
-            &r0.1.state,
+            &g_p0_work.state,
             &lp,
-            r0.1.legal_action_bits(reg),
+            g_p0_work.legal_action_bits(reg),
             0.0,
         );
 
         // Particle 1 creates & expands a DISTINCT opponent node O_1 with exact full priors.
+        let mut g_p1_work = g_p1;
         let r1 = tree
-            .descend_from_root_edge_inner(reg, g_p1, root_ei, 1, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg,
+                &mut g_p1_work,
+                root_ei,
+                1,
+                1.5,
+                &mut path,
+                true,
+                false,
+                &mut stats,
+            )
             .expect("p1 first descend");
         let o1 = r1.0.expect("creates O_1");
-        assert_eq!(r1.2, 1);
+        assert_eq!(r1.1, 1);
         assert_eq!(tree.nodes[o1].particle_id, 1);
         assert_ne!(o0, o1, "particles 0 and 1 must NOT share an opponent node");
         tree.expand_node(
             o1,
             1,
             reg,
-            &r1.1.state,
+            &g_p1_work.state,
             &lp,
-            r1.1.legal_action_bits(reg),
+            g_p1_work.legal_action_bits(reg),
             0.0,
         );
 
@@ -6348,10 +6549,30 @@ mod tests {
         assert!(!tree.has_edge_key(o1, strat_key));
 
         // Re-descending both particles yields strictly zero unseen opponent appends.
-        let _ = tree
-            .descend_from_root_edge_inner(reg, g_p0, root_ei, 0, 1.5, &mut path, true, &mut stats);
-        let _ = tree
-            .descend_from_root_edge_inner(reg, g_p1, root_ei, 1, 1.5, &mut path, true, &mut stats);
+        let mut g_p0_re = g_p0;
+        let mut g_p1_re = g_p1;
+        let _ = tree.descend_from_root_edge_inner(
+            reg,
+            &mut g_p0_re,
+            root_ei,
+            0,
+            1.5,
+            &mut path,
+            true,
+            false,
+            &mut stats,
+        );
+        let _ = tree.descend_from_root_edge_inner(
+            reg,
+            &mut g_p1_re,
+            root_ei,
+            1,
+            1.5,
+            &mut path,
+            true,
+            false,
+            &mut stats,
+        );
         assert_eq!(stats.opp_unseen_appended, 0);
     }
 
@@ -6390,8 +6611,11 @@ mod tests {
 
         let mut path = Vec::new();
         let mut stats = SearchStats::default();
+        let mut g0 = game;
         let r0 = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 0, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, &mut stats,
+            )
             .expect("p0 creates shared observer node");
         let obs_child = r0.0.expect("shared observer child");
         assert_eq!(tree.nodes[obs_child].particle_id, SHARED_PARTICLE);
@@ -6399,20 +6623,23 @@ mod tests {
             obs_child,
             0,
             reg,
-            &r0.1.state,
+            &g0.state,
             &lp,
-            r0.1.legal_action_bits(reg),
+            g0.legal_action_bits(reg),
             0.0,
         );
-        tree.backup(&path, r0.2, 0.5);
+        tree.backup(&path, r0.1, 0.5);
 
         // Particle 1 traverses the exact SAME shared observer node (accumulating visits on root_ei).
+        let mut g1 = game;
         let r1 = tree
-            .descend_from_root_edge_inner(reg, game, root_ei, 1, 1.5, &mut path, true, &mut stats)
+            .descend_from_root_edge_inner(
+                reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, &mut stats,
+            )
             .expect("p1 reuses shared observer node");
         assert_eq!(path[0].1, root_ei);
         assert_eq!(path[1].0, obs_child);
-        tree.backup(&path, r1.2, 0.25);
+        tree.backup(&path, r1.1, 0.25);
         assert_eq!(tree.edges[root_ei].visits, 2);
 
         // Force both particles to take DeclareEnd from the shared observer node -> splits into 2 opp nodes.
@@ -7010,5 +7237,318 @@ mod tests {
 
         assert_eq!(action_root_nucleus_keep(&candidates, &root_lp, 16, 2), 2);
         assert_eq!(action_root_nucleus_keep(&candidates, &root_lp, 16, 4), 4);
+    }
+
+    #[test]
+    fn blind_det_preserves_is_revealed_without_evidence_and_clears_unpinned() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            77,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        let paimon = reg.find_entity(322001).expect("Paimon");
+        let opp_hand = game.state.players[1].hands.as_mut_slice();
+        assert!(opp_hand.len() >= 2);
+        opp_hand[0].def_idx = paimon;
+        opp_hand[0].is_revealed = true;
+        opp_hand[0].not_initial = true;
+        // Mark slot 1 also revealed on input ONLY to verify unpinned slots explicitly clear it
+        // when we construct a pool with only slot 0 pinned.
+        let mut pool = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+        assert!(
+            pool.known_hand_slots
+                .iter()
+                .any(|&(s, ref ds, ni, rev)| s == 0 && ds == &[paimon] && ni && rev),
+            "revealed opponent hand slot must be pinned even when evidence == None"
+        );
+        // Simulate stale `is_revealed = true` on unpinned slot 1 in source game.
+        game.state.players[1].hands.as_mut_slice()[1].is_revealed = true;
+        pool.known_hand_slots.retain(|&(s, _, _, _)| s == 0);
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let mut rng = MinStdRng::new(12345);
+        let det = sample_belief_determinization_with_pool(
+            reg,
+            &game,
+            0,
+            &belief,
+            Some(&pool),
+            true,
+            &mut rng,
+        );
+        let det_hand = det.state.players[1].hands.as_slice();
+        assert_eq!(det_hand[0].def_idx, paimon);
+        assert!(det_hand[0].is_revealed);
+        assert!(det_hand[0].not_initial);
+        assert!(
+            !det_hand[1].is_revealed,
+            "unpinned sampled hand slot must explicitly clear is_revealed"
+        );
+        for pc in det.state.players[1].pile.as_slice() {
+            assert!(!pc.is_revealed, "pile cards must have is_revealed=false");
+        }
+    }
+
+    #[test]
+    fn double_element_opp_dice_sampler_does_not_leak_active_elem_into_standby() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        // Double Pyro (Diluc 1301, Bennett 1303) + Hydro (Xingqiu 1202), active = slot 1 (Bennett, Pyro)
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1301, 1303, 1202],
+            &cards,
+            GameConfigV2::default(),
+            99,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[1].active_char_uid = game.state.players[1].characters[1].uid;
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+
+        // Belief strongly favors Pyro (index 2 -> elem 3) and zero on Hydro (index 1 -> elem 2).
+        // With the bug, slot 0 (Pyro) was pushed to standby_elems while active_elem was still 0,
+        // giving Pyro a bogus standby bonus instead of the active bonus (+0.65 vs +0.35).
+        // Here we verify directly via high-sample average dice count: active Pyro must dominate
+        // significantly over Hydro (slot 2) and Cryo/others.
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        belief[2] = 0.0; // equal belief weights so only +0.65 active vs +0.35 standby applies
+        let mut rng = MinStdRng::new(2026);
+        let mut pyro_sum = 0u64;
+        let mut hydro_sum = 0u64;
+        for _ in 0..400 {
+            let det = sample_belief_determinization_with_pool(
+                reg, &game, 0, &belief, None, false, &mut rng,
+            );
+            pyro_sum += u64::from(
+                det.state.players[1]
+                    .dice
+                    .count_lane(DiceKind::Pyro as usize),
+            );
+            hydro_sum += u64::from(
+                det.state.players[1]
+                    .dice
+                    .count_lane(DiceKind::Hydro as usize),
+            );
+        }
+        assert!(
+            pyro_sum > hydro_sum + 150,
+            "active slot 1 Pyro ({pyro_sum}) must strongly beat standby Hydro ({hydro_sum})"
+        );
+    }
+
+    #[test]
+    fn def_guard_unchecked_on_timeout_never_returns_verified_safe() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1301, 1501, 1601],
+            &cards,
+            [1301, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[0].characters[0].hp = 3;
+        game.state.players[0].characters[1].hp = 0;
+        game.state.players[0].characters[1].alive = false;
+        game.state.players[0].characters[2].hp = 0;
+        game.state.players[0].characters[2].alive = false;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        let belief = [0.0f32; PRIVILEGED_DIM];
+        let cands = vec![(IDX_DECLARE_END, 0usize), (IDX_SKILL_BASE, 1usize)];
+        let expired = Instant::now().checked_sub(Duration::from_secs(1));
+        let (verdicts, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
+            reg, &game, 0, &belief, &cands, expired, None,
+        );
+        assert_eq!(checked, 0);
+        assert_eq!(timed_out, 2);
+        assert_eq!(
+            verdicts,
+            vec![
+                DefGuardVerdict::Unchecked(UncheckedReason::TimedOut),
+                DefGuardVerdict::Unchecked(UncheckedReason::TimedOut),
+            ]
+        );
+    }
+
+    #[test]
+    fn world_q_std_populated_after_normal_halving_to_single_survivor() {
+        struct DisagreeEval {
+            a0: usize,
+            a1: usize,
+            call: std::cell::Cell<usize>,
+        }
+        impl SearchEvaluator for DisagreeEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 {
+                        -10.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                out[self.a0] = -0.1;
+                out[self.a1] = -0.12;
+                out[ACTION_SPACE_SIZE] = 0.0;
+                out
+            }
+
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let c = self.call.get();
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                for b in 0..bsz {
+                    let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                            -2.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    // Deterministic pseudo-random spread across batch slots & calls so
+                    // paired CRN diffs vary across particles.
+                    let mix = ((c * 31 + b * 17 + 7) % 11) as f32;
+                    row[ACTION_SPACE_SIZE] = (mix / 5.0) - 1.0;
+                }
+                self.call.set(c + 1);
+                out
+            }
+
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_vec: &[f32],
+                _mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+            }
+        }
+
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+        let bits = game.legal_action_bits(reg);
+        let legal: Vec<usize> = (0..ACTION_SPACE_SIZE)
+            .filter(|&i| (bits >> i) & 1 != 0)
+            .collect();
+        assert!(legal.len() >= 2);
+        let eval = DisagreeEval {
+            a0: legal[0],
+            a1: legal[1],
+            call: std::cell::Cell::new(0),
+        };
+        let cfg = BeliefSearchConfig {
+            num_worlds: 8,
+            sims_per_world: 4,
+            max_considered_actions: 2,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_blind_detailed_with_eval(
+            reg, &game, &eval, cfg, 7, None, None, None,
+        );
+        assert_eq!(dec.stats.stop_reason, "budget");
+        assert!(
+            dec.stats.world_q_std > 0.0,
+            "expected world_q_std > 0.0 after halving to 1 survivor, got {}",
+            dec.stats.world_q_std
+        );
+    }
+
+    #[test]
+    fn belief_hand_order_shuffles_pile_suffix_across_seeds() {
+        let reg = &REGISTRY_V2;
+        let cards = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        let pool = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        // Strong monotonic belief gradient across threat buckets so an unshuffled pile suffix
+        // would always place the highest-weighted cards at the front of the draw pile.
+        for bi in 0..NUM_THREAT_BUCKETS {
+            belief[32 + bi] = if bi % 2 == 0 { 4.0 } else { -4.0 };
+        }
+        let prepped = precompute_weighted_slots(&pool, &belief, true);
+        let pref = (prepped.0.as_slice(), prepped.1.as_deref());
+        let mut first_pile_defs: Vec<DefIdx> = Vec::new();
+        for seed in 1u32..=12 {
+            let mut rng = MinStdRng::new(seed * 9973);
+            let det = sample_belief_determinization_with_prepped(
+                reg,
+                &game,
+                0,
+                &belief,
+                Some(&pool),
+                Some(pref),
+                true,
+                &mut rng,
+            );
+            first_pile_defs.push(det.state.players[1].pile.as_slice()[0].def_idx);
+        }
+        let unique: std::collections::HashSet<DefIdx> = first_pile_defs.into_iter().collect();
+        assert!(
+            unique.len() >= 3,
+            "pile suffix should be uniformly shuffled across seeds, saw only {} distinct top cards",
+            unique.len()
+        );
     }
 }

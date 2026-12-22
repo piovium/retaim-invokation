@@ -36,7 +36,7 @@ fn print_usage() {
     eprintln!(
         "Usage: retaim-diff <subcommand> [options]\n\n\
          Subcommands:\n  \
-           v2-upstream --traces <path> [--filter <substr>] [--fail-on-diff]\n  \
+           v2-upstream --traces <path> [--filter <substr>] [--min-traces N] [--fail-on-diff]\n  \
            v2-fuzz [--games N] [--seed S] [--max-steps M] [--real-dice | --always-omni]\n          \
                    [--decks v7.3|classic|all] [--gi-repo <dir>] [--worker <path>] [--fail-on-diff]"
     );
@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         "v2-upstream" => {
             let mut traces_path: Option<PathBuf> = None;
             let mut filter: Option<String> = None;
+            let mut min_traces = 1usize;
             while i < args.len() {
                 match args[i].as_str() {
                     "--traces" => {
@@ -64,6 +65,14 @@ fn main() -> ExitCode {
                     "--filter" => {
                         i += 1;
                         filter = args.get(i).cloned();
+                    }
+                    "--min-traces" => {
+                        i += 1;
+                        let Some(val) = args.get(i).and_then(|s| s.parse().ok()) else {
+                            eprintln!("--min-traces requires a non-negative integer");
+                            return ExitCode::FAILURE;
+                        };
+                        min_traces = val;
                     }
                     "--fail-on-diff" => fail_on_diff = true,
                     other => {
@@ -77,7 +86,7 @@ fn main() -> ExitCode {
                 eprintln!("v2-upstream requires --traces <path>");
                 return ExitCode::FAILURE;
             };
-            let failures = v2_diff::run_v2_upstream_traces(&path, filter.as_deref());
+            let failures = v2_diff::run_v2_upstream_traces(&path, filter.as_deref(), min_traces);
             if fail_on_diff && failures > 0 {
                 ExitCode::FAILURE
             } else {

@@ -920,7 +920,11 @@ fn diff_json(
     }
 }
 
-pub fn run_v2_upstream_traces(traces_path: &Path, filter: Option<&str>) -> usize {
+pub fn run_v2_upstream_traces(
+    traces_path: &Path,
+    filter: Option<&str>,
+    min_traces: usize,
+) -> usize {
     let f = File::open(traces_path).expect("failed to open v73 traces file");
     let reader = BufReader::new(f);
 
@@ -1047,6 +1051,12 @@ pub fn run_v2_upstream_traces(traces_path: &Path, filter: Option<&str>) -> usize
         for s in &failure_samples {
             println!("{s}");
         }
+    }
+    if total_current < min_traces {
+        println!(
+            "[FAIL] expected at least {min_traces} traces, ran {total_current} (check capture output / filter)"
+        );
+        return failed.max(1);
     }
     failed
 }
@@ -1397,7 +1407,8 @@ pub fn run_v2_fuzz(
     let mut rng = FuzzRng(u64::from(seed).wrapping_mul(0x517c_c1b7_2722_0a95).max(1));
 
     let mut total_steps = 0usize;
-    let mut completed_games = 0usize;
+    let mut reached_game_end = 0usize;
+    let mut hit_max_steps = 0usize;
     let mut failed_games = 0usize;
     let mut first_failures: Vec<String> = Vec::new();
 
@@ -1515,11 +1526,11 @@ pub fn run_v2_fuzz(
                 break;
             }
             if game.state.is_terminal() || ts_state["phase"].as_str() == Some("gameEnd") {
-                completed_games += 1;
+                reached_game_end += 1;
                 break;
             }
             if step_idx == max_steps {
-                completed_games += 1;
+                hit_max_steps += 1;
                 break;
             }
             let Some((core_act, wire_act)) =
@@ -1564,9 +1575,10 @@ pub fn run_v2_fuzz(
         let _ = game_failed;
     }
 
+    let passed_games = reached_game_end + hit_max_steps;
     println!("============================================================");
     println!(
-        "v2 Zero-Sync Live Oracle Fuzz (always_omni={always_omni}): {completed_games}/{games} PASSED ({failed_games} failed, {total_steps} steps verified, ZERO ignored fields)"
+        "v2 Zero-Sync Live Oracle Fuzz (always_omni={always_omni}): {passed_games}/{games} PASSED (reached_end={reached_game_end}, hit_max_steps={hit_max_steps}, {failed_games} failed, {total_steps} steps verified, ZERO ignored fields)"
     );
     println!("============================================================");
     for f in &first_failures {

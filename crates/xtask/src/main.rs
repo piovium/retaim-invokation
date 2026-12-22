@@ -560,12 +560,49 @@ fn check_upstream(root: &Path) -> Result<(), String> {
         ));
     }
 
+    let share_json_path =
+        root.join("vendor/genius-invokation/packages/assets-manager/src/data/share_id.json");
+    if share_json_path.is_file() {
+        let share_json = fs::read_to_string(&share_json_path)
+            .map_err(|e| format!("failed to read {}: {e}", share_json_path.display()))?;
+        let expected_share_ids = render_generated_share_ids_rs(&share_json, commit)?;
+        if share_ids_src != expected_share_ids {
+            return Err(
+                "generated_share_ids.rs differs from freshly rendered vendor share_id.json (run `cargo xtask regen-share-ids`)"
+                    .to_string(),
+            );
+        }
+    }
+
+    let meta_rs_path = root.join("crates/retaim-core/src/v2/generated/meta.rs");
+    let meta_rs_src = fs::read_to_string(&meta_rs_path)
+        .map_err(|e| format!("failed to read {}: {e}", meta_rs_path.display()))?;
+    let meta_commit = parse_generated_meta_commit(&meta_rs_src).ok_or_else(|| {
+        format!(
+            "{} missing `pub const UPSTREAM_COMMIT: &str = \"<sha>\";`",
+            meta_rs_path.display()
+        )
+    })?;
+    if meta_commit != commit.as_str() {
+        return Err(format!(
+            "v2/generated/meta.rs UPSTREAM_COMMIT `{meta_commit}` does not match UPSTREAM.toml commit `{commit}` (run `cargo xtask sync --apply`)"
+        ));
+    }
+
     Ok(())
 }
 
 fn parse_generated_share_commit(src: &str) -> Option<&str> {
     src.lines()
         .find_map(|line| line.strip_prefix("// Upstream commit: ").map(str::trim))
+}
+
+fn parse_generated_meta_commit(src: &str) -> Option<&str> {
+    src.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("pub const UPSTREAM_COMMIT: &str = \"")
+            .and_then(|rest| rest.strip_suffix("\";"))
+    })
 }
 
 fn render_generated_share_ids_rs(
@@ -673,7 +710,78 @@ fn run_step(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the full verification suite: fmt, clippy (-D warnings), workspace tests, check-upstream, check-decks.
+fn check_spdx(root: &Path) -> Result<(), String> {
+    const MARKER: &str = "SPDX-License-Identifier: AGPL-3.0-or-later";
+    let scan_roots = [
+        root.join("crates"),
+        root.join("ts/src"),
+        root.join("train/retaim_train"),
+        root.join("train/tests"),
+    ];
+    let mut missing: Vec<String> = Vec::new();
+    let mut checked = 0usize;
+
+    fn visit_dir(
+        root: &Path,
+        dir: &Path,
+        checked: &mut usize,
+        missing: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("failed to read dir {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("failed to read dir entry: {e}"))?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(
+                    name_str.as_ref(),
+                    "target" | "node_modules" | ".venv" | ".git"
+                ) {
+                    continue;
+                }
+                visit_dir(root, &path, checked, missing)?;
+                continue;
+            }
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            if !matches!(ext, "rs" | "ts" | "py") {
+                continue;
+            }
+            *checked += 1;
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let has_header = content.lines().take(5).any(|line| line.contains(MARKER));
+            if !has_header {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                missing.push(rel);
+            }
+        }
+        Ok(())
+    }
+
+    for scan_root in &scan_roots {
+        if scan_root.is_dir() {
+            visit_dir(root, scan_root, &mut checked, &mut missing)?;
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort();
+        return Err(format!(
+            "missing `{MARKER}` in first 5 lines of {} file(s): {}",
+            missing.len(),
+            missing.join(", ")
+        ));
+    }
+    println!("[check-spdx] OK checked {checked} .rs/.ts/.py files");
+    Ok(())
+}
+
+/// Run the full verification suite: fmt, clippy (-D warnings), workspace tests, check-spdx, check-upstream, check-decks.
 fn run_verify(root: &Path) -> Result<(), String> {
     run_step(root, "cargo", &["fmt", "--all", "--", "--check"])?;
     run_step(
@@ -689,6 +797,7 @@ fn run_verify(root: &Path) -> Result<(), String> {
         ],
     )?;
     run_step(root, "cargo", &["test", "--workspace"])?;
+    check_spdx(root)?;
     check_upstream(root)?;
     check_decks(root)?;
     println!("[verify] ALL CHECKS PASSED");
@@ -760,10 +869,14 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              git submodule update --init\n\
              git -C vendor/genius-invokation fetch origin {branch}\n\
              git -C vendor/genius-invokation checkout {target_rev}\n\
+             pnpm --dir vendor/genius-invokation install --frozen-lockfile\n\
+             pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build\n\
+             node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
+             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging\n\
+             # Swap staged generated files & vocab_registry.json atomically\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
-             node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
-             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation crates/retaim-core/src/v2/generated vocab_registry.json\n\
+             # Regenerate crates/retaim-core/src/generated_share_ids.rs\n\
              cargo xtask check-upstream\n\
              cargo xtask check-decks"
         );
@@ -775,6 +888,29 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     run_step(root, "git", &["submodule", "update", "--init"])?;
     run_step(root, "git", &["-C", &sub_str, "fetch", "origin", branch])?;
     run_step(root, "git", &["-C", &sub_str, "checkout", &target_rev])?;
+    run_step(
+        root,
+        "pnpm",
+        &[
+            "--dir",
+            "vendor/genius-invokation",
+            "install",
+            "--frozen-lockfile",
+        ],
+    )?;
+    run_step(
+        root,
+        "pnpm",
+        &[
+            "--dir",
+            "vendor/genius-invokation",
+            "--filter",
+            "@gi-tcg/core...",
+            "--filter",
+            "@gi-tcg/data...",
+            "build",
+        ],
+    )?;
 
     let git_show = |fmt: &str| -> Result<String, String> {
         let out = Command::new("git")
@@ -805,32 +941,8 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
         .cloned()
         .unwrap_or_else(|| new_commit.clone());
 
-    let vendor_proto_dir = submodule_dir.join("proto");
-    let local_proto_dir = root.join("proto");
-    let vendor_protos = list_proto_files(&vendor_proto_dir)?;
-    let local_protos = list_proto_files(&local_proto_dir)?;
-    for name in &local_protos {
-        if !vendor_protos.contains(name) {
-            fs::remove_file(local_proto_dir.join(name))
-                .map_err(|e| format!("failed to prune stale proto/{name}: {e}"))?;
-        }
-    }
-    for name in &vendor_protos {
-        fs::copy(vendor_proto_dir.join(name), local_proto_dir.join(name))
-            .map_err(|e| format!("failed to copy proto/{name}: {e}"))?;
-    }
-
-    let updated = render_updated_upstream_toml(
-        &original,
-        &new_commit,
-        &new_date,
-        &new_subject,
-        &prev_commit,
-    );
-    fs::write(&upstream_path, updated)
-        .map_err(|e| format!("failed to write UPSTREAM.toml: {e}"))?;
-
-    // Regenerate v2 GTS-compiled Rust tables into a staging directory before swapping atomically
+    // Regenerate v2 GTS-compiled Rust tables into a staging directory BEFORE mutating
+    // `proto/`, `UPSTREAM.toml`, or `crates/retaim-core/src/v2/generated`.
     let ir_path = root.join("target/gts_ir.json");
     if let Some(parent) = ir_path.parent() {
         fs::create_dir_all(parent)
@@ -916,10 +1028,36 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let _ = fs::remove_dir_all(&backup_dir);
 
+    let vendor_proto_dir = submodule_dir.join("proto");
+    let local_proto_dir = root.join("proto");
+    let vendor_protos = list_proto_files(&vendor_proto_dir)?;
+    let local_protos = list_proto_files(&local_proto_dir)?;
+    for name in &local_protos {
+        if !vendor_protos.contains(name) {
+            fs::remove_file(local_proto_dir.join(name))
+                .map_err(|e| format!("failed to prune stale proto/{name}: {e}"))?;
+        }
+    }
+    for name in &vendor_protos {
+        fs::copy(vendor_proto_dir.join(name), local_proto_dir.join(name))
+            .map_err(|e| format!("failed to copy proto/{name}: {e}"))?;
+    }
+
+    let updated = render_updated_upstream_toml(
+        &original,
+        &new_commit,
+        &new_date,
+        &new_subject,
+        &prev_commit,
+    );
+    fs::write(&upstream_path, updated)
+        .map_err(|e| format!("failed to write UPSTREAM.toml: {e}"))?;
+
     write_share_ids_atomic(root, &new_commit)?;
 
-    check_upstream(root)?;
-    check_decks(root)?;
+    // Run checks in fresh subprocesses so newly generated tables are compiled and verified.
+    run_step(root, "cargo", &["xtask", "check-upstream"])?;
+    run_step(root, "cargo", &["xtask", "check-decks"])?;
     println!("[sync] synced upstream to {new_commit} ({new_subject})");
     Ok(())
 }
@@ -931,6 +1069,7 @@ mod tests {
     #[test]
     fn workspace_decks_and_upstream_checks_pass() {
         let root = workspace_root();
+        check_spdx(&root).expect("check-spdx must pass");
         check_decks(&root).expect("check-decks must pass");
         check_upstream(&root).expect("check-upstream must pass");
     }

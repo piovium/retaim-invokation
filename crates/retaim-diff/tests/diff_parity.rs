@@ -78,7 +78,7 @@ fn v2_parity_all_190_upstream_vitest_traces_zero_diff() {
     let replay_status = Command::new(bin)
         .args(["v2-upstream", "--traces"])
         .arg(&trace_path)
-        .arg("--fail-on-diff")
+        .args(["--min-traces", "190", "--fail-on-diff"])
         .status()
         .expect("failed to execute retaim-diff v2-upstream");
     let _ = std::fs::remove_file(&trace_path);

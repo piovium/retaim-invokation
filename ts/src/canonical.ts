@@ -875,15 +875,13 @@ interface DamageEventLike {
   readonly targetWho: PlayerIndex;
   readonly target: CharacterState;
   readonly causeDefeated: boolean;
-  readonly damageSet: {
-    readonly totalValue: number;
-    readonly damages: readonly {
-      readonly type: number;
-      readonly value: number;
-      readonly reaction: number | null;
-      readonly source: { readonly definition: { readonly id: number } };
-    }[];
-  };
+  readonly totalValue: number;
+  readonly damages: readonly {
+    readonly type: number;
+    readonly value: number;
+    readonly reaction: number | null;
+    readonly source: { readonly definition: { readonly id: number } };
+  }[];
 }
 
 interface ReactionEventLike {
@@ -899,7 +897,8 @@ function isDamageEventLike(entry: unknown): entry is DamageEventLike {
   return (
     typeof entry === "object" &&
     entry !== null &&
-    "damageSet" in entry &&
+    "totalValue" in entry &&
+    "damages" in entry &&
     "targetWho" in entry &&
     "target" in entry
   );
@@ -928,9 +927,9 @@ function serializePhaseDamageLog(
       target_who: d.targetWho,
       target_slot,
       target_def_id: d.target.definition.id,
-      total_value: d.damageSet.totalValue,
+      total_value: d.totalValue,
       cause_defeated: d.causeDefeated,
-      damages: d.damageSet.damages.map((dmg) => ({
+      damages: d.damages.map((dmg) => ({
         type: Number(dmg.type),
         value: dmg.value,
         reaction: dmg.reaction === null ? null : Number(dmg.reaction),

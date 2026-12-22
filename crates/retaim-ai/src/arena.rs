@@ -410,6 +410,10 @@ fn choose_action(
             .then(|| (0.5 * (dec.root_v_pub + 1.0)).clamp(0.0, 1.0));
         (idx, p_win)
     } else {
+        let bits = game.legal_action_bits(&REGISTRY_V2);
+        if bits.count_ones() == 1 {
+            return (bits.trailing_zeros() as usize, None);
+        }
         let bits = encode_actor_f32_mask(
             &REGISTRY_V2,
             game,

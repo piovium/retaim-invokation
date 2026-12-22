@@ -84,7 +84,14 @@ function parseArgs(argv: string[]): CliArgs {
 class ProtoStdioBot {
   private readonly proc: ChildProcessByStdio<Writable, Readable, null>;
   private readonly rl: readline.Interface;
-  private readonly waiters: Array<(line: string) => void> = [];
+  private readonly waiters: Array<{
+    resolve: (line: string) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+  }> = [];
+  private closed = false;
+  private exitErr: Error | null = null;
+  private static readonly RPC_TIMEOUT_MS = 30_000;
 
   constructor(cmd: string[], cwd: string) {
     this.proc = spawn(cmd[0]!, cmd.slice(1), {
@@ -93,26 +100,75 @@ class ProtoStdioBot {
     });
     this.rl = readline.createInterface({ input: this.proc.stdout });
     this.rl.on("line", (line) => {
-      const resolve = this.waiters.shift();
-      if (resolve) resolve(line);
+      const waiter = this.waiters.shift();
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(line);
+      }
+    });
+    const failAll = (err: Error) => {
+      if (this.closed) return;
+      if (!this.exitErr) this.exitErr = err;
+      while (this.waiters.length > 0) {
+        const waiter = this.waiters.shift()!;
+        clearTimeout(waiter.timer);
+        waiter.reject(err);
+      }
+    };
+    this.proc.on("error", (err) => {
+      failAll(new Error(`proto_stdio_bot spawn/process error: ${err.message}`));
+    });
+    this.proc.on("exit", (code, signal) => {
+      failAll(
+        new Error(
+          `proto_stdio_bot exited unexpectedly (code=${String(code)}, signal=${String(signal)})`,
+        ),
+      );
+    });
+    this.rl.on("close", () => {
+      failAll(new Error("proto_stdio_bot stdout closed unexpectedly"));
     });
   }
 
   private nextLine(): Promise<string> {
-    return new Promise((resolve) => this.waiters.push(resolve));
+    if (this.exitErr) return Promise.reject(this.exitErr);
+    return new Promise((resolve, reject) => {
+      const entry = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          reject(
+            new Error(
+              `proto_stdio_bot RPC timed out after ${ProtoStdioBot.RPC_TIMEOUT_MS}ms`,
+            ),
+          );
+        }, ProtoStdioBot.RPC_TIMEOUT_MS),
+      };
+      this.waiters.push(entry);
+    });
   }
 
   sendOneWay(msg: Record<string, unknown>): void {
+    if (this.exitErr) throw this.exitErr;
     this.proc.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
   async send(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.exitErr) throw this.exitErr;
     this.proc.stdin.write(`${JSON.stringify(msg)}\n`);
     const line = await this.nextLine();
     return JSON.parse(line) as Record<string, unknown>;
   }
 
   close(): void {
+    this.closed = true;
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift()!;
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error("proto_stdio_bot closed"));
+    }
     try {
       this.proc.stdin.write(`${JSON.stringify({ op: "quit" })}\n`);
       this.proc.stdin.end();
@@ -409,6 +465,9 @@ async function main() {
     bots[1]!.close();
   }
 
+  if (totalRpcs === 0) {
+    throw new Error("E2E completed with 0 RPCs processed");
+  }
   const categoryObj = Object.fromEntries(
     [...parityByCategory.entries()].sort((a, b) => b[1] - a[1]),
   );
