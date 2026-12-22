@@ -7,6 +7,7 @@
 // recovery, automatic SSE reconnect on transient drops, `CreateRoomOptions`, `give_up`, and `delete_room`.
 
 use std::io::{BufRead, BufReader};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
@@ -17,6 +18,9 @@ use crate::bridge::{decode_notification_b64, decode_request_b64, encode_response
 use crate::pb;
 
 const SSE_RETRY_DELAYS_MS: [u64; 6] = [250, 500, 1000, 2000, 4000, 5000];
+// Upstream emits `SSEPing` every 10s (`rooms.service.ts:199`), so 35s catches silent TUN/proxy
+// half-open drops promptly without false-firing on healthy streams.
+const SSE_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(35);
 const ACTION_RESPONSE_RETRY_DELAYS_MS: [u64; 3] = [150, 400, 800];
 const ACTION_RESPONSE_MAX_ELAPSED: Duration = Duration::from_secs(15);
 
@@ -220,7 +224,10 @@ fn build_http_client() -> Result<Client, String> {
 }
 
 fn build_sse_client() -> Result<Client, String> {
-    // Keep SSE timeout-free (`timeout(None)`); `tcp_keepalive` detects dead half-open peers.
+    // Keep SSE timeout-free (`timeout(None)`); idle-read timeout is enforced per-line in
+    // `run_match_full_with_idle_timeout` via `mpsc::Receiver::recv_timeout` because
+    // `reqwest::blocking::ClientBuilder` has no `.read_timeout()` and local TUN proxies
+    // can ACK TCP keepalives while upstream is dead.
     Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .tcp_keepalive(Some(Duration::from_secs(15)))
@@ -444,10 +451,19 @@ impl ServerBotClient {
     /// Full-fidelity SSE runner forwarding complete `pb::Notification` (with `mutation` list)
     /// to `on_notification` and `Option<RpcTimer>` deadline to `decide`, with automatic SSE
     /// reconnect on transient drops and HTTP 404 stale-RPC tolerance.
-    pub fn run_match_full<F, O>(
+    pub fn run_match_full<F, O>(&self, decide: F, on_notification: O) -> Result<Option<i32>, String>
+    where
+        F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
+        O: FnMut(&pb::Notification, usize),
+    {
+        self.run_match_full_with_idle_timeout(decide, on_notification, SSE_IDLE_READ_TIMEOUT)
+    }
+
+    fn run_match_full_with_idle_timeout<F, O>(
         &self,
         mut decide: F,
         mut on_notification: O,
+        idle_timeout: Duration,
     ) -> Result<Option<i32>, String>
     where
         F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
@@ -498,14 +514,33 @@ impl ServerBotClient {
             };
 
             let stream_opened = Instant::now();
-            let reader = BufReader::new(response);
+            let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(64);
+            let reader_handle = std::thread::spawn(move || {
+                let reader = BufReader::new(response);
+                for line_res in reader.lines() {
+                    if tx.send(line_res.map_err(|e| e.to_string())).is_err() {
+                        break;
+                    }
+                }
+            });
             let mut stream_had_io_err = false;
-            for line_res in reader.lines() {
-                let line = match line_res {
-                    Ok(l) => l,
-                    Err(e) => {
+            loop {
+                let line = match rx.recv_timeout(idle_timeout) {
+                    Ok(Ok(l)) => l,
+                    Ok(Err(e)) => {
                         last_err = format!("SSE read error: {e}");
                         stream_had_io_err = true;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        last_err = format!(
+                            "SSE read idle timeout ({}s without ping/event)",
+                            idle_timeout.as_secs()
+                        );
+                        stream_had_io_err = true;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
                         break;
                     }
                 };
@@ -549,6 +584,8 @@ impl ServerBotClient {
                         if let Some(st) = notif.state {
                             latest_state = st;
                             if latest_state.phase == pb::PhaseType::GameEnd as i32 {
+                                drop(rx);
+                                drop(reader_handle);
                                 return Ok(latest_state.winner);
                             }
                         }
@@ -572,6 +609,8 @@ impl ServerBotClient {
                     | SseEvent::Unknown => {}
                 }
             }
+            drop(rx);
+            drop(reader_handle);
             if !stream_had_io_err {
                 last_err = "SSE stream closed before GameEnd".to_string();
             }
@@ -647,5 +686,71 @@ impl ServerBotClient {
             }
         }
         Err(last_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+    use prost::Message;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn sse_idle_read_timeout_reconnects_after_stalled_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock sse");
+        let addr = listener.local_addr().expect("local addr");
+
+        let end_notif = pb::Notification {
+            state: Some(pb::State {
+                phase: pb::PhaseType::GameEnd as i32,
+                winner: Some(1),
+                ..Default::default()
+            }),
+            mutation: vec![],
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(end_notif.encode_to_vec());
+        let sse_body = format!("data: {{\"type\":\"notification\",\"data\":\"{b64}\"}}\n\n");
+
+        let srv = std::thread::spawn(move || {
+            // Connection 1: send headers and stall silently well past the 120ms idle timeout.
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let mut buf = [0u8; 1024];
+            let _ = std::io::Read::read(&mut s1, &mut buf);
+            let _ = s1.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let _ = s1.flush();
+
+            // Connection 2: immediately deliver GameEnd notification.
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            let _ = std::io::Read::read(&mut s2, &mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            );
+            let _ = s2.write_all(resp.as_bytes());
+            let _ = s2.flush();
+            drop(s1);
+        });
+
+        let client = ServerBotClient {
+            http: build_http_client().expect("http"),
+            sse_http: build_sse_client().expect("sse"),
+            base_url: format!("http://{addr}/api"),
+            access_token: "tok".to_string(),
+            room_id: 1,
+            player_id: "guest-1".to_string(),
+        };
+        let t0 = Instant::now();
+        let res = client.run_match_full_with_idle_timeout(
+            |_, _, _, _| pb::Response::default(),
+            |_, _| {},
+            Duration::from_millis(120),
+        );
+        assert_eq!(res, Ok(Some(1)));
+        assert!(t0.elapsed() >= Duration::from_millis(120));
+        srv.join().expect("server thread");
     }
 }
