@@ -1,7 +1,7 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.12 (2026-12-22)**
-> Updated after **`v6.0-final` Blackwell completion & rollout** (`c772995`, `Alt-A1-Fixed + H3 + Qwen Gate`, `GLOBAL_FEAT_DIM = 132`, `STATIC_SEM_V2`, upstream `4f9cf0ba`, `23,517` decks, single-process Rust KOTH): (1) Stage 1 `5,200u` + Stage 2 `525u` complete (`v6_final` beats `v6_s1` `+21.7 Elo` on `meta 512g` & `+8.8 Elo` on `universal_v6 1024g`, beats `u4000` **`+43.7 Elo` `p=0.0001`**, `16×64` vs raw **`+88.7 Elo` `p=0.0078`**, live 10-room clean WR **`63.2%`** `36W-21L`), (2) Day-0 deck-building kill-switch complete (`Spearman ρ=0.9624`, Conditional GO with `>= +3 pp` Stage-A gate), and (3) Phase I guardrails + 11 live-match Red-Team zero-retrain fixes landed (`a541d6d..c772995`). Cloud Spot VM stopped (`TERMINATED`).
+> **Living Document — v2.13 (2026-12-23)**
+> Updated after **`v6.0-final` zero-retrain hardening (`db97b35` → `9b52282` → `7085370`), Probes A/B1/B2/C, and Wave 3–4 Cross-Disciplinary Red-Team audits**: (1) Live 10-room M4 Metal KOTH runs `7085370` (Burn fused FlashAttention **`1.56×–1.81×`**, sanitized `decks/live_meta.toml` `175` decks cutting exact-trio miss **`20.19% → 0.27%`**, sparse 1-to-1 `OT Tech-Swap` + EB shrinkage **`-0.0655 nats/card` NLL**, `hash_lethal_state` TT fix, opt-in `--meucci-ep`/`--rpo-mcts`/`--dro-beta` gated OFF), (2) Probes B1/B2 empirically resolved search vs tactical DFS (`16×64` beats `raw+tactical` **`+100.4 Elo`, `p=0.0039`**) and `RerollPreset` expressibility (`0.00043/reroll`, do NOT expand), and (3) **Phase 5 (`v7.0`)** consolidated from Wave 1–4 Red-Team survivors (incl. `model.py:485-540` `id_dropout` double-bug fix, Turn-Clock Mori-Zwanzig GAE, `Constant-Q` 32 buckets, `Platoon-Split` adv centering, `Criadera` PFSP, `Platoon-Boundary` NRS aux). Cloud Spot VM `TERMINATED`.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
 
@@ -230,10 +230,41 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
    - `[ ]` `P1-4` decide whether to tighten `total_legends <= 1` / `total_blessings <= 1` stricter than upstream `utils.ts:62,113-117` (and guard `mutate_deck` resonance fallback).
    - `[ ]` `P2-1` non-zero mod-`M` clamp before `RngV2::new_exact(seed)` (`vec_env.rs:314,542`).
    - `[ ]` Single-source shared search CLI flag table (`main.rs` + `koth.rs`) + roundtrip test, causal search invariants (Belief Head sensitivity on template-matched opp, `paired_crn_diff_std` non-inversion + `early_low_var` reachability, `def_guard` fast-action safety), and GitHub CI `python-cpu` job (`train/tests/`).
+4. **Live Hardening, Probes A/B1/B2/C & Zero-Retrain `v6` Upgrades (`db97b35` → `9b52282` → `7085370`)**:
+   - `[x]` **`db97b35` (7 live-match Red-Team fixes)**: revived `EndPhase` & chained `SelectCard` shadows, non-char hidden `usagePerRound` tracking + self-heal, `shared_sse_client()`, tightened `opp_legend_hint`, subtracted `pinned_counts` in belief dice sampler, quiet routine 404 logs (`28/28` `bridge-parity`, clean R2+ `13W-8L = 61.9%`, `0` drifts / `0` deadline hits).
+   - `[x]` **`9b52282` (Probes A, C, B1, B2)**:
+     - **Probe A — Burn fused FlashAttention (`model.rs`)**: **`1.56×–1.81×` Metal FP16 speedup** under 10-room KOTH (`B=1: 3.366→1.861ms`, `B=8: 4.853→3.118ms`, `B=16: 8.505→5.136ms`, `B=32: 16.689→9.230ms`, `p90 20.85→10.00ms 2.08×`); `f32` parity improved **`5.77e-5 → 3.84e-5`** (`argmax=100%`).
+     - **Probe C — Sanitized `decks/live_meta.toml`**: `175` anonymized unique decks (`+41` exact 3-char teams), exact-trio miss rate on `753` clean human rows **`20.19% (152/753) → 0.27% (2/753)`**.
+     - **Probe B1 — Can Chang `+88.7 Elo` split (`decks/meta.toml`)**: `raw+tactical` vs `raw` (`128g`): **`64W-64L-0D`, `+0.0 Elo` `[-59.9, +59.9]`, `p=1.0000`** (`0-64-0`); `raw+tactical` vs `16×64` (`64g`): **`23W-41L-0D` (`35.94%`), `-100.4 Elo` `[-188.2, -12.7]`, `0-23-9`, McNemar `p=0.0039`** → search gain comes almost entirely from multi-step horizon/belief search.
+     - **Probe B2 — Reroll & Tuning Oracle Regret (`64g`, CRN `K=8`)**: `RerollPreset(0..16)` (`556` decisions) mean preset gap **`0.00043/reroll`** (`0.00372/game`, `0/556 > 0.05`, 3× smaller than policy error `0.00129/reroll` → keep 16 presets); `ElementalTuning` `burn_die` (`527` all / `330` multi) mean regret **`0.00120/tune`** (`14/527 > 0.01`, max `0.1136`).
+   - `[x]` **`7085370` (Zero-retrain belief/search upgrades + TT fix)**:
+     - Always-on sparse 1-to-1 **`OT Tech-Swap` + conjugate EB shrinkage** (`w_team = min(0.90, n/(n+4))`, pair fallback `< 8`, `opp_card_prior.rs`): offline LOO `live_meta.toml` (`278` cases, `4,575` unseen card queries) **`unseen NLL 1.3445 → 1.2791 (-0.0655 nats/card)`**, top-1 recall `0.7413 → 0.7357`.
+     - **`hash_lethal_state` fix (`search_nn.rs`)**: stopped hashing `ext.non_initial_played[opp]` (hidden-info TT invariant).
+     - Opt-in flags implemented & **kept OFF** after `64g` `8×32` `decks/meta.toml` Metal Arena gates: **`--rpo-mcts`** (`33W-31L`, **`+10.9 Elo` `[-73.5, +95.2]`, `p=1.0000`**, `108.31 vs 110.48ms`, Brier `0.0722 vs 0.0676`); **`--meucci-ep`** w/ hypergeometric multiplicity (`30W-34L`, **`-21.7 Elo` `[-106.2, +62.7]`, `p=0.5000`**, Brier `0.1098 vs 0.1169`); **`--dro-beta`** (`m=2`, `K>=8`, `min_cnt>=8`, default `0.0`).
+   - `[ ]` **Queued Wave-4 Red-Team-A Zero-Retrain Items**:
+     - **`Origami-Dice` (`dice_opt.rs:550-583`)**: fix provably inverted marginal `score_remaining_dice` (`{1 Omni, 1 Anemo}` scores `190` for 1 action vs `{1 Pyro, 1 Cryo}` `120` for 2 actions) via exact `aligned`-aware branch-and-bound/DP.
+     - **Background-Normalized Forensic LR (`+ln q(x)` on swap branch) + `C_llr` calibration** upgrading `OT Tech-Swap` (`opp_card_prior.rs`).
+     - **`Blue-Noise ΔΣ` 1D Golden-Ratio template sampling + particle shuffle** (`search_nn.rs`, `opp_card_prior.rs`; `|count_i - K p_i| < 1`).
+     - **Opportunity-Gated Negative Evidence** (strictly unconditional ops, capped log penalty) + optional `Solera` `v6_s1`+`v6_final` WiSE-FT soup A/B + wire-safe `pb_id` draw-round age tracking (`io.ts:568`).
 
 ---
 
-## 6. Explicit Non-Goals & Rejected Traps
+## 6. Phase 5 — `v7.0` Research & Training Roadmap (Wave 1–4 Red-Team Survivors)
+
+- `[ ]` **Fix `model.py:485-540` `id_dropout` double-bug (~10 LOC, #1 priority)**: mask ONLY `id_vec`/`eq_vec`, keeping `STATIC_SEM_V2` (`sem_vec`/`eq_sem`) intact (enable `0.10–0.15` cards/skills/equip, `0.05` chars).
+- `[ ]` **Turn-Clock Mori-Zwanzig GAE (`rl_targets.rs:217-220`, ~5 LOC, zero FFI)**: `Δτ = 0.0` iff `next_round == cur_round && same_actor`, else `1.0` (exact telescoping cancels intermediate critic errors, lifts R1→R4 credit `2.94×`: `0.085 → 0.250`).
+- `[ ]` **`Constant-Q` equal-entropy 32 threat buckets (`encoder.rs:214-306`)**: replace `10/32` dead buckets across `my_pile[32]`, `opp_public_played[32]`, and `critic_priv[32..64]` at `0` extra FLOPs/VRAM/shapes (keep `GLOBAL_FEAT_DIM=132`, `PRIVILEGED_DIM=64`).
+- `[ ]` **`Platoon-Split` `(is_sp, seat)` advantage centering (`rl_targets.rs:345-457`, supersedes `P1-2`)**: shared global `adv_scale`, `< 256`-step fallback.
+- `[ ]` **`lm > 0.5` minibatch compaction (`-12.5%` opt time, zero bias) + `Lean-PPG` (`E_pi=1, N_pi=4 E_aux=1`)** + **dual-head `z_target` self-bootstrap fix** + **`Opp-Intent` aux + `M=1 --reg-ema-tau 0.02` A/B** (before any fancier `reg_net` cascade).
+- `[ ]` **`Geometric Criadera PFSP` 4 age-band rack (`pfsp.py:185-232`)**: protect `anchors[4]`, drop hard `ema_wr > 0.90` eviction (use priority floor `0.015 → 0.005` or `games>=60 && ema_wr>0.95`).
+- `[ ]` **`Platoon-Boundary` NRS spillover aux heads (`aux_nrs_energy_diff`, `aux_nrs_summon_diff`, `w=0.04`)**: `forward_all` only, mask `is_done==1`, clamped `i8` (`+2 B/env/step`).
+- `[ ]` **Fixed-Team `2×`-playset/package crossover + Replicator-Mutator/LP-Nash deck evolution + R0-only hard-archetype priority** (builds on Day-0 `+65.9 Elo` kill-switch).
+- `[ ]` **Multi-event scripted `GameV2` flux probe columns (`+16..24` dims appended to AST `STATIC_SEM_V2`)** — bundle with breaking `v7` schema only.
+- `[ ]` **Stage-3 Bounded Selective Reanalyze-ExIt (`50k–100k × 16w×64s`)** using fixed `WPA/LI` weighting (avoid `p(1-p)` throw-blunder blindness, exclude opp RNG swings, keep `20–30%` uniform floor).
+
+---
+
+## 7. Explicit Non-Goals & Rejected Traps
 
 | Rejected Idea | Status | Why Rejected |
 | --- | --- | --- |
@@ -281,6 +312,11 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 | SMC policy-likelihood belief filtering on 1-GPU 10-room KOTH | `[-]` | `B=32..64` per opp move competes on the same Metal GPU while sharp `π_θ` risks ESS collapse on human bluffs/combo-holds. |
 | `--weight-opp-templates` (128g M4 Metal Arena A/B) | `[-]` | Scored `61W-67L-0D (47.66%, -16.3 Elo, McNemar p=0.5811)` on `u2000`; keep OFF. (`--belief-hand-order` deferred until post-P0-fix `v6_final`: `67-61`, Brier `0.1134 vs 0.1062`.) |
 | Uncalibrated hard-abort `sp_s0_wr > 0.18` / fixed `top1_share > 0.25` watchdogs | `[-]` | False-fires on healthy runs with seat edge or small/weighted deck pools; log/warn only for `sp_s0_wr` and scale diversity checks relative to `num_decks`. |
+| Expanding `RerollPreset(0..16)` action space | `[-]` | Probe B2 (`556` rerolls, `64g`, CRN `K=8`): mean preset gap `0.00043/reroll` (`0/556 > 0.05`), **3× smaller** than policy error (`0.00129/reroll`). |
+| Wave-3 Cross-Domain kills (`OpAL-Expectile`, `O(7)` Hall-Cone, `Obs-Merge`, `Split-Half/Jarzynski`, `SpecSearch-MTP`, `Tsallis/Entmax`, `LeJEPA/SIGReg`, `SWR-PPO`, `RMA-IB`, `Immuno-PFSP` mid-game, `TOC-Slack`) | `[-]` | Binary `y∈{-1,+1}` makes `OpAL-Expectile` a tautology; `O(7)` Hall-Cone fails on Charged even-parity, `321008`, `321014`/`330002` `dice==0`, `321010`, Omni tuning ban, `auto_select`; `Obs-Merge` breaks Bayes/CRN; `n=1..6` breaks Split-Half/Jarzynski; hand-slot shift kills `SpecSearch-MTP`; `Tsallis` kills support/`-inf`; `SiLU >= -0.2785` breaks `SIGReg`; `SWR-PPO` biases `p_win`; `RMA-IB` hits oracle-actor trap (`arena_ab_opp_oracle32.json` `p=1.0`); mid-game `Immuno-PFSP` hits IIG paradox; `TOC-Slack` leaks non-visible vars. |
+| Wave-3 Heavy/2nd-model kills (`DeckMDLM`, `SDV-BlunderNet`, `χ-Tensor B=8`, `DCA/Keystone-CI`, `Empower-GITCG`) | `[-]` | 2nd-model/dual-backend tax or `B=8` OOD perturbation; `DCA` loses 30-card template coherence; `Empower` distorts calibrated `p_win` (already handled in `dice_opt.rs`). |
+| Wave-4 Wild kills (`Solera Erlang-3`, `SH-PCA/w_boot`, `Sidechain` KL ducking, `LZ-PFSP/LZ78`, `ECOC-Belief`, `Flavor-Network`/`TS-FEK` `mutate_deck`, `pH`-gated `hp_shaping`, `RE24` 75-cell) | `[-]` | `M=1 reg_ema_tau=0.02` not even tested yet; `SH-PCA` dominated by Turn-Clock Mori-Zwanzig (`Δτ=0⇒λ=1.0`); `w_boot` creates short-game survivorship bias; `Sidechain` ducks belief right after policy shifts; `LZ-PFSP` pins glitch checkpoints; `ECOC-Belief` is a category error on multi-label ternary indicators; `RE24` starves cells at `n=118–198`. |
+| Wave-4 Zero-Retrain kills (`fast_rms_inv` `0.0625`, `BP-Coalesce`, `CTW-Habit`, `ZigZag-TMA`, `Maillard`, `Wallenius` elem deconvolution, `MIoC`/`CognateInit` v6) | `[-]` | `0.0625` raises FP16 subnormal/FTZ cliff 4× (`15.8×` gain blowup at `rms=0.05`); `9b52282` FlashAttention already erased `B=32` cliff (`3,467 vs 2,566 evals/s`); KOTH has no opp identity (`CTW-Habit` poisons challengers); `ZigZag-TMA` confuses outcome variance with VOI; `Maillard` duplicates `adaptive_early_stop_reason`; `resetDice.conversionTargetHint` is active char elem, not tuned card; `MIoC` starves at `n_seen=3..6` / `|Σ|=300–600`. |
 
 ---
 
@@ -303,3 +339,4 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 | v2.10 | 2026-12-22 | Fixed `dc45650` P0 `MinStdRng::new` high-bit clamp, landed Stage-2 `P1-1`/`P1-3`/`P1-5` fixes + high-bit `with_decks` diversity test, recorded 5-subagent audit & Red-Team-verified post-`v6.0` backlog/traps; see #4 Entry #5. |
 | v2.11 | 2026-12-22 | Safe Cleanup Batch 1 (removed `ts/src/koth/`, legacy oracle `compat`, dead v1 `types.rs`, unused aliases/helpers, fixed 4 flaky `opp_card_prior` tests, synced `README`/`AGENTS`/`ROADMAP` & Issues `#3`/`#4`/`#5`); recorded `u4000 vs u2000` Arena (`+71.6 Elo`, promoted live with `e20bc95` 56-alias uniform 3-char titles) & `u4200`/`u4300` `32-0`. |
 | v2.12 | 2026-12-22 | Completed `v6.0-final` Blackwell training & CUDA Arenas (`+43.7 Elo` vs `u4000`, `16×64` `+88.7 Elo` vs raw), Day-0 deck-building kill-switch (`ρ=0.9624`, Conditional GO), VM `TERMINATED`, live 10-room rollout (`63.2%` clean WR), and 11 Red-Team zero-retrain fixes (`a541d6d..c772995`); see #4 Entry #6. |
+| **v2.13** | **2026-12-23** | **Live hardening + Probes A/B1/B2/C + Zero-retrain `v6` (`db97b35..7085370`) + Wave 3–4 Cross-Disciplinary Red-Team synthesis**: Shipped `db97b35` (7 live-audit fixes, `13W-8L=61.9%`), `9b52282` (Burn FlashAttention `1.56×–1.81×` Metal FP16, `decks/live_meta.toml` `175` decks cutting exact-trio miss `20.19%→0.27%`, Probes B1 `16×64` `+100.4 Elo` vs `raw+tactical` `p=0.0039` & B2 `RerollPreset` gap `0.00043/reroll`), and `7085370` (always-on `OT Tech-Swap`+EB `-0.0655 nats/card` NLL, `hash_lethal_state` TT fix, opt-in `--rpo-mcts` `+10.9 Elo p=1.0`, `--meucci-ep` `-21.7 Elo p=0.5`, `--dro-beta`). Added Phase 5 (`v7.0`) survivors (incl. `id_dropout` bug, Mori-Zwanzig GAE, `Constant-Q` 32 buckets, `Platoon-Split`, `Criadera` PFSP, `Platoon-Boundary` aux) + Wave-4 zero-retrain queue (`Origami-Dice`, Forensic LR, `Blue-Noise` 1D sampling) + grouped Wave 3–4 kills. |
