@@ -39,7 +39,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | Crate / Dir | Role |
 | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks) directly from the pinned `vendor/genius-invokation` submodule |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 7 verified TOML deck pools (`decks/*.toml`, **23,517 decks total**) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2436`, `GLOBAL_FEAT_DIM = 132`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 64]`, dedicated Technique slot `121`), Alpha-Beta search |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 8 verified TOML deck pools (`decks/*.toml`, **23,692 decks total**) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2436`, `GLOBAL_FEAT_DIM = 132`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 64]`, dedicated Technique slot `121`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
 | `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python) exposing GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, and static LUTs to `train/` |
@@ -59,7 +59,7 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `4f9cf0
 1. **Layer 1 — Pure-Rust Workspace & Invariant Suite (`cargo xtask verify`) + Python Suite (`mise run verify-py`)**:
    - `cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings)
    - Full workspace test suite (covering all 149 playable character rollouts, all 17 classic + 3 Lunar reactions, 122-action 5-bank bijection, Core-32+Context-64 hybrid fwd/bwd, HL-Gauss targets, EMA blend, 4-skill + Technique separation, 2-stage Split-K parity, PFSP EMA + `.pfsp/` persistence, `ShadowSession` parity, `InitActives` prior floor, team-marginal empirical card prior, `SemanticMoveKey` + blind Bayesian determinization, 6-ply lethal DFS, and train-serve feature parity) plus `train/tests/` CPU unit tests via `mise run verify-py`
-   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (all **23,517** TOML decks across `decks/{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}.toml`)
+   - `check-upstream` (7 `.proto` files byte-identical + submodule SHA match) & `check-decks` (all **23,692** TOML decks across `decks/{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}.toml`)
 2. **Layer 2 — Official Upstream Vitest Trace Parity (`v2-upstream --fail-on-diff`)**:
    - **`190/190 PASSED (0 failed)`** across every official GI v7.3.0 Vitest test case in `vendor/genius-invokation/packages/test/__tests__/` with **ZERO ignored fields**
 3. **Layer 3 — Strict Zero-Sync Live `@gi-tcg/core` Oracle Fuzzing (`v2-fuzz --fail-on-diff`)**:
@@ -77,6 +77,9 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `4f9cf0
   - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
   - Core + 64-token Entity/Equipment/History encoding (2 threads Rayon): **1,087 games/s · 173,301 steps/s** (peak **1,154 games/s · 183,993 steps/s**)
   - Alpha-Beta `Search(d=2)` vs Random: **95.0% (19/20)** in **0.27s**
+- **v6.0-final (`Alt-A1-Fixed + H3 + Qwen Gate`, `7.73M` params, `GLOBAL_FEAT_DIM=132`, `STATIC_SEM_V2`)**:
+  - **Blackwell Stage 2 (`525u`, `40% v6_curriculum / 60% universal_v6`, `1.50B` total steps incl. Stage 1 `5,200u`)**: **`30,595 sps`** (`41.2 GiB` VRAM), beats `u4000` **`+43.7 Elo` (`p=0.0001`)**, `16×64` vs `raw+tactical` **`+100.4 Elo` (`p=0.0039`, `64g`)**, `raw+tactical` vs `raw` `+0.0 Elo` (`p=1.0`, `128g`), `ECE=0.0159` (`universal_v6 1024g`).
+  - **M4 Metal FP16 Burn fused FlashAttention (`7085370`)**: **`1.56×–1.81×` speedup** under live 10-room KOTH (`B=1: 3.37→1.86ms`, `B=8: 4.85→3.12ms`, `B=16: 8.51→5.14ms`, `B=32: 16.69→9.23ms`, `p90 20.85→10.00ms 2.08×`); `f32` `verify-parity` **`3.84e-5`** (`argmax=100%`).
 - **v4.0 / v5.0 End-to-End RL Training (GCP Spot NVIDIA RTX PRO 6000 Blackwell `g4-standard-48`, `4096×64, mb=16384, BF16`)**:
   - **PyTorch `2.11+cu128` + zero-copy PyO3 (`f34860d`, `EFFICIENT_ATTENTION`, `ReLU²`)**:
     - `d=256 h=8 L=4`: **`49,340 steps/s`** (`25.5 GiB` VRAM, **`2.18×` Burn `v5.0`**, **`10.97×` Spot L4**) · `10⁻⁷` `verify-parity`
@@ -113,24 +116,24 @@ cargo run --release -p retaim-bench -- 400
 ### 2. Apple Silicon (M4 Mac — Metal/AMX Inference, Eval, Bot & Multi-Room KOTH)
 Training runs exclusively in `train/` (PyTorch CUDA). `retaim-ai` handles inference, search, evaluation, arena benchmarking, and live KOTH serving:
 ```bash
-# Evaluate raw policy + Gumbel SO-ISMCTS (8 determinized worlds x 32 sims = 256 sims)
+# Evaluate raw policy + Gumbel SO-ISMCTS (8 determinized worlds x 32 sims = 256 sims; download weights from `weights/v6.0-gi7.3-bw-d384-l6-final-1501m`)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- eval \
-  --checkpoint checkpoints/pt_bw_d384_l6_univ_u5725.ema.safetensors \
+  --checkpoint checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors \
   --games 32 --search-worlds 8 --search-sims 32
 
 # Play live on genius-invokation/packages/server with low-latency AMX + Gumbel SO-ISMCTS (`--search-worlds` 1..=32)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features amx -- bot \
   --server https://play.piovium.org --name "Retaim v6" \
-  --checkpoint checkpoints/pt_bw_d384_l6_univ_u5725.ema.safetensors --loop \
+  --checkpoint checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors --loop \
   --search-worlds 32 --search-sims 128 --search-max-actions 16
 
 # Single-process multi-room King-of-the-Hill ("擂台") server: defends title on WIN (🔥N), swaps to opponent's deck on LOSS/DRAW or instant forfeit
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- koth --slots 1..10 \
-  --checkpoint checkpoints/pt_bw_d384_l6_univ_u5725.ema.safetensors \
-  --tag v5u5725 --search-worlds 32 --search-sims 128 --search-max-actions 16
+  --checkpoint checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors \
+  --tag v6.0 --search-worlds 32 --search-sims 128 --search-max-actions 16
 ```
 
 ### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)
