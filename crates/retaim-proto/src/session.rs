@@ -127,11 +127,16 @@ fn verify_replay_matches_canonical(
     for side in [me, opp] {
         let r_side = &replayed.players[side];
         let c_side = &canonical.players[side];
+        if r_side.active_slot() != c_side.active_slot() {
+            return false;
+        }
         for (a, b) in r_side.characters.iter().zip(c_side.characters.iter()) {
-            if a.alive != b.alive
+            if a.def_idx != b.def_idx
+                || a.alive != b.alive
                 || a.hp != b.hp
                 || a.energy != b.energy
                 || a.aura != b.aura
+                || a.extra_vars != b.extra_vars
                 || a.entities.len() != b.entities.len()
             {
                 return false;
@@ -566,6 +571,10 @@ pub struct ShadowSession {
     prev_opp_turn_shadow: Option<Box<GameV2>>,
     /// Pending opponent initiative skill `official_id` recorded on `SkillUsed` in `Action` phase.
     pending_opp_skill_def_id: Option<u32>,
+    /// Pre-EndPhase continuation shadow advanced across `EndPhase` `ChooseActive`/`SelectOption` prompts.
+    end_phase_shadow: Option<Box<GameV2>>,
+    /// Immutable starting character official IDs latched once on earliest observed state (`0` = unset).
+    initial_char_ids: [[u32; 3]; 2],
     extensions: ExtensionsState,
     round_skill_log: [FixedVec<RoundSkillEntry, MAX_ROUND_SKILL_LOG>; 2],
     phase_damage_log: [Vec<TrackedDamageRecord>; 2],
@@ -622,6 +631,8 @@ impl ShadowSession {
             prev_own_action_shadow: None,
             prev_opp_turn_shadow: None,
             pending_opp_skill_def_id: None,
+            end_phase_shadow: None,
+            initial_char_ids: [[0; 3]; 2],
             extensions: ExtensionsState::default(),
             round_skill_log: [FixedVec::new(), FixedVec::new()],
             phase_damage_log: [Vec::new(), Vec::new()],
@@ -1091,7 +1102,10 @@ impl ShadowSession {
         let me = self.my_who & 1;
         let reg = &REGISTRY_V2;
         for (pi, p) in st.player.iter().take(2).enumerate() {
-            for ch in &p.character {
+            for (ci, ch) in p.character.iter().enumerate() {
+                if ci < 3 && self.initial_char_ids[pi][ci] == 0 && ch.definition_id != 0 {
+                    self.initial_char_ids[pi][ci] = ch.definition_id as u32;
+                }
                 if ch.id != 0 {
                     let rec = self.entities.entry(ch.id).or_default();
                     if ch.definition_id != 0 {
@@ -1497,6 +1511,39 @@ impl ShadowSession {
                     }
                 }
                 pb::exposed_mutation::Mutation::ChangePhase(cp) => {
+                    // Snapshot pre-EndPhase continuation BEFORE clearing phase logs / resetting
+                    // `last_phase`, so mid-EndPhase `ChooseActive`/`SelectOption` prompts preserve
+                    // all unfired `OnEndPhase` summons/effects (`ContFrame::EndPhase { step: 0 }`).
+                    if cp.new_phase == pb::PhaseType::End as i32
+                        && self.last_phase != pb::PhaseType::End as i32
+                    {
+                        self.end_phase_shadow = self.prev_state.as_ref().and_then(|prev_st| {
+                            let mut g =
+                                self.build_shadow_game_inner(prev_st, me, None, None, false)?;
+                            g.state.phase = PhaseKind::End;
+                            g.state.players[0].declared_end = false;
+                            g.state.players[1].declared_end = false;
+                            g.state.players[0].phase_damage_log.clear();
+                            g.state.players[1].phase_damage_log.clear();
+                            g.state.players[0].phase_reaction_log.clear();
+                            g.state.players[1].phase_reaction_log.clear();
+                            if self.first_end_player <= 1 {
+                                g.state.current_turn = self.first_end_player;
+                            } else if let Some(st) = notif.state.as_ref() {
+                                g.state.current_turn = st.current_turn.clamp(0, 1) as u8;
+                            }
+                            let end_game = GameV2::from_raw_state(reg, g.state);
+                            matches!(
+                                end_game.state.waiting,
+                                WaitingV2::ChooseActive { is_init: false, .. }
+                                    | WaitingV2::SelectOption { .. }
+                                    | WaitingV2::SelectCard { .. }
+                            )
+                            .then(|| Box::new(end_game))
+                        });
+                    } else if cp.new_phase != pb::PhaseType::End as i32 {
+                        self.end_phase_shadow = None;
+                    }
                     // Upstream `game.ts:465` clears phase logs on EVERY `changePhase` (even `hasChange: false`).
                     self.clear_phase_logs();
                     self.reset_event_stack();
@@ -1551,6 +1598,7 @@ impl ShadowSession {
                     self.prev_own_action_shadow = None;
                     self.prev_opp_turn_shadow = None;
                     self.pending_opp_skill_def_id = None;
+                    self.end_phase_shadow = None;
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
@@ -1945,6 +1993,46 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::SwitchActive(sw) => {
                     let w = (sw.who as usize) & 1;
+                    // Advance End-Phase continuation shadow when a defeated character is replaced.
+                    if self.last_phase == pb::PhaseType::End as i32
+                        && let Some(mut end_game) = self.end_phase_shadow.take()
+                        && matches!(
+                            end_game.state.waiting,
+                            WaitingV2::ChooseActive { who, is_init: false } if who as usize == w
+                        )
+                    {
+                        let slot_opt = notif
+                            .state
+                            .as_ref()
+                            .or(self.prev_state.as_ref())
+                            .and_then(|st| st.player.get(w))
+                            .and_then(|p| {
+                                p.character
+                                    .iter()
+                                    .position(|c| sw.character_id != 0 && c.id == sw.character_id)
+                                    .or_else(|| {
+                                        p.character.iter().position(|c| {
+                                            c.definition_id == sw.character_definition_id
+                                        })
+                                    })
+                            })
+                            .filter(|&s| s < 3);
+                        if let Some(slot) = slot_opt
+                            && (end_game.legal_action_bits(reg) & (1u128 << slot)) != 0
+                        {
+                            let _ = end_game.step_rl(reg, Action::ChooseActive(slot as u8));
+                            if end_game.state.phase == PhaseKind::End
+                                && matches!(
+                                    end_game.state.waiting,
+                                    WaitingV2::ChooseActive { is_init: false, .. }
+                                        | WaitingV2::SelectOption { .. }
+                                        | WaitingV2::SelectCard { .. }
+                                )
+                            {
+                                self.end_phase_shadow = Some(end_game);
+                            }
+                        }
+                    }
                     // Deferred to closing `onSwitchActive` frame (`skill_resolver.ts:583-589`).
                     self.top_frame_mut().queued_switch_actives.push_back(w);
                     if sw.from_action != pb::SwitchActiveFromAction::None as i32 {
@@ -2555,6 +2643,39 @@ impl ShadowSession {
     /// queue its target slot so the subsequent server mutation records the exact `HistoryEntry.param`
     /// without prematurely mutating history.
     pub fn observe_own_response(&mut self, state: &pb::State, req: &pb::Request, rl_idx: usize) {
+        if state.phase == pb::PhaseType::End as i32
+            && matches!(
+                req.request.as_ref(),
+                Some(pb::request::Request::SelectOption(_) | pb::request::Request::SelectCard(_))
+            )
+            && let Some(mut end_game) = self.end_phase_shadow.take()
+        {
+            let me = self.my_who & 1;
+            let reg = &REGISTRY_V2;
+            let is_expected = matches!(
+                end_game.state.waiting,
+                WaitingV2::SelectOption { who, .. } | WaitingV2::SelectCard { who, .. }
+                    if who as usize == me
+            );
+            if is_expected
+                && rl_idx < ACTION_SPACE_SIZE
+                && (end_game.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
+                && let Some(act) = Action::from_index(rl_idx, false)
+            {
+                let _ = end_game.step_rl(reg, act);
+                if end_game.state.phase == PhaseKind::End
+                    && matches!(
+                        end_game.state.waiting,
+                        WaitingV2::ChooseActive { is_init: false, .. }
+                            | WaitingV2::SelectOption { .. }
+                            | WaitingV2::SelectCard { .. }
+                    )
+                {
+                    self.end_phase_shadow = Some(end_game);
+                }
+            }
+            return;
+        }
         let Some(pb::request::Request::Action(act_req)) = req.request.as_ref() else {
             return;
         };
@@ -2594,6 +2715,13 @@ impl ShadowSession {
     pub fn observe_state_only(&mut self, next: &pb::State) {
         if next.player.len() < 2 {
             return;
+        }
+        for (pi, p) in next.player.iter().take(2).enumerate() {
+            for (ci, ch) in p.character.iter().take(3).enumerate() {
+                if self.initial_char_ids[pi][ci] == 0 && ch.definition_id != 0 {
+                    self.initial_char_ids[pi][ci] = ch.definition_id as u32;
+                }
+            }
         }
         // Only latch `round_first_player` during Roll phase (or via `StepRound`).
         if next.phase == pb::PhaseType::Roll as i32 && next.round_number >= 1 {
@@ -2798,9 +2926,68 @@ impl ShadowSession {
                 }
                 Some(replayed)
             }
+            pb::request::Request::SelectOption(so) => {
+                if so.options.is_empty() {
+                    return None;
+                }
+                let expected_cnt = so.options.len().clamp(1, 5) as u8;
+                let check_select_option = |g: &GameV2| -> bool {
+                    matches!(
+                        g.state.waiting,
+                        WaitingV2::SelectOption { who, count }
+                            if who as usize == me && count == expected_cnt
+                    ) && matches!(
+                        g.stack.pending_request,
+                        Some(PendingRequestCtx::SelectOption { who, .. })
+                            if who as usize == me
+                    ) && g.state.round == expected_round
+                        && g.state.phase == expected_phase
+                        && verify_replay_chars_match(&g.state, me, pb_me, pb_opp)
+                        && g.state.players[me].hands.len() == pb_me.hand_card.len().min(MAX_HANDS)
+                        && g.state.players[me].summons.len() == pb_me.summon.len().min(MAX_SUMMONS)
+                        && g.state.players[me].supports.len()
+                            == pb_me.support.len().min(MAX_SUPPORTS)
+                };
+                if expected_phase == PhaseKind::End
+                    && let Some(end_game) = self.end_phase_shadow.as_ref()
+                    && check_select_option(end_game)
+                {
+                    return Some(**end_game);
+                }
+                let (prev_game, chosen_rl_idx) = self.prev_own_action_shadow.as_ref()?;
+                let mut replayed = **prev_game;
+                if *chosen_rl_idx >= ACTION_SPACE_SIZE
+                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                {
+                    return None;
+                }
+                let action =
+                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
+                let _ = replayed.step_rl(reg, action);
+                check_select_option(&replayed).then_some(replayed)
+            }
             pb::request::Request::ChooseActive(ca) => {
                 if state.phase == pb::PhaseType::InitActives as i32 {
                     return None;
+                }
+                // Sub-branch 20: End-Phase continuation shadow preserving unfired `OnEndPhase` triggers.
+                if expected_phase == PhaseKind::End
+                    && let Some(end_game) = self.end_phase_shadow.as_ref()
+                    && matches!(
+                        end_game.state.waiting,
+                        WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
+                    )
+                    && end_game.state.round == expected_round
+                    && end_game.state.phase == PhaseKind::End
+                    && verify_replay_chars_match(&end_game.state, me, pb_me, pb_opp)
+                    && verify_choose_active_candidates(
+                        &end_game.state,
+                        me,
+                        pb_me,
+                        &ca.candidate_ids,
+                    )
+                {
+                    return Some(**end_game);
                 }
                 // Sub-branch 2a: own action triggered mid-skill ChooseActive.
                 if let Some((prev_game, chosen_rl_idx)) = self.prev_own_action_shadow.as_ref() {
@@ -3046,6 +3233,11 @@ impl ShadowSession {
             let mut seen_own_board_cards: Vec<u32> = Vec::new();
             for (c_idx, pb_ch) in pb_p.character.iter().take(3).enumerate() {
                 let def_idx = reg.find_char(pb_ch.definition_id as u32)?;
+                ps.initial_char_ids[c_idx] = if self.initial_char_ids[p_idx][c_idx] != 0 {
+                    self.initial_char_ids[p_idx][c_idx]
+                } else {
+                    pb_ch.definition_id as u32
+                };
                 let cdef = &reg.characters[def_idx as usize];
                 let ch_uid = alloc_uid();
                 pb_char_to_uid.insert(pb_ch.id, ch_uid);

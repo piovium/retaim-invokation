@@ -594,6 +594,11 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
             legend_used: pj["legend_used"].as_bool().unwrap_or(false),
             skip_next_turn: pj["skip_next_turn"].as_bool().unwrap_or(false),
             defeated_switching: pj["defeated_switching"].as_bool().unwrap_or(false),
+            initial_char_ids: chars.map(|c| {
+                reg.characters
+                    .get(c.def_idx as usize)
+                    .map_or(0, |cd| cd.official_id)
+            }),
             characters: chars,
             combat_statuses,
             summons,

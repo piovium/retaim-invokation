@@ -500,6 +500,9 @@ pub struct PlayerStateV2 {
     pub legend_used: bool,
     pub skip_next_turn: bool,
     pub defeated_switching: bool,
+    /// Immutable starting character official IDs (`0` = unset) preserved across mid-game form
+    /// changes (`transform_definition`), used for opponent deck legality/template inference.
+    pub initial_char_ids: [OfficialId; MAX_CHARS],
     pub characters: [CharInst; MAX_CHARS],
     pub combat_statuses: FixedVec<CombatStatusInst, MAX_COMBAT_STATUSES>,
     pub summons: FixedVec<SummonInst, MAX_SUMMONS>,

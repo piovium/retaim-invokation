@@ -234,9 +234,20 @@ fn can_afford_cost_counts(avail: &[u8; NUM_DICE_COLORS], cost: &ParsedCost) -> b
     total_avail >= total_required
 }
 
-fn player_elem_info(p_me: &pb::PlayerState) -> PlayerElemInfo {
+fn player_elem_info_with_active(
+    p_me: &pb::PlayerState,
+    active_override: Option<i32>,
+) -> PlayerElemInfo {
     let mut info = PlayerElemInfo::default();
     let mut alive_team_mask = 0u8;
+    let effective_active_id = active_override
+        .filter(|&cid| {
+            p_me.character
+                .iter()
+                .take(3)
+                .any(|c| c.id == cid && !c.defeated && c.health > 0)
+        })
+        .or(p_me.active_character_id);
     for ch in p_me.character.iter().take(3) {
         let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
             continue;
@@ -245,7 +256,7 @@ fn player_elem_info(p_me: &pb::PlayerState) -> PlayerElemInfo {
         if elem.is_basic_elem() {
             let idx = (elem as u8 - 1) as usize;
             let bit = 1u8 << idx;
-            if p_me.active_character_id == Some(ch.id) {
+            if effective_active_id == Some(ch.id) {
                 info.active_idx = Some(idx);
             }
             if !ch.defeated && ch.health > 0 {
@@ -489,6 +500,10 @@ fn collect_other_valid_actions(
         chosen.action.as_ref(),
         Some(pb::action::Action::ElementalTuning(_))
     );
+    let is_switch = matches!(
+        chosen.action.as_ref(),
+        Some(pb::action::Action::SwitchActive(_))
+    );
     let chosen_key = match chosen.action.as_ref() {
         // When tuning a card away, do NOT reserve dice for playing the card being discarded.
         Some(pb::action::Action::ElementalTuning(et)) => Some((1u8, et.removed_card_id)),
@@ -499,6 +514,16 @@ fn collect_other_valid_actions(
 
     for other in &act_req.action {
         if std::ptr::eq(other, chosen) {
+            continue;
+        }
+        // After SwitchActive, the pre-switch active character's UseSkill entries (and other
+        // SwitchActive options) are invalidated; only keep PlayCard follow-ups.
+        if is_switch
+            && matches!(
+                other.action.as_ref(),
+                Some(pb::action::Action::UseSkill(_) | pb::action::Action::SwitchActive(_))
+            )
+        {
             continue;
         }
         let ok_validity = other.validity == pb::ActionValidity::Valid as i32
@@ -599,7 +624,11 @@ pub fn choose_optimal_used_dice(
     }
 
     let target_len = chosen.auto_selected_dice.len();
-    let elem_info = player_elem_info(p_me);
+    let active_override = match chosen.action.as_ref() {
+        Some(pb::action::Action::SwitchActive(sw)) => Some(sw.character_id),
+        _ => None,
+    };
+    let elem_info = player_elem_info_with_active(p_me, active_override);
     let order = build_consumption_order(elem_info);
     let candidates = enumerate_payment_candidates(
         &avail_counts,
@@ -1073,5 +1102,55 @@ mod tests {
         };
         // Tuning Geo (instead of Cryo) keeps Cryo + new Pyro -> unlocks skill 777!
         assert_eq!(choose_optimal_used_dice(&p_me, &act_req, &tune), vec![geo]);
+    }
+
+    #[test]
+    fn switch_active_preserves_target_element_over_old_active_element() {
+        let hydro = pb::DiceType::Hydro as i32;
+        let dendro = pb::DiceType::Dendro as i32;
+        let omni = pb::DiceType::Omni as i32;
+        // Old active = Collei (1701, Dendro, id=1); target = Furina (1211, Hydro, id=2).
+        let p_me = pb::PlayerState {
+            active_character_id: Some(1),
+            character: vec![
+                pb::CharacterState {
+                    id: 1,
+                    definition_id: 1701,
+                    health: 10,
+                    max_health: 10,
+                    defeated: false,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 2,
+                    definition_id: 1211,
+                    health: 10,
+                    max_health: 10,
+                    defeated: false,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![hydro, hydro, dendro, dendro, omni],
+            ..Default::default()
+        };
+        let switch_to_hydro =
+            switch_action(2, vec![req(pb::DiceRequirementType::Void, 1)], vec![hydro]);
+        // Pre-switch Dendro active skill requires 2 Dendro — must NOT cause SwitchActive to burn Hydro!
+        let old_dendro_skill = skill_action(
+            17012,
+            vec![
+                req(pb::DiceRequirementType::Dendro, 2),
+                req(pb::DiceRequirementType::Void, 1),
+            ],
+            vec![dendro, dendro, hydro],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![switch_to_hydro.clone(), old_dendro_skill],
+        };
+        // Must burn Dendro (old active) and preserve both Hydro dice + Omni for the incoming Hydro char!
+        assert_eq!(
+            choose_optimal_used_dice(&p_me, &act_req, &switch_to_hydro),
+            vec![dendro]
+        );
     }
 }

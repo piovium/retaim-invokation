@@ -292,6 +292,7 @@ impl GameV2 {
                 legend_used: false,
                 skip_next_turn: false,
                 defeated_switching: false,
+                initial_char_ids: *char_ids,
                 characters: chars,
                 combat_statuses: FixedVec::new(),
                 summons: FixedVec::new(),
