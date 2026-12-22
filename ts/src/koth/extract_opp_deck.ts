@@ -323,7 +323,7 @@ export function extractOpponentDeckFromGameLog(
       (p) =>
         p &&
         typeof p.name === "string" &&
-        (p.name.includes(botPrefix) || p.name.startsWith("🤖")),
+        (p.name.includes(botPrefix) || p.name.startsWith("🤖") || /^#\d+.*v\d+/.test(p.name)),
     );
     if (me && typeof me.who === "number") {
       myWho = me.who;

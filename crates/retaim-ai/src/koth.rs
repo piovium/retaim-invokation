@@ -417,6 +417,24 @@ pub fn short_deck_tag(base_label: &str) -> String {
     }
 }
 
+/// Strip hyphens and whitespace from a version tag (e.g. `v6-u2000` -> `v6u2000`).
+pub fn compact_version_tag(tag: &str) -> String {
+    tag.chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .collect()
+}
+
+fn is_compact_koth_bot_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('#') else {
+        return false;
+    };
+    rest.starts_with(|c: char| c.is_ascii_digit())
+        && (rest.contains("v5")
+            || rest.contains("v6")
+            || rest.contains("v7")
+            || rest.contains("v8"))
+}
+
 /// Build the public KOTH room title capped at 60 Unicode scalar values.
 pub fn format_room_title(
     slot: usize,
@@ -426,21 +444,17 @@ pub fn format_room_title(
     reveal_deck: bool,
 ) -> String {
     let cleaned_label = clean_deck_label(base_label);
+    let version = compact_version_tag(tag);
+    let prefix = if streak >= 1 {
+        format!("#{slot}🔥{streak}")
+    } else {
+        format!("#{slot}")
+    };
     let raw = if reveal_deck {
         let short_tag = short_deck_tag(&cleaned_label);
-        let front = if streak >= 1 {
-            format!("#{slot}🔥{streak} {short_tag}")
-        } else {
-            format!("#{slot} {short_tag}")
-        };
-        format!("{front} · Retaim {tag} {cleaned_label}")
+        format!("{prefix}{short_tag}{version}")
     } else {
-        let front = if streak >= 1 {
-            format!("#{slot}🔥{streak}")
-        } else {
-            format!("#{slot}")
-        };
-        format!("{front} · Retaim {tag}")
+        format!("{prefix}{version}")
     };
     truncate_chars(&raw, 60)
 }
@@ -678,7 +692,8 @@ pub fn extract_opponent_deck_from_gamelog_json(
     let my_who = hints.my_who.or_else(|| {
         players_meta.iter().find_map(|p| {
             let name = p.get("name")?.as_str()?;
-            if name.contains(bot_prefix) || name.starts_with('🤖') {
+            if name.contains(bot_prefix) || name.starts_with('🤖') || is_compact_koth_bot_name(name)
+            {
                 p.get("who").and_then(Value::as_u64).map(|w| w as usize)
             } else {
                 None
@@ -1665,7 +1680,7 @@ fn run_slot_loop(
                 outcome: outcome_hint,
                 final_round: outcome.final_round.map(|r| r as i64),
                 rpc_count: Some(outcome.rpc_count),
-                bot_prefix: Some("Retaim"),
+                bot_prefix: Some(room_name.as_str()),
                 share_id_map,
                 names_map: Some(names_map),
             };
@@ -2105,22 +2120,30 @@ mod tests {
     fn room_title_truncation_and_short_deck_tag() {
         assert_eq!(short_deck_tag("菲林斯/法尔伽/哥伦比娅"), "菲法哥");
         assert_eq!(short_deck_tag("单卡组长名字"), "单卡组");
-        let title = format_room_title(1, "菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true);
-        assert!(title.starts_with("#1🔥3 菲法哥 · Retaim v5-u5725"));
-        assert!(title.chars().count() <= 60);
+        assert_eq!(compact_version_tag("v6-u2000"), "v6u2000");
+        assert_eq!(compact_version_tag("v6u2000"), "v6u2000");
+        assert_eq!(
+            format_room_title(1, "刻晴/雷电将军/甘雨", 1, "v6-u2000", true),
+            "#1🔥1刻雷甘v6u2000"
+        );
+        assert_eq!(
+            format_room_title(1, "菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true),
+            "#1🔥3菲法哥v5u5725"
+        );
+        assert_eq!(
+            format_room_title(4, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", true),
+            "#4菲法哥v5u5725"
+        );
 
-        let zero_streak = format_room_title(4, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", true);
-        assert!(zero_streak.starts_with("#4 菲法哥 · Retaim v5-u5725"));
-
-        let long_label = "甲乙丙丁戊己庚辛壬癸/子丑寅卯辰巳午未申酉/一二三四五六七八九十";
-        let truncated = format_room_title(8, long_label, 12, "v5-u99999", true);
+        let long_tag = "v".to_string() + &"6".repeat(70);
+        let truncated = format_room_title(8, "菲林斯/法尔伽/哥伦比娅", 12, &long_tag, true);
         assert_eq!(truncated.chars().count(), 60);
 
         let hidden = format_room_title(2, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", false);
-        assert_eq!(hidden, "#2 · Retaim v5-u5725");
+        assert_eq!(hidden, "#2v5u5725");
 
         let hidden_streak = format_room_title(3, "菲林斯/法尔伽/哥伦比娅", 5, "v5-u5725", false);
-        assert_eq!(hidden_streak, "#3🔥5 · Retaim v5-u5725");
+        assert_eq!(hidden_streak, "#3🔥5v5u5725");
     }
 
     #[test]
@@ -2517,11 +2540,65 @@ mod tests {
         assert_eq!(short_deck_tag(raw_label), "愚女雷");
         assert_eq!(short_deck_tag("「女士」"), "女士");
         let title = format_room_title(4, raw_label, 0, "v6-u2000", true);
-        assert!(title.contains("愚女雷"), "unexpected title: {title}");
-        assert!(
-            title.contains("愚人众·霜/女士/雷电将军"),
-            "unexpected title: {title}"
-        );
+        assert_eq!(title, "#4愚女雷v6u2000");
         assert!(!title.contains('「') && !title.contains('」'));
+        assert!(!title.contains(char::is_whitespace));
+    }
+
+    #[test]
+    fn extract_opponent_deck_detects_compact_koth_bot_name() {
+        let code = "J0Hiim0YHaHhuuEbJ6LyA38gCTJxBLkgDEKgBsogDWKQONkkIXLSR0UmJKJQavQkD0AA";
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, code).expect("valid v7.3 share code");
+        let mut store: Vec<Value> = vec![
+            json!({ "$$": "characters", "id": chars[0] }),
+            json!({ "$$": "characters", "id": chars[1] }),
+            json!({ "$$": "characters", "id": chars[2] }),
+            json!({ "definition": { "$": 0 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 1 }, "variables": { "alive": 1, "health": 10 } }),
+            json!({ "definition": { "$": 2 }, "variables": { "alive": 1, "health": 10 } }),
+            json!([{ "$": 3 }, { "$": 4 }, { "$": 5 }]),
+        ];
+        let mut card_refs = Vec::with_capacity(30);
+        for &cid in &cards {
+            let def_idx = store.len();
+            store.push(json!({ "$$": "entities", "id": cid }));
+            let ent_idx = store.len();
+            store.push(json!({ "definition": { "$": def_idx } }));
+            card_refs.push(json!({ "$": ent_idx }));
+        }
+        let init_pile_idx = store.len();
+        store.push(Value::Array(card_refs));
+        let fake_log = json!({
+            "v": "7.3.0",
+            "store": store,
+            "log": [{
+                "s": {
+                    "phase": "gameEnd",
+                    "roundNumber": 3,
+                    "winner": 0,
+                    "players": [
+                        { "characters": [], "initialPile": [] },
+                        { "characters": { "$": 6 }, "initialPile": { "$": init_pile_idx } }
+                    ]
+                },
+                "e": [],
+                "r": true
+            }],
+            "m": {
+                "roomId": 8888,
+                "players": [
+                    { "who": 0, "id": 1, "name": "#1🔥1刻雷甘v6u2000" },
+                    { "who": 1, "id": 2, "name": "Challenger" }
+                ]
+            }
+        });
+        let extracted = extract_opponent_deck_from_gamelog_json(
+            &fake_log.to_string(),
+            &ExtractHints::default(),
+        )
+        .expect("must detect compact KOTH bot seat without my_who");
+        assert_eq!(extracted.outcome, "WIN");
+        assert_eq!(extracted.characters, chars);
+        assert_eq!(extracted.cards, cards);
     }
 }

@@ -386,15 +386,11 @@ while (!stopping) {
   const deck = readSlotDeck(slotDeckPath);
   const baseLabel = cleanDeckLabel((deck.label || "通用").replace(/^克隆:/, ""));
   const streak = Math.max(0, Math.floor(deck.win_streak ?? 0));
-  let rawRoomName: string;
-  if (cfg.revealDeck) {
-    const shortTag = shortDeckTag(baseLabel);
-    const front = streak >= 1 ? `🤖🔥${streak} ${shortTag}` : `🤖${shortTag}`;
-    rawRoomName = `${front} · Retaim ${tag} ${baseLabel}`;
-  } else {
-    const front = streak >= 1 ? `🤖🔥${streak}` : "🤖";
-    rawRoomName = `${front} · Retaim ${tag}`;
-  }
+  const compactTag = tag.replace(/[-\s]+/g, "");
+  const prefix = streak >= 1 ? `#${cfg.slot}🔥${streak}` : `#${cfg.slot}`;
+  const rawRoomName = cfg.revealDeck
+    ? `${prefix}${shortDeckTag(baseLabel)}${compactTag}`
+    : `${prefix}${compactTag}`;
   const roomName = truncateChars(rawRoomName, 60);
 
   const args = [
@@ -478,6 +474,7 @@ while (!stopping) {
         const extracted = extractOpponentDeckFromGameLog(
           gameLog,
           fs.existsSync(thinkPath) ? thinkPath : null,
+          roomName,
         );
         const nowIso = new Date().toISOString();
         let decision: "keep_forfeit" | "swap_forfeit" | "keep_win" | "swap_loss" | "keep_unknown";
