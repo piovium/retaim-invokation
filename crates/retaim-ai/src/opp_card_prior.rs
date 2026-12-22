@@ -10,18 +10,38 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use retaim_core::deck_pool::{DeckPool, card_max_copies};
+use retaim_core::encoder::threat_bucket_for_def;
 use retaim_core::rng::MinStdRng;
 use retaim_core::types::OfficialId;
 use retaim_core::v2::generated::registry::REGISTRY_V2;
+use retaim_core::v2::generated::vocab::{ENTITY_VOCAB_ID, STATIC_SEM_DIM, build_static_sem_table};
 use retaim_core::v2::types::tag_bit;
 
 const UNKNOWN_CARD_PRIOR: f32 = 0.05;
 const POSTERIOR_TOP_K: usize = 32;
-const MIN_EXACT_TEMPLATES: usize = 4;
+/// Include 2-character pair fallback templates smoothly whenever exact team count is small.
+const EB_PAIR_FALLBACK_THRESHOLD: usize = 8;
+/// Conjugate Empirical-Bayes shrinkage pseudocount for `TeamDeckPrior::card_prior` (`n / (n + kappa)`).
+const EB_TEAM_PRIOR_KAPPA: f32 = 4.0;
+/// Conjugate Empirical-Bayes pseudocount scaling `EXACT_TEAM_LOG_BONUS` for tiny exact-team counts.
+const EB_EXACT_BONUS_KAPPA: f32 = 2.0;
 /// Prior log-weight bonus favoring exact 3-character team matches over 2-character pair fallbacks (~12x).
 const EXACT_TEAM_LOG_BONUS: f32 = 2.5;
 /// Laplace tech-card swap tolerance per excess seen copy (`ln(0.08)`).
 const TECH_SWAP_LOG_PENALTY: f32 = -2.525_728_7;
+/// Maximum penalty discount when an excess seen card matches an unused template card functionally.
+const OT_SIM_MAX_DISCOUNT: f32 = 0.65;
+/// Mask of the 10 empirically dead threat buckets in `v6.0-final` (never pool onto them).
+const DEAD_THREAT_BUCKETS: u32 = (1 << 2)
+    | (1 << 3)
+    | (1 << 11)
+    | (1 << 12)
+    | (1 << 13)
+    | (1 << 14)
+    | (1 << 16)
+    | (1 << 23)
+    | (1 << 24)
+    | (1 << 31);
 /// Burst / tempo staple card IDs eligible for opt-in posterior tilting
 /// (Gambler's, Gladiator's, Lyresong, Narration Footnotes, Blessing From 'M', Cleaning Time).
 pub const BURST_STAPLE_IDS: [OfficialId; 6] = [312004, 312029, 332024, 332052, 332054, 332062];
@@ -569,12 +589,69 @@ struct TeamEntry {
 struct UniversalDeckLibrary {
     templates: Vec<[OfficialId; 30]>,
     template_weights: Vec<f32>,
+    template_bucket_counts: Vec<[u8; 32]>,
+    card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])>,
     median_weight: f32,
     team_tmpls: Vec<u32>,
     team_ranges: HashMap<[u32; 3], (u32, u32)>,
     pair_tmpls: Vec<u32>,
     pair_ranges: HashMap<[u32; 2], (u32, u32)>,
     team_marginals: HashMap<[u32; 3], TeamEntry>,
+}
+
+#[inline]
+fn card_functional_sim(lib: &UniversalDeckLibrary, oid_a: OfficialId, oid_b: OfficialId) -> f32 {
+    if oid_a == oid_b {
+        return 1.0;
+    }
+    let (Some((ba, va)), Some((bb, vb))) = (lib.card_sem.get(&oid_a), lib.card_sem.get(&oid_b))
+    else {
+        return 0.0;
+    };
+    let mut dot = 0.0f32;
+    for i in 0..STATIC_SEM_DIM {
+        dot += va[i] * vb[i];
+    }
+    let bucket_bonus = if ba.is_some() && ba == bb { 0.25 } else { 0.0 };
+    (dot.clamp(0.0, 1.0) + bucket_bonus).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn sigmoid_f32(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.5;
+    }
+    1.0 / (1.0 + (-x.clamp(-20.0, 20.0)).exp())
+}
+
+#[inline]
+fn hypergeom_bucket_presence(unseen_copies: u8, opp_hand_len: usize, unseen_budget: usize) -> f32 {
+    let c = usize::from(unseen_copies);
+    if c == 0 {
+        return 0.0;
+    }
+    let u = unseen_budget.max(1);
+    let h = opp_hand_len.min(u);
+    if c > u.saturating_sub(h) {
+        return 1.0;
+    }
+    let mut p_none = 1.0f32;
+    for j in 0..c {
+        let num = u.saturating_sub(h).saturating_sub(j) as f32;
+        let den = u.saturating_sub(j).max(1) as f32;
+        p_none *= num / den;
+    }
+    0.5 + 0.5 * (1.0 - p_none.clamp(0.0, 1.0))
+}
+
+#[inline]
+fn ess_from_probs(probs: &[f32]) -> f32 {
+    let sum_sq: f32 = probs.iter().map(|&p| p * p).sum();
+    if sum_sq.is_finite() && sum_sq > 0.0 {
+        1.0 / sum_sq
+    } else {
+        1.0
+    }
 }
 
 #[inline]
@@ -668,8 +745,33 @@ fn global_library() -> &'static UniversalDeckLibrary {
                 }
             }
         }
+        let sem_table = build_static_sem_table();
+        let mut card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])> =
+            HashMap::with_capacity(REGISTRY_V2.entities.len());
+        for (di, ed) in REGISTRY_V2.entities.iter().enumerate() {
+            if ed.official_id == 0 {
+                continue;
+            }
+            let bucket = threat_bucket_for_def(&REGISTRY_V2, di as u16).map(|b| b as u8);
+            let mut vec = [0.0f32; STATIC_SEM_DIM];
+            if let Some(&vid) = ENTITY_VOCAB_ID.get(di) {
+                let start = usize::from(vid) * STATIC_SEM_DIM;
+                if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
+                    let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
+                    if norm_sq > 1e-12 {
+                        let inv = norm_sq.sqrt().recip();
+                        for (dst, &v) in vec.iter_mut().zip(src.iter()) {
+                            *dst = v * inv;
+                        }
+                    }
+                }
+            }
+            card_sem.insert(ed.official_id, (bucket, vec));
+        }
+
         let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
         let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
+        let mut template_bucket_counts: Vec<[u8; 32]> = Vec::with_capacity(pool.decks.len());
         let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
         let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
         let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
@@ -679,7 +781,16 @@ fn global_library() -> &'static UniversalDeckLibrary {
             let ti = templates.len() as u32;
             let mut sorted_cards = deck.cards;
             sorted_cards.sort_unstable();
+            let mut bcnt = [0u8; 32];
+            for &cid in &sorted_cards {
+                if let Some(&(Some(b), _)) = card_sem.get(&cid)
+                    && usize::from(b) < 32
+                {
+                    bcnt[usize::from(b)] = bcnt[usize::from(b)].saturating_add(1);
+                }
+            }
             templates.push(sorted_cards);
+            template_bucket_counts.push(bcnt);
             let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
                 deck.weight
             } else {
@@ -740,6 +851,8 @@ fn global_library() -> &'static UniversalDeckLibrary {
         UniversalDeckLibrary {
             templates,
             template_weights,
+            template_bucket_counts,
+            card_sem,
             median_weight,
             team_tmpls,
             team_ranges,
@@ -850,12 +963,17 @@ impl OppDeckPosterior {
             &lib.team_tmpls[start..start + len as usize]
         });
         let n_exact_templates = exact_slice.len().min(u16::MAX as usize) as u16;
-        let used_pair_fallback = exact_slice.len() < MIN_EXACT_TEMPLATES;
+        let used_pair_fallback = exact_slice.len() < EB_PAIR_FALLBACK_THRESHOLD;
+        let n_exact_f = exact_slice.len() as f32;
+        let exact_team_bonus = EXACT_TEAM_LOG_BONUS
+            * (n_exact_f / (n_exact_f + EB_EXACT_BONUS_KAPPA)).clamp(0.35, 1.0);
 
         let mut scored: Vec<(f32, u32)> = Vec::with_capacity(exact_slice.len().max(16));
         let score_template = |ti: u32, is_exact: bool| -> f32 {
             let tmpl = &lib.templates[ti as usize];
-            let mut ll = if is_exact { EXACT_TEAM_LOG_BONUS } else { 0.0 };
+            let mut ll = if is_exact { exact_team_bonus } else { 0.0 };
+            let mut excess_cards = [0u32; 30];
+            let mut n_excess = 0usize;
             for &(oid, s) in &merged_seen {
                 let c = count_in_template(tmpl, oid);
                 if s <= c {
@@ -863,7 +981,58 @@ impl OppDeckPosterior {
                         ll += std::f32::consts::LN_2;
                     }
                 } else {
-                    ll += f32::from(s - c) * TECH_SWAP_LOG_PENALTY;
+                    for _ in 0..(s - c) {
+                        if n_excess < excess_cards.len() {
+                            excess_cards[n_excess] = oid;
+                            n_excess += 1;
+                        } else {
+                            ll += TECH_SWAP_LOG_PENALTY;
+                        }
+                    }
+                }
+            }
+            if n_excess > 0 {
+                // Sparse functional OT substitution: match only the `1..4` excess unseen cards
+                // 1-to-1 against unused cards in `tmpl` (never double-matching one template slot).
+                let mut unused: [(OfficialId, u8); 30] = [(0, 0); 30];
+                let mut n_unused = 0usize;
+                let mut idx = 0usize;
+                while idx < 30 {
+                    let oid = tmpl[idx];
+                    let mut cnt = 1u8;
+                    idx += 1;
+                    while idx < 30 && tmpl[idx] == oid {
+                        cnt = cnt.saturating_add(1);
+                        idx += 1;
+                    }
+                    let seen_c = merged_seen
+                        .binary_search_by_key(&oid, |&(id, _)| id)
+                        .map_or(0, |i| merged_seen[i].1);
+                    let rem = cnt.saturating_sub(seen_c);
+                    if rem > 0 {
+                        unused[n_unused] = (oid, rem);
+                        n_unused += 1;
+                    }
+                }
+                for &exc_oid in &excess_cards[..n_excess] {
+                    let mut best_idx: Option<usize> = None;
+                    let mut best_sim = 0.0f32;
+                    for (ui, &(cand_oid, rem)) in unused[..n_unused].iter().enumerate() {
+                        if rem == 0 {
+                            continue;
+                        }
+                        let sim = card_functional_sim(lib, exc_oid, cand_oid);
+                        if sim > best_sim {
+                            best_sim = sim;
+                            best_idx = Some(ui);
+                        }
+                    }
+                    if let Some(ui) = best_idx {
+                        unused[ui].1 = unused[ui].1.saturating_sub(1);
+                        ll += TECH_SWAP_LOG_PENALTY * (1.0 - OT_SIM_MAX_DISCOUNT * best_sim);
+                    } else {
+                        ll += TECH_SWAP_LOG_PENALTY;
+                    }
                 }
             }
             if burst_tilt > 0.0 {
@@ -990,6 +1159,151 @@ impl OppDeckPosterior {
     #[inline]
     pub fn fallback_used(&self) -> bool {
         self.candidates.is_empty()
+    }
+
+    /// Reweight top-K template probabilities using ESS-floored Soft/Ridge Meucci Entropy Pooling
+    /// driven by the live 32-bucket Belief Head (`root_belief[32..64]`).
+    /// Strictly ignores the 10 dead threat buckets, type-matches binary `{0=absent, 0.5=pile, 1=hand}`
+    /// presence expectations, and enforces `ESS_post >= 0.5 * ESS_prior` via dual-vector scaling.
+    pub fn apply_meucci_ep(
+        &mut self,
+        root_belief: &[f32; 64],
+        opp_hand_len: usize,
+        unseen_budget: usize,
+    ) {
+        let m = self.candidates.len();
+        if m < 2 {
+            return;
+        }
+        let lib = global_library();
+        let mut seen_bucket_counts = [0u8; 32];
+        for &(oid, cnt) in &self.seen_counts {
+            if let Some(&(Some(b), _)) = lib.card_sem.get(&oid)
+                && usize::from(b) < 32
+            {
+                seen_bucket_counts[usize::from(b)] =
+                    seen_bucket_counts[usize::from(b)].saturating_add(cnt);
+            }
+        }
+        let mut active_buckets = [0usize; 32];
+        let mut active_mu = [0.0f32; 32];
+        let mut n_active = 0usize;
+        for b in 0..32usize {
+            if (DEAD_THREAT_BUCKETS & (1u32 << b)) != 0 {
+                continue;
+            }
+            let raw = root_belief[32 + b];
+            if !raw.is_finite() {
+                continue;
+            }
+            active_buckets[n_active] = b;
+            active_mu[n_active] = sigmoid_f32(raw).clamp(0.02, 0.98);
+            n_active += 1;
+        }
+        if n_active == 0 {
+            return;
+        }
+
+        let mut prior_q = [0.0f32; POSTERIOR_TOP_K];
+        for (i, &(_, p)) in self.candidates.iter().enumerate() {
+            prior_q[i] = p.max(0.0);
+        }
+        let ess_prior = ess_from_probs(&prior_q[..m]);
+        let ess_floor = 0.5 * ess_prior;
+
+        let mut features = [[0.0f32; 32]; POSTERIOR_TOP_K];
+        for (i, &(ti, _)) in self.candidates.iter().enumerate() {
+            let bcnt = &lib.template_bucket_counts[ti as usize];
+            for ai in 0..n_active {
+                let b = active_buckets[ai];
+                let unseen_c = bcnt[b].saturating_sub(seen_bucket_counts[b]);
+                if unseen_c > 0 {
+                    features[i][ai] =
+                        hypergeom_bucket_presence(unseen_c, opp_hand_len, unseen_budget);
+                }
+            }
+        }
+
+        let eval_probs = |nu: &[f32; 32], alpha: f32, out: &mut [f32; POSTERIOR_TOP_K]| -> bool {
+            let mut max_log = f32::NEG_INFINITY;
+            let mut logs = [0.0f32; POSTERIOR_TOP_K];
+            for i in 0..m {
+                if prior_q[i] <= 0.0 {
+                    logs[i] = f32::NEG_INFINITY;
+                    continue;
+                }
+                let mut dot = 0.0f32;
+                for ai in 0..n_active {
+                    dot += nu[ai] * features[i][ai];
+                }
+                let lv = prior_q[i].ln() + alpha * dot;
+                logs[i] = lv;
+                if lv.is_finite() && lv > max_log {
+                    max_log = lv;
+                }
+            }
+            if !max_log.is_finite() {
+                return false;
+            }
+            let mut sum = 0.0f32;
+            for i in 0..m {
+                let w = if logs[i].is_finite() {
+                    (logs[i] - max_log).exp()
+                } else {
+                    0.0
+                };
+                out[i] = w;
+                sum += w;
+            }
+            if !sum.is_finite() || sum <= 0.0 {
+                return false;
+            }
+            let inv = 1.0 / sum;
+            for v in &mut out[..m] {
+                *v *= inv;
+            }
+            true
+        };
+
+        const LAMBDA_RIDGE: f32 = 2.0;
+        const ETA: f32 = 0.25;
+        let mut nu = [0.0f32; 32];
+        let mut post_p = prior_q;
+        for _ in 0..10 {
+            if !eval_probs(&nu, 1.0, &mut post_p) {
+                return;
+            }
+            for ai in 0..n_active {
+                let mut exp_f = 0.0f32;
+                for i in 0..m {
+                    exp_f += post_p[i] * features[i][ai];
+                }
+                let grad = active_mu[ai] - exp_f - LAMBDA_RIDGE * nu[ai];
+                nu[ai] = (nu[ai] + ETA * grad).clamp(-3.0, 3.0);
+            }
+        }
+        if !eval_probs(&nu, 1.0, &mut post_p) {
+            return;
+        }
+        if ess_from_probs(&post_p[..m]) < ess_floor {
+            let mut lo = 0.0f32;
+            let mut hi = 1.0f32;
+            for _ in 0..12 {
+                let mid = 0.5 * (lo + hi);
+                let mut cand = prior_q;
+                if eval_probs(&nu, mid, &mut cand) && ess_from_probs(&cand[..m]) >= ess_floor {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if !eval_probs(&nu, lo, &mut post_p) {
+                return;
+            }
+        }
+        for (entry, &p) in self.candidates.iter_mut().zip(post_p[..m].iter()) {
+            entry.1 = p;
+        }
     }
 
     /// Expected copies of `official_id` under the top-K posterior (`None` if no template matched).
@@ -1196,8 +1510,8 @@ impl TeamDeckPrior {
         self.entry.is_none()
     }
 
-    /// Blended prior: `0.85 * team_U + 0.15 * global_raw` when team exists,
-    /// otherwise tempered global conditional prior `card_empirical_prior`.
+    /// Conjugate Empirical-Bayes blended prior: `w_team * team_U + (1 - w_team) * global_raw`
+    /// where `w_team = min(0.90, n / (n + 4))`, eliminating the old `n=1 => 0.85` cliff.
     #[inline]
     pub fn card_prior(&self, official_id: OfficialId) -> f32 {
         if let Some(entry) = self.entry {
@@ -1206,7 +1520,9 @@ impl TeamDeckPrior {
                 .binary_search_by_key(&official_id, |&(id, _)| id)
                 .map_or(0.0, |i| entry.card_rates[i].1);
             let glob_rate = card_raw_global_rate(official_id);
-            (0.85 * team_rate + 0.15 * glob_rate).max(1e-4)
+            let n = f32::from(entry.n_decks);
+            let w_team = (n / (n + EB_TEAM_PRIOR_KAPPA)).min(0.90);
+            (w_team * team_rate + (1.0 - w_team) * glob_rate).max(1e-4)
         } else {
             card_empirical_prior(official_id)
         }
@@ -1746,5 +2062,292 @@ mod tests {
                 key
             );
         }
+    }
+
+    #[test]
+    fn ot_tech_swap_discounts_similar_unused_card_and_never_double_matches() {
+        let lib = global_library();
+        // Compare two food cards (333002 Sweet Madame vs 333003 Lotus Flower Crisp) against
+        // a weapon card (311101) — functional OT similarity must rank food-food strictly higher.
+        let sim_food = card_functional_sim(lib, 333002, 333003);
+        let sim_cross = card_functional_sim(lib, 333002, 311101);
+        assert!(
+            sim_food > sim_cross,
+            "expected food-food OT sim ({sim_food}) > food-weapon ({sim_cross})"
+        );
+        // Self-similarity is exactly 1.0 and penalty discount stays bounded in `[0.35, 1.0] * base`.
+        assert!((card_functional_sim(lib, 333002, 333002) - 1.0).abs() < 1e-6);
+        let discounted = TECH_SWAP_LOG_PENALTY * (1.0 - OT_SIM_MAX_DISCOUNT * sim_food);
+        assert!(discounted > TECH_SWAP_LOG_PENALTY && discounted < 0.0);
+    }
+
+    #[test]
+    fn eb_team_prior_shrinks_smoothly_for_small_n() {
+        let lib = global_library();
+        // Pick a team with small template count (`n_decks <= 2`) if present, else verify formula on any team.
+        let Some((&team_key, entry)) = lib
+            .team_marginals
+            .iter()
+            .find(|(_, e)| e.n_decks <= 2)
+            .or_else(|| lib.team_marginals.iter().next())
+        else {
+            panic!("empty team_marginals");
+        };
+        let prior = TeamDeckPrior::lookup(team_key);
+        let &(oid, team_rate) = entry.card_rates.first().expect("non-empty card_rates");
+        let glob_rate = card_raw_global_rate(oid);
+        let n = f32::from(entry.n_decks);
+        let w_team = (n / (n + EB_TEAM_PRIOR_KAPPA)).min(0.90);
+        let expected = (w_team * team_rate + (1.0 - w_team) * glob_rate).max(1e-4);
+        assert!((prior.card_prior(oid) - expected).abs() < 1e-5);
+        if entry.n_decks == 1 {
+            assert!((w_team - 0.20).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn meucci_ep_ignores_dead_buckets_and_enforces_ess_floor() {
+        let lib = global_library();
+        let Some((&team_key, _)) = lib.team_ranges.iter().find(|&(_, &(_, len))| len >= 6) else {
+            panic!("need team with >= 6 templates");
+        };
+        let base = OppDeckPosterior::from_evidence(team_key, &[]);
+        assert!(base.candidates.len() >= 2);
+        let ess_prior = ess_from_probs(
+            &base
+                .candidates
+                .iter()
+                .map(|&(_, p)| p)
+                .collect::<Vec<f32>>(),
+        );
+
+        // Perturbing ONLY the 10 dead buckets must leave posterior 100% invariant.
+        let mut dead_only = base.clone();
+        let mut bel_dead = [0.0f32; 64];
+        for b in 0..32usize {
+            if (DEAD_THREAT_BUCKETS & (1u32 << b)) != 0 {
+                bel_dead[32 + b] = 10.0;
+            }
+        }
+        let mut ref_zero = base.clone();
+        ref_zero.apply_meucci_ep(&[0.0f32; 64], 4, 26);
+        dead_only.apply_meucci_ep(&bel_dead, 4, 26);
+        for (a, b) in ref_zero.candidates.iter().zip(dead_only.candidates.iter()) {
+            assert!(
+                (a.1 - b.1).abs() < 1e-6,
+                "dead bucket shifted posterior: {a:?} vs {b:?}"
+            );
+        }
+
+        // Extreme logits on active buckets must still respect ESS >= 0.5 * ESS_prior and sum to 1.0.
+        let mut extreme = base.clone();
+        let mut bel_ext = [0.0f32; 64];
+        for b in 0..32usize {
+            if (DEAD_THREAT_BUCKETS & (1u32 << b)) == 0 {
+                bel_ext[32 + b] = if b % 2 == 0 { 12.0 } else { -12.0 };
+            }
+        }
+        extreme.apply_meucci_ep(&bel_ext, 5, 25);
+        let probs: Vec<f32> = extreme.candidates.iter().map(|&(_, p)| p).collect();
+        let sum: f32 = probs.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4, "sum={sum}");
+        let ess_post = ess_from_probs(&probs);
+        assert!(
+            ess_post + 1e-3 >= 0.5 * ess_prior,
+            "ESS floor violated: ess_post={ess_post} < 0.5*{ess_prior}"
+        );
+
+        // Exact hypergeometric multiplicity strictly increases expected hand presence with `c`.
+        let f0 = hypergeom_bucket_presence(0, 5, 25);
+        let f1 = hypergeom_bucket_presence(1, 5, 25);
+        let f3 = hypergeom_bucket_presence(3, 5, 25);
+        let f_cert = hypergeom_bucket_presence(21, 5, 25);
+        assert_eq!(f0, 0.0);
+        assert!(
+            f1 > 0.5 && f3 > f1 && f_cert == 1.0,
+            "f1={f1} f3={f3} f_cert={f_cert}"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn offline_ot_eb_vs_flat_recall_logloss() {
+        let lib = global_library();
+        let live = load_live_meta_pool().expect("live_meta.toml");
+        let mut rng = MinStdRng::new(20261223);
+        let mut old_nll = 0.0f64;
+        let mut new_nll = 0.0f64;
+        let mut old_top1_exact = 0usize;
+        let mut new_top1_exact = 0usize;
+        let mut old_unseen_nll = 0.0f64;
+        let mut new_unseen_nll = 0.0f64;
+        let mut total_cases = 0usize;
+        let mut total_unseen_evals = 0usize;
+
+        for (di, deck) in live.decks.iter().enumerate() {
+            let team_key = canonical_team_key(deck.characters);
+            let Some(&(start, len)) = lib.team_ranges.get(&team_key) else {
+                continue;
+            };
+            if len < 2 {
+                continue;
+            }
+            let exact_slice = &lib.team_tmpls[start as usize..(start + len) as usize];
+            let mut shuffled = deck.cards;
+            rng.shuffle(&mut shuffled);
+
+            for &reveal_k in &[4usize, 8usize] {
+                let mut seen: Vec<(OfficialId, u8)> = Vec::new();
+                for &oid in &shuffled[..reveal_k] {
+                    if let Some(e) = seen.iter_mut().find(|e| e.0 == oid) {
+                        e.1 += 1;
+                    } else {
+                        seen.push((oid, 1));
+                    }
+                }
+                // Simulate 1-card tech swap on half the cases to test generalization!
+                let swapped = di % 2 == 1;
+                if swapped {
+                    let sub_oid = if (deck.characters[0] % 2) == 0 {
+                        333003
+                    } else {
+                        332004
+                    };
+                    if let Some(e) = seen.iter_mut().find(|e| e.0 == sub_oid) {
+                        e.1 = (e.1 + 1).min(2);
+                    } else {
+                        seen.push((sub_oid, 1));
+                    }
+                }
+                seen.sort_unstable_by_key(|&(o, _)| o);
+
+                // Leave-one-out: exclude the exact true deck template so we measure generalization!
+                let mut target_cards = deck.cards;
+                target_cards.sort_unstable();
+                let true_ti_opt = exact_slice
+                    .iter()
+                    .copied()
+                    .find(|&ti| lib.templates[ti as usize] == target_cards);
+
+                let score_old = |ti: u32, is_exact: bool| -> f32 {
+                    let tmpl = &lib.templates[ti as usize];
+                    let mut ll = if is_exact { EXACT_TEAM_LOG_BONUS } else { 0.0 };
+                    for &(oid, s) in &seen {
+                        let c = count_in_template(tmpl, oid);
+                        if s <= c {
+                            if s == 1 && c >= 2 {
+                                ll += std::f32::consts::LN_2;
+                            }
+                        } else {
+                            ll += f32::from(s - c) * TECH_SWAP_LOG_PENALTY;
+                        }
+                    }
+                    ll
+                };
+
+                let new_post = OppDeckPosterior::from_evidence(team_key, &seen);
+                let mut old_scored: Vec<(f32, u32)> = Vec::new();
+                for &ti in exact_slice {
+                    if Some(ti) == true_ti_opt {
+                        continue;
+                    }
+                    old_scored.push((score_old(ti, true), ti));
+                }
+                if exact_slice.len() < 4 {
+                    let pairs = canonical_pair_keys(team_key);
+                    for &pair in &pairs {
+                        if let Some(&(ps, plen)) = lib.pair_ranges.get(&pair) {
+                            for &ti in &lib.pair_tmpls[ps as usize..(ps + plen) as usize] {
+                                if !exact_slice.contains(&ti) {
+                                    old_scored.push((score_old(ti, false), ti));
+                                }
+                            }
+                        }
+                    }
+                }
+                if old_scored.is_empty() {
+                    continue;
+                }
+                old_scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                old_scored.truncate(POSTERIOR_TOP_K);
+                let max_ll = old_scored[0].0;
+                let mut old_probs: Vec<(u32, f32)> = old_scored
+                    .iter()
+                    .map(|&(ll, ti)| (ti, (ll - max_ll).exp()))
+                    .collect();
+                let osum: f32 = old_probs.iter().map(|&(_, w)| w).sum();
+                for e in &mut old_probs {
+                    e.1 /= osum.max(1e-8);
+                }
+
+                // Renormalize new_post excluding true_ti_opt for fair LOO evaluation.
+                let mut new_probs: Vec<(u32, f32)> = new_post
+                    .candidates
+                    .iter()
+                    .copied()
+                    .filter(|&(ti, _)| Some(ti) != true_ti_opt)
+                    .collect();
+                let nsum: f32 = new_probs.iter().map(|&(_, w)| w).sum();
+                if nsum <= 0.0 {
+                    continue;
+                }
+                for e in &mut new_probs {
+                    e.1 /= nsum;
+                }
+
+                // Measure unseen card Recall / log-likelihood under both posteriors.
+                let mut unseen_true: Vec<OfficialId> = shuffled[reveal_k..].to_vec();
+                unseen_true.sort_unstable();
+                unseen_true.dedup();
+                for &oid in &unseen_true {
+                    let po: f32 = old_probs
+                        .iter()
+                        .map(|&(ti, w)| {
+                            w * (f32::from(count_in_template(&lib.templates[ti as usize], oid))
+                                / 2.0)
+                                .min(1.0)
+                        })
+                        .sum();
+                    let pn: f32 = new_probs
+                        .iter()
+                        .map(|&(ti, w)| {
+                            w * (f32::from(count_in_template(&lib.templates[ti as usize], oid))
+                                / 2.0)
+                                .min(1.0)
+                        })
+                        .sum();
+                    old_unseen_nll -= (po.clamp(1e-4, 1.0) as f64).ln();
+                    new_unseen_nll -= (pn.clamp(1e-4, 1.0) as f64).ln();
+                    total_unseen_evals += 1;
+                }
+                // Check card-overlap fraction of top-1 template vs hidden remainder.
+                let ov = |ti: u32| -> usize {
+                    let tmpl = &lib.templates[ti as usize];
+                    unseen_true
+                        .iter()
+                        .filter(|&&o| count_in_template(tmpl, o) > 0)
+                        .count()
+                };
+                old_top1_exact += ov(old_probs[0].0);
+                new_top1_exact += ov(new_probs[0].0);
+                old_nll += (ov(old_probs[0].0) as f64) / (unseen_true.len().max(1) as f64);
+                new_nll += (ov(new_probs[0].0) as f64) / (unseen_true.len().max(1) as f64);
+                total_cases += 1;
+            }
+        }
+        println!(
+            "=== OFFLINE LOO OT+EB vs FLAT ({total_cases} cases, {total_unseen_evals} unseen card queries) ==="
+        );
+        println!(
+            "  unseen card NLL : old={:.4} vs new={:.4} (delta={:+.4})",
+            old_unseen_nll / total_unseen_evals.max(1) as f64,
+            new_unseen_nll / total_unseen_evals.max(1) as f64,
+            (new_unseen_nll - old_unseen_nll) / total_unseen_evals.max(1) as f64,
+        );
+        println!(
+            "  top-1 recall    : old={:.4} ({old_top1_exact}/{total_unseen_evals}) vs new={:.4} ({new_top1_exact}/{total_unseen_evals})",
+            old_nll / total_cases.max(1) as f64,
+            new_nll / total_cases.max(1) as f64,
+        );
     }
 }

@@ -1120,6 +1120,9 @@ struct KothConfig {
     adaptive_budget: bool,
     belief_hand_order: bool,
     weight_opp_templates: bool,
+    meucci_ep: bool,
+    rpo_mcts: bool,
+    dro_beta: f32,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -1193,6 +1196,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         adaptive_budget: BeliefSearchConfig::default().adaptive_budget,
         belief_hand_order: BeliefSearchConfig::default().belief_hand_order,
         weight_opp_templates: BeliefSearchConfig::default().weight_opp_templates,
+        meucci_ep: BeliefSearchConfig::default().meucci_ep,
+        rpo_mcts: BeliefSearchConfig::default().rpo_mcts,
+        dro_beta: BeliefSearchConfig::default().dro_beta,
         names_json: None,
         share_id_json: None,
     };
@@ -1302,6 +1308,14 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
             "--adaptive-budget" => cfg.adaptive_budget = true,
             "--belief-hand-order" => cfg.belief_hand_order = true,
             "--weight-opp-templates" => cfg.weight_opp_templates = true,
+            "--meucci-ep" => cfg.meucci_ep = true,
+            "--rpo-mcts" => cfg.rpo_mcts = true,
+            "--dro-beta" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.dro_beta = raw
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --dro-beta: `{raw}`"))?;
+            }
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
@@ -1763,6 +1777,9 @@ fn run_slot_loop(
         adaptive_budget: cfg.adaptive_budget,
         belief_hand_order: cfg.belief_hand_order,
         weight_opp_templates: cfg.weight_opp_templates,
+        meucci_ep: cfg.meucci_ep,
+        rpo_mcts: cfg.rpo_mcts,
+        dro_beta: cfg.dro_beta,
         ..BeliefSearchConfig::default()
     });
 

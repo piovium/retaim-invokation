@@ -102,6 +102,12 @@ pub struct BeliefSearchConfig {
     pub belief_hand_order: bool,
     /// Opt-in `deck.weight` prior weighting inside `OppDeckPosterior` template scoring.
     pub weight_opp_templates: bool,
+    /// Opt-in ESS-floored Soft/Ridge Meucci Entropy Pooling over live 32-bucket Belief Head.
+    pub meucci_ep: bool,
+    /// Opt-in multiplicative chi^2-regularized RPO-MCTS selection at interior `SoTree` nodes.
+    pub rpo_mcts: bool,
+    /// Opt-in finalist-only (`m=2`, `min_cnt>=8`) pooled-DOF cumulant-debiased SDE-ERM beta.
+    pub dro_beta: f32,
 }
 
 impl Default for BeliefSearchConfig {
@@ -120,6 +126,9 @@ impl Default for BeliefSearchConfig {
             adaptive_budget: false,
             belief_hand_order: false,
             weight_opp_templates: false,
+            meucci_ep: false,
+            rpo_mcts: false,
+            dro_beta: 0.0,
         }
     }
 }
@@ -685,6 +694,7 @@ impl SoTree {
                 path,
                 false,
                 false,
+                false,
                 &mut dummy_stats,
             )
             .expect("skip_in_flight_expand=false never skips");
@@ -702,6 +712,7 @@ impl SoTree {
         path: &mut Vec<(usize, usize)>,
         skip_in_flight_expand: bool,
         resample_rng_per_wave: bool,
+        rpo_mcts: bool,
         stats: &mut SearchStats,
     ) -> Option<(Option<usize>, u8, Option<f32>)> {
         path.clear();
@@ -871,42 +882,105 @@ impl SoTree {
 
             let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, representative legal action_idx)
             let mut best_score = f32::NEG_INFINITY;
-            for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
-                let ei = matched[r] as usize;
-                let edge = &self.edges[ei];
-                let eff_visits = edge.visits + u32::from(edge.in_flight);
-                let q = if eff_visits > 0 {
-                    (edge.value_sum - f32::from(edge.in_flight)) / (eff_visits as f32)
-                } else {
-                    fpu
-                };
-                let norm_prior = if legal_prior_sum > 0.0 {
-                    if edge.prior.is_finite() && edge.prior > 0.0 {
-                        edge.prior / legal_prior_sum
+            let mut rpo_used = false;
+            if rpo_mcts && n_reps >= 2 {
+                let mut q_arr = [0.0f32; ACTION_SPACE_SIZE];
+                let mut p_arr = [0.0f32; ACTION_SPACE_SIZE];
+                let mut pi_star = [0.0f32; ACTION_SPACE_SIZE];
+                let mut eff_arr = [0u32; ACTION_SPACE_SIZE];
+                let mut avail_arr = [1.0f32; ACTION_SPACE_SIZE];
+                let mut total_eff: u32 = 0;
+                for r in 0..n_reps {
+                    let edge = &self.edges[matched[r] as usize];
+                    let eff_visits = edge.visits + u32::from(edge.in_flight);
+                    eff_arr[r] = eff_visits;
+                    total_eff = total_eff.saturating_add(eff_visits);
+                    q_arr[r] = if eff_visits > 0 {
+                        (edge.value_sum - f32::from(edge.in_flight)) / (eff_visits as f32)
                     } else {
-                        0.0
-                    }
-                } else {
-                    1.0 / (n_reps.max(1) as f32)
-                };
-                // True SO-ISMCTS availability scaling (prevents rare unseen random cards
-                // from receiving full global `sqrt_n` exploration blowup).
-                let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
-                let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
-                let score = q + u;
-                if score > best_score {
-                    best_score = score;
-                    // For collapsed opp tuning, play the highest-prior legal tuning action if still legal.
-                    let chosen_act = if is_opp_node
-                        && edge.key == OPP_TUNE_COLLAPSED_KEY
-                        && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(edge.action_idx as usize))
-                        && ((cur_bits >> edge.action_idx) & 1) != 0
-                    {
-                        edge.action_idx as usize
-                    } else {
-                        rep_act as usize
+                        fpu
                     };
-                    best_edge = Some((ei, chosen_act));
+                    p_arr[r] = if legal_prior_sum > 0.0 {
+                        if edge.prior.is_finite() && edge.prior > 0.0 {
+                            edge.prior / legal_prior_sum
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        1.0 / (n_reps as f32)
+                    };
+                    let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
+                    avail_arr[r] = (avail_scale / sqrt_n.max(1.0)).clamp(0.05, 1.0);
+                }
+                let lambda_n = (c_puct * sqrt_n / (1.0 + total_eff as f32)).max(1e-3);
+                if solve_chi2_rpo_policy(
+                    &q_arr[..n_reps],
+                    &p_arr[..n_reps],
+                    lambda_n,
+                    &mut pi_star[..n_reps],
+                ) {
+                    rpo_used = true;
+                    let denom = 1.0 + total_eff as f32;
+                    for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
+                        let ei = matched[r] as usize;
+                        let edge = &self.edges[ei];
+                        let score = pi_star[r] * avail_arr[r] - (eff_arr[r] as f32) / denom;
+                        if score > best_score {
+                            best_score = score;
+                            let chosen_act = if is_opp_node
+                                && edge.key == OPP_TUNE_COLLAPSED_KEY
+                                && (IDX_TUNE_BASE..IDX_DECLARE_END)
+                                    .contains(&(edge.action_idx as usize))
+                                && ((cur_bits >> edge.action_idx) & 1) != 0
+                            {
+                                edge.action_idx as usize
+                            } else {
+                                rep_act as usize
+                            };
+                            best_edge = Some((ei, chosen_act));
+                        }
+                    }
+                }
+            }
+            if !rpo_used {
+                for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
+                    let ei = matched[r] as usize;
+                    let edge = &self.edges[ei];
+                    let eff_visits = edge.visits + u32::from(edge.in_flight);
+                    let q = if eff_visits > 0 {
+                        (edge.value_sum - f32::from(edge.in_flight)) / (eff_visits as f32)
+                    } else {
+                        fpu
+                    };
+                    let norm_prior = if legal_prior_sum > 0.0 {
+                        if edge.prior.is_finite() && edge.prior > 0.0 {
+                            edge.prior / legal_prior_sum
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        1.0 / (n_reps.max(1) as f32)
+                    };
+                    // True SO-ISMCTS availability scaling (prevents rare unseen random cards
+                    // from receiving full global `sqrt_n` exploration blowup).
+                    let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
+                    let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
+                    let score = q + u;
+                    if score > best_score {
+                        best_score = score;
+                        // For collapsed opp tuning, play the highest-prior legal tuning action if still legal.
+                        let chosen_act = if is_opp_node
+                            && edge.key == OPP_TUNE_COLLAPSED_KEY
+                            && (IDX_TUNE_BASE..IDX_DECLARE_END)
+                                .contains(&(edge.action_idx as usize))
+                            && ((cur_bits >> edge.action_idx) & 1) != 0
+                        {
+                            edge.action_idx as usize
+                        } else {
+                            rep_act as usize
+                        };
+                        best_edge = Some((ei, chosen_act));
+                    }
                 }
             }
 
@@ -1980,6 +2054,146 @@ fn action_root_nucleus_keep(
 /// Compute the paired-CRN standard deviation of `Q(best, k) - Q(second, k)` across particles `k`
 /// visited by BOTH root edges. Unlike pooled leaf variance, this measures true inter-world
 /// disagreement on WHICH move is stronger and is never inflated by a large `Q(best) - Q(second)` gap.
+/// Exact O(A log A) multiplicative chi^2 water-filling solver (zero heap alloc, `A <= 122`):
+/// solves `pi*_i = p_i * max(0, 1 + (q_i - tau) / lambda)` subject to `sum_i pi*_i = 1`.
+/// Returns `false` if inputs are degenerate (zero prior mass or non-finite values).
+pub(crate) fn solve_chi2_rpo_policy(q: &[f32], p: &[f32], lambda: f32, out: &mut [f32]) -> bool {
+    let n = q.len();
+    if n == 0 || p.len() != n || out.len() != n || !lambda.is_finite() || lambda <= 0.0 {
+        return false;
+    }
+    if n > ACTION_SPACE_SIZE {
+        return false;
+    }
+    let mut active_idx = [0usize; ACTION_SPACE_SIZE];
+    let mut n_act = 0usize;
+    let mut p_sum = 0.0f32;
+    for i in 0..n {
+        let pi = p[i];
+        let qi = q[i];
+        if !pi.is_finite() || !qi.is_finite() || pi < 0.0 {
+            return false;
+        }
+        out[i] = 0.0;
+        if pi > 0.0 {
+            active_idx[n_act] = i;
+            n_act += 1;
+            p_sum += pi;
+        }
+    }
+    if n_act == 0 || p_sum <= 0.0 {
+        return false;
+    }
+    active_idx[..n_act].sort_unstable_by(|&a, &b| q[b].total_cmp(&q[a]).then_with(|| a.cmp(&b)));
+    let inv_p = 1.0 / p_sum;
+    let mut cum_p = 0.0f32;
+    let mut cum_pq = 0.0f32;
+    let mut best_tau = q[active_idx[0]] + lambda;
+    let mut found = false;
+    for k in 0..n_act {
+        let idx = active_idx[k];
+        let pn = p[idx] * inv_p;
+        cum_p += pn;
+        cum_pq += pn * q[idx];
+        let tau = (cum_pq - lambda * (1.0 - cum_p)) / cum_p;
+        let next_ok = if k + 1 < n_act {
+            q[active_idx[k + 1]] + lambda <= tau
+        } else {
+            true
+        };
+        if q[idx] + lambda > tau && next_ok {
+            best_tau = tau;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        best_tau = cum_pq;
+    }
+    let mut out_sum = 0.0f32;
+    for &idx in &active_idx[..n_act] {
+        let pn = p[idx] * inv_p;
+        let w = pn * (1.0 + (q[idx] - best_tau) / lambda).max(0.0);
+        out[idx] = w;
+        out_sum += w;
+    }
+    if !out_sum.is_finite() || out_sum <= 0.0 {
+        return false;
+    }
+    let inv_out = 1.0 / out_sum;
+    for v in &mut out[..n] {
+        *v *= inv_out;
+    }
+    true
+}
+
+/// Finalist-only (`m = 2`, `min_cnt >= 8`, `K >= 8`) pooled-DOF cumulant-debiased SDE-ERM penalty.
+/// Returns `[pen_0, pen_1]` (`<= 0.0`) added to finalist scores (`-0.5 * dro_beta * var_deb`).
+pub(crate) fn compute_sde_erm_finalist_penalties(
+    pq_sum: &[f64],
+    pq_sum2: &[f64],
+    pq_cnt: &[u32],
+    k_particles: usize,
+    n_root_edges: usize,
+    ei0: usize,
+    ei1: usize,
+    dro_beta: f32,
+) -> [f32; 2] {
+    if !dro_beta.is_finite() || dro_beta <= 0.0 || k_particles < 8 {
+        return [0.0, 0.0];
+    }
+    if ei0 >= n_root_edges || ei1 >= n_root_edges {
+        return [0.0, 0.0];
+    }
+    let eis = [ei0, ei1];
+    let mut within_ss = 0.0f64;
+    let mut within_dof = 0u64;
+    for &ei in &eis {
+        let off = ei * k_particles;
+        for k in 0..k_particles {
+            let c = pq_cnt[off + k];
+            if c < 8 {
+                return [0.0, 0.0];
+            }
+            let cf = f64::from(c);
+            let s = pq_sum[off + k];
+            let s2 = pq_sum2[off + k];
+            let ss = (s2 - (s * s) / cf).max(0.0);
+            within_ss += ss;
+            within_dof += u64::from(c - 1);
+        }
+    }
+    if within_dof < 112 {
+        return [0.0, 0.0];
+    }
+    let s2_pool = within_ss / (within_dof as f64);
+    let mut pens = [0.0f32; 2];
+    for (slot, &ei) in eis.iter().enumerate() {
+        let off = ei * k_particles;
+        let mut mean_q = 0.0f64;
+        let mut mean_inv_n = 0.0f64;
+        for k in 0..k_particles {
+            let cf = f64::from(pq_cnt[off + k]);
+            mean_q += pq_sum[off + k] / cf;
+            mean_inv_n += 1.0 / cf;
+        }
+        let kf = k_particles as f64;
+        mean_q /= kf;
+        mean_inv_n /= kf;
+        let mut var_between = 0.0f64;
+        for k in 0..k_particles {
+            let cf = f64::from(pq_cnt[off + k]);
+            let qk = pq_sum[off + k] / cf;
+            let d = qk - mean_q;
+            var_between += d * d;
+        }
+        var_between /= (k_particles - 1) as f64;
+        let var_deb = (var_between - s2_pool * mean_inv_n).max(0.0);
+        pens[slot] = (-0.5 * f64::from(dro_beta) * var_deb) as f32;
+    }
+    pens
+}
+
 fn paired_crn_diff_std(
     pq_sum: &[f64],
     pq_cnt: &[u32],
@@ -2351,9 +2565,11 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
         for &dt in ext.damage_types[pi].as_slice() {
             mix(&mut h, u64::from(dt));
         }
-        mix(&mut h, ext.non_initial_played[pi].len() as u64);
-        for &d in ext.non_initial_played[pi].as_slice() {
-            mix(&mut h, u64::from(d));
+        if pi == (observer & 1) as usize {
+            mix(&mut h, ext.non_initial_played[pi].len() as u64);
+            for &d in ext.non_initial_played[pi].as_slice() {
+                mix(&mut h, u64::from(d));
+            }
         }
         mix(&mut h, ext.card_played[pi].len() as u64);
         for &d in ext.card_played[pi].as_slice() {
@@ -3586,7 +3802,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     }
 
     // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
-    let opp_pool = cfg.blind_opp_deck.then(|| {
+    let mut opp_pool = cfg.blind_opp_deck.then(|| {
         OppLegalCardPool::build_with_options(
             reg,
             game,
@@ -4008,6 +4224,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     };
     let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
     let mut pq_sum: Vec<f64> = vec![0.0; n_root_edges * k_particles];
+    let mut pq_sum2: Vec<f64> = vec![0.0; n_root_edges * k_particles];
     let mut pq_cnt: Vec<u32> = vec![0u32; n_root_edges * k_particles];
 
     let num_phases = (candidates.len() as f32).log2().ceil().max(1.0) as usize;
@@ -4069,6 +4286,15 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     let mut path_scratch: Vec<(usize, usize)> = Vec::with_capacity(24);
     let mut sims_used = 0usize;
 
+    if cfg.meucci_ep
+        && let Some(ref mut pool) = opp_pool
+    {
+        let opp_hand_len = game.state.players[((observer ^ 1) & 1) as usize]
+            .hands
+            .len();
+        pool.posterior
+            .apply_meucci_ep(&root_belief, opp_hand_len, pool.unseen_budget);
+    }
     // Pre-sample persistent K coherent opponent particle worlds once per root decision.
     // Hoist weighted-slot preparation outside the loop to skip K redundant HashMap/Vec rebuilds.
     let prepped_slots = opp_pool
@@ -4211,6 +4437,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             &mut path_scratch,
                             true,
                             resample_rng_per_wave,
+                            cfg.rpo_mcts,
                             &mut stats,
                         )
                     else {
@@ -4229,6 +4456,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                         if root_ei < n_root_edges && (pid as usize) < k_particles {
                             let idx = root_ei * k_particles + (pid as usize);
                             pq_sum[idx] += rv;
+                            pq_sum2[idx] += rv * rv;
                             pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                         }
                         tree.backup(&path_scratch, leaf_actor, tval);
@@ -4294,6 +4522,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             if item.root_ei < n_root_edges && (item.pid as usize) < k_particles {
                                 let idx = item.root_ei * k_particles + (item.pid as usize);
                                 pq_sum[idx] += rv;
+                                pq_sum2[idx] += rv * rv;
                                 pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                             }
                             if let Some(ln) = item.leaf_node {
@@ -4440,6 +4669,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     if p.root_ei < n_root_edges && (p.pid as usize) < k_particles {
                         let idx = p.root_ei * k_particles + (p.pid as usize);
                         pq_sum[idx] += rv;
+                        pq_sum2[idx] += rv * rv;
                         pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                     }
                     if let Some(ln) = p.leaf_node {
@@ -4634,8 +4864,22 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             .fold(f32::NEG_INFINITY, f32::max);
         let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 8.0);
         let final_prior_w = base_prior_w.max(prior_floor);
+        let dro_pens = if candidates.len() == 2 && cfg.dro_beta > 0.0 {
+            compute_sde_erm_finalist_penalties(
+                &pq_sum,
+                &pq_sum2,
+                &pq_cnt,
+                k_particles,
+                n_root_edges,
+                candidates[0].1,
+                candidates[1].1,
+                cfg.dro_beta,
+            )
+        } else {
+            [0.0, 0.0]
+        };
         let mut best_finalist: Option<(usize, f32, f32)> = None;
-        for &(a, ei) in &candidates {
+        for (ci, &(a, ei)) in candidates.iter().enumerate() {
             let e = &tree.edges[ei];
             let q = if e.visits > 0 {
                 (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0)
@@ -4663,7 +4907,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             } else {
                 0.0
             };
-            let score = q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen;
+            let dro_pen = if ci < 2 { dro_pens[ci] } else { 0.0 };
+            let score =
+                q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen + dro_pen;
             if best_finalist.is_none_or(|(ba, _, bs)| score > bs || (score == bs && a < ba)) {
                 best_finalist = Some((a, q, score));
             }
@@ -6081,7 +6327,7 @@ mod tests {
         let mut stats = SearchStats::default();
         let first = tree
             .descend_from_root_edge_inner(
-                reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, &mut stats,
+                reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, false, &mut stats,
             )
             .expect("first descent creates child and succeeds");
         let child_idx = first.0.expect("must return unexpanded child node");
@@ -6100,6 +6346,7 @@ mod tests {
             1.5,
             &mut path,
             true,
+            false,
             false,
             &mut stats,
         );
@@ -6123,6 +6370,7 @@ mod tests {
                 1.5,
                 &mut path,
                 true,
+                false,
                 false,
                 &mut stats,
             )
@@ -6570,6 +6818,7 @@ mod tests {
                 &mut path,
                 true,
                 false,
+                false,
                 &mut stats,
             )
             .expect("p0 first descend");
@@ -6597,6 +6846,7 @@ mod tests {
                 1.5,
                 &mut path,
                 true,
+                false,
                 false,
                 &mut stats,
             )
@@ -6655,6 +6905,7 @@ mod tests {
             &mut path,
             true,
             false,
+            false,
             &mut stats,
         );
         let _ = tree.descend_from_root_edge_inner(
@@ -6665,6 +6916,7 @@ mod tests {
             1.5,
             &mut path,
             true,
+            false,
             false,
             &mut stats,
         );
@@ -6709,7 +6961,7 @@ mod tests {
         let mut g0 = game;
         let r0 = tree
             .descend_from_root_edge_inner(
-                reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, &mut stats,
+                reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, false, &mut stats,
             )
             .expect("p0 creates shared observer node");
         let obs_child = r0.0.expect("shared observer child");
@@ -6729,7 +6981,7 @@ mod tests {
         let mut g1 = game;
         let r1 = tree
             .descend_from_root_edge_inner(
-                reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, &mut stats,
+                reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, false, &mut stats,
             )
             .expect("p1 reuses shared observer node");
         assert_eq!(path[0].1, root_ei);
@@ -7757,5 +8009,67 @@ mod tests {
         // Only the 200 pinned Omni dice should appear (+ tiny ~0.005 epsilon noise).
         assert!(total_omni <= 210, "expected ~200 omni, got {total_omni}");
         assert!(total_pyro >= 380, "expected ~400 pyro, got {total_pyro}");
+    }
+
+    #[test]
+    fn chi2_rpo_policy_simplex_and_temperature_limits() {
+        let q = [0.8f32, 0.2, -0.5, 0.1];
+        let p = [0.25f32, 0.35, 0.20, 0.20];
+        let mut out_mid = [0.0f32; 4];
+        assert!(solve_chi2_rpo_policy(&q, &p, 0.5, &mut out_mid));
+        let s: f32 = out_mid.iter().sum();
+        assert!((s - 1.0).abs() < 1e-5, "sum={s}");
+        assert!(out_mid.iter().all(|&v| v >= 0.0));
+        assert!(out_mid[0] > p[0] && out_mid[2] < p[2]);
+
+        // Small lambda concentrates strictly on the highest-Q action.
+        let mut out_sharp = [0.0f32; 4];
+        assert!(solve_chi2_rpo_policy(&q, &p, 0.05, &mut out_sharp));
+        assert!((out_sharp[0] - 1.0).abs() < 1e-5, "sharp={out_sharp:?}");
+
+        // Huge lambda converges back to the prior `p`.
+        let mut out_soft = [0.0f32; 4];
+        assert!(solve_chi2_rpo_policy(&q, &p, 1e4, &mut out_soft));
+        for i in 0..4 {
+            assert!(
+                (out_soft[i] - p[i]).abs() < 1e-3,
+                "soft[{i}]={} vs {}",
+                out_soft[i],
+                p[i]
+            );
+        }
+    }
+
+    #[test]
+    fn sde_erm_finalist_penalty_gates_and_penalizes_variance() {
+        let k = 8usize;
+        let n_edges = 2usize;
+        let mut pq_sum = vec![0.0f64; n_edges * k];
+        let mut pq_sum2 = vec![0.0f64; n_edges * k];
+        let mut pq_cnt = vec![10u32; n_edges * k];
+        for p in 0..k {
+            // Edge 0: constant Q=0.0 across particles (zero variance).
+            pq_sum[p] = 0.0;
+            pq_sum2[p] = 0.0;
+            // Edge 1: polarized +0.8 / -0.8 across particles (high cross-particle variance).
+            let q = if p % 2 == 0 { 0.8 } else { -0.8 };
+            pq_sum[k + p] = q * 10.0;
+            pq_sum2[k + p] = q * q * 10.0;
+        }
+        // dro_beta == 0 is a strict no-op.
+        assert_eq!(
+            compute_sde_erm_finalist_penalties(&pq_sum, &pq_sum2, &pq_cnt, k, n_edges, 0, 1, 0.0),
+            [0.0, 0.0]
+        );
+        // dro_beta > 0 penalizes high-variance edge 1 strictly more than edge 0.
+        let pens =
+            compute_sde_erm_finalist_penalties(&pq_sum, &pq_sum2, &pq_cnt, k, n_edges, 0, 1, 1.0);
+        assert!(pens[0].abs() < 1e-6 && pens[1] < -0.1, "pens={pens:?}");
+        // Low visit count (< 8) gates strictly off.
+        pq_cnt[0] = 7;
+        assert_eq!(
+            compute_sde_erm_finalist_penalties(&pq_sum, &pq_sum2, &pq_cnt, k, n_edges, 0, 1, 1.0),
+            [0.0, 0.0]
+        );
     }
 }

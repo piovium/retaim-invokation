@@ -2213,6 +2213,7 @@ fn main() {
                     "--ood-tail-thresh",
                     "--root-min-keep",
                     "--opp-burst-tilt",
+                    "--dro-beta",
                     "--precision",
                 ],
                 &[
@@ -2221,6 +2222,8 @@ fn main() {
                     "--adaptive-budget",
                     "--belief-hand-order",
                     "--weight-opp-templates",
+                    "--meucci-ep",
+                    "--rpo-mcts",
                 ],
             );
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
@@ -2259,6 +2262,10 @@ fn main() {
             let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
             let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
             let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
+            let meucci_ep = args.iter().any(|a| a == "--meucci-ep");
+            let rpo_mcts = args.iter().any(|a| a == "--rpo-mcts");
+            let dro_beta: f32 =
+                parse_arg(&args, "--dro-beta").unwrap_or(BeliefSearchConfig::default().dro_beta);
             let precision_arg = arg_val(&args, "--precision");
             let net =
                 load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
@@ -2276,6 +2283,9 @@ fn main() {
                     adaptive_budget,
                     belief_hand_order,
                     weight_opp_templates,
+                    meucci_ep,
+                    rpo_mcts,
+                    dro_beta,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -2334,6 +2344,7 @@ fn main() {
                     "--ood-tail-thresh",
                     "--root-min-keep",
                     "--opp-burst-tilt",
+                    "--dro-beta",
                     "--duration-mins",
                 ],
                 &[
@@ -2345,6 +2356,8 @@ fn main() {
                     "--adaptive-budget",
                     "--belief-hand-order",
                     "--weight-opp-templates",
+                    "--meucci-ep",
+                    "--rpo-mcts",
                     "--loop",
                 ],
             );
@@ -2493,6 +2506,10 @@ fn main() {
                 let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
                 let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
                 let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
+                let meucci_ep = args.iter().any(|a| a == "--meucci-ep");
+                let rpo_mcts = args.iter().any(|a| a == "--rpo-mcts");
+                let dro_beta: f32 = parse_arg(&args, "--dro-beta")
+                    .unwrap_or(BeliefSearchConfig::default().dro_beta);
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
@@ -2504,6 +2521,9 @@ fn main() {
                     adaptive_budget,
                     belief_hand_order,
                     weight_opp_templates,
+                    meucci_ep,
+                    rpo_mcts,
+                    dro_beta,
                     ..BeliefSearchConfig::default()
                 });
                 let is_private = args.iter().any(|a| a == "--private");
@@ -2548,12 +2568,14 @@ fn main() {
                     "--ood-tail-thresh-a",
                     "--root-min-keep-a",
                     "--opp-burst-tilt-a",
+                    "--dro-beta-a",
                     "--search-worlds-b",
                     "--search-sims-b",
                     "--search-max-actions-b",
                     "--ood-tail-thresh-b",
                     "--root-min-keep-b",
                     "--opp-burst-tilt-b",
+                    "--dro-beta-b",
                     "--d-model-a",
                     "--heads-a",
                     "--layers-a",
@@ -2576,6 +2598,10 @@ fn main() {
                     "--belief-hand-order-b",
                     "--weight-opp-templates-a",
                     "--weight-opp-templates-b",
+                    "--meucci-ep-a",
+                    "--meucci-ep-b",
+                    "--rpo-mcts-a",
+                    "--rpo-mcts-b",
                     "--raw-tactical-a",
                     "--raw-tactical-b",
                     "--relu-sq-a",
@@ -2606,6 +2632,7 @@ fn main() {
             let default_ood_thresh = BeliefSearchConfig::default().ood_tail_threshold;
             let default_min_keep = BeliefSearchConfig::default().root_min_keep;
             let default_burst_tilt = BeliefSearchConfig::default().opp_burst_tilt;
+            let default_dro_beta = BeliefSearchConfig::default().dro_beta;
             let search_worlds_a: usize = parse_arg(&args, "--search-worlds-a").unwrap_or(16);
             validate_search_worlds(search_worlds_a, "--search-worlds-a");
             let side_a = ArenaSideConfig {
@@ -2626,6 +2653,9 @@ fn main() {
                 belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-a"),
                 weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-a"),
                 raw_tactical: args.iter().any(|a| a == "--raw-tactical-a"),
+                meucci_ep: args.iter().any(|a| a == "--meucci-ep-a"),
+                rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-a"),
+                dro_beta: parse_arg(&args, "--dro-beta-a").unwrap_or(default_dro_beta),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2647,6 +2677,9 @@ fn main() {
                 belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-b"),
                 weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-b"),
                 raw_tactical: args.iter().any(|a| a == "--raw-tactical-b"),
+                meucci_ep: args.iter().any(|a| a == "--meucci-ep-b"),
+                rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-b"),
+                dro_beta: parse_arg(&args, "--dro-beta-b").unwrap_or(default_dro_beta),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,

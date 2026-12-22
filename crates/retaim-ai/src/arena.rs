@@ -57,6 +57,12 @@ pub struct ArenaSideConfig {
     pub weight_opp_templates: bool,
     /// Opt-in 6-ply Lethal DFS + `min_known_dice` `def_guard` around raw 0-sim policy argmax.
     pub raw_tactical: bool,
+    /// Opt-in ESS-floored Soft/Ridge Meucci Entropy Pooling over live 32-bucket Belief Head.
+    pub meucci_ep: bool,
+    /// Opt-in multiplicative chi^2-regularized RPO-MCTS selection at interior `SoTree` nodes.
+    pub rpo_mcts: bool,
+    /// Opt-in finalist-only (`m=2`, `min_cnt>=8`) pooled-DOF cumulant-debiased SDE-ERM beta.
+    pub dro_beta: f32,
 }
 
 impl ArenaSideConfig {
@@ -75,6 +81,9 @@ impl ArenaSideConfig {
             adaptive_budget: self.adaptive_budget,
             belief_hand_order: self.belief_hand_order,
             weight_opp_templates: self.weight_opp_templates,
+            meucci_ep: self.meucci_ep,
+            rpo_mcts: self.rpo_mcts,
+            dro_beta: self.dro_beta,
         })
     }
 
@@ -117,8 +126,15 @@ impl ArenaSideConfig {
             } else {
                 ""
             };
+            let ep_tag = if self.meucci_ep { ", ep" } else { "" };
+            let rpo_tag = if self.rpo_mcts { ", rpo" } else { "" };
+            let dro_tag = if self.dro_beta.is_finite() && self.dro_beta > 0.0 {
+                format!(", dro={:.2}", self.dro_beta)
+            } else {
+                String::new()
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -822,6 +838,9 @@ pub fn run_arena(
                     "adaptive_budget": cfg.side_a.adaptive_budget,
                     "belief_hand_order": cfg.side_a.belief_hand_order,
                     "weight_opp_templates": cfg.side_a.weight_opp_templates,
+                    "meucci_ep": cfg.side_a.meucci_ep,
+                    "rpo_mcts": cfg.side_a.rpo_mcts,
+                    "dro_beta": cfg.side_a.dro_beta,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -838,6 +857,9 @@ pub fn run_arena(
                     "adaptive_budget": cfg.side_b.adaptive_budget,
                     "belief_hand_order": cfg.side_b.belief_hand_order,
                     "weight_opp_templates": cfg.side_b.weight_opp_templates,
+                    "meucci_ep": cfg.side_b.meucci_ep,
+                    "rpo_mcts": cfg.side_b.rpo_mcts,
+                    "dro_beta": cfg.side_b.dro_beta,
                 },
             },
             "results": {
