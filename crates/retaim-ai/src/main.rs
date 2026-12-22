@@ -2517,6 +2517,8 @@ fn main() {
                     "--ckpt-a",
                     "--ckpt-b",
                     "--decks",
+                    "--decks-a",
+                    "--decks-b",
                     "--games",
                     "--seed",
                     "--precision",
@@ -2569,6 +2571,12 @@ fn main() {
             let ckpt_b = arg_val(&args, "--ckpt-b").expect("arena requires --ckpt-b <path>");
             let decks_spec = arg_val(&args, "--decks").unwrap_or_else(|| "v7.3".to_string());
             let deck_pool = resolve_deck_pool(Some(decks_spec.as_str()));
+            let deck_pool_a = arg_val(&args, "--decks-a")
+                .as_deref()
+                .map(|s| resolve_deck_pool(Some(s)));
+            let deck_pool_b = arg_val(&args, "--decks-b")
+                .as_deref()
+                .map(|s| resolve_deck_pool(Some(s)));
             let num_games: usize = parse_arg(&args, "--games").unwrap_or(64);
             let seed: u64 = parse_arg(&args, "--seed").unwrap_or(42);
             let precision_arg = arg_val(&args, "--precision");
@@ -2662,7 +2670,15 @@ fn main() {
                 seed,
                 out_path: arg_val(&args, "--out"),
             };
-            run_arena(&arena_cfg, &net_a, &net_b, &device, &deck_pool);
+            run_arena(
+                &arena_cfg,
+                &net_a,
+                &net_b,
+                &device,
+                &deck_pool,
+                deck_pool_a.as_ref(),
+                deck_pool_b.as_ref(),
+            );
         }
         "verify-parity" => {
             validate_cli_flags(

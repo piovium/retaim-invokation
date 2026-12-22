@@ -532,11 +532,16 @@ pub fn run_arena(
     net_b: &RetaimNet,
     device: &Device,
     deck_pool: &DeckPool,
+    deck_pool_a: Option<&DeckPool>,
+    deck_pool_b: Option<&DeckPool>,
 ) -> ArenaReport {
     let num_pairs = cfg.num_games.div_ceil(2);
     let total_games = num_pairs * 2;
     let scfg_a = cfg.side_a.to_belief_search_config();
     let scfg_b = cfg.side_b.to_belief_search_config();
+    let asymmetric_decks = deck_pool_a.is_some() || deck_pool_b.is_some();
+    let pool_a = deck_pool_a.unwrap_or(deck_pool);
+    let pool_b = deck_pool_b.unwrap_or(deck_pool);
 
     let mut rng_state = cfg.seed;
     let mut scratch = MoveScratch::new();
@@ -557,12 +562,23 @@ pub fn run_arena(
     let mut cal_a = CalibrationAccum::default();
     let mut cal_b = CalibrationAccum::default();
 
-    println!(
-        "[Arena] Starting {total_games} games ({num_pairs} paired mirrors) on decks={} ({} decks) seed={}",
-        deck_pool.source,
-        deck_pool.len(),
-        cfg.seed,
-    );
+    if asymmetric_decks {
+        println!(
+            "[Arena] Starting {total_games} games ({num_pairs} paired asymmetric deck matches) on decks_a={} ({} decks) vs decks_b={} ({} decks) seed={}",
+            pool_a.source,
+            pool_a.len(),
+            pool_b.source,
+            pool_b.len(),
+            cfg.seed,
+        );
+    } else {
+        println!(
+            "[Arena] Starting {total_games} games ({num_pairs} paired mirrors) on decks={} ({} decks) seed={}",
+            deck_pool.source,
+            deck_pool.len(),
+            cfg.seed,
+        );
+    }
     println!("[Arena] Side A: {} | {}", cfg.ckpt_a, cfg.side_a.label());
     println!("[Arena] Side B: {} | {}", cfg.ckpt_b, cfg.side_b.label());
 
@@ -570,13 +586,24 @@ pub fn run_arena(
     for pair_idx in 0..num_pairs {
         let pair_rng_seed = (splitmix64(&mut rng_state) as u32) & 0x7FFF_FFFF;
         let mut pair_rng = MinStdRng::new(pair_rng_seed);
-        let d0 = deck_pool.sample(&mut pair_rng);
-        let d1 = deck_pool.sample(&mut pair_rng);
+        let (da, db) = if asymmetric_decks {
+            (pool_a.sample(&mut pair_rng), pool_b.sample(&mut pair_rng))
+        } else {
+            (
+                deck_pool.sample(&mut pair_rng),
+                deck_pool.sample(&mut pair_rng),
+            )
+        };
         let game_seed = (splitmix64(&mut rng_state) as u32).max(1);
 
         let mut pair_outcomes = [GameOutcome::Draw; 2];
         for (seat_idx, slot) in pair_outcomes.iter_mut().enumerate() {
             let a_seat = seat_idx as u8;
+            let (d0, d1) = if asymmetric_decks && seat_idx == 1 {
+                (db, da)
+            } else {
+                (da, db)
+            };
             let (outcome, round, ma, mb, tna, tnb) = play_single_game(
                 net_a,
                 net_b,
@@ -741,6 +768,9 @@ pub fn run_arena(
                 "ckpt_b": cfg.ckpt_b,
                 "decks": deck_pool.source,
                 "deck_count": deck_pool.len(),
+                "asymmetric_decks": asymmetric_decks,
+                "decks_a": deck_pool_a.map(|p| p.source.as_str()),
+                "decks_b": deck_pool_b.map(|p| p.source.as_str()),
                 "requested_games": cfg.num_games,
                 "total_games": total_games,
                 "num_pairs": num_pairs,
