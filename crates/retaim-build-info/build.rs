@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Build-time provenance metadata (`RETAIM_GIT_SHA`, `RETAIM_BUILD_UTC`) for
-// unambiguous live-match telemetry in `MatchThoughtLogger`.
+// Build-time provenance metadata (`RETAIM_GIT_SHA`, `RETAIM_BUILD_UTC`) isolated
+// in a leaf crate so git commits never invalidate downstream crate caches.
 
 use std::path::Path;
 use std::process::Command;

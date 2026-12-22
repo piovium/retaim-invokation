@@ -613,12 +613,14 @@ interface UpstreamDataModule {
   };
 }
 
-const VOCAB_SIZE = 8192;
-const STATIC_SEM_DIM = 64;
-const DENSE_CHAR_ID_BASE = 1;
-const DENSE_ENTITY_ID_BASE = 200;
-const DENSE_SKILL_ID_BASE = 1600;
-const DENSE_VOCAB_SIZE = 5400;
+import {
+  DENSE_CHAR_ID_BASE,
+  DENSE_ENTITY_ID_BASE,
+  DENSE_SKILL_ID_BASE,
+  DENSE_VOCAB_SIZE,
+  STATIC_SEM_DIM,
+  VOCAB_SIZE,
+} from "./generated_schema.ts";
 const DEFAULT_VOCAB_REGISTRY_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../vocab_registry.json",
@@ -3658,11 +3660,8 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `const _: () = assert!(DENSE_ENTITY_ID_BASE + ENTITY_VOCAB_ID.len() < DENSE_SKILL_ID_BASE);`,
     `const _: () = assert!(DENSE_SKILL_ID_BASE + SKILL_VOCAB_ID.len() < DENSE_VOCAB_SIZE);`,
     "",
-    `static STATIC_SEM_ROWS: &[(u16, [f32; STATIC_SEM_DIM])] = &[`,
-    ...staticSemEntries.map(
-      ({ vocabId, row }) => `    (${vocabId}, [${row.map(fmtFloat).join(", ")}]),`,
-    ),
-    `];`,
+    `static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");`,
+    `const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;`,
     "",
     `/// Build a \`DENSE_VOCAB_SIZE\` lookup table mapping dense encoder IDs to append-only \`vocab_id\`s.`,
     `pub fn build_dense_to_vocab_lut() -> Vec<i32> {`,
@@ -3681,11 +3680,15 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     "",
     `/// Build the dense \`[VOCAB_SIZE * STATIC_SEM_DIM]\` static semantic prior table (zero CPU L1d hot-loop cost).`,
     `pub fn build_static_sem_table() -> Vec<f32> {`,
+    `    debug_assert!(STATIC_SEM_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));`,
     `    let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];`,
-    `    for &(vocab_id, ref row) in STATIC_SEM_ROWS {`,
-    `        let base = (vocab_id as usize) * STATIC_SEM_DIM;`,
+    `    for rec in STATIC_SEM_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {`,
+    `        let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;`,
+    `        let base = vocab_id * STATIC_SEM_DIM;`,
     `        if base + STATIC_SEM_DIM <= table.len() {`,
-    `            table[base..base + STATIC_SEM_DIM].copy_from_slice(row);`,
+    `            for (d, bytes) in rec[2..].chunks_exact(4).enumerate() {`,
+    `                table[base + d] = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);`,
+    `            }`,
     `        }`,
     `    }`,
     `    table`,
@@ -3714,11 +3717,25 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     "",
   ];
 
+  const semRecordBytes = 2 + STATIC_SEM_DIM * 4;
+  const staticSemBuf = Buffer.alloc(staticSemEntries.length * semRecordBytes);
+  for (let i = 0; i < staticSemEntries.length; i++) {
+    const entry = staticSemEntries[i];
+    if (!entry) continue;
+    const { vocabId, row } = entry;
+    const off = i * semRecordBytes;
+    staticSemBuf.writeUInt16LE(vocabId, off);
+    for (let d = 0; d < STATIC_SEM_DIM; d++) {
+      staticSemBuf.writeFloatLE(row[d] ?? 0, off + 2 + d * 4);
+    }
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, "meta.rs"), metaLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "registry.rs"), regLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "queries.rs"), queriesLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "vocab.rs"), vocabLines.join("\n"));
+  fs.writeFileSync(path.join(outDir, "static_sem.bin"), staticSemBuf);
   fs.writeFileSync(path.join(outDir, "mod.rs"), modLines.join("\n"));
 
   const obtSummary = TARGET_BANK_NAMES.map(

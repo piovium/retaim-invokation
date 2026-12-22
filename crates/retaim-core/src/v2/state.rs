@@ -395,6 +395,37 @@ pub struct CharInst {
     pub entities: FixedVec<CharEntityInst, MAX_CHAR_ENTITIES>,
 }
 
+impl CharInst {
+    /// Copy `self` into `dst`, copying only the active prefix of `entities`.
+    #[inline(always)]
+    pub fn copy_active_into(&self, dst: &mut Self) {
+        let Self {
+            uid,
+            def_idx,
+            entry_status,
+            hp,
+            max_hp,
+            energy,
+            max_energy,
+            alive,
+            aura,
+            extra_vars,
+            entities,
+        } = self;
+        dst.uid = *uid;
+        dst.def_idx = *def_idx;
+        dst.entry_status = *entry_status;
+        dst.hp = *hp;
+        dst.max_hp = *max_hp;
+        dst.energy = *energy;
+        dst.max_energy = *max_energy;
+        dst.alive = *alive;
+        dst.aura = *aura;
+        dst.extra_vars = *extra_vars;
+        entities.copy_active_into(&mut dst.entities);
+    }
+}
+
 /// Compact per-hit entry stored in `PhaseDamageRecord` (matches `ts/src/canonical.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PhaseDamageHit {
@@ -485,6 +516,45 @@ impl Default for ExtensionsState {
     }
 }
 
+impl ExtensionsState {
+    /// Copy `self` into `dst`, copying only active prefixes of extension `FixedVec`s.
+    #[inline(always)]
+    pub fn copy_active_into(&self, dst: &mut Self) {
+        let Self {
+            absorbed,
+            frostflake_used,
+            lunar_reaction_count,
+            radiance_in_flux_count,
+            rite_of_resurrection_count,
+            techniques_played_count,
+            disposed_support_count,
+            damage_types,
+            lyresong_is_first,
+            disposed_support_and_summons,
+            non_initial_played,
+            card_played,
+            active_mask,
+        } = self;
+        absorbed[0].copy_active_into(&mut dst.absorbed[0]);
+        absorbed[1].copy_active_into(&mut dst.absorbed[1]);
+        dst.frostflake_used = *frostflake_used;
+        dst.lunar_reaction_count = *lunar_reaction_count;
+        dst.radiance_in_flux_count = *radiance_in_flux_count;
+        dst.rite_of_resurrection_count = *rite_of_resurrection_count;
+        dst.techniques_played_count = *techniques_played_count;
+        dst.disposed_support_count = *disposed_support_count;
+        damage_types[0].copy_active_into(&mut dst.damage_types[0]);
+        damage_types[1].copy_active_into(&mut dst.damage_types[1]);
+        dst.lyresong_is_first = *lyresong_is_first;
+        dst.disposed_support_and_summons = *disposed_support_and_summons;
+        non_initial_played[0].copy_active_into(&mut dst.non_initial_played[0]);
+        non_initial_played[1].copy_active_into(&mut dst.non_initial_played[1]);
+        card_played[0].copy_active_into(&mut dst.card_played[0]);
+        card_played[1].copy_active_into(&mut dst.card_played[1]);
+        dst.active_mask = *active_mask;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PlayerStateV2 {
     pub who: u8,
@@ -518,6 +588,67 @@ pub struct PlayerStateV2 {
 }
 
 impl PlayerStateV2 {
+    /// Copy `self` into `dst`, copying only active prefixes of all `FixedVec` zones.
+    #[inline]
+    pub fn copy_active_into(&self, dst: &mut Self) {
+        let Self {
+            who,
+            active_char_uid,
+            dice,
+            listen_mask,
+            hand_pile_listen_mask,
+            listen_dirty,
+            declared_end,
+            has_defeated,
+            can_charged,
+            plunging,
+            legend_used,
+            skip_next_turn,
+            defeated_switching,
+            initial_char_ids,
+            characters,
+            combat_statuses,
+            summons,
+            supports,
+            hands,
+            pile,
+            attachments,
+            removed_entities,
+            initial_pile_defs,
+            round_skill_log,
+            phase_damage_log,
+            phase_reaction_log,
+        } = self;
+        dst.who = *who;
+        dst.active_char_uid = *active_char_uid;
+        dst.dice = *dice;
+        dst.listen_mask = *listen_mask;
+        dst.hand_pile_listen_mask = *hand_pile_listen_mask;
+        dst.listen_dirty = *listen_dirty;
+        dst.declared_end = *declared_end;
+        dst.has_defeated = *has_defeated;
+        dst.can_charged = *can_charged;
+        dst.plunging = *plunging;
+        dst.legend_used = *legend_used;
+        dst.skip_next_turn = *skip_next_turn;
+        dst.defeated_switching = *defeated_switching;
+        dst.initial_char_ids = *initial_char_ids;
+        for i in 0..MAX_CHARS {
+            characters[i].copy_active_into(&mut dst.characters[i]);
+        }
+        combat_statuses.copy_active_into(&mut dst.combat_statuses);
+        summons.copy_active_into(&mut dst.summons);
+        supports.copy_active_into(&mut dst.supports);
+        hands.copy_active_into(&mut dst.hands);
+        pile.copy_active_into(&mut dst.pile);
+        attachments.copy_active_into(&mut dst.attachments);
+        removed_entities.copy_active_into(&mut dst.removed_entities);
+        initial_pile_defs.copy_active_into(&mut dst.initial_pile_defs);
+        round_skill_log.copy_active_into(&mut dst.round_skill_log);
+        phase_damage_log.copy_active_into(&mut dst.phase_damage_log);
+        phase_reaction_log.copy_active_into(&mut dst.phase_reaction_log);
+    }
+
     #[inline]
     pub fn active_slot(&self) -> Option<usize> {
         if self.active_char_uid.is_none() {
@@ -741,6 +872,44 @@ pub struct GameStateV2 {
 }
 
 impl GameStateV2 {
+    /// Copy `self` into `dst`, copying only active prefixes of all inline `FixedVec`s.
+    #[inline]
+    pub fn copy_active_into(&self, dst: &mut Self) {
+        let Self {
+            players,
+            extensions,
+            config,
+            rng,
+            next_uid,
+            phase,
+            prev_phase,
+            round,
+            current_turn,
+            round_first_player,
+            first_end_player,
+            public_played_buckets,
+            winner,
+            waiting,
+            step_count,
+        } = self;
+        players[0].copy_active_into(&mut dst.players[0]);
+        players[1].copy_active_into(&mut dst.players[1]);
+        extensions.copy_active_into(&mut dst.extensions);
+        dst.config = *config;
+        dst.rng = *rng;
+        dst.next_uid = *next_uid;
+        dst.phase = *phase;
+        dst.prev_phase = *prev_phase;
+        dst.round = *round;
+        dst.current_turn = *current_turn;
+        dst.round_first_player = *round_first_player;
+        dst.first_end_player = *first_end_player;
+        dst.public_played_buckets = *public_played_buckets;
+        dst.winner = *winner;
+        dst.waiting = *waiting;
+        dst.step_count = *step_count;
+    }
+
     #[inline(always)]
     pub fn alloc_uid(&mut self) -> Uid {
         self.next_uid = self.next_uid.wrapping_add(1);

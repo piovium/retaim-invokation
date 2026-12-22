@@ -48,6 +48,14 @@ impl<T: Copy, const N: usize> FixedVec<T, N> {
         self.len = 0;
     }
 
+    /// Copy only the active `..self.len` prefix into `dst` (zero `unsafe`).
+    #[inline(always)]
+    pub fn copy_active_into(&self, dst: &mut Self) {
+        let len = self.len as usize;
+        dst.data[..len].copy_from_slice(&self.data[..len]);
+        dst.len = self.len;
+    }
+
     #[inline(always)]
     pub fn push(&mut self, value: T) -> bool {
         if (self.len as usize) >= N {

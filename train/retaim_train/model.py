@@ -46,6 +46,13 @@ from safetensors.torch import save_file as st_save_file
 from torch import nn
 
 from . import _retaim_native as native
+from . import _schema
+
+if hasattr(native, "SCHEMA_HASH"):
+    assert int(native.SCHEMA_HASH) == _schema.SCHEMA_HASH, (
+        f"stale _retaim_native wheel: native.SCHEMA_HASH={int(native.SCHEMA_HASH):#x} "
+        f"!= _schema.SCHEMA_HASH={_schema.SCHEMA_HASH:#x} (rebuild via `uv sync`)"
+    )
 
 ACTOR_OBS_DIM = native.ACTOR_OBS_DIM
 GLOBAL_FEAT_DIM = native.GLOBAL_FEAT_DIM
@@ -475,13 +482,17 @@ class RetaimNet(nn.Module):
         w_dtype = _compute_dtype(actor_obs, self.token_fc.weight)
         obs = actor_obs.to(w_dtype) if actor_obs.dtype != w_dtype else actor_obs
 
-        # Compute equipment slot occupancy BEFORE ID dropout so `slot_vec * eq_present_4d`
-        # preserves slot presence while `eq_vec`/`eq_sem` drop to 0 during training.
+        # Look up dense->vocab IDs and static semantic priors BEFORE ID dropout so
+        # `id_dropout` masks ONLY learned `id_vec`/`eq_vec`, keeping `STATIC_SEM` intact.
         eq_present_4d = (char_equip_ids > 0).to(w_dtype).view(bsz, TOTAL_CHARS_LEN, 4, 1)
+        raw_ids_all = torch.cat((token_ids, char_equip_ids), dim=1)  # [B, 120]
+        raw_mapped_all = self._remap_dense_ids(raw_ids_all)
+
+        tok_keep_3d: torch.Tensor | None = None
         eq_keep_4d: torch.Tensor | None = None
 
         # PyTorch train-only ID dropout on non-char tokens [6..96] & char_equip_ids [0..24],
-        # preserving 0 padding. Strict no-op in `.eval()` and Burn inference.
+        # preserving 0 padding and keeping `STATIC_SEM` intact. Strict no-op in `.eval()` and Burn.
         if self.training and self.cfg.id_dropout > 0.0:
             keep_prob = 1.0 - self.cfg.id_dropout
             tok_keep = (
@@ -491,11 +502,9 @@ class RetaimNet(nn.Module):
                 )
                 < keep_prob
             )
-            tok_non_char = torch.where(tok_keep, token_ids[:, TOTAL_CHARS_LEN:], 0)
-            token_ids = torch.cat((token_ids[:, :TOTAL_CHARS_LEN], tok_non_char), dim=1)
+            tok_keep_3d = tok_keep.to(w_dtype).unsqueeze(-1)
             eq_keep = torch.rand(char_equip_ids.shape, device=char_equip_ids.device) < keep_prob
             eq_keep_4d = eq_keep.to(w_dtype).view(bsz, TOTAL_CHARS_LEN, 4, 1)
-            char_equip_ids = torch.where(eq_keep, char_equip_ids, 0)
 
         g_feat = obs[:, :GLOBAL_FEAT_DIM]
         t_feat = obs[:, GLOBAL_FEAT_DIM : GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM].view(
@@ -518,12 +527,14 @@ class RetaimNet(nn.Module):
 
         g_proj = F.silu(rms_norm(self.global_fc(g_feat)))  # [B, D]
 
-        ids_all = torch.cat((token_ids, char_equip_ids), dim=1)  # [B, 120]
-        mapped_all = self._remap_dense_ids(ids_all)
-
-        emb_all = self._embed_ids(mapped_all, w_dtype)
-        sem_all = self._lookup_static_sem(mapped_all, w_dtype)
+        emb_all = self._embed_ids(raw_mapped_all, w_dtype)
+        sem_all = self._lookup_static_sem(raw_mapped_all, w_dtype)
         id_vec = emb_all[:, :NUM_ENTITY_TOKENS, :]
+        if tok_keep_3d is not None:
+            id_vec = torch.cat(
+                (id_vec[:, :TOTAL_CHARS_LEN, :], id_vec[:, TOTAL_CHARS_LEN:, :] * tok_keep_3d),
+                dim=1,
+            )
         sem_vec = sem_all[:, :NUM_ENTITY_TOKENS, :]
         t_in = torch.cat((t_feat, id_vec, sem_vec), dim=2)  # [B, 96, 120]
         e_tok_raw = F.silu(rms_norm(self.token_fc(t_in)))  # [B, 96, D]
@@ -536,7 +547,6 @@ class RetaimNet(nn.Module):
         )
         if eq_keep_4d is not None:
             eq_vec = eq_vec * eq_keep_4d
-            eq_sem = eq_sem * eq_keep_4d
         slot_vec = self.equip_slot_emb.weight.to(w_dtype).view(1, 1, 4, EMB_DIM)
         char_eq_sum = ((eq_vec + slot_vec) * eq_present_4d).sum(dim=2)
         char_eq_sem_sum = (eq_sem * eq_present_4d).sum(dim=2)

@@ -40,6 +40,16 @@ use crate::v2::types::{
     SkillKind, TriggerOn, common_id, lunar_bit, tag_bit,
 };
 
+pub use crate::generated_schema::{
+    ACTIVE_SKILLS_TOK_START, ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
+    CRITIC_OBS_DIM, DENSE_VOCAB_SIZE, GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END,
+    HAND_BANK_FEAT_START, HISTORY_TOK_START, MY_CHAR_STATUS_TOK_START, MY_CHARS_TOK_START,
+    MY_COMBAT_STATUS_TOK_START, MY_DECK_TOK_IDX, MY_HANDS_TOK_START, MY_SUMMONS_TOK_START,
+    MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_ACTIVE_SKILLS_TOK_START,
+    OPP_CHAR_STATUS_TOK_START, OPP_CHARS_TOK_START, OPP_COMBAT_STATUS_TOK_START, OPP_DECK_TOK_IDX,
+    OPP_KNOWN_HAND_TOK_START, OPP_SUMMONS_TOK_START, OPP_SUPPORTS_TOK_START, PRIVILEGED_DIM,
+    REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, TOKEN_FEAT_DIM,
+};
 pub use crate::v2::generated::vocab::{
     STATIC_SEM_DIM, VOCAB_HASH, VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
 };
@@ -53,46 +63,6 @@ const NUM_V2_CHARS: usize = REGISTRY_V2.characters.len();
 const NUM_V2_ENTITIES: usize = REGISTRY_V2.entities.len();
 const NUM_V2_SKILLS: usize = REGISTRY_V2.skills.len();
 
-/// Global scalar features (v5.0 [0..64] + v6.0-final [64..132]: 4 new scalars, my_pile[32], opp_public_played[32]).
-pub const GLOBAL_FEAT_DIM: usize = 132;
-/// Number of Core tokens (`2 x 16` MMA-aligned) attending densely each Transformer layer.
-pub const CORE_TOKENS: usize = 32;
-/// Number of Context tokens (`4 x 16` MMA-aligned) cross-attended by Core tokens.
-pub const CONTEXT_TOKENS: usize = 64;
-/// Total entity tokens (`CORE_TOKENS + CONTEXT_TOKENS = 96`).
-pub const NUM_ENTITY_TOKENS: usize = CORE_TOKENS + CONTEXT_TOKENS;
-/// Per-token numeric feature dimension (excluding entity embedding ID).
-pub const TOKEN_FEAT_DIM: usize = 24;
-/// Number of character equipment sidecar embedding slots: 6 chars x 4 slots [weapon, artifact, talent, technique].
-pub const CHAR_EQUIP_SLOTS: usize = 24;
-/// Dense CPU token-ID vocabulary size (`0` pad, `1..200` chars, `200..1600` entities, `1600..5400` skills).
-/// Remapped on GPU to append-only `VOCAB_SIZE = 8192` via `build_dense_to_vocab_lut()`.
-pub const DENSE_VOCAB_SIZE: usize = 5400;
-
-/// Core 32 token layout (`0..32`).
-pub const MY_CHARS_TOK_START: usize = 0; // 0..3
-pub const OPP_CHARS_TOK_START: usize = 3; // 3..6
-pub const MY_HANDS_TOK_START: usize = 6; // 6..16
-pub const ACTIVE_SKILLS_TOK_START: usize = 16; // 16..21 (4 innate visible + slot 4 Technique)
-pub const MY_SUPPORTS_TOK_START: usize = 21; // 21..25
-pub const OPP_SUMMONS_TOK_START: usize = 25; // 25..29
-pub const GLOBAL_CLS_TOK_IDX: usize = 29; // 29
-pub const MY_DECK_TOK_IDX: usize = 30; // 30
-pub const REGISTER_TOK_IDX: usize = 31; // 31
-
-/// Context 64 token layout (`32..96`).
-pub const SELECT_CANDS_TOK_START: usize = 32; // 32..37
-pub const MY_SUMMONS_TOK_START: usize = 37; // 37..41 (5th pointer bank!)
-pub const OPP_SUPPORTS_TOK_START: usize = 41; // 41..45
-pub const OPP_ACTIVE_SKILLS_TOK_START: usize = 45; // 45..49
-pub const MY_COMBAT_STATUS_TOK_START: usize = 49; // 49..57
-pub const OPP_COMBAT_STATUS_TOK_START: usize = 57; // 57..65
-pub const MY_CHAR_STATUS_TOK_START: usize = 65; // 65..74
-pub const OPP_CHAR_STATUS_TOK_START: usize = 74; // 74..83
-pub const OPP_KNOWN_HAND_TOK_START: usize = 83; // 83..87
-pub const HISTORY_TOK_START: usize = 87; // 87..95
-pub const OPP_DECK_TOK_IDX: usize = 95; // 95
-
 pub const MAX_ENCODED_HANDS: usize = 10;
 pub const MAX_ACTIVE_SKILLS: usize = 5;
 pub const MAX_OPP_ACTIVE_SKILLS: usize = 4;
@@ -101,10 +71,6 @@ pub const MAX_ENCODED_STATUSES_PER_SIDE: usize = 8;
 pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize = 9;
 pub const MAX_OPP_KNOWN_HAND: usize = 4;
 pub const NUM_THREAT_BUCKETS: usize = 32;
-
-/// Hand token feature indices for branchless 5-bank pointer routing (`target_bank 0..=5`).
-pub const HAND_BANK_FEAT_START: usize = 14;
-pub const HAND_BANK_FEAT_END: usize = 19; // [14]=MY_CHARS, [15]=OPP_CHARS, [16]=MY_SUPPORTS, [17]=MY_SUMMONS, [18]=OPP_SUMMONS
 
 /// Compile-time layout assertions (exact zero-overlap Core 32 + Context 64 partition).
 const _: () = assert!(MY_CHARS_TOK_START + MAX_CHARS == OPP_CHARS_TOK_START);
@@ -151,16 +117,8 @@ const _: () = assert!(CHAR_ID_BASE as usize + NUM_V2_CHARS < ENTITY_ID_BASE as u
 const _: () = assert!(ENTITY_ID_BASE as usize + NUM_V2_ENTITIES < SKILL_ID_BASE as usize);
 const _: () = assert!(SKILL_ID_BASE as usize + NUM_V2_SKILLS < DENSE_VOCAB_SIZE);
 const _: () = assert!(DENSE_VOCAB_SIZE <= VOCAB_SIZE);
-
-/// Flat actor observation vector: `GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM` = `2436`.
-pub const ACTOR_OBS_DIM: usize = GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM;
 const _: () = assert!(ACTOR_OBS_DIM == 2436);
-
-/// Permutation-invariant privileged opponent features for Asymmetric Oracle Critic & Belief Head:
-/// `[0..8]` opp dice counts (*0.25), `[8..24]` opp hand bag-of-cards summary,
-/// `[24..32]` opp remaining pile summary, `[32..64]` 32 universal functional threat buckets.
-pub const PRIVILEGED_DIM: usize = 64;
-pub const CRITIC_OBS_DIM: usize = ACTOR_OBS_DIM + PRIVILEGED_DIM;
+const _: () = assert!(PRIVILEGED_DIM == 64);
 
 // Reciprocal constants to avoid IEEE-754 non-power-of-two `divss` instructions in hot encoding loops.
 const INV_3: f32 = 1.0 / 3.0;
@@ -692,18 +650,18 @@ pub fn encode_observation(
     encode_critic_priv(reg, &game.state, critic_priv_out);
 }
 
-/// Encode observation and write `f32` legal mask (`1.0`/`0.0`) directly for Burn tensor ingestion.
+/// Encode observation using a precomputed `legal_action_bits` mask (avoids duplicate legal scan).
 #[inline]
-pub fn encode_observation_f32_mask(
+pub fn encode_observation_f32_mask_with_bits(
     reg: &RegistryV2,
     game: &GameV2,
+    bits: u128,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
     critic_priv_out: &mut [f32; PRIVILEGED_DIM],
     mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
 ) -> u128 {
-    let bits = game.legal_action_bits(reg);
     expand_bits_to_f32(bits, mask_out_f32);
     encode_actor_features(
         reg,
@@ -718,17 +676,41 @@ pub fn encode_observation_f32_mask(
     bits
 }
 
-/// Fast search-only encoder: omits `critic_priv_out` (unused by `forward_search` / SO-ISMCTS).
+/// Encode observation and write `f32` legal mask (`1.0`/`0.0`) directly for Burn tensor ingestion.
 #[inline]
-pub fn encode_actor_f32_mask(
+pub fn encode_observation_f32_mask(
     reg: &RegistryV2,
     game: &GameV2,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    critic_priv_out: &mut [f32; PRIVILEGED_DIM],
     mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
 ) -> u128 {
     let bits = game.legal_action_bits(reg);
+    encode_observation_f32_mask_with_bits(
+        reg,
+        game,
+        bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+        critic_priv_out,
+        mask_out_f32,
+    )
+}
+
+/// Fast search-only encoder using a precomputed `legal_action_bits` mask.
+#[inline]
+pub fn encode_actor_f32_mask_with_bits(
+    reg: &RegistryV2,
+    game: &GameV2,
+    bits: u128,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) -> u128 {
     expand_bits_to_f32(bits, mask_out_f32);
     encode_actor_features(
         reg,
@@ -740,6 +722,28 @@ pub fn encode_actor_f32_mask(
         char_equip_ids_out,
     );
     bits
+}
+
+/// Fast search-only encoder: omits `critic_priv_out` (unused by `forward_search` / SO-ISMCTS).
+#[inline]
+pub fn encode_actor_f32_mask(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) -> u128 {
+    let bits = game.legal_action_bits(reg);
+    encode_actor_f32_mask_with_bits(
+        reg,
+        game,
+        bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+        mask_out_f32,
+    )
 }
 
 #[inline(always)]

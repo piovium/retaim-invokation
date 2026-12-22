@@ -13,6 +13,7 @@
 
 mod arena;
 mod checkpoint;
+mod generated_cli;
 mod inference;
 mod koth;
 mod model;
@@ -79,6 +80,29 @@ fn validate_search_worlds(n: usize, flag: &str) {
         (1..=MAX_PARTICLES).contains(&n),
         "{flag} must be in 1..={MAX_PARTICLES}, got {n}"
     );
+}
+
+fn parse_search_cfg_with_defaults(
+    args: &[String],
+    mut cfg: BeliefSearchConfig,
+) -> BeliefSearchConfig {
+    let mut i = 0usize;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if generated_cli::SEARCH_VALUE_FLAGS.contains(&flag) {
+            let val = args.get(i + 1).map(String::as_str);
+            generated_cli::apply_search_flag(&mut cfg, flag, "", val)
+                .unwrap_or_else(|e| panic!("retaim-ai: {e}"));
+            i += 2;
+            continue;
+        }
+        if generated_cli::SEARCH_BOOL_FLAGS.contains(&flag) {
+            generated_cli::apply_search_flag(&mut cfg, flag, "", None)
+                .unwrap_or_else(|e| panic!("retaim-ai: {e}"));
+        }
+        i += 1;
+    }
+    cfg
 }
 
 fn validate_cli_flags(cmd: &str, args: &[String], value_flags: &[&str], bool_flags: &[&str]) {
@@ -767,8 +791,8 @@ impl MatchThoughtLogger {
             "name": name,
             "server": server,
             "arch": retaim_env::ARCH_NAME,
-            "retaim_commit": env!("RETAIM_GIT_SHA"),
-            "built_at_utc": env!("RETAIM_BUILD_UTC"),
+            "retaim_commit": retaim_build_info::git_sha(),
+            "built_at_utc": retaim_build_info::build_utc(),
             "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
             "checkpoint": checkpoint,
             "checkpoint_update": parse_checkpoint_update(checkpoint),
@@ -2193,38 +2217,27 @@ fn main() {
 
     match cmd {
         "eval" => {
+            let mut val_flags = vec![
+                "--preset",
+                "--d-model",
+                "--heads",
+                "--layers",
+                "--ffn-mult",
+                "--actor-h3-blocks",
+                "--critic-h3-blocks",
+                "--decks",
+                "--checkpoint",
+                "--games",
+                "--precision",
+            ];
+            val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS);
+            let mut bool_flags = vec!["--relu-sq"];
+            bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS);
             validate_cli_flags(
                 "eval",
                 args.get(2..).unwrap_or(&[]),
-                &[
-                    "--preset",
-                    "--d-model",
-                    "--heads",
-                    "--layers",
-                    "--ffn-mult",
-                    "--actor-h3-blocks",
-                    "--critic-h3-blocks",
-                    "--decks",
-                    "--checkpoint",
-                    "--games",
-                    "--search-sims",
-                    "--search-worlds",
-                    "--search-max-actions",
-                    "--ood-tail-thresh",
-                    "--root-min-keep",
-                    "--opp-burst-tilt",
-                    "--dro-beta",
-                    "--precision",
-                ],
-                &[
-                    "--relu-sq",
-                    "--opp-oracle-leaf",
-                    "--adaptive-budget",
-                    "--belief-hand-order",
-                    "--weight-opp-templates",
-                    "--meucci-ep",
-                    "--rpo-mcts",
-                ],
+                &val_flags,
+                &bool_flags,
             );
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
@@ -2245,53 +2258,25 @@ fn main() {
                 &preset_cfg,
             );
             let games: usize = parse_arg(&args, "--games").unwrap_or(32);
-            let search_sims: usize = parse_arg(&args, "--search-sims").unwrap_or(0);
-            let search_worlds: usize = parse_arg(&args, "--search-worlds").unwrap_or(8);
-            validate_search_worlds(search_worlds, "--search-worlds");
-            let search_max_actions: usize = parse_arg(&args, "--search-max-actions")
-                .unwrap_or(BeliefSearchConfig::default().max_considered_actions)
-                .max(1);
-            let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
-            let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
-                .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
-            let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
-                .unwrap_or(BeliefSearchConfig::default().root_min_keep)
-                .max(2);
-            let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
-                .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
-            let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
-            let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
-            let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
-            let meucci_ep = args.iter().any(|a| a == "--meucci-ep");
-            let rpo_mcts = args.iter().any(|a| a == "--rpo-mcts");
-            let dro_beta: f32 =
-                parse_arg(&args, "--dro-beta").unwrap_or(BeliefSearchConfig::default().dro_beta);
+            let search_cfg_eval = parse_search_cfg_with_defaults(
+                args.get(2..).unwrap_or(&[]),
+                BeliefSearchConfig {
+                    sims_per_world: 0,
+                    ..BeliefSearchConfig::default()
+                },
+            );
+            let search_sims = search_cfg_eval.sims_per_world;
+            let search_worlds = search_cfg_eval.num_worlds;
             let precision_arg = arg_val(&args, "--precision");
             let net =
                 load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
             let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
             let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
             if search_sims > 0 {
-                let scfg = BeliefSearchConfig {
-                    num_worlds: search_worlds,
-                    sims_per_world: search_sims,
-                    max_considered_actions: search_max_actions,
-                    use_opp_oracle_leaf,
-                    ood_tail_threshold,
-                    root_min_keep,
-                    opp_burst_tilt,
-                    adaptive_budget,
-                    belief_hand_order,
-                    weight_opp_templates,
-                    meucci_ep,
-                    rpo_mcts,
-                    dro_beta,
-                    ..BeliefSearchConfig::default()
-                };
                 let wr_so = evaluate_belief_puct_vs_search(
                     &net,
                     &device,
-                    scfg,
+                    search_cfg_eval,
                     games.min(16),
                     2,
                     &deck_pool,
@@ -2319,48 +2304,34 @@ fn main() {
             }
         }
         "bot" => {
-            validate_cli_flags(
-                "bot",
-                args.get(2..).unwrap_or(&[]),
-                &[
-                    "--preset",
-                    "--d-model",
-                    "--heads",
-                    "--layers",
-                    "--ffn-mult",
-                    "--actor-h3-blocks",
-                    "--critic-h3-blocks",
-                    "--checkpoint",
-                    "--server",
-                    "--room",
-                    "--name",
-                    "--deck-code",
-                    "--decks",
-                    "--log-dir",
-                    "--precision",
-                    "--search-sims",
-                    "--search-worlds",
-                    "--search-max-actions",
-                    "--ood-tail-thresh",
-                    "--root-min-keep",
-                    "--opp-burst-tilt",
-                    "--dro-beta",
-                    "--duration-mins",
-                ],
-                &[
-                    "--relu-sq",
-                    "--no-match-logs",
-                    "--heuristic",
-                    "--private",
-                    "--opp-oracle-leaf",
-                    "--adaptive-budget",
-                    "--belief-hand-order",
-                    "--weight-opp-templates",
-                    "--meucci-ep",
-                    "--rpo-mcts",
-                    "--loop",
-                ],
-            );
+            let mut val_flags = vec![
+                "--preset",
+                "--d-model",
+                "--heads",
+                "--layers",
+                "--ffn-mult",
+                "--actor-h3-blocks",
+                "--critic-h3-blocks",
+                "--checkpoint",
+                "--server",
+                "--room",
+                "--name",
+                "--deck-code",
+                "--decks",
+                "--log-dir",
+                "--precision",
+                "--duration-mins",
+            ];
+            val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS);
+            let mut bool_flags = vec![
+                "--relu-sq",
+                "--no-match-logs",
+                "--heuristic",
+                "--private",
+                "--loop",
+            ];
+            bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS);
+            validate_cli_flags("bot", args.get(2..).unwrap_or(&[]), &val_flags, &bool_flags);
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
                 None => PresetConfig::default(),
@@ -2489,43 +2460,16 @@ fn main() {
                     ),
                     None => net_cfg.init(&device),
                 };
-                let search_sims: usize = parse_arg(&args, "--search-sims").unwrap_or(0);
-                let search_worlds: usize = parse_arg(&args, "--search-worlds").unwrap_or(8);
-                validate_search_worlds(search_worlds, "--search-worlds");
-                let search_max_actions: usize = parse_arg(&args, "--search-max-actions")
-                    .unwrap_or(12)
-                    .max(1);
-                let use_opp_oracle_leaf = args.iter().any(|a| a == "--opp-oracle-leaf");
-                let ood_tail_threshold = parse_arg(&args, "--ood-tail-thresh")
-                    .unwrap_or(BeliefSearchConfig::default().ood_tail_threshold);
-                let root_min_keep: usize = parse_arg(&args, "--root-min-keep")
-                    .unwrap_or(BeliefSearchConfig::default().root_min_keep)
-                    .max(2);
-                let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
-                    .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
-                let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
-                let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
-                let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
-                let meucci_ep = args.iter().any(|a| a == "--meucci-ep");
-                let rpo_mcts = args.iter().any(|a| a == "--rpo-mcts");
-                let dro_beta: f32 = parse_arg(&args, "--dro-beta")
-                    .unwrap_or(BeliefSearchConfig::default().dro_beta);
-                let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
-                    num_worlds: search_worlds,
-                    sims_per_world: search_sims,
-                    max_considered_actions: search_max_actions,
-                    use_opp_oracle_leaf,
-                    ood_tail_threshold,
-                    root_min_keep,
-                    opp_burst_tilt,
-                    adaptive_budget,
-                    belief_hand_order,
-                    weight_opp_templates,
-                    meucci_ep,
-                    rpo_mcts,
-                    dro_beta,
-                    ..BeliefSearchConfig::default()
-                });
+                let parsed_bot_search = parse_search_cfg_with_defaults(
+                    args.get(2..).unwrap_or(&[]),
+                    BeliefSearchConfig {
+                        sims_per_world: 0,
+                        max_considered_actions: 12,
+                        ..BeliefSearchConfig::default()
+                    },
+                );
+                let search_cfg =
+                    (parsed_bot_search.sims_per_world > 0).then_some(parsed_bot_search);
                 let is_private = args.iter().any(|a| a == "--private");
                 let loop_rooms = args.iter().any(|a| a == "--loop");
                 let duration_mins: Option<u64> = parse_arg(&args, "--duration-mins");
@@ -2546,67 +2490,48 @@ fn main() {
             }
         }
         "arena" => {
+            let mut val_flags = vec![
+                "--preset",
+                "--ckpt-a",
+                "--ckpt-b",
+                "--decks",
+                "--decks-a",
+                "--decks-b",
+                "--games",
+                "--seed",
+                "--precision",
+                "--c-puct",
+                "--deadline-ms",
+                "--out",
+                "--d-model-a",
+                "--heads-a",
+                "--layers-a",
+                "--ffn-mult-a",
+                "--actor-h3-blocks-a",
+                "--critic-h3-blocks-a",
+                "--d-model-b",
+                "--heads-b",
+                "--layers-b",
+                "--ffn-mult-b",
+                "--actor-h3-blocks-b",
+                "--critic-h3-blocks-b",
+            ];
+            val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS_A);
+            val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS_B);
+            let mut bool_flags = vec![
+                "--raw-tactical-a",
+                "--raw-tactical-b",
+                "--relu-sq-a",
+                "--relu-sq-b",
+                "--no-ledger",
+            ];
+            bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS_A);
+            bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS_B);
             validate_cli_flags(
                 "arena",
                 args.get(2..).unwrap_or(&[]),
-                &[
-                    "--preset",
-                    "--ckpt-a",
-                    "--ckpt-b",
-                    "--decks",
-                    "--decks-a",
-                    "--decks-b",
-                    "--games",
-                    "--seed",
-                    "--precision",
-                    "--c-puct",
-                    "--deadline-ms",
-                    "--out",
-                    "--search-worlds-a",
-                    "--search-sims-a",
-                    "--search-max-actions-a",
-                    "--ood-tail-thresh-a",
-                    "--root-min-keep-a",
-                    "--opp-burst-tilt-a",
-                    "--dro-beta-a",
-                    "--search-worlds-b",
-                    "--search-sims-b",
-                    "--search-max-actions-b",
-                    "--ood-tail-thresh-b",
-                    "--root-min-keep-b",
-                    "--opp-burst-tilt-b",
-                    "--dro-beta-b",
-                    "--d-model-a",
-                    "--heads-a",
-                    "--layers-a",
-                    "--ffn-mult-a",
-                    "--actor-h3-blocks-a",
-                    "--critic-h3-blocks-a",
-                    "--d-model-b",
-                    "--heads-b",
-                    "--layers-b",
-                    "--ffn-mult-b",
-                    "--actor-h3-blocks-b",
-                    "--critic-h3-blocks-b",
-                ],
-                &[
-                    "--opp-oracle-leaf-a",
-                    "--opp-oracle-leaf-b",
-                    "--adaptive-budget-a",
-                    "--adaptive-budget-b",
-                    "--belief-hand-order-a",
-                    "--belief-hand-order-b",
-                    "--weight-opp-templates-a",
-                    "--weight-opp-templates-b",
-                    "--meucci-ep-a",
-                    "--meucci-ep-b",
-                    "--rpo-mcts-a",
-                    "--rpo-mcts-b",
-                    "--raw-tactical-a",
-                    "--raw-tactical-b",
-                    "--relu-sq-a",
-                    "--relu-sq-b",
-                ],
+                &val_flags,
+                &bool_flags,
             );
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
@@ -2723,6 +2648,8 @@ fn main() {
                 num_games,
                 seed,
                 out_path: arg_val(&args, "--out"),
+                precision: precision_arg,
+                no_ledger: args.iter().any(|a| a == "--no-ledger"),
             };
             run_arena(
                 &arena_cfg,

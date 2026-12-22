@@ -786,7 +786,7 @@ impl GameV2 {
     /// of `ContStack` only (~9.5 KiB instead of 31.6 KiB at `WaitingV2::Action`, zero `unsafe`).
     #[inline]
     pub fn clone_into(&self, dst: &mut Self) {
-        dst.state = self.state;
+        self.state.copy_active_into(&mut dst.state);
         self.stack.copy_active_into(&mut dst.stack);
         dst.always_omni_per_player = self.always_omni_per_player;
         dst.allow_tuning_any_dice = self.allow_tuning_any_dice;
@@ -814,6 +814,7 @@ impl GameV2 {
         let active_ch = &p.characters[act_slot];
         let useful_mask = p.useful_elem_mask(reg);
         let mut filter_scratch: Option<(GameStateV2, EventBatchV2)> = None;
+        let mut mod_scratch: Option<GameStateV2> = None;
 
         // 1. Initiative Skills (Techniques BEFORE innate skills, matching `initiativeSkillsOfPlayer`).
         let skill_disabled = is_skill_disabled(reg, active_ch);
@@ -893,7 +894,8 @@ impl GameV2 {
                         is_plunging,
                         snapshot_dice_cost: ic.required_cost.dice_total(),
                     };
-                    let (cost, is_fast) = self.precalculate_action_cost(reg, mod_arg);
+                    let (cost, is_fast) =
+                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
@@ -988,7 +990,8 @@ impl GameV2 {
                         is_plunging: false,
                         snapshot_dice_cost: base_cost.dice_total(),
                     };
-                    let (cost, is_fast) = self.precalculate_action_cost(reg, mod_arg);
+                    let (cost, is_fast) =
+                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
@@ -1034,7 +1037,8 @@ impl GameV2 {
                     is_plunging: false,
                     snapshot_dice_cost: 1,
                 };
-                let (cost, is_fast) = self.precalculate_action_cost(reg, mod_arg);
+                let (cost, is_fast) =
+                    self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                 if can_afford_tuning(p.dice, cost, target_dice, allow_any_tuning, useful_mask) {
                     out.push(LegalActionV2::ElementalTuning {
                         hand_idx: hand_idx as u8,
@@ -1080,7 +1084,8 @@ impl GameV2 {
                 is_plunging: false,
                 snapshot_dice_cost: 1,
             };
-            let (cost, is_fast) = self.precalculate_action_cost(reg, mod_arg);
+            let (cost, is_fast) =
+                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
             if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                 continue;
             }
@@ -1108,7 +1113,17 @@ impl GameV2 {
     pub fn precalculate_action_cost(
         &self,
         reg: &RegistryV2,
+        mod_arg: ModifyActionArg,
+    ) -> (ExactCost, bool) {
+        let mut scratch: Option<GameStateV2> = None;
+        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut scratch)
+    }
+
+    pub(crate) fn precalculate_action_cost_with_scratch(
+        &self,
+        reg: &RegistryV2,
         mut mod_arg: ModifyActionArg,
+        scratch_slot: &mut Option<GameStateV2>,
     ) -> (ExactCost, bool) {
         let dirty = self.state.players[0].listen_dirty || self.state.players[1].listen_dirty;
         if !dirty {
@@ -1118,15 +1133,359 @@ impl GameV2 {
                 return (mod_arg.cost, mod_arg.is_fast);
             }
         }
-        let mut scratch = self.state;
-        ensure_listen_masks(reg, &mut scratch);
+        let scratch = match scratch_slot {
+            Some(s) => {
+                self.state.copy_active_into(s);
+                s
+            }
+            None => scratch_slot.insert(self.state),
+        };
+        ensure_listen_masks(reg, scratch);
         if ((scratch.players[0].listen_mask | scratch.players[1].listen_mask) & MODIFY_ACTION_BITS)
             == 0
         {
             return (mod_arg.cost, mod_arg.is_fast);
         }
-        run_modify_action_phases(reg, &mut scratch, &mut mod_arg, true);
+        run_modify_action_phases(reg, scratch, &mut mod_arg, true);
         (mod_arg.cost, mod_arg.is_fast)
+    }
+
+    /// Resolve a single RL action index (`Action::to_index()`) directly without materializing all
+    /// legal actions. Returns `None` if the requested index is not directly legal (caller falls
+    /// back to `legal_actions_into` for out-of-mask safety).
+    pub(crate) fn resolve_single_rl_action(
+        &self,
+        reg: &RegistryV2,
+        who: u8,
+        target_idx: usize,
+    ) -> Option<LegalActionV2> {
+        use crate::action::{
+            IDX_DECLARE_END, IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE,
+            IDX_TUNE_BASE, PLAY_TARGETS_PER_CARD,
+        };
+        let p = &self.state.players[who as usize];
+        let act_slot = p.active_slot()?;
+        let active_ch = &p.characters[act_slot];
+        let useful_mask = p.useful_elem_mask(reg);
+        let mut filter_scratch: Option<(GameStateV2, EventBatchV2)> = None;
+        let mut mod_scratch: Option<GameStateV2> = None;
+
+        if target_idx == IDX_DECLARE_END {
+            return Some(LegalActionV2::DeclareEnd {
+                cost: ExactCost::ZERO,
+                is_fast: false,
+            });
+        }
+
+        // 0..3: SwitchActive
+        if (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&target_idx) {
+            let slot = target_idx - IDX_SWITCH_BASE;
+            let ch = p.characters.get(slot)?;
+            if !ch.alive || ch.uid == active_ch.uid {
+                return None;
+            }
+            let mut switch_base_cost = ExactCost::ZERO;
+            switch_base_cost.add(DiceKind::Void, 1);
+            let mod_arg = ModifyActionArg {
+                who,
+                action_kind: 0,
+                card_or_skill_uid: ch.uid,
+                card_or_skill_def: ch.def_idx,
+                skill_idx: INVALID_SKILL,
+                caller_uid: active_ch.uid,
+                caller_area: EntityArea {
+                    who,
+                    kind: AreaKind::Characters,
+                    host_uid: Uid::NONE,
+                },
+                target_uid: ch.uid,
+                target_area: EntityArea {
+                    who,
+                    kind: AreaKind::Characters,
+                    host_uid: Uid::NONE,
+                },
+                cost: switch_base_cost,
+                is_fast: false,
+                is_charged: false,
+                is_plunging: false,
+                snapshot_dice_cost: 1,
+            };
+            let (cost, is_fast) =
+                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+            if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
+                return None;
+            }
+            return Some(LegalActionV2::SwitchActive {
+                target_slot: slot as u8,
+                char_uid: ch.uid,
+                char_def_idx: ch.def_idx,
+                cost,
+                is_fast,
+            });
+        }
+
+        // 3..7 (innate skill) or 121 (Technique)
+        if (IDX_SKILL_BASE..IDX_PLAY_BASE).contains(&target_idx) || target_idx == IDX_TECHNIQUE {
+            if is_skill_disabled(reg, active_ch) {
+                return None;
+            }
+            let want_tech = target_idx == IDX_TECHNIQUE;
+            let want_slot = if want_tech {
+                0u8
+            } else {
+                (target_idx - IDX_SKILL_BASE) as u8
+            };
+            let mut tech_slot = 0u8;
+            let mut innate_slot = 0u8;
+            let skills = initiative_skills_of_player(reg, &self.state, who, false);
+            for &(caller_uid, caller_def_idx, skill_idx, is_technique) in skills.iter() {
+                let slot = if is_technique {
+                    let s = tech_slot;
+                    tech_slot += 1;
+                    s
+                } else {
+                    let s = innate_slot;
+                    innate_slot += 1;
+                    s
+                };
+                if is_technique != want_tech || (!want_tech && slot != want_slot) {
+                    continue;
+                }
+                let sk = &reg.skills[skill_idx as usize];
+                let Some(ic) = sk.init_cfg else {
+                    continue;
+                };
+                let caller_area = EntityArea {
+                    who,
+                    kind: AreaKind::Characters,
+                    host_uid: if is_technique {
+                        active_ch.uid
+                    } else {
+                        Uid::NONE
+                    },
+                };
+                let skill_ref = SkillRef {
+                    caller_uid,
+                    caller_area,
+                    caller_def_idx,
+                    skill_idx,
+                    owner_kind: sk.owner_kind,
+                    skill_kind: sk.skill_kind,
+                    ..SkillRef::default()
+                };
+                let (is_charged, is_plunging) =
+                    is_charged_plunging(reg, &self.state, who, skill_idx, PlungingKind::Eligible);
+                let candidates = get_skill_target_candidates(reg, &self.state, who, skill_idx);
+                for &(targets, target_len) in candidates.iter() {
+                    if !eval_filter_readonly(
+                        reg,
+                        &self.state,
+                        &mut filter_scratch,
+                        skill_ref,
+                        who,
+                        targets,
+                        target_len,
+                        is_charged,
+                        is_plunging,
+                    ) {
+                        continue;
+                    }
+                    let target_uid = if target_len > 0 {
+                        targets[0]
+                    } else {
+                        Uid::NONE
+                    };
+                    let target_area = find_entity_info(reg, &self.state, target_uid)
+                        .map_or(EntityArea::NONE, |i| i.area);
+                    let mod_arg = ModifyActionArg {
+                        who,
+                        action_kind: if is_technique { 3 } else { 2 },
+                        card_or_skill_uid: caller_uid,
+                        card_or_skill_def: caller_def_idx,
+                        skill_idx,
+                        caller_uid,
+                        caller_area,
+                        target_uid,
+                        target_area,
+                        cost: ic.required_cost,
+                        is_fast: ic.should_fast,
+                        is_charged,
+                        is_plunging,
+                        snapshot_dice_cost: ic.required_cost.dice_total(),
+                    };
+                    let (cost, is_fast) =
+                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+                    if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
+                        continue;
+                    }
+                    return Some(LegalActionV2::UseSkill {
+                        is_technique,
+                        skill_slot: slot,
+                        skill_idx,
+                        caller_uid,
+                        caller_def_idx,
+                        targets,
+                        target_len,
+                        cost,
+                        is_fast,
+                    });
+                }
+            }
+            return None;
+        }
+
+        // 7..57: PlayCard
+        if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&target_idx) {
+            let rel = target_idx - IDX_PLAY_BASE;
+            let hand_idx = rel / PLAY_TARGETS_PER_CARD;
+            let want_tslot = (rel % PLAY_TARGETS_PER_CARD) as u8;
+            let card = p.hands.get(hand_idx)?;
+            let ed = &reg.entities[card.def_idx as usize];
+            if ed.play_skill == INVALID_SKILL {
+                return None;
+            }
+            let (base_cost, _tuning_override, _disable_tuning, att_effectless) =
+                effective_card_cost(reg, &self.state, who, card.uid, card.def_idx);
+            let combat_event_effectless = p.combat_statuses.iter().any(|cs| {
+                (reg.entities[cs.def_idx as usize].tags & tag_bit::EVENT_EFFECTLESS) != 0
+            });
+            let will_be_effectless =
+                att_effectless || (combat_event_effectless && ed.kind == EntityKind::EventCard);
+            let sk = &reg.skills[ed.play_skill as usize];
+            let should_fast = sk.init_cfg.is_some_and(|c| c.should_fast);
+            let skill_ref = SkillRef {
+                caller_uid: card.uid,
+                caller_area: EntityArea {
+                    who,
+                    kind: AreaKind::Hands,
+                    host_uid: Uid::NONE,
+                },
+                caller_def_idx: card.def_idx,
+                skill_idx: ed.play_skill,
+                owner_kind: sk.owner_kind,
+                skill_kind: sk.skill_kind,
+                ..SkillRef::default()
+            };
+            let candidates =
+                get_play_card_target_candidates(reg, &self.state, who, card.def_idx, ed.play_skill);
+            for &(targets, target_len) in candidates.iter() {
+                if super::rl::target_uid_to_rl_slot(&self.state, who, targets, target_len)
+                    != want_tslot
+                {
+                    continue;
+                }
+                if !eval_filter_readonly(
+                    reg,
+                    &self.state,
+                    &mut filter_scratch,
+                    skill_ref,
+                    who,
+                    targets,
+                    target_len,
+                    false,
+                    false,
+                ) {
+                    continue;
+                }
+                let target_uid = if target_len > 0 {
+                    targets[0]
+                } else {
+                    Uid::NONE
+                };
+                let target_area = find_entity_info(reg, &self.state, target_uid)
+                    .map_or(EntityArea::NONE, |i| i.area);
+                let mod_arg = ModifyActionArg {
+                    who,
+                    action_kind: 1,
+                    card_or_skill_uid: card.uid,
+                    card_or_skill_def: card.def_idx,
+                    skill_idx: ed.play_skill,
+                    caller_uid: card.uid,
+                    caller_area: skill_ref.caller_area,
+                    target_uid,
+                    target_area,
+                    cost: base_cost,
+                    is_fast: should_fast,
+                    is_charged: false,
+                    is_plunging: false,
+                    snapshot_dice_cost: base_cost.dice_total(),
+                };
+                let (cost, is_fast) =
+                    self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+                if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
+                    continue;
+                }
+                return Some(LegalActionV2::PlayCard {
+                    hand_idx: hand_idx as u8,
+                    card_uid: card.uid,
+                    card_def_idx: card.def_idx,
+                    play_skill: ed.play_skill,
+                    targets,
+                    target_len,
+                    will_be_effectless,
+                    cost,
+                    is_fast,
+                });
+            }
+            return None;
+        }
+
+        // 57..67: ElementalTuning
+        if (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&target_idx) {
+            let hand_idx = target_idx - IDX_TUNE_BASE;
+            let card = p.hands.get(hand_idx)?;
+            let (_base_cost, tuning_override, disable_tuning, _att_effectless) =
+                effective_card_cost(reg, &self.state, who, card.uid, card.def_idx);
+            if disable_tuning {
+                return None;
+            }
+            let default_tuned =
+                tag_bit::element_from_tags(reg.characters[active_ch.def_idx as usize].tags);
+            let target_dice = if tuning_override != DiceKind::Void {
+                tuning_override
+            } else {
+                default_tuned
+            };
+            let allow_any_tuning = self.allow_tuning_any_dice[who as usize];
+            let mut tune_cost = ExactCost::ZERO;
+            tune_cost.add(DiceKind::Void, 1);
+            let mod_arg = ModifyActionArg {
+                who,
+                action_kind: 4,
+                card_or_skill_uid: card.uid,
+                card_or_skill_def: card.def_idx,
+                skill_idx: INVALID_SKILL,
+                caller_uid: card.uid,
+                caller_area: EntityArea {
+                    who,
+                    kind: AreaKind::Hands,
+                    host_uid: Uid::NONE,
+                },
+                target_uid: Uid::NONE,
+                target_area: EntityArea::NONE,
+                cost: tune_cost,
+                is_fast: true,
+                is_charged: false,
+                is_plunging: false,
+                snapshot_dice_cost: 1,
+            };
+            let (cost, is_fast) =
+                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+            if !can_afford_tuning(p.dice, cost, target_dice, allow_any_tuning, useful_mask) {
+                return None;
+            }
+            return Some(LegalActionV2::ElementalTuning {
+                hand_idx: hand_idx as u8,
+                card_uid: card.uid,
+                card_def_idx: card.def_idx,
+                target_dice,
+                allow_tuning_any_dice: allow_any_tuning,
+                cost,
+                is_fast,
+            });
+        }
+
+        None
     }
 
     /// Apply an external `game.mutate(...)` captured from Vitest test suites.

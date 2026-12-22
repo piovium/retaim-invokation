@@ -31,8 +31,9 @@ jobs:
         run: cargo test --workspace
       - name: Cargo check GPU backend (wgpu)
         run: cargo check -p retaim-ai --no-default-features --features wgpu
-      - name: Verify upstream metadata & decks
+      - name: Verify upstream metadata, schema codegen & decks
         run: |
+          cargo xtask codegen --check
           cargo xtask check-upstream
           cargo xtask check-decks
 
@@ -51,3 +52,42 @@ jobs:
           pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
       - name: TypeScript typecheck
         run: npm --prefix ts run typecheck
+
+  python-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-v2-x86-64-v2
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install CPU-only PyTorch trainer env & build retaim-py
+        working-directory: train
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff>=0.11" "maturin>=1.7,<2.0"
+          .venv/bin/maturin develop --manifest-path ../crates/retaim-py/Cargo.toml --release
+      - name: Lint and run Python unit tests
+        working-directory: train
+        run: |
+          .venv/bin/ruff check retaim_train tests
+          .venv/bin/python -m unittest discover -s tests -v
+      - name: Build retaim-ai (release-fast flex)
+        run: cargo build --profile release-fast -p retaim-ai --features flex
+      - name: Verify PyTorch <-> Burn safetensors parity (d=32)
+        working-directory: train
+        run: |
+          .venv/bin/python -m retaim_train.verify_parity \
+            --retaim-ai ../target/release-fast/retaim-ai \
+            --d-model 32 --heads 2 --layers 2

@@ -160,7 +160,12 @@ pub fn reroll_keep_mask_to_pool(dice: DicePoolV2, keep_mask: u8) -> DicePoolV2 {
 
 /// Map a `LegalActionV2` target UID into RL `target_slot` (`0` = none/self/fallback, `1..=3` = char slot `0..=2`, `1..=4` = support/summon slot `0..=3`).
 #[inline]
-fn target_uid_to_rl_slot(state: &GameStateV2, who: u8, targets: [Uid; 2], target_len: u8) -> u8 {
+pub(crate) fn target_uid_to_rl_slot(
+    state: &GameStateV2,
+    who: u8,
+    targets: [Uid; 2],
+    target_len: u8,
+) -> u8 {
     if target_len == 0 || targets[0].is_none() {
         return 0;
     }
@@ -364,17 +369,22 @@ impl GameV2 {
                     });
                     CoreActionV2::DeclareEnd
                 } else {
-                    let mut legal = FixedVec::<LegalActionV2, 128>::new();
-                    self.legal_actions_into(reg, &mut legal);
                     let target_idx = action.to_index().unwrap_or(IDX_DECLARE_END);
-                    let chosen = legal
-                        .as_slice()
-                        .iter()
-                        .find(|la| {
-                            legal_action_v2_to_rl_index(&self.state, who, la) == Some(target_idx)
-                        })
-                        .or_else(|| legal.as_slice().last())
-                        .copied();
+                    let chosen =
+                        self.resolve_single_rl_action(reg, who, target_idx)
+                            .or_else(|| {
+                                let mut legal = FixedVec::<LegalActionV2, 128>::new();
+                                self.legal_actions_into(reg, &mut legal);
+                                legal
+                                    .as_slice()
+                                    .iter()
+                                    .find(|la| {
+                                        legal_action_v2_to_rl_index(&self.state, who, la)
+                                            == Some(target_idx)
+                                    })
+                                    .or_else(|| legal.as_slice().last())
+                                    .copied()
+                            });
                     match chosen {
                         Some(LegalActionV2::UseSkill {
                             is_technique,
@@ -694,5 +704,87 @@ mod tests {
                 "game {g} did not finish in 400 steps"
             );
         }
+    }
+
+    #[test]
+    fn resolve_single_rl_action_matches_legal_actions_into_exact() {
+        let reg = &REGISTRY_V2;
+        let pool = crate::deck_pool::DeckPool::from_file(
+            reg,
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../decks/meta.toml"
+            )),
+        )
+        .expect("meta.toml");
+        let mut rng = MinStdRng::new(20261223);
+        let mut action_states_checked = 0usize;
+        let mut legal_buf = FixedVec::<LegalActionV2, 128>::new();
+        for g in 0..40usize {
+            let d0 = &pool.decks[g % pool.decks.len()];
+            let d1 = &pool.decks[(g + 3) % pool.decks.len()];
+            let mut game = GameV2::new_game(
+                reg,
+                d0.characters,
+                &d0.cards,
+                d1.characters,
+                &d1.cards,
+                GameConfigV2::default(),
+                (g as u32) + 101,
+            )
+            .expect("new_game");
+            let mut steps = 0usize;
+            while !game.state.is_terminal() && steps < 300 {
+                if let WaitingV2::Action { who } = game.state.waiting {
+                    game.legal_actions_into(reg, &mut legal_buf);
+                    let mut checked_any = false;
+                    for idx in 0..ACTION_SPACE_SIZE {
+                        let via_scan = legal_buf
+                            .as_slice()
+                            .iter()
+                            .find(|la| {
+                                legal_action_v2_to_rl_index(&game.state, who, la) == Some(idx)
+                            })
+                            .copied();
+                        let via_direct = game.resolve_single_rl_action(reg, who, idx);
+                        assert_eq!(
+                            via_direct, via_scan,
+                            "mismatch at game={g} step={steps} who={who} idx={idx}"
+                        );
+                        checked_any = true;
+                    }
+                    if checked_any {
+                        action_states_checked += 1;
+                    }
+                    // Also check clone_into == full state copy.
+                    let mut cloned = game;
+                    cloned.state.players[0].hands.clear();
+                    game.clone_into(&mut cloned);
+                    assert_eq!(cloned.state, game.state);
+                    assert_eq!(cloned.history, game.history);
+                }
+                let bits = game.legal_action_bits(reg);
+                let count = bits.count_ones() as usize;
+                let mut k = rng.next_bound(count.max(1));
+                let mut chosen = IDX_DECLARE_END;
+                for idx in 0..ACTION_SPACE_SIZE {
+                    if ((bits >> idx) & 1) != 0 {
+                        if k == 0 {
+                            chosen = idx;
+                            break;
+                        }
+                        k -= 1;
+                    }
+                }
+                let act = Action::from_index(chosen, game.state.waiting.is_choose_active())
+                    .expect("valid RL action");
+                game.step_rl(reg, act);
+                steps += 1;
+            }
+        }
+        assert!(
+            action_states_checked >= 1000,
+            "expected >= 1000 action states, got {action_states_checked}"
+        );
     }
 }

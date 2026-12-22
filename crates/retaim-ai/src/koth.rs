@@ -1150,14 +1150,10 @@ Options:
   --hide-deck                  Omit deck character names from public room title
   --reveal-deck                Include deck character names in public room title (default)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
-  --opp-oracle-leaf            Enable oracle leaf value on opponent search nodes
-  --ood-tail-thresh <f32>      OOD tail penalty threshold for SO-ISMCTS
-  --root-min-keep <n>          Min top-prior candidates kept by nucleus pruning (default: 2)
-  --opp-burst-tilt <f32>       Posterior tilt for unseen burst-staple cards (default: 0.0)
-  --adaptive-budget            Enable variance-aware adaptive early stopping
-  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
+{}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
-  -h, --help                   Show this help message and exit"
+  -h, --help                   Show this help message and exit",
+        crate::generated_cli::SEARCH_USAGE_LINES
     );
 }
 
@@ -1285,37 +1281,6 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
             "--hide-deck" => cfg.reveal_deck = false,
             "--reveal-deck" => cfg.reveal_deck = true,
             "--keep-forfeit" => cfg.keep_forfeit = true,
-            "--opp-oracle-leaf" => cfg.opp_oracle_leaf = true,
-            "--ood-tail-thresh" => {
-                let raw = require_flag_val(args, &mut i, arg)?;
-                cfg.ood_tail_threshold = raw
-                    .parse()
-                    .map_err(|_| format!("invalid --ood-tail-thresh: `{raw}`"))?;
-            }
-            "--root-min-keep" => {
-                let raw = require_flag_val(args, &mut i, arg)?;
-                cfg.root_min_keep = raw
-                    .parse::<usize>()
-                    .map_err(|_| format!("invalid --root-min-keep: `{raw}`"))?
-                    .max(2);
-            }
-            "--opp-burst-tilt" => {
-                let raw = require_flag_val(args, &mut i, arg)?;
-                cfg.opp_burst_tilt = raw
-                    .parse::<f32>()
-                    .map_err(|_| format!("invalid --opp-burst-tilt: `{raw}`"))?;
-            }
-            "--adaptive-budget" => cfg.adaptive_budget = true,
-            "--belief-hand-order" => cfg.belief_hand_order = true,
-            "--weight-opp-templates" => cfg.weight_opp_templates = true,
-            "--meucci-ep" => cfg.meucci_ep = true,
-            "--rpo-mcts" => cfg.rpo_mcts = true,
-            "--dro-beta" => {
-                let raw = require_flag_val(args, &mut i, arg)?;
-                cfg.dro_beta = raw
-                    .parse::<f32>()
-                    .map_err(|_| format!("invalid --dro-beta: `{raw}`"))?;
-            }
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
@@ -1323,7 +1288,49 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.share_id_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
             other => {
-                return Err(format!("unknown option `{other}`"));
+                let mut tmp_scfg = BeliefSearchConfig {
+                    num_worlds: cfg.search_worlds,
+                    sims_per_world: cfg.search_sims,
+                    max_considered_actions: cfg.search_max_actions,
+                    use_opp_oracle_leaf: cfg.opp_oracle_leaf,
+                    ood_tail_threshold: cfg.ood_tail_threshold,
+                    root_min_keep: cfg.root_min_keep,
+                    opp_burst_tilt: cfg.opp_burst_tilt,
+                    adaptive_budget: cfg.adaptive_budget,
+                    belief_hand_order: cfg.belief_hand_order,
+                    weight_opp_templates: cfg.weight_opp_templates,
+                    meucci_ep: cfg.meucci_ep,
+                    rpo_mcts: cfg.rpo_mcts,
+                    dro_beta: cfg.dro_beta,
+                    ..BeliefSearchConfig::default()
+                };
+                let val_opt = if crate::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
+                    Some(require_flag_val(args, &mut i, other)?)
+                } else {
+                    None
+                };
+                if crate::generated_cli::apply_search_flag(
+                    &mut tmp_scfg,
+                    other,
+                    "",
+                    val_opt.as_deref(),
+                )? {
+                    cfg.search_worlds = tmp_scfg.num_worlds;
+                    cfg.search_sims = tmp_scfg.sims_per_world;
+                    cfg.search_max_actions = tmp_scfg.max_considered_actions;
+                    cfg.opp_oracle_leaf = tmp_scfg.use_opp_oracle_leaf;
+                    cfg.ood_tail_threshold = tmp_scfg.ood_tail_threshold;
+                    cfg.root_min_keep = tmp_scfg.root_min_keep;
+                    cfg.opp_burst_tilt = tmp_scfg.opp_burst_tilt;
+                    cfg.adaptive_budget = tmp_scfg.adaptive_budget;
+                    cfg.belief_hand_order = tmp_scfg.belief_hand_order;
+                    cfg.weight_opp_templates = tmp_scfg.weight_opp_templates;
+                    cfg.meucci_ep = tmp_scfg.meucci_ep;
+                    cfg.rpo_mcts = tmp_scfg.rpo_mcts;
+                    cfg.dro_beta = tmp_scfg.dro_beta;
+                } else {
+                    return Err(format!("unknown option `{other}`"));
+                }
             }
         }
         i += 1;
@@ -1355,7 +1362,7 @@ fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<Resol
         let tag = cfg
             .tag
             .clone()
-            .unwrap_or_else(|| upd_num.map_or_else(|| "v5".to_string(), |u| format!("v5-u{u}")));
+            .unwrap_or_else(|| upd_num.map_or_else(|| "v6".to_string(), |u| format!("v6-u{u}")));
         return Ok(ResolvedModel {
             ckpt_path: direct.to_string_lossy().to_string(),
             tag,
@@ -1371,7 +1378,7 @@ fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<Resol
     let tmpl = cfg.checkpoint_template.to_string_lossy();
     let ckpt_path = tmpl.replace("{upd}", upd);
     let upd_num = upd.parse::<u64>().ok();
-    let tag = cfg.tag.clone().unwrap_or_else(|| format!("v5-u{upd}"));
+    let tag = cfg.tag.clone().unwrap_or_else(|| format!("v6-u{upd}"));
     Ok(ResolvedModel {
         ckpt_path,
         tag,

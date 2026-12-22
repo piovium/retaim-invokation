@@ -292,11 +292,8 @@ class TestRlMathContracts(unittest.TestCase):
         self.assertEqual(len(captured_eq_in), 1)
 
         ids_seen = captured_remapped[0]
-        # Char IDs [0..6] never drop
-        self.assertTrue(torch.equal(ids_seen[:, :6], tok[:, :6]))
-        # Non-char tokens [6..96] and char_equip_ids [96..120] dropped to 0
-        self.assertTrue((ids_seen[:, 6:96] == 0).all())
-        self.assertTrue((ids_seen[:, 96:] == 0).all())
+        # Raw IDs stay un-dropped before `_remap_dense_ids` so `STATIC_SEM` lookup stays intact.
+        self.assertTrue(torch.equal(ids_seen, torch.cat((tok, eq), dim=1)))
 
         # `char_equip_fc` input is cat((char_eq_sum [32], char_eq_sem_sum [64]))
         eq_in = captured_eq_in[0]
@@ -304,9 +301,12 @@ class TestRlMathContracts(unittest.TestCase):
         eq_sem_sum = eq_in[:, :, 32:]
         slot_vec = net.equip_slot_emb.weight.detach().view(1, 1, 4, 32)
         expected_slot_sum = (slot_vec * eq_present_expected).sum(dim=2)
-        # eq_sem dropped to 0 while slot_vec * eq_present_4d survived
-        self.assertTrue(torch.allclose(eq_sem_sum, torch.zeros_like(eq_sem_sum), atol=0.0))
+        expected_eq_sem_sum = (
+            net._lookup_static_sem(net._remap_dense_ids(eq), torch.float32).view(bsz, 6, 4, 64) * eq_present_expected
+        ).sum(dim=2)
+        # `eq_vec` drops to 0 while `slot_vec * eq_present_4d` and `eq_sem` BOTH survive!
         self.assertTrue(torch.allclose(eq_sum, expected_slot_sum, atol=1e-6))
+        self.assertTrue(torch.allclose(eq_sem_sum, expected_eq_sem_sum, atol=1e-6))
 
     def test_structural_muon_classifier_real_model(self) -> None:
         for use_relu_sq in (True, False):

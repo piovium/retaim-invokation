@@ -5485,6 +5485,7 @@ dependencies = [
  "burn",
  "ctrlc",
  "rayon",
+ "retaim-build-info",
  "retaim-core",
  "retaim-env",
  "retaim-proto",
@@ -5498,6 +5499,10 @@ dependencies = [
  "rayon",
  "retaim-core",
 ]
+
+[[package]]
+name = "retaim-build-info"
+version = "0.1.0"
 
 [[package]]
 name = "retaim-core"

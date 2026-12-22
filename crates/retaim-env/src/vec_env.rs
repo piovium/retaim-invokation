@@ -359,9 +359,10 @@ fn encode_slot_bf16(
 ) {
     let mut a_tmp = [0.0f32; ACTOR_OBS_DIM];
     let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
-    slot.legal_bits = encode_observation_f32_mask(
+    slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
         &REGISTRY_V2,
         &slot.game,
+        slot.legal_bits,
         &mut a_tmp,
         t_out.try_into().unwrap(),
         eq_out.try_into().unwrap(),
@@ -381,9 +382,10 @@ fn encode_slot_f32(
     c_dst: &mut [f32],
     m_out: &mut [f32],
 ) {
-    slot.legal_bits = encode_observation_f32_mask(
+    slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
         &REGISTRY_V2,
         &slot.game,
+        slot.legal_bits,
         a_dst.try_into().unwrap(),
         t_out.try_into().unwrap(),
         eq_out.try_into().unwrap(),
@@ -812,7 +814,7 @@ impl RustBatchEnv {
 
             let mut outcome = slot.game.step_rl(&REGISTRY_V2, action);
             if !outcome.terminal {
-                let _ = advance_forced_states(&mut slot.game);
+                slot.legal_bits = advance_forced_states(&mut slot.game);
                 if slot.game.state.is_terminal() {
                     outcome.terminal = true;
                     outcome.winner = slot.game.state.winner;
@@ -821,6 +823,8 @@ impl RustBatchEnv {
                     outcome.terminal = true;
                     outcome.winner = 255;
                 }
+            } else {
+                slot.legal_bits = 0;
             }
 
             if outcome.terminal {

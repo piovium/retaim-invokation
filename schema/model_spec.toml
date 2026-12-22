@@ -1,0 +1,190 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Single Source of Truth (SSOT) for Retaim Invokation tensor/token layout and
+# shared SO-ISMCTS search CLI flags across Rust, Python, and TypeScript.
+# Run `cargo xtask codegen` after editing; verified by `cargo xtask codegen --check`.
+
+schema_version = 6
+arch_name = "v6.0-final-alt-a1-qwen-g132"
+
+[dims]
+vocab_size = 8192
+dense_vocab_size = 5400
+dense_char_id_base = 1
+dense_entity_id_base = 200
+dense_skill_id_base = 1600
+static_sem_dim = 64
+global_feat_dim = 132
+token_feat_dim = 24
+char_equip_slots = 24
+privileged_dim = 64
+action_space_size = 122
+max_legal_actions = 80
+emb_dim = 32
+ptr_dim = 32
+hl_num_bins = 31
+hand_bank_feat_start = 14
+hand_bank_feat_end = 19
+
+[[tokens.core]]
+name = "MY_CHARS"
+len = 3
+
+[[tokens.core]]
+name = "OPP_CHARS"
+len = 3
+
+[[tokens.core]]
+name = "MY_HANDS"
+len = 10
+
+[[tokens.core]]
+name = "ACTIVE_SKILLS"
+len = 5
+
+[[tokens.core]]
+name = "MY_SUPPORTS"
+len = 4
+
+[[tokens.core]]
+name = "OPP_SUMMONS"
+len = 4
+
+[[tokens.core]]
+name = "GLOBAL_CLS"
+len = 1
+single = true
+
+[[tokens.core]]
+name = "MY_DECK"
+len = 1
+single = true
+
+[[tokens.core]]
+name = "REGISTER"
+len = 1
+single = true
+
+[[tokens.context]]
+name = "SELECT_CANDS"
+len = 5
+
+[[tokens.context]]
+name = "MY_SUMMONS"
+len = 4
+
+[[tokens.context]]
+name = "OPP_SUPPORTS"
+len = 4
+
+[[tokens.context]]
+name = "OPP_ACTIVE_SKILLS"
+len = 4
+
+[[tokens.context]]
+name = "MY_COMBAT_STATUS"
+len = 8
+
+[[tokens.context]]
+name = "OPP_COMBAT_STATUS"
+len = 8
+
+[[tokens.context]]
+name = "MY_CHAR_STATUS"
+len = 9
+
+[[tokens.context]]
+name = "OPP_CHAR_STATUS"
+len = 9
+
+[[tokens.context]]
+name = "OPP_KNOWN_HAND"
+len = 4
+
+[[tokens.context]]
+name = "HISTORY"
+len = 8
+
+[[tokens.context]]
+name = "OPP_DECK"
+len = 1
+single = true
+
+[[search_flags]]
+flag = "--search-worlds"
+field = "num_worlds"
+ty = "usize"
+help = "SO-ISMCTS worlds (1..=32)"
+
+[[search_flags]]
+flag = "--search-sims"
+field = "sims_per_world"
+ty = "usize"
+help = "SO-ISMCTS sims per world"
+
+[[search_flags]]
+flag = "--search-max-actions"
+field = "max_considered_actions"
+ty = "usize"
+help = "SO-ISMCTS max root actions"
+
+[[search_flags]]
+flag = "--ood-tail-thresh"
+field = "ood_tail_threshold"
+ty = "f32"
+help = "OOD tail penalty threshold for SO-ISMCTS"
+
+[[search_flags]]
+flag = "--root-min-keep"
+field = "root_min_keep"
+ty = "usize"
+help = "Min top-prior candidates kept by nucleus pruning (default: 2)"
+
+[[search_flags]]
+flag = "--opp-burst-tilt"
+field = "opp_burst_tilt"
+ty = "f32"
+help = "Posterior tilt for unseen burst-staple cards (default: 0.0)"
+
+[[search_flags]]
+flag = "--dro-beta"
+field = "dro_beta"
+ty = "f32"
+help = "Finalist SDE-ERM beta (default: 0.0)"
+
+[[search_flags]]
+flag = "--opp-oracle-leaf"
+field = "use_opp_oracle_leaf"
+ty = "bool"
+help = "Enable oracle leaf value on opponent search nodes"
+
+[[search_flags]]
+flag = "--adaptive-budget"
+field = "adaptive_budget"
+ty = "bool"
+help = "Enable variance-aware adaptive early stopping"
+
+[[search_flags]]
+flag = "--belief-hand-order"
+field = "belief_hand_order"
+ty = "bool"
+help = "Enable tempered Belief Head hand-vs-pile ordering"
+
+[[search_flags]]
+flag = "--weight-opp-templates"
+field = "weight_opp_templates"
+ty = "bool"
+help = "Weight opponent deck templates by deck.weight"
+
+[[search_flags]]
+flag = "--meucci-ep"
+field = "meucci_ep"
+ty = "bool"
+help = "Enable ESS-floored Meucci Entropy Pooling over Belief Head"
+
+[[search_flags]]
+flag = "--rpo-mcts"
+field = "rpo_mcts"
+ty = "bool"
+help = "Enable chi^2-regularized RPO-MCTS selection at interior nodes"

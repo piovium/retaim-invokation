@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/retaim-build-info",
   "crates/retaim-core",
   "crates/retaim-env",
   "crates/retaim-proto",
@@ -27,6 +28,7 @@ suspicious = { level = "deny", priority = -1 }
 correctness = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+retaim-build-info = { path = "crates/retaim-build-info" }
 retaim-core = { path = "crates/retaim-core" }
 retaim-env = { path = "crates/retaim-env" }
 retaim-proto = { path = "crates/retaim-proto" }
@@ -41,9 +43,22 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 ctrlc = { version = "3.4", features = ["termination"] }
 burn = { version = "0.22.1", default-features = false, features = ["std", "safetensors"] }
 
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.retaim-core]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 # Keep unwinding enabled so `catch_unwind` and `WorkerDeathGuard` work in release `retaim-ai koth`.
 panic = "unwind"
+
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true
+debug = "line-tables-only"

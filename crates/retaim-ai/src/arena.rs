@@ -7,9 +7,10 @@
 // - Wilson 95% CI, Elo delta + 95% CI, pair outcomes (`2-0 / 1-1 / 0-2`), exact two-sided McNemar
 // - Per-side mean move latency and terminal MC `V_pub` calibration (Brier score & 10-bin ECE)
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
@@ -154,6 +155,28 @@ pub struct ArenaConfig {
     pub num_games: usize,
     pub seed: u64,
     pub out_path: Option<String>,
+    pub precision: Option<String>,
+    pub no_ledger: bool,
+}
+
+fn compile_time_backend() -> &'static str {
+    if cfg!(feature = "metal") {
+        "metal"
+    } else if cfg!(feature = "cuda") {
+        "cuda"
+    } else if cfg!(feature = "amx") {
+        "amx"
+    } else if cfg!(feature = "wgpu") {
+        "wgpu"
+    } else {
+        "flex"
+    }
+}
+
+fn utc_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -809,8 +832,26 @@ pub fn run_arena(
     );
     println!("============================================================");
 
+    let wall_time_s = t_start.elapsed().as_secs_f64();
+    let provenance = json!({
+        "timestamp_utc_s": utc_epoch_secs(),
+        "git_sha": retaim_build_info::git_sha(),
+        "build_utc": retaim_build_info::build_utc(),
+        "backend": compile_time_backend(),
+        "precision": cfg.precision.as_deref().unwrap_or("default"),
+        "schema_hash": format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH),
+        "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
+        "wall_time_s": wall_time_s,
+        "ckpt_a": cfg.ckpt_a,
+        "ckpt_b": cfg.ckpt_b,
+        "decks": deck_pool.source,
+        "seed": cfg.seed,
+        "games": total_games,
+    });
+
     if let Some(ref out_path) = cfg.out_path {
         let payload = json!({
+            "provenance": provenance,
             "config": {
                 "ckpt_a": cfg.ckpt_a,
                 "ckpt_b": cfg.ckpt_b,
@@ -920,6 +961,52 @@ pub fn run_arena(
         fs::write(p, body)
             .unwrap_or_else(|e| panic!("failed to write arena report {}: {e}", p.display()));
         println!("[Arena] Wrote JSON report -> {}", p.display());
+    }
+
+    let ledger_disabled = cfg.no_ledger
+        || cfg!(test)
+        || std::env::var("RETAIM_NO_LEDGER")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if !ledger_disabled {
+        let ledger_path = Path::new("runs/ledger.jsonl");
+        let ledger_entry = json!({
+            "kind": "arena",
+            "provenance": provenance,
+            "side_a": cfg.side_a.label(),
+            "side_b": cfg.side_b.label(),
+            "a_wins": report.a_wins,
+            "a_losses": report.a_losses,
+            "draws": report.draws,
+            "a_score": report.a_score,
+            "elo_delta": report.elo_delta,
+            "elo_ci_95": [report.elo_ci_95.0, report.elo_ci_95.1],
+            "mcnemar_p": report.mcnemar_p_two_sided,
+            "mean_rounds": report.mean_rounds,
+            "mean_ms_per_move_a": report.mean_ms_per_move_a,
+            "mean_ms_per_move_b": report.mean_ms_per_move_b,
+            "brier_a": cal_rep_a.brier,
+            "ece_a": cal_rep_a.ece,
+            "brier_b": cal_rep_b.brier,
+            "ece_b": cal_rep_b.ece,
+            "out_path": cfg.out_path,
+        });
+        let write_res = (|| -> std::io::Result<()> {
+            if let Some(parent) = ledger_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(ledger_path)?;
+            writeln!(f, "{ledger_entry}")
+        })();
+        if let Err(e) = write_res {
+            eprintln!(
+                "[Arena] warning: failed to append {}: {e}",
+                ledger_path.display()
+            );
+        }
     }
 
     report

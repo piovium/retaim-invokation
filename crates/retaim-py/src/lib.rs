@@ -597,6 +597,7 @@ fn upstream_info() -> (String, String) {
 #[pymodule]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
+    m.add("SCHEMA_HASH", retaim_core::generated_schema::SCHEMA_HASH)?;
     m.add("SAFETENSORS_DIMS_STR", SAFETENSORS_DIMS_STR)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
     m.add("ACTOR_OBS_DIM", ACTOR_OBS_DIM)?;

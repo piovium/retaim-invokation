@@ -8,9 +8,7 @@ pub mod decks;
 pub mod rl_targets;
 pub mod vec_env;
 
-pub const ARCH_NAME: &str = "v6.0-final-alt-a1-qwen-g132";
-/// Expected tensor-shape contract stored in `.safetensors` `__metadata__["dims"]`.
-pub const SAFETENSORS_DIMS_STR: &str = "2436,96,24,122,64,64";
+pub use retaim_core::generated_schema::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 pub const UPSTREAM_TOML: &str = include_str!("../../../UPSTREAM.toml");
 
 pub fn parse_upstream_field(key: &str) -> String {

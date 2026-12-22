@@ -16,6 +16,7 @@ cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
 wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
 
 [dependencies]
+retaim-build-info = { workspace = true }
 retaim-core = { workspace = true }
 retaim-env = { workspace = true }
 retaim-proto = { workspace = true }
