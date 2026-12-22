@@ -215,15 +215,27 @@ function truncateChars(str: string, maxLen: number): string {
   return chars.length <= maxLen ? str : chars.slice(0, maxLen).join("");
 }
 
+const TITLE_QUOTE_OR_BRACKET_RE = /^[「」『』“”‘’"'（）()【】[\]《》·\s]+$/;
+
+function cleanDeckLabel(baseLabel: string): string {
+  return baseLabel.replace(/[「」『』]/g, "");
+}
+
 function shortDeckTag(baseLabel: string): string {
   const parts = baseLabel
     .split("/")
     .map((p) => p.trim())
     .filter(Boolean);
   if (parts.length >= 2) {
-    return parts.map((p) => Array.from(p)[0] ?? "").join("");
+    return parts
+      .map((p) => {
+        const chars = Array.from(p);
+        return chars.find((ch) => !TITLE_QUOTE_OR_BRACKET_RE.test(ch)) ?? chars[0] ?? "";
+      })
+      .join("");
   }
-  return truncateChars(baseLabel, 3);
+  const cleaned = baseLabel.replace(/[「」『』“”‘’"'（）()【】[\]《》]/g, "");
+  return truncateChars(cleaned, 3);
 }
 
 const BACKOFF_BASE_MS = 15_000;
@@ -372,7 +384,7 @@ while (!stopping) {
   if (!(await waitForServer())) break;
   const { ckpt, tag, updNum } = resolveCheckpointAndTag(cfg, updPath);
   const deck = readSlotDeck(slotDeckPath);
-  const baseLabel = (deck.label || "通用").replace(/^克隆:/, "");
+  const baseLabel = cleanDeckLabel((deck.label || "通用").replace(/^克隆:/, ""));
   const streak = Math.max(0, Math.floor(deck.win_streak ?? 0));
   let rawRoomName: string;
   if (cfg.revealDeck) {

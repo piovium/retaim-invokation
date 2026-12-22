@@ -359,6 +359,39 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+fn is_title_quote_or_bracket(ch: char) -> bool {
+    matches!(
+        ch,
+        '「' | '」'
+            | '『'
+            | '』'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '"'
+            | '\''
+            | '（'
+            | '）'
+            | '('
+            | ')'
+            | '【'
+            | '】'
+            | '['
+            | ']'
+            | '《'
+            | '》'
+    )
+}
+
+/// Strip corner/book quotes from display deck labels (e.g. `「女士」` -> `女士`).
+pub fn clean_deck_label(base_label: &str) -> String {
+    base_label
+        .chars()
+        .filter(|ch| !matches!(ch, '「' | '」' | '『' | '』'))
+        .collect()
+}
+
 /// Derive short slash-initials tag matching `ts/src/koth/koth_room.ts::shortDeckTag`.
 pub fn short_deck_tag(base_label: &str) -> String {
     let parts: Vec<&str> = base_label
@@ -369,10 +402,18 @@ pub fn short_deck_tag(base_label: &str) -> String {
     if parts.len() >= 2 {
         parts
             .into_iter()
-            .filter_map(|p| p.chars().next())
+            .filter_map(|p| {
+                p.chars()
+                    .find(|ch| !ch.is_whitespace() && !is_title_quote_or_bracket(*ch) && *ch != '·')
+                    .or_else(|| p.chars().next())
+            })
             .collect::<String>()
     } else {
-        truncate_chars(base_label, 3)
+        let cleaned: String = base_label
+            .chars()
+            .filter(|ch| !is_title_quote_or_bracket(*ch))
+            .collect();
+        truncate_chars(&cleaned, 3)
     }
 }
 
@@ -384,14 +425,15 @@ pub fn format_room_title(
     tag: &str,
     reveal_deck: bool,
 ) -> String {
+    let cleaned_label = clean_deck_label(base_label);
     let raw = if reveal_deck {
-        let short_tag = short_deck_tag(base_label);
+        let short_tag = short_deck_tag(&cleaned_label);
         let front = if streak >= 1 {
             format!("#{slot}🔥{streak} {short_tag}")
         } else {
             format!("#{slot} {short_tag}")
         };
-        format!("{front} · Retaim {tag} {base_label}")
+        format!("{front} · Retaim {tag} {cleaned_label}")
     } else {
         let front = if streak >= 1 {
             format!("#{slot}🔥{streak}")
@@ -2467,5 +2509,19 @@ mod tests {
             "shutdown wakeup must not wait full poll interval"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_deck_tag_and_room_title_strip_corner_quotes() {
+        let raw_label = "愚人众·霜/「女士」/雷电将军";
+        assert_eq!(short_deck_tag(raw_label), "愚女雷");
+        assert_eq!(short_deck_tag("「女士」"), "女士");
+        let title = format_room_title(4, raw_label, 0, "v6-u2000", true);
+        assert!(title.contains("愚女雷"), "unexpected title: {title}");
+        assert!(
+            title.contains("愚人众·霜/女士/雷电将军"),
+            "unexpected title: {title}"
+        );
+        assert!(!title.contains('「') && !title.contains('」'));
     }
 }
