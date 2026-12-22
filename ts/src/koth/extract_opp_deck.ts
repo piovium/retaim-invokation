@@ -254,11 +254,11 @@ function getDefId(obj: unknown): number | null {
 }
 
 function charDisplayLabel(characters: readonly number[], chsNames: Record<string, string>): string {
-  const shortNames = characters.map((id) => {
+  const names = characters.map((id) => {
     const raw = chsNames[String(id)] || String(id);
-    return raw.length > 5 ? raw.slice(0, 5) : raw;
+    return raw.replace(/[「」『』]/g, "");
   });
-  return shortNames.join("/");
+  return names.join("/");
 }
 
 interface ThinkMatchEnd {

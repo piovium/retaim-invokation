@@ -392,6 +392,129 @@ pub fn clean_deck_label(base_label: &str) -> String {
         .collect()
 }
 
+/// Community 50-character single-glyph alias table keyed by official character ID.
+/// Using official IDs avoids legacy 5-char truncation collisions (e.g. `黑蛇骑士·` 2504 vs 2604).
+pub fn char_short_alias_by_id(char_id: u32) -> Option<&'static str> {
+    Some(match char_id {
+        1102 => "猫", // 迪奥娜
+        1107 => "鹤", // 申鹤
+        1204 => "公", // 达达利亚
+        1205 => "心", // 珊瑚宫心海
+        1210 => "龙", // 那维莱特
+        1217 => "少", // 哥伦比娅
+        1301 => "卢", // 迪卢克
+        1314 => "仆", // 阿蕾奇诺
+        1401 => "皇", // 菲谢尔
+        1402 => "狼", // 雷泽
+        1417 => "机", // 伊涅芙
+        1418 => "灯", // 菲林斯
+        1505 => "万", // 枫原万叶
+        1506 => "散", // 流浪者
+        1605 => "斗", // 荒泷一斗
+        1703 => "草", // 纳西妲
+        1706 => "海", // 艾尔海森
+        1707 => "猫", // 绮良良
+        1710 => "调", // 艾梅莉埃
+        1711 => "鹿", // 菈乌玛
+        2101 => "萤", // 愚人众·冰萤术士
+        2102 => "女", // 「女士」
+        2104 => "霜", // 愚人众·霜役人
+        2202 => "镜", // 愚人众·藏镜仕女
+        2203 => "水", // 深渊使徒·激流
+        2204 => "鲸", // 吞星之鲸
+        2207 => "鳄", // 圣骸角鳄
+        2208 => "水", // 无相之水
+        2301 => "债", // 愚人众·火之债务处理人
+        2302 => "渊", // 深渊咏者·渊火
+        2303 => "炽", // 镀金旅团·炽沙叙事人
+        2304 => "蟹", // 铁甲熔火帝皇
+        2305 => "火", // 蚀灭的源焰之主
+        2401 => "拳", // 无相之雷
+        2402 => "权", // 雷音权现
+        2403 => "马", // 千年珍珠骏麟
+        2404 => "萤", // 愚人众·雷萤术士
+        2405 => "蝎", // 圣骸毒蝎
+        2406 => "雷", // 深渊咏者·紫电
+        2501 => "剑", // 魔偶剑鬼
+        2502 => "风", // 特瓦林
+        2503 => "蛇", // 圣骸飞蛇
+        2504 => "斩", // 黑蛇骑士·斩风之剑
+        2602 => "龙", // 若陀龙王
+        2603 => "狗", // 黄金王兽
+        2604 => "摧", // 黑蛇骑士·摧岩之钺
+        2701 => "鸡", // 翠翎恐蕈
+        2703 => "叶", // 镀金旅团·叶轮舞者
+        2704 => "山", // 贪食匿叶龙山王
+        2705 => "虎", // 圣骸牙兽
+        _ => return None,
+    })
+}
+
+/// Community 50-character single-glyph alias table keyed by full CHS name
+/// (plus unambiguous legacy 5-char truncated prefixes from earlier `slot*_deck.json` files).
+pub fn char_short_alias_by_name(raw: &str) -> Option<&'static str> {
+    let cleaned = clean_deck_label(raw.trim());
+    Some(match cleaned.as_str() {
+        "迪奥娜" => "猫",
+        "申鹤" => "鹤",
+        "达达利亚" => "公",
+        "珊瑚宫心海" => "心",
+        "那维莱特" => "龙",
+        "哥伦比娅" => "少",
+        "迪卢克" => "卢",
+        "阿蕾奇诺" => "仆",
+        "菲谢尔" => "皇",
+        "雷泽" => "狼",
+        "伊涅芙" => "机",
+        "菲林斯" => "灯",
+        "枫原万叶" => "万",
+        "流浪者" => "散",
+        "荒泷一斗" => "斗",
+        "纳西妲" => "草",
+        "艾尔海森" => "海",
+        "绮良良" => "猫",
+        "艾梅莉埃" => "调",
+        "菈乌玛" => "鹿",
+        "愚人众·冰萤术士" | "愚人众·冰" => "萤",
+        "女士" => "女",
+        "愚人众·霜役人" | "愚人众·霜" => "霜",
+        "愚人众·藏镜仕女" | "愚人众·藏" => "镜",
+        "深渊使徒·激流" | "深渊使徒·" => "水",
+        "吞星之鲸" => "鲸",
+        "圣骸角鳄" => "鳄",
+        "无相之水" => "水",
+        "愚人众·火之债务处理人" | "愚人众·火" => "债",
+        "深渊咏者·渊火" | "深渊咏者·渊" => "渊",
+        "镀金旅团·炽沙叙事人" | "镀金旅团·炽" => "炽",
+        "铁甲熔火帝皇" | "铁甲熔火帝" => "蟹",
+        "蚀灭的源焰之主" | "蚀灭的源焰" => "火",
+        "无相之雷" => "拳",
+        "雷音权现" => "权",
+        "千年珍珠骏麟" | "千年珍珠骏" => "马",
+        "愚人众·雷萤术士" | "愚人众·雷" => "萤",
+        "圣骸毒蝎" => "蝎",
+        "深渊咏者·紫电" | "深渊咏者·紫" => "雷",
+        "魔偶剑鬼" => "剑",
+        "特瓦林" => "风",
+        "圣骸飞蛇" => "蛇",
+        "黑蛇骑士·斩风之剑" => "斩",
+        "若陀龙王" => "龙",
+        "黄金王兽" => "狗",
+        "黑蛇骑士·摧岩之钺" => "摧",
+        "翠翎恐蕈" => "鸡",
+        "镀金旅团·叶轮舞者" | "镀金旅团·叶" => "叶",
+        "贪食匿叶龙山王" | "贪食匿叶龙" => "山",
+        "圣骸牙兽" => "虎",
+        _ => return None,
+    })
+}
+
+fn first_clean_glyph(part: &str) -> Option<char> {
+    part.chars()
+        .find(|ch| !ch.is_whitespace() && !is_title_quote_or_bracket(*ch) && *ch != '·')
+        .or_else(|| part.chars().next())
+}
+
 /// Derive short slash-initials tag matching `ts/src/koth/koth_room.ts::shortDeckTag`.
 pub fn short_deck_tag(base_label: &str) -> String {
     let parts: Vec<&str> = base_label
@@ -400,20 +523,66 @@ pub fn short_deck_tag(base_label: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect();
     if parts.len() >= 2 {
-        parts
-            .into_iter()
-            .filter_map(|p| {
-                p.chars()
-                    .find(|ch| !ch.is_whitespace() && !is_title_quote_or_bracket(*ch) && *ch != '·')
-                    .or_else(|| p.chars().next())
-            })
-            .collect::<String>()
+        let mut out = String::new();
+        for p in parts {
+            if let Some(alias) = char_short_alias_by_name(p) {
+                out.push_str(alias);
+            } else if let Some(ch) = first_clean_glyph(p) {
+                out.push(ch);
+            }
+        }
+        out
+    } else if let Some(alias) = char_short_alias_by_name(base_label) {
+        alias.to_string()
     } else {
         let cleaned: String = base_label
             .chars()
             .filter(|ch| !is_title_quote_or_bracket(*ch))
             .collect();
         truncate_chars(&cleaned, 3)
+    }
+}
+
+/// Derive short deck tag preferring exact official character IDs (immune to legacy truncation).
+pub fn short_deck_tag_for_chars(
+    chars: &[u32; 3],
+    base_label: &str,
+    names_map: &HashMap<String, String>,
+) -> String {
+    let label_parts: Vec<&str> = base_label
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut out = String::new();
+    for (idx, &cid) in chars.iter().enumerate() {
+        if let Some(alias) = char_short_alias_by_id(cid) {
+            out.push_str(alias);
+            continue;
+        }
+        let cid_key = cid.to_string();
+        if let Some(name) = names_map.get(&cid_key).map(String::as_str)
+            && !name.is_empty()
+        {
+            if let Some(alias) = char_short_alias_by_name(name) {
+                out.push_str(alias);
+            } else if let Some(ch) = first_clean_glyph(name) {
+                out.push(ch);
+            }
+            continue;
+        }
+        if let Some(part) = label_parts.get(idx) {
+            if let Some(alias) = char_short_alias_by_name(part) {
+                out.push_str(alias);
+            } else if let Some(ch) = first_clean_glyph(part) {
+                out.push(ch);
+            }
+        }
+    }
+    if out.is_empty() {
+        short_deck_tag(base_label)
+    } else {
+        out
     }
 }
 
@@ -436,6 +605,7 @@ fn is_compact_koth_bot_name(name: &str) -> bool {
 }
 
 /// Build the public KOTH room title capped at 60 Unicode scalar values.
+#[cfg(test)]
 pub fn format_room_title(
     slot: usize,
     base_label: &str,
@@ -452,6 +622,32 @@ pub fn format_room_title(
     };
     let raw = if reveal_deck {
         let short_tag = short_deck_tag(&cleaned_label);
+        format!("{prefix}{short_tag}{version}")
+    } else {
+        format!("{prefix}{version}")
+    };
+    truncate_chars(&raw, 60)
+}
+
+/// Build the public KOTH room title preferring official character IDs for single-glyph aliases.
+pub fn format_room_title_for_chars(
+    slot: usize,
+    chars: &[u32; 3],
+    base_label: &str,
+    streak: u32,
+    tag: &str,
+    reveal_deck: bool,
+    names_map: &HashMap<String, String>,
+) -> String {
+    let cleaned_label = clean_deck_label(base_label);
+    let version = compact_version_tag(tag);
+    let prefix = if streak >= 1 {
+        format!("#{slot}🔥{streak}")
+    } else {
+        format!("#{slot}")
+    };
+    let raw = if reveal_deck {
+        let short_tag = short_deck_tag_for_chars(chars, &cleaned_label, names_map);
         format!("{prefix}{short_tag}{version}")
     } else {
         format!("{prefix}{version}")
@@ -626,7 +822,7 @@ fn char_display_label(
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&key);
-            truncate_chars(raw, 5)
+            clean_deck_label(raw)
         })
         .collect::<Vec<_>>()
         .join("/")
@@ -1619,7 +1815,15 @@ fn run_slot_loop(
         let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
         let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
         let streak = deck_cfg.win_streak;
-        let room_name = format_room_title(slot, base_label, streak, &model.tag, cfg.reveal_deck);
+        let room_name = format_room_title_for_chars(
+            slot,
+            &chars,
+            base_label,
+            streak,
+            &model.tag,
+            cfg.reveal_deck,
+            names_map,
+        );
         let ckpt_name = Path::new(&model.ckpt_path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2126,7 +2330,7 @@ mod tests {
 
     #[test]
     fn room_title_truncation_and_short_deck_tag() {
-        assert_eq!(short_deck_tag("菲林斯/法尔伽/哥伦比娅"), "菲法哥");
+        assert_eq!(short_deck_tag("菲林斯/法尔伽/哥伦比娅"), "灯法少");
         assert_eq!(short_deck_tag("单卡组长名字"), "单卡组");
         assert_eq!(compact_version_tag("v6-u2000"), "v6u2000");
         assert_eq!(compact_version_tag("v6u2000"), "v6u2000");
@@ -2136,11 +2340,11 @@ mod tests {
         );
         assert_eq!(
             format_room_title(1, "菲林斯/法尔伽/哥伦比娅", 3, "v5-u5725", true),
-            "#1🔥3菲法哥v5u5725"
+            "#1🔥3灯法少v5u5725"
         );
         assert_eq!(
             format_room_title(4, "菲林斯/法尔伽/哥伦比娅", 0, "v5-u5725", true),
-            "#4菲法哥v5u5725"
+            "#4灯法少v5u5725"
         );
 
         let long_tag = "v".to_string() + &"6".repeat(70);
@@ -2545,12 +2749,90 @@ mod tests {
     #[test]
     fn short_deck_tag_and_room_title_strip_corner_quotes() {
         let raw_label = "愚人众·霜/「女士」/雷电将军";
-        assert_eq!(short_deck_tag(raw_label), "愚女雷");
-        assert_eq!(short_deck_tag("「女士」"), "女士");
+        assert_eq!(short_deck_tag(raw_label), "霜女雷");
+        assert_eq!(short_deck_tag("「女士」"), "女");
         let title = format_room_title(4, raw_label, 0, "v6-u2000", true);
-        assert_eq!(title, "#4愚女雷v6u2000");
+        assert_eq!(title, "#4霜女雷v6u2000");
         assert!(!title.contains('「') && !title.contains('」'));
         assert!(!title.contains(char::is_whitespace));
+    }
+
+    #[test]
+    fn char_short_alias_covers_all_50_entries_and_disambiguates_black_serpent_knights() {
+        let table: &[(u32, &str, &str)] = &[
+            (1102, "迪奥娜", "猫"),
+            (1107, "申鹤", "鹤"),
+            (1204, "达达利亚", "公"),
+            (1205, "珊瑚宫心海", "心"),
+            (1210, "那维莱特", "龙"),
+            (1217, "哥伦比娅", "少"),
+            (1301, "迪卢克", "卢"),
+            (1314, "阿蕾奇诺", "仆"),
+            (1401, "菲谢尔", "皇"),
+            (1402, "雷泽", "狼"),
+            (1417, "伊涅芙", "机"),
+            (1418, "菲林斯", "灯"),
+            (1505, "枫原万叶", "万"),
+            (1506, "流浪者", "散"),
+            (1605, "荒泷一斗", "斗"),
+            (1703, "纳西妲", "草"),
+            (1706, "艾尔海森", "海"),
+            (1707, "绮良良", "猫"),
+            (1710, "艾梅莉埃", "调"),
+            (1711, "菈乌玛", "鹿"),
+            (2101, "愚人众·冰萤术士", "萤"),
+            (2102, "「女士」", "女"),
+            (2104, "愚人众·霜役人", "霜"),
+            (2202, "愚人众·藏镜仕女", "镜"),
+            (2203, "深渊使徒·激流", "水"),
+            (2204, "吞星之鲸", "鲸"),
+            (2207, "圣骸角鳄", "鳄"),
+            (2208, "无相之水", "水"),
+            (2301, "愚人众·火之债务处理人", "债"),
+            (2302, "深渊咏者·渊火", "渊"),
+            (2303, "镀金旅团·炽沙叙事人", "炽"),
+            (2304, "铁甲熔火帝皇", "蟹"),
+            (2305, "蚀灭的源焰之主", "火"),
+            (2401, "无相之雷", "拳"),
+            (2402, "雷音权现", "权"),
+            (2403, "千年珍珠骏麟", "马"),
+            (2404, "愚人众·雷萤术士", "萤"),
+            (2405, "圣骸毒蝎", "蝎"),
+            (2406, "深渊咏者·紫电", "雷"),
+            (2501, "魔偶剑鬼", "剑"),
+            (2502, "特瓦林", "风"),
+            (2503, "圣骸飞蛇", "蛇"),
+            (2504, "黑蛇骑士·斩风之剑", "斩"),
+            (2602, "若陀龙王", "龙"),
+            (2603, "黄金王兽", "狗"),
+            (2604, "黑蛇骑士·摧岩之钺", "摧"),
+            (2701, "翠翎恐蕈", "鸡"),
+            (2703, "镀金旅团·叶轮舞者", "叶"),
+            (2704, "贪食匿叶龙山王", "山"),
+            (2705, "圣骸牙兽", "虎"),
+        ];
+        assert_eq!(table.len(), 50);
+        for &(id, name, expected) in table {
+            assert_eq!(char_short_alias_by_id(id), Some(expected), "id={id}");
+            assert_eq!(
+                char_short_alias_by_name(name),
+                Some(expected),
+                "name={name}"
+            );
+        }
+        let empty_names = HashMap::new();
+        assert_eq!(
+            format_room_title_for_chars(
+                1,
+                &[2504, 2604, 2301],
+                "黑蛇骑士·/黑蛇骑士·/愚人众·火",
+                0,
+                "v6-u2000",
+                true,
+                &empty_names,
+            ),
+            "#1斩摧债v6u2000"
+        );
     }
 
     #[test]

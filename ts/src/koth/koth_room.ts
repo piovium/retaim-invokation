@@ -221,6 +221,74 @@ function cleanDeckLabel(baseLabel: string): string {
   return baseLabel.replace(/[「」『』]/g, "");
 }
 
+// Community 50-character single-glyph alias table (plus unambiguous legacy 5-char truncated prefixes).
+const CHAR_SHORT_ALIASES: Readonly<Record<string, string>> = {
+  迪奥娜: "猫",
+  申鹤: "鹤",
+  达达利亚: "公",
+  珊瑚宫心海: "心",
+  那维莱特: "龙",
+  哥伦比娅: "少",
+  迪卢克: "卢",
+  阿蕾奇诺: "仆",
+  菲谢尔: "皇",
+  雷泽: "狼",
+  伊涅芙: "机",
+  菲林斯: "灯",
+  枫原万叶: "万",
+  流浪者: "散",
+  荒泷一斗: "斗",
+  纳西妲: "草",
+  艾尔海森: "海",
+  绮良良: "猫",
+  艾梅莉埃: "调",
+  菈乌玛: "鹿",
+  "愚人众·冰萤术士": "萤",
+  "愚人众·冰": "萤",
+  女士: "女",
+  "愚人众·霜役人": "霜",
+  "愚人众·霜": "霜",
+  "愚人众·藏镜仕女": "镜",
+  "愚人众·藏": "镜",
+  "深渊使徒·激流": "水",
+  "深渊使徒·": "水",
+  吞星之鲸: "鲸",
+  圣骸角鳄: "鳄",
+  无相之水: "水",
+  "愚人众·火之债务处理人": "债",
+  "愚人众·火": "债",
+  "深渊咏者·渊火": "渊",
+  "深渊咏者·渊": "渊",
+  "镀金旅团·炽沙叙事人": "炽",
+  "镀金旅团·炽": "炽",
+  铁甲熔火帝皇: "蟹",
+  铁甲熔火帝: "蟹",
+  蚀灭的源焰之主: "火",
+  蚀灭的源焰: "火",
+  无相之雷: "拳",
+  雷音权现: "权",
+  千年珍珠骏麟: "马",
+  千年珍珠骏: "马",
+  "愚人众·雷萤术士": "萤",
+  "愚人众·雷": "萤",
+  圣骸毒蝎: "蝎",
+  "深渊咏者·紫电": "雷",
+  "深渊咏者·紫": "雷",
+  魔偶剑鬼: "剑",
+  特瓦林: "风",
+  圣骸飞蛇: "蛇",
+  "黑蛇骑士·斩风之剑": "斩",
+  若陀龙王: "龙",
+  黄金王兽: "狗",
+  "黑蛇骑士·摧岩之钺": "摧",
+  翠翎恐蕈: "鸡",
+  "镀金旅团·叶轮舞者": "叶",
+  "镀金旅团·叶": "叶",
+  贪食匿叶龙山王: "山",
+  贪食匿叶龙: "山",
+  圣骸牙兽: "虎",
+};
+
 function shortDeckTag(baseLabel: string): string {
   const parts = baseLabel
     .split("/")
@@ -229,12 +297,18 @@ function shortDeckTag(baseLabel: string): string {
   if (parts.length >= 2) {
     return parts
       .map((p) => {
-        const chars = Array.from(p);
+        const clean = cleanDeckLabel(p);
+        const alias = CHAR_SHORT_ALIASES[clean];
+        if (alias) return alias;
+        const chars = Array.from(clean);
         return chars.find((ch) => !TITLE_QUOTE_OR_BRACKET_RE.test(ch)) ?? chars[0] ?? "";
       })
       .join("");
   }
-  const cleaned = baseLabel.replace(/[「」『』“”‘’"'（）()【】[\]《》]/g, "");
+  const cleanSingle = cleanDeckLabel(baseLabel.trim());
+  const singleAlias = CHAR_SHORT_ALIASES[cleanSingle];
+  if (singleAlias) return singleAlias;
+  const cleaned = cleanSingle.replace(/[「」『』“”‘’"'（）()【】[\]《》]/g, "");
   return truncateChars(cleaned, 3);
 }
 
