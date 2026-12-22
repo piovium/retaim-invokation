@@ -262,8 +262,10 @@ fn spawn_match(
     focus_ratio: f32,
 ) -> (GameV2, u8) {
     let mut rng = MinStdRng::new(
-        seed.wrapping_mul(1_664_525)
+        (seed
+            .wrapping_mul(1_664_525)
             .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
+            & 0x7FFF_FFFF)
             .max(1),
     );
     let sample_general = |r: &mut MinStdRng| {
@@ -517,9 +519,10 @@ impl RustBatchEnv {
                 let pair_seed =
                     seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
                 let mut rng = MinStdRng::new(
-                    pair_seed
+                    (pair_seed
                         .wrapping_mul(1_664_525)
                         .wrapping_add((pair_id as u32).wrapping_mul(1_013_904_223))
+                        & 0x7FFF_FFFF)
                         .max(1),
                 );
                 let fd = focus_pool.sample(&mut rng);
@@ -1320,5 +1323,37 @@ impl RustBatchEnv {
                 act.to_index().unwrap_or(IDX_DECLARE_END)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn paired_focus_eval_does_not_collapse_to_state_one() {
+        let pool = DeckPool::builtin_v73();
+        let env = RustBatchEnv::paired_focus_eval(64, 99_991, &pool, &pool);
+        let mut distinct_pairs: HashSet<([u16; 3], [u16; 3])> = HashSet::new();
+        for pair_id in 0..32 {
+            let st = &env.envs[pair_id * 2].game.state;
+            let c0 = [
+                st.players[0].characters[0].def_idx,
+                st.players[0].characters[1].def_idx,
+                st.players[0].characters[2].def_idx,
+            ];
+            let c1 = [
+                st.players[1].characters[0].def_idx,
+                st.players[1].characters[1].def_idx,
+                st.players[1].characters[2].def_idx,
+            ];
+            distinct_pairs.insert((c0, c1));
+        }
+        assert!(
+            distinct_pairs.len() >= 20,
+            "expected diverse eval matchups across 32 pairs, got {}",
+            distinct_pairs.len()
+        );
     }
 }

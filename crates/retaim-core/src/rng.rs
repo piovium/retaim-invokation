@@ -14,12 +14,10 @@ pub struct MinStdRng {
 impl MinStdRng {
     #[inline(always)]
     pub const fn new(seed: u32) -> Self {
-        let s = if seed == 0 || seed >= (M as u32) {
-            1
-        } else {
-            seed
-        };
-        Self { state: s }
+        let s = seed % (M as u32);
+        Self {
+            state: if s == 0 { 1 } else { s },
+        }
     }
 
     /// Construct an RNG preserving `seed == 0` verbatim, matching TS `nextRandom(0) == 0`.
@@ -71,5 +69,20 @@ mod tests {
         let mut rng = MinStdRng::new(1);
         assert_eq!(rng.next_u32(), 48_271);
         assert_eq!(rng.next_u32(), 182_605_794);
+    }
+
+    #[test]
+    fn high_bit_seeds_reduce_modulo_m_instead_of_clamping_to_one() {
+        assert_eq!(MinStdRng::new(0).state(), 1);
+        assert_eq!(MinStdRng::new(M as u32).state(), 1);
+        let s1 = MinStdRng::new(0x8000_0042).state();
+        let s2 = MinStdRng::new(0xABCD_EF01).state();
+        let s3 = MinStdRng::new(u32::MAX - 7).state();
+        assert_ne!(s1, 1);
+        assert_ne!(s2, 1);
+        assert_ne!(s3, 1);
+        assert_ne!(s1, s2);
+        assert_ne!(s2, s3);
+        assert!(s1 < (M as u32) && s2 < (M as u32) && s3 < (M as u32));
     }
 }
