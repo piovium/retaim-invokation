@@ -385,7 +385,21 @@ class TestPfspV6(unittest.TestCase):
             focus_games=0.0,
         )
         entry_mature.record_batch(n_games=50, score_sum=50.0)
-        self.assertAlmostEqual((entry_mature.ema_wr - 0.5) / 0.5, 50.0 / 1050.0, places=12)
+        self.assertAlmostEqual((entry_mature.ema_wr - 0.5) / 0.5, 0.15, places=12)
+
+        entry_very_mature = self.pfsp.PfspEntry(
+            entry_id=4,
+            global_steps=50_000,
+            cpu_state={},
+            ema_wr=0.5,
+            games=100_000.0,
+            focus_games=0.0,
+        )
+        entry_very_mature.record_batch(n_games=1, score_sum=1.0)
+        self.assertAlmostEqual((entry_very_mature.ema_wr - 0.5) / 0.5, 0.05, places=12)
+        entry_very_mature.ema_wr = 0.5
+        entry_very_mature.record_batch(n_games=50, score_sum=50.0)
+        self.assertAlmostEqual((entry_very_mature.ema_wr - 0.5) / 0.5, 0.15, places=12)
 
     def test_exploiter_picks_lowest_ema_wr_without_focus(self) -> None:
         pool = self.pfsp.StratifiedPfspPool(max_total=8)
@@ -644,6 +658,27 @@ class TestSchedulesAndPresets(unittest.TestCase):
             self.assertEqual(by_code["CODE_SHARED"]["tags"], ["t1", "t3"])
             self.assertAlmostEqual(by_code["CODE_A"]["weight"], 5250.0, places=3)
             self.assertAlmostEqual(by_code["CODE_B"]["weight"], 2400.0, places=3)
+
+    def test_resolve_resume_seed_and_init_from_hp_shaping_default(self) -> None:
+        self.assertEqual(self.train_mod.resolve_resume_seed(42, 0), 42)
+        s1 = self.train_mod.resolve_resume_seed(42, 3134)
+        s2 = self.train_mod.resolve_resume_seed(42, 3135)
+        self.assertNotEqual(s1, 42)
+        self.assertNotEqual(s1, s2)
+        self.assertTrue(0 <= s1 <= 0x7FFF_FFFF)
+        self.assertTrue(0 <= s2 <= 0x7FFF_FFFF)
+
+        cfg_default = self.train_mod.TrainConfig(init_from_path="ckpt.safetensors", hp_shaping=0.015)
+        self.assertTrue(self.train_mod.apply_init_from_defaults(cfg_default))
+        self.assertEqual(cfg_default.hp_shaping, 0.0)
+
+        cfg_explicit = self.train_mod.TrainConfig(
+            init_from_path="ckpt.safetensors",
+            hp_shaping=0.01,
+            explicit_hp_shaping=True,
+        )
+        self.assertFalse(self.train_mod.apply_init_from_defaults(cfg_explicit))
+        self.assertAlmostEqual(cfg_explicit.hp_shaping, 0.01, places=12)
 
 
 if __name__ == "__main__":

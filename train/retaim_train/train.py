@@ -466,6 +466,7 @@ class TrainConfig:
     allow_resume_override: bool = False
     explicit_weight_decay: bool = False
     explicit_muon_momentum: bool = False
+    explicit_hp_shaping: bool = False
     decks_path: str | None = None
     blend_decks_path: str | None = None
     blend_ratio: float = 0.0
@@ -526,6 +527,21 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         raise ValueError(
             f"(num_envs * rollout_steps) = {batch_total} must be divisible by minibatch_size ({cfg.minibatch_size})"
         )
+
+
+def resolve_resume_seed(base_seed: int, start_update: int) -> int:
+    """Derive a deterministic non-overlapping seed when resuming from `start_update > 0`."""
+    if start_update <= 0:
+        return int(base_seed) & 0x7FFF_FFFF
+    return (int(base_seed) + int(start_update) * 1_000_003) & 0x7FFF_FFFF
+
+
+def apply_init_from_defaults(cfg: TrainConfig) -> bool:
+    """Force `hp_shaping = 0.0` on `--init-from` unless explicitly passed on CLI."""
+    if cfg.init_from_path is not None and not cfg.explicit_hp_shaping and cfg.hp_shaping != 0.0:
+        cfg.hp_shaping = 0.0
+        return True
+    return False
 
 
 def preset_config(preset: str) -> TrainConfig:
@@ -1169,6 +1185,10 @@ def _save_full_checkpoint(
 
 def run_training(cfg: TrainConfig) -> None:
     validate_train_cfg(cfg)
+    if apply_init_from_defaults(cfg):
+        print(
+            "[Retaim-PT] --init-from active without explicit --hp-shaping: forcing hp_shaping=0.0"
+        )
     git_sha = _get_git_sha()
     raw_decks_spec = cfg.decks_path or "v7.3"
     if cfg.blend_decks_path is not None:
@@ -1399,9 +1419,17 @@ def run_training(cfg: TrainConfig) -> None:
         blend_note = f" (blend={primary_label}@{1.0 - cfg.blend_ratio:.2f}+{cfg.blend_decks_path}@{cfg.blend_ratio:.2f})"
         cfg.decks_path = blended_path
 
+    eff_seed = resolve_resume_seed(cfg.seed, start_update)
+    if eff_seed != cfg.seed:
+        torch.manual_seed(eff_seed)
+        py_rng.seed(eff_seed)
+        print(
+            f"[Retaim-PT] Resume seed offset: base_seed={cfg.seed} start_update={start_update} -> eff_seed={eff_seed}"
+        )
+
     env = native.PyBatchEnv(
         n,
-        cfg.seed,
+        eff_seed,
         cfg.hp_shaping,
         cfg.decks_path,
         cfg.mix_random,
@@ -2278,7 +2306,9 @@ def run_training(cfg: TrainConfig) -> None:
                     f"vram={vram_mb:.0f}MB | loss={m[0]:.3f} pg={m[1]:.3f} vo={m[2]:.3f} vp={m[3]:.3f} bel={m[4]:.3f} aux={m[5]:.3f} "
                     f"ent={m[6]:.2f} ent_dec={m[12]:.2f} akl={m[7]:.4f} rkl={m[9]:.4f} gn={gn_val:.2f} | vo_ev={m[10]:.2f} vp_ev={m[11]:.2f} "
                     f"brier={pwin_brier:.3f} mc_b={mc_b:.3f} g={mc_g:.2f} kl/ent={kl_to_ent_ratio:.1f}{kl_flag} "
-                    f"r={avg_r:.1f} r>=5={r5p_frac * 100:.1f}% pool={len(pfsp_pool)} t={elapsed:.0f}s"
+                    f"r={avg_r:.1f} r>=5={r5p_frac * 100:.1f}%"
+                    + (f" s0={sp_s0_wr * 100:.1f}%" if sp_s0_wr is not None else "")
+                    + f" pool={len(pfsp_pool)} t={elapsed:.0f}s"
                 )
                 with torch.no_grad():
                     all_p = [p.detach() for p in raw_model.parameters() if p.numel() > 0]
@@ -2595,6 +2625,8 @@ def main() -> None:
         cfg.explicit_weight_decay = True
     if args.muon_momentum is not None:
         cfg.explicit_muon_momentum = True
+    if args.hp_shaping is not None:
+        cfg.explicit_hp_shaping = True
     if args.allow_resume_override:
         cfg.allow_resume_override = True
     if args.muon_include_qkv:

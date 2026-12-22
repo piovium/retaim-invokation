@@ -1356,4 +1356,36 @@ mod tests {
             distinct_pairs.len()
         );
     }
+
+    #[test]
+    fn with_decks_high_bit_seeds_maintain_matchup_diversity() {
+        use std::collections::HashMap;
+        let pool = DeckPool::builtin_v73();
+        let env = RustBatchEnv::with_decks(64, 0x8000_002A, 0.0, pool, 0.0);
+        let mut counts: HashMap<([u16; 3], [u16; 3]), usize> = HashMap::new();
+        for slot in &env.envs {
+            let st = &slot.game.state;
+            let c0 = [
+                st.players[0].characters[0].def_idx,
+                st.players[0].characters[1].def_idx,
+                st.players[0].characters[2].def_idx,
+            ];
+            let c1 = [
+                st.players[1].characters[0].def_idx,
+                st.players[1].characters[1].def_idx,
+                st.players[1].characters[2].def_idx,
+            ];
+            *counts.entry((c0, c1)).or_insert(0) += 1;
+        }
+        let max_count = counts.values().copied().max().unwrap_or(0);
+        assert!(
+            counts.len() >= 20,
+            "expected >= 20 distinct matchups across 64 envs, got {}",
+            counts.len()
+        );
+        assert!(
+            max_count <= 16,
+            "expected max matchup share <= 25% (16/64), got {max_count}/64"
+        );
+    }
 }

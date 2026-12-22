@@ -54,13 +54,13 @@ class PfspEntry:
     def record_batch(
         self, n_games: int, score_sum: float, n_focus: int = 0, focus_score_sum: float = 0.0
     ) -> None:
-        """Update PFSP EMAs over a full update batch (capped alpha <= 0.15 once matured)."""
+        """Update PFSP EMAs over a full update batch (true EMA once matured, capped at 0.15)."""
         if n_games > 0:
             batch_wr = score_sum / float(n_games)
             if self.games < 20.0:
                 w = float(n_games) / (self.games + float(n_games))
             else:
-                w = min(0.15, float(n_games) / (self.games + float(n_games)))
+                w = min(0.15, 1.0 - (0.95 ** n_games))
             self.ema_wr = (1.0 - w) * self.ema_wr + w * batch_wr
             self.games += float(n_games)
         if n_focus > 0:
@@ -68,7 +68,7 @@ class PfspEntry:
             if self.focus_games < 20.0:
                 fw = float(n_focus) / (self.focus_games + float(n_focus))
             else:
-                fw = min(0.15, float(n_focus) / (self.focus_games + float(n_focus)))
+                fw = min(0.15, 1.0 - (0.95 ** n_focus))
             self.ema_focus_wr = (1.0 - fw) * self.ema_focus_wr + fw * f_wr
             self.focus_games += float(n_focus)
         n_gen = max(0, n_games - n_focus)
@@ -78,7 +78,7 @@ class PfspEntry:
             if gen_games < 20.0:
                 gw = float(n_gen) / (gen_games + float(n_gen))
             else:
-                gw = min(0.15, float(n_gen) / (gen_games + float(n_gen)))
+                gw = min(0.15, 1.0 - (0.95 ** n_gen))
             self.ema_general_wr = (1.0 - gw) * self.ema_general_wr + gw * g_wr
 
     def to_meta_json(self, tier: str) -> dict[str, Any]:
