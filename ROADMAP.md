@@ -1,6 +1,6 @@
 # Retaim Invokation Roadmap
 
-> **Living Document — v2.13 (2026-12-23)**
+> **Living Document — v2.14 (2026-12-23)**
 > Updated after **`v6.0-final` zero-retrain hardening (`db97b35` → `9b52282` → `7085370`), Probes A/B1/B2/C, and Wave 3–4 Cross-Disciplinary Red-Team audits**: (1) Live 10-room M4 Metal KOTH runs `7085370` (Burn fused FlashAttention **`1.56×–1.81×`**, sanitized `decks/live_meta.toml` `175` decks cutting exact-trio miss **`20.19% → 0.27%`**, sparse 1-to-1 `OT Tech-Swap` + EB shrinkage **`-0.0655 nats/card` NLL**, `hash_lethal_state` TT fix, opt-in `--meucci-ep`/`--rpo-mcts`/`--dro-beta` gated OFF), (2) Probes B1/B2 empirically resolved search vs tactical DFS (`16×64` beats `raw+tactical` **`+100.4 Elo`, `p=0.0039`**) and `RerollPreset` expressibility (`0.00043/reroll`, do NOT expand), and (3) **Phase 5 (`v7.0`)** consolidated from Wave 1–4 Red-Team survivors (incl. `model.py:485-540` `id_dropout` double-bug fix, Turn-Clock Mori-Zwanzig GAE, `Constant-Q` 32 buckets, `Platoon-Split` adv centering, `Criadera` PFSP, `Platoon-Boundary` NRS aux). Cloud Spot VM `TERMINATED`.
 >
 > Revisit and update checkboxes, Elo gates, and priorities after every major milestone or 6-week Genius Invokation TCG balance patch.
@@ -216,7 +216,7 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 - `[ ]` **Full payoff-matrix LP-PSRO** for generalist `universal` (23,517-deck) / 3-deck competitive ban/pick tournament equilibrium.
 - `[ ]` **Burn 0.23+ / CubeCL hardware rides**: Metal 4 NAX (`matmul2d` on M5/M6), working CUDA Graph capture, and profile-gated custom `#[cube]` FlashAttention if scaling `S >= 64–128`.
 
-### 4D. Post-`v6.0-final` Audited Backlog (Red-Team Verified — [Issue #5](https://github.com/piovium/retaim-invokation/issues/5))
+### 4D. Post-`v6.0-final` Audited Backlog (Closed [#5](https://github.com/piovium/retaim-invokation/issues/5) → Carried to [#6](https://github.com/piovium/retaim-invokation/issues/6))
 1. **Top 3 High-ROI Zero-Retrain Inference Upgrades** (gate each via `retaim-ai arena --games 128` kill-switch):
    - `[ ]` **Strictly gated Fast-Action Subtree Reuse (`SearchCarryover`, ~150 LOC)**: reuse `SoTree` + `particles` + `eval_cache` only on same-turn, observer-acting, zero-draw, zero-RNG-advance, zero-opp-change transitions (no double-buffering / no 4.5s critical-turn expansion under 10-room single-GPU KOTH). Pass: equal `--deadline-ms 1500` CI lower `> 0` (or `>= +10 Elo`), `0` stale-tree assertions.
    - `[ ]` **A/B-gated Split-Head Coalesced `--opp-oracle-leaf` (0-LOC Phase-0 first, then ~100 LOC)**: run `128g arena` on `v6_final` first (`ROADMAP` never gated `--opp-oracle-leaf`); only if `> +10 Elo` (CI lower `> -15`, no Brier/ECE regression), remove the FIFO barrier on `EvalMsg::LeavesWithOracle` (`inference.rs:729`) and skip `oracle_win_logit_only` on own leaves (`search_nn.rs:4176`).
@@ -249,18 +249,22 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 
 ---
 
-## 6. Phase 5 — `v7.0` Research & Training Roadmap (Wave 1–4 Red-Team Survivors)
+## 6. Phase 5 — `v7.0` Research & Training Roadmap (Wave 1–4 Red-Team Survivors — [Issue #6](https://github.com/piovium/retaim-invokation/issues/6))
 
 - `[ ]` **Fix `model.py:485-540` `id_dropout` double-bug (~10 LOC, #1 priority)**: mask ONLY `id_vec`/`eq_vec`, keeping `STATIC_SEM_V2` (`sem_vec`/`eq_sem`) intact (enable `0.10–0.15` cards/skills/equip, `0.05` chars).
 - `[ ]` **Turn-Clock Mori-Zwanzig GAE (`rl_targets.rs:217-220`, ~5 LOC, zero FFI)**: `Δτ = 0.0` iff `next_round == cur_round && same_actor`, else `1.0` (exact telescoping cancels intermediate critic errors, lifts R1→R4 credit `2.94×`: `0.085 → 0.250`).
 - `[ ]` **`Constant-Q` equal-entropy 32 threat buckets (`encoder.rs:214-306`)**: replace `10/32` dead buckets across `my_pile[32]`, `opp_public_played[32]`, and `critic_priv[32..64]` at `0` extra FLOPs/VRAM/shapes (keep `GLOBAL_FEAT_DIM=132`, `PRIVILEGED_DIM=64`).
+- `[ ]` **Pure-TS AOT 1–2 hop GTS-AST `STATIC_SEM_V3` (`emit_registry.ts`) + `vocab_prefix_hash`**: deterministic `spawnedEntIds` graph folding fixes `76.4%` collision (zero Python/LLM, `0.00ms` serving); `vocab_prefix_hash` for patch-day Day-0 cold-start.
+- `[ ]` **Reclaim `Context-64` empty slots (`71.2%` empty) → expand `MAX_HISTORY: 8 → 16..24` (`0` extra tokens)** + pack wire-legal post-mulligan `opp_hand_tenure` (`io.ts:568` `pb_id` verified) into `GLOBAL_FEAT_DIM`.
 - `[ ]` **`Platoon-Split` `(is_sp, seat)` advantage centering (`rl_targets.rs:345-457`, supersedes `P1-2`)**: shared global `adv_scale`, `< 256`-step fallback.
 - `[ ]` **`lm > 0.5` minibatch compaction (`-12.5%` opt time, zero bias) + `Lean-PPG` (`E_pi=1, N_pi=4 E_aux=1`)** + **dual-head `z_target` self-bootstrap fix** + **`Opp-Intent` aux + `M=1 --reg-ema-tau 0.02` A/B** (before any fancier `reg_net` cascade).
 - `[ ]` **`Geometric Criadera PFSP` 4 age-band rack (`pfsp.py:185-232`)**: protect `anchors[4]`, drop hard `ema_wr > 0.90` eviction (use priority floor `0.015 → 0.005` or `games>=60 && ema_wr>0.95`).
 - `[ ]` **`Platoon-Boundary` NRS spillover aux heads (`aux_nrs_energy_diff`, `aux_nrs_summon_diff`, `w=0.04`)**: `forward_all` only, mask `is_done==1`, clamped `i8` (`+2 B/env/step`).
+- `[ ]` **Bounded backbone A/B (at most 2 runs, `>= 300M` steps / `>= 600g`)**: `Block AttnRes (G=3)` + `ffn_mult=3` (`~14–15M`) vs `d=384 L=8` (`~15M`); optional LERP-only residual stabilization (no weight-norm) / `HL-Gauss p_win`.
+- `[ ]` **Mirror-Locked `100u` BR Exploiter probe (`<$1` Blackwell) + `<= 10%` char-coverage floor**: trigger coarse LP-PSRO only if BR WR `>= 58%`.
 - `[ ]` **Fixed-Team `2×`-playset/package crossover + Replicator-Mutator/LP-Nash deck evolution + R0-only hard-archetype priority** (builds on Day-0 `+65.9 Elo` kill-switch).
 - `[ ]` **Multi-event scripted `GameV2` flux probe columns (`+16..24` dims appended to AST `STATIC_SEM_V2`)** — bundle with breaking `v7` schema only.
-- `[ ]` **Stage-3 Bounded Selective Reanalyze-ExIt (`50k–100k × 16w×64s`)** using fixed `WPA/LI` weighting (avoid `p(1-p)` throw-blunder blindness, exclude opp RNG swings, keep `20–30%` uniform floor).
+- `[ ]` **Stage-3 Bounded Selective Reanalyze-ExIt (`50k–100k × 16w×64s`)** using fixed `WPA/LI` weighting (avoid `p(1-p)` throw-blunder blindness, exclude opp RNG swings, keep `20–30%` uniform floor) + optional Stage-2.5 parallel 5-bank `Q(s,a)` + Prior-Directed RL + `~$3` R0 Opening Specialist (`SwitchHands`/`ChooseActive`).
 
 ---
 
@@ -340,3 +344,4 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 | v2.11 | 2026-12-22 | Safe Cleanup Batch 1 (removed `ts/src/koth/`, legacy oracle `compat`, dead v1 `types.rs`, unused aliases/helpers, fixed 4 flaky `opp_card_prior` tests, synced `README`/`AGENTS`/`ROADMAP` & Issues `#3`/`#4`/`#5`); recorded `u4000 vs u2000` Arena (`+71.6 Elo`, promoted live with `e20bc95` 56-alias uniform 3-char titles) & `u4200`/`u4300` `32-0`. |
 | v2.12 | 2026-12-22 | Completed `v6.0-final` Blackwell training & CUDA Arenas (`+43.7 Elo` vs `u4000`, `16×64` `+88.7 Elo` vs raw), Day-0 deck-building kill-switch (`ρ=0.9624`, Conditional GO), VM `TERMINATED`, live 10-room rollout (`63.2%` clean WR), and 11 Red-Team zero-retrain fixes (`a541d6d..c772995`); see #4 Entry #6. |
 | **v2.13** | **2026-12-23** | **Live hardening + Probes A/B1/B2/C + Zero-retrain `v6` (`db97b35..7085370`) + Wave 3–4 Cross-Disciplinary Red-Team synthesis**: Shipped `db97b35` (7 live-audit fixes, `13W-8L=61.9%`), `9b52282` (Burn FlashAttention `1.56×–1.81×` Metal FP16, `decks/live_meta.toml` `175` decks cutting exact-trio miss `20.19%→0.27%`, Probes B1 `16×64` `+100.4 Elo` vs `raw+tactical` `p=0.0039` & B2 `RerollPreset` gap `0.00043/reroll`), and `7085370` (always-on `OT Tech-Swap`+EB `-0.0655 nats/card` NLL, `hash_lethal_state` TT fix, opt-in `--rpo-mcts` `+10.9 Elo p=1.0`, `--meucci-ep` `-21.7 Elo p=0.5`, `--dro-beta`). Added Phase 5 (`v7.0`) survivors (incl. `id_dropout` bug, Mori-Zwanzig GAE, `Constant-Q` 32 buckets, `Platoon-Split`, `Criadera` PFSP, `Platoon-Boundary` aux) + Wave-4 zero-retrain queue (`Origami-Dice`, Forensic LR, `Blue-Noise` 1D sampling) + grouped Wave 3–4 kills. |
+| **v2.14** | **2026-12-23** | **Opened `[v7.0 RFC & Backlog]` ([Issue #6](https://github.com/piovium/retaim-invokation/issues/6), sub-issue of #4), closed [#5](https://github.com/piovium/retaim-invokation/issues/5)** carrying all remaining open items to #6, updated #4 Baton (`78b5cc5`), and expanded Phase 5 with remaining Wave 1–2 `v7` survivors (`STATIC_SEM_V3` + `vocab_prefix_hash`, `MAX_HISTORY 8→16..24`, `opp_hand_tenure`, `Block AttnRes`/`d=384 L=8` A/B, BR Exploiter probe, `<=10%` char floor, Stage-2.5 `Q(s,a)` + Prior-Directed RL, R0 specialist). |
