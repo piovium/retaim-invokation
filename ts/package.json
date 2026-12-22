@@ -11,8 +11,6 @@
     "export-ir": "node src/compiler/export_gts_ir.ts",
     "emit-registry": "node src/compiler/emit_registry.ts",
     "capture": "node src/capture/run_capture.ts",
-    "oracle": "node src/oracle/worker.ts",
-    "koth": "node src/koth/koth_room.ts",
-    "extract-opp-deck": "node src/koth/extract_opp_deck.ts"
+    "oracle": "node src/oracle/worker.ts"
   }
 }

@@ -16,12 +16,12 @@ This file is the authoritative operational guide for AI agents (and engineers) t
 | Crate / Dir | Responsibility | Key Entry Points |
 | --- | --- | --- |
 | `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts`) generating `crates/retaim-core/src/v2/generated/` (157 chars, 1,220 entities, 3,520 skills, 12 extensions, 391 `$` queries, 807 filters, 2,266 sharded hooks) | `ts/src/compiler/export_gts_ir.ts`, `ts/src/compiler/emit_registry.ts`, `ts/src/compiler/emit_hooks.ts` |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), AOT `generated_hand_cards_by_{skill,caller}`, 122-action 5-bank bijection (`IDX_DECLARE_END = 67`, `IDX_TECHNIQUE = 121`, `MAX_LEGAL_ACTIONS = 80`), L1d-resident LUT (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2368`, `GLOBAL_FEAT_DIM = 64`, `CORE_TOKENS = 32`, `CONTEXT_TOKENS = 64`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 32]`), 32 universal functional threat buckets (`threat_bucket_for_def`), 68-char share-code codec, `decks/{meta,classic,community,focus_linnea,universal}.toml` (11,599 decks) + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `GameStateV2`, `ContStack`, `EventBatchV2`, zero per-card `official_id ==` hacks, O(N) `for_each_live_entity_info`, zero-alloc `legal_actions_into` & `clone_into`), AOT `generated_hand_cards_by_{skill,caller}`, 122-action 5-bank bijection (`IDX_DECLARE_END = 67`, `IDX_TECHNIQUE = 121`, `MAX_LEGAL_ACTIONS = 80`), L1d-resident LUT (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2436`, `GLOBAL_FEAT_DIM = 132`, `CORE_TOKENS = 32`, `CONTEXT_TOKENS = 64`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 64]`), 32 universal functional threat buckets (`threat_bucket_for_def`), 68-char share-code codec, 7 TOML deck pools (`decks/{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}.toml`, 23,517 decks) + Synergy-Aware Deck Generator, Alpha-Beta search | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs`, `tests/v2_core_integration.rs` |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient` (bounded retries + hardened SSE backoff), `DeleteRoomOutcome` + `RoomCleanupHandle`, `fetch_game_log`, two-pass `EventFrame`-stack `ShadowSession` delta `GameV2` reconstructor (`src/session.rs`, `opp_known_hand_slots`, exact `onDispose` tracking, 0.0 ULP train-serve parity), and `proto_stdio_bot` (`--policy greedy|random`) for Layer 4 / 4.5 E2E | `src/bridge.rs`, `src/client.rs`, `src/session.rs`, `examples/proto_stdio_bot.rs`, `tests/protocol_tests.rs` |
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv`, stack-local L1d BF16 packing into caller-owned pinned slices), deck pool resolver (`decks.rs`), and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math (`rl_targets.rs`) reused verbatim by both `retaim-ai` and `retaim-py` | `src/vec_env.rs`, `src/rl_targets.rs`, `src/decks.rs` |
 | `crates/retaim-py` | Standalone PyO3 (`abi3-py311`) extension (excluded from root Cargo workspace) exposing zero-copy `py.detach()` GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, static LUTs (`dense_to_vocab`, `static_sem`), and `Search(d=2)` evals to `train/` | `src/lib.rs`, `Cargo.toml` |
-| `train/` | `uv` + `maturin` PyTorch 2.9+ (`cu128` on Linux) Blackwell trainer: bit-exact `RetaimNet` v5.0 (`model.py`), static-shape single-opp Stratified PFSP (`pfsp.py`), lean double-buffered ping-pong `torch.compile` loop + native `Muon` + optional `SimBaV2`/`torchao` FP8 (`train.py`), paired-seat evals (`eval.py`), and automated golden-vector parity verifier (`verify_parity.py`) | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/{model,train,pfsp,eval,verify_parity}.py` |
-| `crates/retaim-ai` | Pure-inference Burn 0.22 **`RetaimNet`** (`Alt-A1-Fixed` + `Qwen Gate` + configurable `ffn_mult` / `actor_h3_blocks` / `critic_h3_blocks`, Compact Core 32 + Context 64 Hybrid Transformer, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims`/`ffn_mult`/`*_h3_blocks` check + `verify-parity` CLI + `--precision` override + startup warmup**, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive 2-ply opp-lethal guard, nucleus pruning) + blind Bayesian determinization (with AOT generated-hand pinning) + 6-ply lethal DFS**, `arena` & `koth` servers, hardened SIGINT/duration `SeqCst` + in-process idle room recreation | `src/main.rs`, `src/model.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/koth.rs`, `src/search_nn.rs`, `src/opp_card_prior.rs` |
+| `train/` | `uv` + `maturin` PyTorch 2.9+ (`cu128` on Linux) Blackwell trainer: bit-exact `RetaimNet` v6.0 (`Alt-A1-Fixed + H3 + Qwen Gate`, `model.py`), static-shape single-opp Stratified PFSP (`pfsp.py`), lean double-buffered ping-pong `torch.compile` loop + `AdamW` / `Muon` / `SlicedMuon` (`sliced_muon.py`, `train.py`), paired-seat evals (`eval.py`), automated golden-vector parity verifier (`verify_parity.py`), and CPU unit suite (`tests/`) | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/{model,train,pfsp,eval,sliced_muon,verify_parity}.py` |
+| `crates/retaim-ai` | Pure-inference Burn 0.22 **`RetaimNet`** (`Alt-A1-Fixed` + `Qwen Gate` + configurable `ffn_mult` / `actor_h3_blocks` / `critic_h3_blocks`, Compact Core 32 + Context 64 Hybrid Transformer, GPU-remapped `VOCAB_SIZE=8192`, `STATIC_SEM [8192, 64]`, pre-swap QK-Norm, SwiGLU / `--relu-sq`, 5-bank pointer, HL-Gauss 31-bin `V_oracle`, `oracle_win_logit`, `p_win_logit`, Belief Head, 3 KataGo EOR aux heads), **`SafetensorsStore` + `PyTorchToBurnAdapter` loader with fail-closed `vocab_hash`/`arch`/`dims`/`ffn_mult`/`*_h3_blocks` check + `verify-parity` CLI + `--precision` override + startup warmup**, **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive `depth=3` opp-lethal guard, nucleus pruning) + blind Bayesian determinization (with AOT generated-hand pinning) + 6-ply lethal DFS**, `arena` & single-process `koth` servers, hardened SIGINT/duration `SeqCst` + in-process idle room recreation | `src/main.rs`, `src/model.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/koth.rs`, `src/search_nn.rs`, `src/opp_card_prior.rs` |
 | `crates/retaim-bench` | Single- & multi-threaded raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
 | `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (190/190 official Vitest traces) & `v2-fuzz` (zero-sync live `@gi-tcg/core` oracle fuzzer in `--real-dice` and `--always-omni` modes), integrated in `tests/diff_parity.rs` | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
 | `crates/xtask` | Workspace automation (`verify`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync [--apply]`) | `src/main.rs` |
@@ -56,7 +56,7 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-
 
 > Training is 100% PyTorch (`train/` on CUDA). Invoking `retaim-ai train` exits non-zero with a pointer to `train/`.
 
-### Shared Architecture & Preset Flags (`eval`, `bot`, `arena`, `koth`)
+### Shared Architecture & Preset Flags (`eval`, `bot`, `arena`)
 
 | Preset | Model (`d / h / L`) | Default Save Stem |
 | --- | --- | --- |
@@ -65,18 +65,19 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-
 | `l4` | `256 / 8 / 4` | `checkpoints/gcp_l4_sota_v50` |
 | `cpu` | `64 / 4 / 2` | `checkpoints/cpu_smoke` |
 
-- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq` (auto-loaded from `.safetensors`/`.state.json`/`.meta.json`; CLI overrides fail fast on mismatch), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`
-- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`
-- `arena`: `--ckpt-a`, `--ckpt-b`, `--decks`, `--games 64`, `--seed 42`, `--precision`, `--c-puct`, `--deadline-ms`, per-side `--search-worlds-{a,b}` (`1..=32`), `--search-sims-{a,b}`, `--search-max-actions-{a,b}`, `--ood-tail-thresh-{a,b}`, `--root-min-keep-{a,b}`, `--opp-burst-tilt-{a,b}`, `--adaptive-budget-{a,b}`, `--opp-oracle-leaf-{a,b}`, arch flags `--d-model-{a,b}`, `--heads-{a,b}`, `--layers-{a,b}`, `--ffn-mult-{a,b}`, `--actor-h3-blocks-{a,b}`, `--critic-h3-blocks-{a,b}`, `--relu-sq-{a,b}`
+- `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq` (auto-loaded from `.safetensors`/`.state.json`/`.meta.json`; CLI overrides fail fast on mismatch), `--games 32`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`, `--belief-hand-order`, `--weight-opp-templates`
+- `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`, `--heuristic`, `--private`, `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, `--search-worlds 8`, `--search-sims 0`, `--search-max-actions 12`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--opp-oracle-leaf`, `--belief-hand-order`, `--weight-opp-templates`
+- `arena`: `--ckpt-a`, `--ckpt-b`, `--decks`, `--games 64`, `--seed 42`, `--precision`, `--c-puct`, `--deadline-ms`, `--out`, per-side `--search-worlds-{a,b}` (`1..=32`), `--search-sims-{a,b}`, `--search-max-actions-{a,b}`, `--ood-tail-thresh-{a,b}`, `--root-min-keep-{a,b}`, `--opp-burst-tilt-{a,b}`, `--adaptive-budget-{a,b}`, `--opp-oracle-leaf-{a,b}`, `--belief-hand-order-{a,b}`, `--weight-opp-templates-{a,b}`, arch flags `--d-model-{a,b}`, `--heads-{a,b}`, `--layers-{a,b}`, `--ffn-mult-{a,b}`, `--actor-h3-blocks-{a,b}`, `--critic-h3-blocks-{a,b}`, `--relu-sq-{a,b}`
+- `koth` (single-process multi-room server; auto-loads arch from checkpoint, no `--d-model`/`--heads`/`--layers` flags): `--slots`, `--slot`, `--checkpoint`, `--checkpoint-template`, `--tag`, `--deck-code`, `--deck-label`, `--server`, `--runs-dir`, `--search-worlds` (`default: 32`, `1..=32`), `--search-sims` (`128`), `--search-max-actions` (`16`), `--preset`, `--precision`, `--hide-deck`, `--reveal-deck`, `--keep-forfeit`, `--opp-oracle-leaf`, `--ood-tail-thresh`, `--root-min-keep`, `--opp-burst-tilt`, `--adaptive-budget`, `--belief-hand-order`, `--weight-opp-templates`, `--names-json`, `--share-id-json`
 - `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--tol 1e-4]` (auto-loads arch, verifies fail-closed metadata, asserts `< tol` on all heads including oracle search values & 100% argmax match)
 
 ### PyTorch Blackwell Trainer (`train/`, isolated via `train/mise.toml` + `uv` + `maturin`)
 ```bash
 cd train && mise install && uv sync
 uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai
-uv run python -m retaim_train.train --preset blackwell-384-l6 --optimizer muon --attn sdpa --compile default --save ../checkpoints/pt_bw_d384_l6_univ
+uv run python -m retaim_train.train --preset blackwell-v6 --optimizer adamw --attn efficient --compile default --lr-schedule wsd --decks decks/universal_v6.toml --mutate-ratio 0.15 --ent-coef-end 0.004 --rnad-eta-end 0.008 --save ../checkpoints/pt_bw_d384_l6_v6_s1
 ```
-Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`4096×64 d=256 L=4`), `blackwell-384` (`4096×64 d=384 h=6 L=4`), `blackwell-384-l6` (`4096×64 d=384 h=6 L=6`, `decks/universal.toml`, `5725` upd, `25,862 sps`), `blackwell-512` (`4096×64 d=512 h=8 L=6`). Default `--relu-sq` ON (`--swiglu` to disable). Key flags: `--attn <efficient|sdpa|flex|math>` (default `efficient`), `--compile <none|default|reduce-overhead|max-autotune-no-cudagraphs>`, `--precision <bf16|f16|f32>`, `--optimizer <adamw|muon>`, `--weight-decay`, `--warmup-updates`, `--ent-coef`, `--hp-shaping`, `--gamma`, `--muon-momentum`, `--muon-include-qkv`, `--pfsp-pool-size`, `--pfsp-snapshot-every`, `--pfsp-switch-every`, `--eval-games`, `--simba-proj`, `--fp8` (for `d >= 512`), `--profile`.
+Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`4096×64 d=256 L=4`), `blackwell-384` (`4096×64 d=384 h=6 L=4`), `blackwell-384-l6` (`4096×64 d=384 h=6 L=6`, `decks/universal.toml`), `blackwell-512` (`4096×64 d=512 h=8 L=6`), `blackwell-v6-prep` (`2048×128 d=384 h=6 L=6`, `sliced-muon`, `pwin_z_weight=0.75`, `reg_ema_tau=0.02`), `blackwell-v6` (`2048×128 d=384 h=6 L=6`, `ffn_mult=2`, `actor_h3_blocks=0`, `critic_h3_blocks=1`, `adamw`, `wd=1e-2`, `gamma=1.0`, `wsd`, `sp_only_value_loss=True`, `pwin_z_weight=0.50`, `decks/universal_v6.toml`). Default `--relu-sq` ON (`--swiglu` to disable). Key flags: `--num-envs`, `--rollout-steps`, `--updates`, `--minibatch`, `--epochs`, `--lr`, `--lr-schedule <cosine|wsd>`, `--weight-decay`, `--warmup-updates`, `--ent-coef`, `--ent-coef-end`, `--sp-only-value-loss` / `--no-sp-only-value-loss`, `--pwin-z-weight`, `--hp-shaping`, `--gamma`, `--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--id-dropout`, `--attn <efficient|sdpa|flex|math>`, `--compile <none|default|reduce-overhead|max-autotune-no-cudagraphs>`, `--precision <bf16|f16|f32>`, `--optimizer <adamw|muon|sliced-muon>`, `--muon-momentum`, `--muon-include-qkv`, `--ema-decay`, `--exploiter-ratio`, `--pfsp-pool-size`, `--pfsp-snapshot-every`, `--pfsp-switch-every`, `--rnad-eta`, `--rnad-eta-end`, `--rnad-sync`, `--reg-ema-tau`, `--decks`, `--blend-decks`, `--blend-ratio`, `--focus-decks`, `--focus-ratio`, `--mix-random`, `--mutate-ratio`, `--log-every`, `--eval-every`, `--eval-games`, `--save-every`, `--save`, `--resume`, `--init-from`, `--keep-pfsp-from`, `--allow-resume-override`, `--seed`, `--profile`.
 
 ---
 
@@ -84,11 +85,12 @@ Presets: `cpu` (`32×32 d=64 L=2`), `l4` (`2048×128 d=256 L=4`), `blackwell` (`
 
 Install the pinned toolchain once via `mise install`. Run before every commit:
 ```bash
-# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, 112 tests, UPSTREAM.toml 6f792049, 11,599 decks)
+# 1. Pure-Rust workspace verification (fmt, clippy -D warnings, all workspace tests, UPSTREAM.toml, all decks/*.toml)
 mise run verify      # wraps: cargo xtask verify
 
-# 2. TypeScript compiler/oracle/E2E typecheck
+# 2. TypeScript compiler/oracle/E2E typecheck & Python trainer unit suite
 mise run typecheck   # wraps: npm --prefix ts run typecheck
+mise run verify-py   # wraps: train/mise.toml ruff + unittest suite
 
 # 3. Full multi-layer TS oracle parity + Layer 4 / 4.5 Live Protobuf Wire E2E (requires built vendor/genius-invokation)
 mise run parity
@@ -102,7 +104,7 @@ mise run bridge-parity
 cargo xtask sync
 
 # Apply sync: copies/prunes proto/*.proto, updates UPSTREAM.toml, runs export_gts_ir.ts -> emit_registry.ts,
-# and verifies UPSTREAM.toml + all 11,599 TOML decks
+# and verifies UPSTREAM.toml + all decks/*.toml pools
 mise run sync        # wraps: cargo xtask sync --apply
 ```
 
@@ -122,13 +124,48 @@ mise run sync        # wraps: cargo xtask sync --apply
 
 ## 6. Research Chronicle & Multi-Agent Handoff
 
-- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, and 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`, append-only comments), Master Paper Ledger, Maintainer Baton, and TOC; GitHub Native Sub-Issues (`#1, #2, #3...`) = high-frequency audits/logs/RFCs. Never duplicate full narrative prose across `ROADMAP.md` and Issue #4.
+- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, and 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`, append-only comments), Master Paper Ledger, Maintainer Baton, and TOC; GitHub Native Sub-Issues (`#1, #2, #3, #5...`) = high-frequency audits/logs/RFCs. Never duplicate full narrative prose across `ROADMAP.md` and Issue #4.
 - **Cold-Start / Takeover Protocol** (taking over primary maintenance):
   1. Read `ROADMAP.md` plus Issue #4 **body and last 2 comments only** (`gh issue view 4 --json updatedAt,body` + tail 2 comments; inspect older TOC entries on demand to avoid context bloat) and check native sub-issues (`gh api repos/piovium/retaim-invokation/issues/4/sub_issues`).
   2. Reconcile `git log <baton_sha>..origin/main` and open sub-issues — **git `HEAD` always overrides a stale Baton**. Absorb unlogged commits or `runs/chronicle_drafts/` before starting new work.
   3. Claim primary maintenance by editing **only** `<!-- BATON:START -->..<!-- BATON:END -->` in Issue #4 body (confirm `updatedAt` unchanged immediately before `gh issue edit 4`, retry once if raced). Never post an empty comment just to claim ownership.
 - **Publishing a Milestone Entry** (major phase, pivot, or multi-day run — not routine PRs):
-  1. Post an immutable comment on Issue #4 using the 4-section fenced-`yaml` template in Issue #4's collapsed `<details>` block (`E<N>-C*` claims, `E<N>-H*` dead ends; **omit** unmeasured fields like `compute_cost` — never fabricate; tag unverified external papers `[UNVERIFIED-AGENT]`). Corrections use `> **Amendment (YYYY-MM-DD, <sha>):**`.
+  1. Post an immutable comment on Issue #4 using the 4-section fenced-`yaml` template below (`E<N>-C*` claims, `E<N>-H*` dead ends; **omit** unmeasured fields like `compute_cost` — never fabricate; tag unverified external papers `[UNVERIFIED-AGENT]`). Corrections use `> **Amendment (YYYY-MM-DD, <sha>):**`.
   2. Update `<!-- BATON:START -->`, `<!-- TOC:START -->`, and any changed Master Ledger rows in Issue #4 body via **one atomic soft-OCC `gh issue edit 4`** (keeping body `<= 12 KB`; roll over to Vol. 2 after 25 entries), and add a 1-line pointer (`See #4 Entry #N`) to `ROADMAP.md` Revision Log.
   3. **Public sanitization & privacy gate**: strip local home paths (`/Users/`, `/home/`), credentials, internal IPs, player UIDs/`guest-*` IDs, and non-consenting opponent display handles before posting.
 - **Offline / Preempted / Spot-VM Fallback**: Before launching multi-hour/Spot runs, record the active run in the Baton (or `ROADMAP.md`) so preemption cannot trigger duplicate GPU jobs. If `gh` is unavailable or unauthenticated (never store long-lived GitHub PATs on Spot VMs), treat `origin/main` + `ROADMAP.md` as authoritative, save entry drafts to gitignored `runs/chronicle_drafts/YYYYMMDD_<sha>.md` (or checkpoint storage), and let the next `gh`-authenticated maintainer publish them.
+
+### Entry #N Comment Template (Issue #4 Chronicle)
+
+````markdown
+## Entry #N — <Milestone Title>
+
+```yaml
+entry: N
+date_utc: YYYY-MM-DD  # or YYYY-MM-DD..YYYY-MM-DD
+commits: <start_sha>..<end_sha>
+machine: gcp-blackwell-spot | m4-mac | linux-cpu-dev | mixed
+related: ["#3", "#5"]  # or []
+# Optional — OMIT if unobserved/N/A; NEVER estimate or fabricate:
+# repro_cmd: "<single reproducible CLI command>"
+# compute_cost: "<measured GPU/CPU-hrs or $ from logs/billing incl. failed runs>"
+# ai_roles:
+#   roles: [ideation, design, codegen, analysis, writing]
+#   human_gates: "<decisions/pivots/verifications owned by human>"
+# citations: "verified:0 unverified:0"
+```
+
+### 1. Summary, Human Steering & Design Reasoning
+- 2–4 sentence milestone outcome.
+- Key human questions, pivots, or constraints and the agent reasoning / rejected alternatives behind the chosen design.
+
+### 2. Verified Results & Claims (`E<N>-C1`, ...)
+- `E<N>-C1`: Exact claim with metric, `n`, CI/IQR/seed, commit SHA, and command/artifact pointer.
+
+### 3. Dead Ends, Falsified Hypotheses (`E<N>-H1`, ...) & Threats to Validity
+- `E<N>-H1`: What failed or was refuted, exact evidence, and why it was dropped.
+- Concrete threats to validity, measurement caveats, or blind spots (no generic boilerplate).
+
+### 4. Handoff & Next Falsifiable Step
+- Current `HEAD` SHA, active runs/blockers, and the single next highest-leverage falsifiable experiment.
+````

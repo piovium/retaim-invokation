@@ -427,27 +427,6 @@ impl ServerBotClient {
         self.run_match_full(|st, who, req, _timer| decide(st, who, req), |_, _| {})
     }
 
-    /// Subscribe to the room's SSE stream, invoking `on_state` on every notification state and
-    /// `decide` on every RPC request.
-    pub fn run_match_with_observer<F, O>(
-        &self,
-        mut decide: F,
-        mut on_state: O,
-    ) -> Result<Option<i32>, String>
-    where
-        F: FnMut(&pb::State, usize, &pb::Request) -> pb::Response,
-        O: FnMut(&pb::State, usize),
-    {
-        self.run_match_full(
-            |st, who, req, _timer| decide(st, who, req),
-            |notif, who| {
-                if let Some(st) = notif.state.as_ref() {
-                    on_state(st, who);
-                }
-            },
-        )
-    }
-
     /// Full-fidelity SSE runner forwarding complete `pb::Notification` (with `mutation` list)
     /// to `on_notification` and `Option<RpcTimer>` deadline to `decide`, with automatic SSE
     /// reconnect on transient drops and HTTP 404 stale-RPC tolerance.

@@ -11,4 +11,7 @@ runs/
 train/dist/
 train/build/
 crates/retaim-py/target/
+train/retaim_train/_retaim_native*.so
+train/retaim_train/*.pyd
+.ruff_cache/
 decks.zip

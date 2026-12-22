@@ -3,7 +3,7 @@
 //
 // Exact wire-protocol payment optimizer matching upstream `genius-invokation`
 // `checkDice` (`packages/utils/src/dice.ts`) and `ElementalTuning` constraints
-// (`packages/core/src/game/game.ts`), plus partial-element reroll shortlist helper.
+// (`packages/core/src/game/game.ts`).
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::v2::types::tag_bit;
@@ -646,121 +646,6 @@ pub fn choose_optimal_used_dice(
     }
 }
 
-fn push_reroll_for_keep_mask(
-    avail: &[u8; NUM_DICE_COLORS],
-    keep_mask: u8,
-    keep_pairs: bool,
-    max_candidates: usize,
-    seen: &mut Vec<[u8; NUM_DICE_COLORS]>,
-    out: &mut Vec<Vec<i32>>,
-) {
-    if out.len() >= max_candidates {
-        return;
-    }
-    let mut reroll = [0u8; NUM_DICE_COLORS];
-    for (idx, (r, &a)) in reroll[..7].iter_mut().zip(avail[..7].iter()).enumerate() {
-        let keep = ((keep_mask & (1u8 << idx)) != 0) || (keep_pairs && a >= 2);
-        if !keep && a > 0 {
-            *r = a;
-        }
-    }
-    if reroll.iter().all(|&c| c == 0) || seen.contains(&reroll) {
-        return;
-    }
-    seen.push(reroll);
-    out.push(counts_to_dice_vec(&reroll));
-}
-
-/// Generate up to `max_candidates` deduplicated, non-empty, valid partial-element reroll
-/// multisets from `p_me.dice`. Never rerolls `Omni` dice.
-pub fn generate_reroll_shortlist(p_me: &pb::PlayerState, max_candidates: usize) -> Vec<Vec<i32>> {
-    if max_candidates == 0 {
-        return Vec::new();
-    }
-    let Some(avail) = dice_to_counts_u8(&p_me.dice) else {
-        return Vec::new();
-    };
-    let elem_info = player_elem_info(p_me);
-    let active_bit = elem_info.active_idx.map_or(0u8, |idx| 1u8 << idx);
-    let team_mask = active_bit | elem_info.standby_mask;
-
-    let mut seen: Vec<[u8; NUM_DICE_COLORS]> = Vec::with_capacity(max_candidates);
-    let mut out: Vec<Vec<i32>> = Vec::with_capacity(max_candidates);
-
-    // 1. Keep active character element (+ Omni)
-    push_reroll_for_keep_mask(
-        &avail,
-        active_bit,
-        false,
-        max_candidates,
-        &mut seen,
-        &mut out,
-    );
-    // 2. Keep all alive team elements (+ Omni)
-    push_reroll_for_keep_mask(
-        &avail,
-        team_mask,
-        false,
-        max_candidates,
-        &mut seen,
-        &mut out,
-    );
-    // 3. Keep alive team elements and pairs/multiples (+ Omni)
-    push_reroll_for_keep_mask(&avail, team_mask, true, max_candidates, &mut seen, &mut out);
-    // 4. Keep active + each distinct alive standby element individually (+ Omni)
-    for idx in 0..7 {
-        let bit = 1u8 << idx;
-        if (elem_info.standby_mask & bit) != 0 {
-            push_reroll_for_keep_mask(
-                &avail,
-                active_bit | bit,
-                false,
-                max_candidates,
-                &mut seen,
-                &mut out,
-            );
-        }
-    }
-    // 5. Full non-Omni reroll
-    push_reroll_for_keep_mask(&avail, 0x00, false, max_candidates, &mut seen, &mut out);
-
-    // 6. Single-color partial rerolls (off-element first, standby next, active last)
-    let order = build_consumption_order(elem_info);
-    for &c in &order {
-        if out.len() >= max_candidates {
-            break;
-        }
-        if c == OMNI_IDX || avail[c] == 0 {
-            continue;
-        }
-        let mut reroll = [0u8; NUM_DICE_COLORS];
-        reroll[c] = avail[c];
-        if !seen.contains(&reroll) {
-            seen.push(reroll);
-            out.push(counts_to_dice_vec(&reroll));
-        }
-    }
-
-    // 7. Keep only each single present basic element (+ Omni)
-    for (idx, &cnt) in avail[..7].iter().enumerate() {
-        if out.len() >= max_candidates {
-            break;
-        }
-        if cnt > 0 {
-            push_reroll_for_keep_mask(
-                &avail,
-                1u8 << idx,
-                false,
-                max_candidates,
-                &mut seen,
-                &mut out,
-            );
-        }
-    }
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,37 +1017,5 @@ mod tests {
             choose_optimal_used_dice(&p_me, &req_bad, &bad_auto),
             vec![pyro]
         );
-    }
-
-    #[test]
-    fn reroll_shortlist_never_rerolls_omni_and_respects_bounds() {
-        let pyro = pb::DiceType::Pyro as i32;
-        let hydro = pb::DiceType::Hydro as i32;
-        let geo = pb::DiceType::Geo as i32;
-        let cryo = pb::DiceType::Cryo as i32;
-        let omni = pb::DiceType::Omni as i32;
-        let p_me = player_with_dice(vec![omni, omni, pyro, hydro, geo, geo, cryo]);
-
-        let list = generate_reroll_shortlist(&p_me, 6);
-        assert!(!list.is_empty());
-        assert!(list.len() <= 6);
-
-        let avail = dice_to_counts_u8(&p_me.dice).unwrap();
-        let mut seen = Vec::new();
-        for cand in &list {
-            assert!(!cand.is_empty());
-            assert!(!cand.contains(&omni));
-            let c = dice_to_counts_u8(cand).unwrap();
-            for (u, a) in c.iter().zip(avail.iter()) {
-                assert!(u <= a);
-            }
-            assert!(!seen.contains(&c));
-            seen.push(c);
-        }
-
-        // Only Omni dice -> empty shortlist
-        let p_omni = player_with_dice(vec![omni, omni]);
-        assert!(generate_reroll_shortlist(&p_omni, 4).is_empty());
-        assert!(generate_reroll_shortlist(&p_me, 0).is_empty());
     }
 }

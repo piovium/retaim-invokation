@@ -148,9 +148,6 @@ pub struct OwnedDeckSpec {
     pub tags: Vec<String>,
 }
 
-/// Canonical alias for a parsed `[[deck]]` entry from `decks/*.toml`.
-pub type DeckEntry = OwnedDeckSpec;
-
 impl DeckLike for OwnedDeckSpec {
     fn characters(&self) -> &[OfficialId] {
         &self.characters

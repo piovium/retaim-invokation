@@ -3192,38 +3192,6 @@ pub fn belief_puct_search_detailed_masked(
     )
 }
 
-/// Run Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS search
-/// using any [`SearchEvaluator`], returning a strictly legal RL action index `0..ACTION_SPACE_SIZE`.
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn belief_puct_search_with_eval<E: SearchEvaluator + ?Sized>(
-    reg: &RegistryV2,
-    game: &GameV2,
-    eval: &E,
-    cfg: BeliefSearchConfig,
-    seed: u32,
-) -> usize {
-    let deadline = cfg
-        .deadline_ms
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
-    belief_puct_search_detailed_with_eval(reg, game, eval, cfg, seed, deadline).action_idx
-}
-
-/// Deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search using any
-/// [`SearchEvaluator`], returning full decision telemetry.
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn belief_puct_search_detailed_with_eval<E: SearchEvaluator + ?Sized>(
-    reg: &RegistryV2,
-    game: &GameV2,
-    eval: &E,
-    cfg: BeliefSearchConfig,
-    seed: u32,
-    deadline: Option<Instant>,
-) -> SearchDecision {
-    belief_puct_search_detailed_masked_with_evidence_eval(
-        reg, game, eval, cfg, seed, deadline, None, None,
-    )
-}
-
 /// Blind deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search using any
 /// [`SearchEvaluator`], forcing `blind_opp_deck = true` and accepting server `root_mask_bits`
 /// plus public `OppDeckEvidence`.

@@ -23,8 +23,6 @@ pub use crate::action_map::{
 pub use crate::codec::{decode_notification_b64, decode_request_b64, encode_response_b64};
 pub use crate::session::{CardOrigin, DecisionView, EntityRecord, ShadowSession};
 
-pub type LiveMatchTracker = LiveHistoryTracker;
-
 /// Backwards-compatible wrapper around `ShadowSession` for existing callers and tests.
 #[derive(Clone, Debug, Default)]
 pub struct LiveHistoryTracker {

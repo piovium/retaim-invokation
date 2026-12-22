@@ -3,7 +3,7 @@
 //
 // Single-process multi-room King-of-the-Hill ("擂台") server (`retaim-ai koth`)
 // backed by a centralized micro-batching `InferenceServer`, plus a pure-Rust
-// opponent deck extractor matching `ts/src/koth/{koth_room,extract_opp_deck}.ts`.
+// opponent deck extractor reading official gameLog JSON files.
 //
 // On-disk format compatibility:
 // - `<runs-dir>/slot<N>_deck.json` (atomic `.tmp` + rename)
@@ -236,7 +236,7 @@ pub struct TransitionOutcome {
     pub persist: Option<SlotDeckConfig>,
 }
 
-/// Pure KOTH state-transition logic matching `ts/src/koth/koth_room.ts`.
+/// Pure KOTH state-transition logic (defend/swap/instant-forfeit rules).
 pub fn decide_koth_transition(
     prev: &SlotDeckConfig,
     base_label: &str,
@@ -527,7 +527,7 @@ fn first_clean_glyph(part: &str) -> Option<char> {
         .or_else(|| part.chars().next())
 }
 
-/// Derive short slash-initials tag matching `ts/src/koth/koth_room.ts::shortDeckTag`.
+/// Derive short slash-initials tag using the community single-glyph alias table.
 pub fn short_deck_tag(base_label: &str) -> String {
     let parts: Vec<&str> = base_label
         .split('/')
@@ -717,7 +717,7 @@ pub fn parse_slots_spec(raw: &str) -> Result<Vec<usize>, String> {
     Ok(out)
 }
 
-/// Exact instant-forfeit predicate matching `ts/src/koth/extract_opp_deck.ts`.
+/// Exact instant-forfeit predicate (R0 concede, or R1 <= 8 RPCs with 3 alive & >= 24 HP).
 pub fn is_instant_forfeit(
     outcome: &str,
     opp_conceded: bool,

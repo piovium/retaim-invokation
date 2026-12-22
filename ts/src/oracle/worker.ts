@@ -86,7 +86,7 @@ const { createRpcResponse } = typingsMod;
 await setAsyncContext(true);
 const officialData = dataMod.default();
 
-export type SessionMode = "strict" | "compat";
+export type SessionMode = "strict";
 
 export interface StartRequest {
   readonly cmd: "start";
@@ -102,12 +102,6 @@ export interface StartRequest {
   readonly host_who?: PlayerIndex;
   readonly unexpected_insufficient_dice?: InsufficientDiceBehavior;
   readonly random_element_includes_omni?: boolean;
-  readonly p0_energy?: readonly number[];
-  readonly p1_energy?: readonly number[];
-  readonly p0_aura?: readonly number[];
-  readonly p1_aura?: readonly number[];
-  readonly p0_hp?: readonly (number | null)[];
-  readonly p1_hp?: readonly (number | null)[];
 }
 
 export interface StepActionInput {
@@ -186,17 +180,14 @@ function targetsEqual(
 }
 
 class OracleSession {
-  readonly mode: SessionMode;
   readonly game: GameClass;
   private awaitingQueue: AwaitingRpc[] = [];
   private pendingWake: (() => void) | null = null;
   private ended = false;
   private winner: PlayerIndex | null = null;
   private error: string | null = null;
-  private hadSubprompt = false;
 
   constructor(req: StartRequest) {
-    this.mode = req.mode === "strict" ? "strict" : "compat";
     const alwaysOmni = normalizePerPlayerFlag(req.always_omni, true);
     const allowTuningAnyDice = normalizePerPlayerFlag(
       req.allow_tuning_any_dice,
@@ -219,8 +210,6 @@ class OracleSession {
       randomElementIncludesOmni: req.random_element_includes_omni ?? false,
     });
 
-    applyInitialOverrides(initState, req);
-
     this.game = new Game(initState, { errorLevel: "strict" });
     this.game.onIoError = (err) => {
       this.error = String(err);
@@ -236,36 +225,6 @@ class OracleSession {
         const request = rpc.request;
         if (!request) {
           throw new Error("Received empty RPC request");
-        }
-
-        if (this.mode === "compat") {
-          if (request.$case === "switchHands") {
-            return createRpcResponse("switchHands", { removedHandIds: [] });
-          }
-          if (request.$case === "rerollDice") {
-            return createRpcResponse("rerollDice", { diceToReroll: [] });
-          }
-          if (request.$case === "selectOption") {
-            this.hadSubprompt = true;
-            return createRpcResponse("selectOption", { selectedIndex: 0 });
-          }
-          if (request.$case === "selectCard") {
-            this.hadSubprompt = true;
-            const cands = request.value.candidateDefinitionIds;
-            const chosen = cands.includes(321032) ? 321032 : (cands[0] ?? 0);
-            return createRpcResponse("selectCard", {
-              selectedDefinitionId: chosen,
-            });
-          }
-          if (
-            request.$case === "chooseActive" &&
-            this.game.state.phase === "initActives"
-          ) {
-            const firstCharId = this.game.state.players[who].characters[0]!.id;
-            return createRpcResponse("chooseActive", {
-              activeCharacterId: firstCharId,
-            });
-          }
         }
 
         return await new Promise<RpcResponse>((resolve) => {
@@ -313,7 +272,6 @@ class OracleSession {
   }
 
   async step(act: StepActionInput): Promise<void> {
-    this.hadSubprompt = false;
     const awaiting = this.awaitingQueue.shift();
     if (this.ended || !awaiting) {
       throw new Error("Game is not awaiting an RPC");
@@ -462,24 +420,10 @@ class OracleSession {
       awaiting ? { who: awaiting.who, request: awaiting.request } : null,
     );
 
-    if (this.mode === "strict") {
-      return {
-        ok: this.error === null,
-        error: this.error,
-        had_subprompt: this.hadSubprompt,
-        state: canonical,
-      };
-    }
-
     return {
-      ...buildCompatSnapshot(
-        this.game.state,
-        awaiting,
-        this.ended,
-        this.winner,
-        this.error,
-        this.hadSubprompt,
-      ),
+      ok: this.error === null,
+      error: this.error,
+      had_subprompt: false,
       state: canonical,
     };
   }
@@ -609,233 +553,6 @@ function matchesCanonicalAction(
       return false;
     }
   }
-}
-
-function applyInitialOverrides(initState: GameState, req: StartRequest): void {
-  const applyPlayerOverrides = (
-    who: PlayerIndex,
-    energy?: readonly number[],
-    aura?: readonly number[],
-    hp?: readonly (number | null)[],
-  ) => {
-    const chars = initState.players[who].characters;
-    for (let i = 0; i < chars.length; i++) {
-      const vars = chars[i]!.variables as Record<string, number>;
-      if (energy && typeof energy[i] === "number") {
-        vars.energy = energy[i]!;
-      }
-      if (aura && typeof aura[i] === "number") {
-        vars.aura = aura[i]!;
-      }
-      if (hp && typeof hp[i] === "number") {
-        vars.health = hp[i]!;
-        vars.alive = hp[i]! > 0 ? 1 : 0;
-      }
-    }
-  };
-  applyPlayerOverrides(0, req.p0_energy, req.p0_aura, req.p0_hp);
-  applyPlayerOverrides(1, req.p1_energy, req.p1_aura, req.p1_hp);
-}
-
-function buildCompatSnapshot(
-  st: GameState,
-  awaiting: AwaitingRpc | null,
-  ended: boolean,
-  winner: PlayerIndex | null,
-  error: string | null,
-  hadSubprompt: boolean,
-): Record<string, unknown> {
-  const players = ([0, 1] as const).map((who) => {
-    const p = st.players[who];
-    const activeIdx = p.characters.findIndex(
-      (c) => c.id === p.activeCharacterId,
-    );
-    return {
-      active_idx: activeIdx < 0 ? 0 : activeIdx,
-      declared_end: Boolean(p.declaredEnd),
-      legend_used: Boolean(p.legendUsed),
-      dice: [...p.dice],
-      hands: p.hands.map((h) => h.definition.id),
-      pile: p.pile.map((c) => c.definition.id),
-      hand_cost_deltas: p.hands.map((h) => {
-        let delta = 0;
-        for (const e of h.attachments) {
-          if (e.definition.id === 202) {
-            delta -= e.variables.layer ?? 1;
-          } else if (e.definition.id === 201) {
-            delta += e.variables.layer ?? 1;
-          }
-        }
-        return delta;
-      }),
-      hand_conductive: p.hands.map((h) => {
-        let layers = 0;
-        for (const e of h.attachments) {
-          if (e.definition.id === 204) {
-            layers += e.variables.layer ?? 1;
-          }
-        }
-        return layers;
-      }),
-      hand_no_tuning: p.hands.map((h) => {
-        if (h.definition.disableTuning) {
-          return true;
-        }
-        return h.attachments.some((e) => e.definition.id === 207);
-      }),
-      supports: p.supports.map((s) => ({
-        id: s.definition.id,
-        usage: s.variables.usage ?? 0,
-      })),
-      summons: p.summons.map((s) => ({
-        id: s.definition.id,
-        usage: s.variables.usage ?? 0,
-      })),
-      combat_statuses: p.combatStatuses.map((s) => ({
-        id: s.definition.id,
-        usage: s.variables.usage ?? 0,
-      })),
-      characters: p.characters.map((c) => ({
-        id: c.definition.id,
-        hp: c.variables.health,
-        max_hp: c.variables.maxHealth,
-        alive: c.variables.alive === 1,
-        energy: c.variables.energy,
-        max_energy: c.variables.maxEnergy,
-        aura: c.variables.aura,
-      })),
-    };
-  });
-
-  let waiting = "game_over";
-  let actor: PlayerIndex | null = null;
-  const legal: Record<string, unknown>[] = [];
-
-  if (!ended && awaiting) {
-    const { who, request } = awaiting;
-    actor = who;
-    const pState = st.players[who];
-    const oppState = st.players[(1 - who) as PlayerIndex];
-    if (request.$case === "chooseActive") {
-      waiting = "choose_active";
-      for (const cid of request.value.candidateIds) {
-        const slot = pState.characters.findIndex((c) => c.id === cid);
-        if (slot >= 0) {
-          legal.push({ kind: "chooseActive", slot });
-        }
-      }
-    } else if (request.$case === "action") {
-      waiting = "action";
-      const active = pState.characters.find(
-        (c) => c.id === pState.activeCharacterId,
-      );
-      const initSkills = active
-        ? active.definition.skills.filter((s) => s.triggerOn === "initiative")
-        : [];
-      const seen = new Set<string>();
-      for (const a of request.value.action) {
-        if (a.validity !== ActionValidity.VALID || !a.action) {
-          continue;
-        }
-        const c = a.action.$case;
-        if (c === "declareEnd") {
-          const k = "end";
-          if (!seen.has(k)) {
-            seen.add(k);
-            legal.push({ kind: "declareEnd" });
-          }
-        } else if (c === "switchActive") {
-          const val = a.action.value;
-          const slot = pState.characters.findIndex(
-            (ch) => ch.id === val.characterId,
-          );
-          if (slot >= 0) {
-            const k = `sw:${slot}`;
-            if (!seen.has(k)) {
-              seen.add(k);
-              legal.push({ kind: "switchActive", slot });
-            }
-          }
-        } else if (c === "useSkill") {
-          const val = a.action.value;
-          const slot = initSkills.findIndex(
-            (s) => s.id === val.skillDefinitionId,
-          );
-          if (slot >= 0) {
-            const k = `sk:${slot}`;
-            if (!seen.has(k)) {
-              seen.add(k);
-              legal.push({
-                kind: "useSkill",
-                slot,
-                skill_id: val.skillDefinitionId,
-              });
-            }
-          }
-        } else if (c === "playCard") {
-          const val = a.action.value;
-          const hIdx = pState.hands.findIndex((h) => h.id === val.cardId);
-          if (hIdx >= 0) {
-            const tids = val.targetIds;
-            let tSlot = 0;
-            if (tids.length === 1) {
-              const myIdx = pState.characters.findIndex(
-                (ch) => ch.id === tids[0],
-              );
-              if (myIdx >= 0) {
-                tSlot = myIdx + 1;
-              } else {
-                const oppIdx = oppState.characters.findIndex(
-                  (ch) => ch.id === tids[0],
-                );
-                if (oppIdx >= 0) {
-                  tSlot = oppIdx + 1;
-                }
-              }
-            }
-            if (tids.length <= 1) {
-              const k = `pc:${hIdx}:${tSlot}`;
-              if (!seen.has(k)) {
-                seen.add(k);
-                legal.push({
-                  kind: "playCard",
-                  hand_idx: hIdx,
-                  target_slot: tSlot,
-                  card_id: pState.hands[hIdx]!.definition.id,
-                });
-              }
-            }
-          }
-        } else if (c === "elementalTuning") {
-          const val = a.action.value;
-          const hIdx = pState.hands.findIndex(
-            (h) => h.id === val.removedCardId,
-          );
-          if (hIdx >= 0) {
-            const k = `et:${hIdx}`;
-            if (!seen.has(k)) {
-              seen.add(k);
-              legal.push({ kind: "elementalTuning", hand_idx: hIdx });
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    ok: error === null,
-    error,
-    round: st.roundNumber,
-    rng: st.iterators.random,
-    phase: st.phase,
-    waiting,
-    actor,
-    winner,
-    had_subprompt: hadSubprompt,
-    players,
-    legal,
-  };
 }
 
 let session: OracleSession | null = null;

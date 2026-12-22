@@ -1298,7 +1298,8 @@ mod tests {
         let (team_key, tmpl_range) = lib
             .team_ranges
             .iter()
-            .find(|&(_, &(_, len))| len >= 2)
+            .filter(|&(_, &(_, len))| len >= 2)
+            .min_by_key(|&(&k, _)| k)
             .map(|(&k, &r)| (k, r))
             .expect("universal pool has at least one team with >= 2 templates");
         let start = tmpl_range.0 as usize;
@@ -1341,7 +1342,7 @@ mod tests {
             .pair_ranges
             .keys()
             .copied()
-            .next()
+            .min()
             .expect("pair index populated");
         let mut unseen_team: Option<[u32; 3]> = None;
         for cdef in REGISTRY_V2.characters {
@@ -1446,7 +1447,8 @@ mod tests {
         let (team_key, _) = lib
             .team_ranges
             .iter()
-            .find(|&(_, &(_, len))| len >= 2)
+            .filter(|&(_, &(_, len))| len >= 2)
+            .min_by_key(|&(&k, _)| k)
             .map(|(&k, &r)| (k, r))
             .expect("team with >= 2 templates");
         let p_ref = OppDeckPosterior::from_evidence_with_legend(team_key, &[], false);
@@ -1633,19 +1635,30 @@ mod tests {
         let (team_key, &(start, _)) = lib
             .team_ranges
             .iter()
-            .find(|(_, r)| r.1 >= 2)
+            .filter(|(_, r)| r.1 >= 2)
+            .min_by_key(|&(&k, _)| k)
             .expect("team with >=2 templates");
         let ti = lib.team_tmpls[start as usize];
         let tmpl = &lib.templates[ti as usize];
         let mut distinct: Vec<OfficialId> = tmpl.to_vec();
         distinct.sort_unstable();
         distinct.dedup();
-        let hi_card = distinct[0];
-        let lo_card = distinct[distinct.len() - 1];
 
         let post = OppDeckPosterior::from_evidence_with_options(*team_key, &[], false, 0.0, true);
         let p_sum: f32 = post.candidates.iter().map(|&(_, p)| p).sum();
         assert!((p_sum - 1.0).abs() < 1e-4, "expected sum=1, got {p_sum}");
+        // Pick two cards with matched expected posterior frequency so ordering isolates the
+        // belief-hand-order multiplier rather than template copy asymmetry.
+        let mut freq_pairs: Vec<(OfficialId, f32)> = distinct
+            .iter()
+            .filter_map(|&cid| post.posterior_card_weight(cid).map(|w| (cid, w)))
+            .collect();
+        freq_pairs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let (hi_card, lo_card) = freq_pairs
+            .windows(2)
+            .find(|w| (w[0].1 - w[1].1).abs() < 0.05 && w[0].1 >= 0.4)
+            .map(|w| (w[0].0, w[1].0))
+            .unwrap_or((distinct[0], distinct[distinct.len() - 1]));
 
         let legal_pool = build_test_legal_pool(*team_key, &[], false);
         let mut avail_idx: HashMap<OfficialId, usize> = HashMap::with_capacity(legal_pool.len());
