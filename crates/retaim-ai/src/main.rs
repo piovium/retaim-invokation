@@ -937,6 +937,7 @@ pub(crate) struct LiveMatchOutcome {
     pub my_who: Option<usize>,
     pub rpc_count: usize,
     pub final_round: Option<i32>,
+    pub opp_alive_chars: Option<usize>,
     pub saw_conflict_409: bool,
     pub was_in_match: bool,
     pub exit_ok: bool,
@@ -981,6 +982,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         my_who: None,
                         rpc_count: 0,
                         final_round: None,
+                        opp_alive_chars: None,
                         saw_conflict_409: is_conflict_409_error(&e),
                         was_in_match: false,
                         exit_ok: false,
@@ -999,6 +1001,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     my_who: None,
                     rpc_count: 0,
                     final_round: None,
+                    opp_alive_chars: None,
                     saw_conflict_409: false,
                     was_in_match: false,
                     exit_ok: true,
@@ -1035,6 +1038,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                             my_who: None,
                             rpc_count: 0,
                             final_round: None,
+                            opp_alive_chars: None,
                             saw_conflict_409: false,
                             was_in_match: false,
                             exit_ok: true,
@@ -1062,6 +1066,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         my_who: None,
                         rpc_count: 0,
                         final_round: None,
+                        opp_alive_chars: None,
                         saw_conflict_409: is_conflict_409_error(&e),
                         was_in_match: false,
                         exit_ok: false,
@@ -1125,70 +1130,74 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             let mut rpc_cap_ms: Option<u64> = None;
             let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
             let chosen_idx = if any_valid {
-                let search_choice = if is_select_option_prompt {
-                    None
-                } else {
-                    cfg.search_cfg.and_then(|scfg| {
-                        let shadow = view.shadow_game.as_ref()?;
-                        if is_select_card_prompt {
-                            if !matches!(
-                                shadow.state.waiting,
-                                retaim_core::v2::state::WaitingV2::SelectCard { .. }
-                            ) || shadow.stack.pending_request.is_none()
-                            {
-                                return None;
-                            }
-                        } else if matches!(
+                let search_choice = cfg.search_cfg.and_then(|scfg| {
+                    let shadow = view.shadow_game.as_ref()?;
+                    if is_select_card_prompt {
+                        if !matches!(
                             shadow.state.waiting,
                             retaim_core::v2::state::WaitingV2::SelectCard { .. }
-                                | retaim_core::v2::state::WaitingV2::SelectOption { .. }
-                        ) {
+                        ) || shadow.stack.pending_request.is_none()
+                        {
                             return None;
                         }
-                        let legal_count = view.mask_bits.count_ones() as usize;
-                        let cap_dur = timer
-                            .map(|t| {
-                                compute_adaptive_move_cap(
-                                    t,
-                                    shadow.state.phase,
-                                    shadow.state.round,
-                                    legal_count,
-                                )
-                            })
-                            .or_else(|| scfg.deadline_ms.map(Duration::from_millis));
-                        rpc_cap_ms = cap_dur.map(|d| d.as_millis() as u64);
-                        let deadline = cap_dur.map(|d| Instant::now() + d);
-                        let (seen_initial_counts, hidden_initial_removed) =
-                            session.borrow().opp_seen_initial_counts();
-                        last_opp_seen_snapshot.clone_from(&seen_initial_counts);
-                        let known_hand_slots = session.borrow().opp_known_hand_slots(state);
-                        let min_known_dice = session.borrow().opp_min_known_dice(state);
-                        let legend_hint = session.borrow().opp_legend_hint(state);
-                        let opp_evidence = OppDeckEvidence {
-                            seen_initial_counts,
-                            hidden_initial_removed,
-                            known_hand_slots,
-                            min_known_dice,
-                            legend_hint,
-                        };
-                        let dec = belief_puct_search_blind_detailed_with_eval(
-                            &REGISTRY_V2,
-                            shadow,
-                            eval,
-                            scfg,
-                            (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
-                            deadline,
-                            Some(view.mask_bits),
-                            Some(&opp_evidence),
-                        );
-                        if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
-                            search_dec = Some(dec);
-                            Some(dec.action_idx)
-                        } else {
-                            None
+                    } else if is_select_option_prompt {
+                        if !matches!(
+                            shadow.state.waiting,
+                            retaim_core::v2::state::WaitingV2::SelectOption { .. }
+                        ) || shadow.stack.pending_request.is_none()
+                        {
+                            return None;
                         }
-                    })
-                };
+                    } else if matches!(
+                        shadow.state.waiting,
+                        retaim_core::v2::state::WaitingV2::SelectCard { .. }
+                            | retaim_core::v2::state::WaitingV2::SelectOption { .. }
+                    ) {
+                        return None;
+                    }
+                    let legal_count = view.mask_bits.count_ones() as usize;
+                    let cap_dur = timer
+                        .map(|t| {
+                            compute_adaptive_move_cap(
+                                t,
+                                shadow.state.phase,
+                                shadow.state.round,
+                                legal_count,
+                            )
+                        })
+                        .or_else(|| scfg.deadline_ms.map(Duration::from_millis));
+                    rpc_cap_ms = cap_dur.map(|d| d.as_millis() as u64);
+                    let deadline = cap_dur.map(|d| Instant::now() + d);
+                    let (seen_initial_counts, hidden_initial_removed) =
+                        session.borrow().opp_seen_initial_counts();
+                    last_opp_seen_snapshot.clone_from(&seen_initial_counts);
+                    let known_hand_slots = session.borrow().opp_known_hand_slots(state);
+                    let min_known_dice = session.borrow().opp_min_known_dice(state);
+                    let legend_hint = session.borrow().opp_legend_hint(state);
+                    let opp_evidence = OppDeckEvidence {
+                        seen_initial_counts,
+                        hidden_initial_removed,
+                        known_hand_slots,
+                        min_known_dice,
+                        legend_hint,
+                    };
+                    let dec = belief_puct_search_blind_detailed_with_eval(
+                        &REGISTRY_V2,
+                        shadow,
+                        eval,
+                        scfg,
+                        (rpc_count as u32).wrapping_mul(997).wrapping_add(13),
+                        deadline,
+                        Some(view.mask_bits),
+                        Some(&opp_evidence),
+                    );
+                    if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
+                        search_dec = Some(dec);
+                        Some(dec.action_idx)
+                    } else {
+                        None
+                    }
+                });
 
                 if let Some(idx) = search_choice {
                     idx
@@ -1516,7 +1525,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 last_my_who.get()
             );
             let _ = std::io::stdout().flush();
-            let stem = {
+            let (stem, opp_alive_chars) = {
                 let mut lg = logger.borrow_mut();
                 lg.finish(
                     cur_room_id,
@@ -1525,7 +1534,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     outcome_str,
                     rpc_count,
                 );
-                lg.stem.clone()
+                (lg.stem.clone(), lg.last_opp_alive)
             };
             let saved = cfg
                 .log_dir
@@ -1543,6 +1552,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 my_who: last_my_who.get(),
                 rpc_count,
                 final_round: last_round.get(),
+                opp_alive_chars,
                 saw_conflict_409: false,
                 was_in_match,
                 exit_ok: true,
@@ -1579,6 +1589,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 my_who: last_my_who.get(),
                 rpc_count,
                 final_round: last_round.get(),
+                opp_alive_chars: None,
                 saw_conflict_409: is_conflict_409_error(&e),
                 was_in_match,
                 exit_ok: false,
@@ -1682,7 +1693,13 @@ fn run_neural_server_bot(
             &in_match,
             &shutdown_requested,
             |handle, _rid| {
-                *active_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                let displaced = active_room
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .replace(handle);
+                if let Some(old_handle) = displaced {
+                    let _ = old_handle.delete_if_waiting();
+                }
             },
             || {
                 let _ = active_room.lock().unwrap_or_else(|e| e.into_inner()).take();

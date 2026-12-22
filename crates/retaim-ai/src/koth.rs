@@ -121,6 +121,8 @@ pub struct ExtractHints<'a> {
     pub outcome: Option<&'a str>,
     pub final_round: Option<i64>,
     pub rpc_count: Option<usize>,
+    /// Live opponent alive character count at `GameEnd` (overrides pre-lethal `log[last].s` snapshot).
+    pub opp_alive_chars: Option<usize>,
     pub bot_prefix: Option<&'a str>,
     pub share_id_map: Option<&'a HashMap<u32, u16>>,
     pub names_map: Option<&'a HashMap<String, String>>,
@@ -973,7 +975,7 @@ pub fn extract_opponent_deck_from_gamelog_json(
         )
     })?;
 
-    let _last_phase = get_field_ref(store, last_s, "phase").and_then(Value::as_str);
+    let last_phase = get_field_ref(store, last_s, "phase").and_then(Value::as_str);
     let last_winner = get_field_ref(store, last_s, "winner").and_then(Value::as_i64);
     let last_round = get_field_ref(store, last_s, "roundNumber").and_then(Value::as_i64);
 
@@ -1009,12 +1011,25 @@ pub fn extract_opponent_deck_from_gamelog_json(
         _ => match last_winner {
             Some(w) if w == my_who as i64 => "WIN".to_string(),
             Some(w) if w == opp_who as i64 => "LOSS".to_string(),
+            None if last_phase == Some("gameEnd") => "DRAW".to_string(),
             _ => "UNKNOWN".to_string(),
         },
     };
     let final_round = hints.final_round.or(last_round).unwrap_or(0);
     let rpc_count = hints.rpc_count.unwrap_or(0);
-    let opp_conceded = outcome == "WIN" && opp_alive_count > 0;
+    // Upstream `game.ts:479-493` skips appending a final `phase="gameEnd"` snapshot on normal
+    // lethal KOs, leaving `log[last].s` at the pre-lethal `action`/`end` state where the defeated
+    // side still shows `alive=1`. Prefer live `hints.opp_alive_chars` when available, otherwise
+    // require `last_phase == Some("gameEnd")` before classifying `opp_alive_count > 0` as concede.
+    let opp_conceded = if let Some(live_alive) = hints.opp_alive_chars {
+        if live_alive == 0 {
+            opp_alive_count = 0;
+            opp_total_hp = 0;
+        }
+        outcome == "WIN" && live_alive > 0
+    } else {
+        outcome == "WIN" && last_phase == Some("gameEnd") && opp_alive_count > 0
+    };
     let instant_forfeit = is_instant_forfeit(
         &outcome,
         opp_conceded,
@@ -1861,11 +1876,26 @@ fn run_slot_loop(
             in_match,
             &shared.shutdown,
             |handle, rid| {
-                slot_active_room
+                let displaced = slot_active_room
                     .active_rooms
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(slot, handle);
+                if let Some(old_handle) = displaced {
+                    // Best-effort cleanup of any stale handle retained after a prior idle SSE
+                    // delete failure; re-queue into `retry_rooms` if still failing.
+                    let old_rid = old_handle.room_id();
+                    if let Err(e) = old_handle.delete_if_waiting() {
+                        logger.log(&format!(
+                            "Failed to delete displaced stale room #{old_rid}: {e}; queuing for retry"
+                        ));
+                        slot_active_room
+                            .retry_rooms
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((slot, old_handle));
+                    }
+                }
                 if !slot_active_room.is_stopping() {
                     logger.log(&format!("Live room active: #{rid} ({room_name})"));
                 }
@@ -1895,6 +1925,7 @@ fn run_slot_loop(
                 outcome: outcome_hint,
                 final_round: outcome.final_round.map(|r| r as i64),
                 rpc_count: Some(outcome.rpc_count),
+                opp_alive_chars: outcome.opp_alive_chars,
                 bot_prefix: Some(room_name.as_str()),
                 share_id_map,
                 names_map: Some(names_map),
@@ -1949,6 +1980,8 @@ fn run_slot_loop(
                         "label": extracted.label,
                         "characters": extracted.characters,
                         "share_code": extracted.share_code,
+                        "checkpoint": ckpt_name,
+                        "tag": model.tag,
                         "checkpoint_upd": model.upd_num,
                         "game_log": game_log_name,
                         "outcome": extracted.outcome,
@@ -2949,5 +2982,112 @@ mod tests {
         assert_eq!(extracted.outcome, "WIN");
         assert_eq!(extracted.characters, chars);
         assert_eq!(extracted.cards, cards);
+    }
+
+    #[test]
+    fn extract_gamelog_handles_pre_lethal_ko_and_standalone_draw() {
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        let chars = pool.decks[0].characters;
+        let cards = pool.decks[0].cards;
+        let mut store: Vec<Value> = vec![
+            json!({ "$$": "characters", "id": chars[0] }),
+            json!({ "$$": "characters", "id": chars[1] }),
+            json!({ "$$": "characters", "id": chars[2] }),
+            json!({ "definition": { "$": 0 }, "variables": { "alive": 1, "health": 5 } }),
+            json!({ "definition": { "$": 1 }, "variables": { "alive": 0, "health": 0 } }),
+            json!({ "definition": { "$": 2 }, "variables": { "alive": 0, "health": 0 } }),
+            json!([{ "$": 3 }, { "$": 4 }, { "$": 5 }]),
+        ];
+        let mut card_refs = Vec::with_capacity(30);
+        for &cid in &cards {
+            let def_idx = store.len();
+            store.push(json!({ "$$": "entities", "id": cid }));
+            let ent_idx = store.len();
+            store.push(json!({ "definition": { "$": def_idx } }));
+            card_refs.push(json!({ "$": ent_idx }));
+        }
+        let init_pile_idx = store.len();
+        store.push(Value::Array(card_refs));
+
+        // 1. Pre-lethal normal KO snapshot (`phase: "action"`, `winner: null`, opp still alive=1):
+        // must NOT classify as `opp_conceded` (with or without `opp_alive_chars: Some(0)`).
+        let ko_log = json!({
+            "v": "7.3.0",
+            "store": store,
+            "log": [{
+                "s": {
+                    "phase": "action",
+                    "roundNumber": 3,
+                    "winner": null,
+                    "players": [
+                        { "characters": [], "initialPile": [] },
+                        { "characters": { "$": 6 }, "initialPile": { "$": init_pile_idx } }
+                    ]
+                },
+                "e": [],
+                "r": true
+            }],
+            "m": {
+                "roomId": 8889,
+                "players": [
+                    { "who": 0, "id": 1, "name": "#1🔥1刻雷甘v6.0" },
+                    { "who": 1, "id": 2, "name": "Challenger" }
+                ]
+            }
+        });
+        let ko_no_alive = extract_opponent_deck_from_gamelog_json(
+            &ko_log.to_string(),
+            &ExtractHints {
+                outcome: Some("WIN"),
+                ..ExtractHints::default()
+            },
+        )
+        .expect("pre-lethal KO snapshot should parse");
+        assert!(!ko_no_alive.opp_conceded);
+        let ko_live_zero = extract_opponent_deck_from_gamelog_json(
+            &ko_log.to_string(),
+            &ExtractHints {
+                outcome: Some("WIN"),
+                opp_alive_chars: Some(0),
+                ..ExtractHints::default()
+            },
+        )
+        .expect("pre-lethal KO with live opp_alive=0 should parse");
+        assert!(!ko_live_zero.opp_conceded);
+        assert_eq!(ko_live_zero.opp_alive_count, 0);
+        assert_eq!(ko_live_zero.opp_total_hp, 0);
+
+        // 2. Standalone R15 draw (`phase: "gameEnd"`, `winner: null`): must map to `"DRAW"`.
+        let draw_log = json!({
+            "v": "7.3.0",
+            "store": store,
+            "log": [{
+                "s": {
+                    "phase": "gameEnd",
+                    "roundNumber": 15,
+                    "winner": null,
+                    "players": [
+                        { "characters": [], "initialPile": [] },
+                        { "characters": { "$": 6 }, "initialPile": { "$": init_pile_idx } }
+                    ]
+                },
+                "e": [],
+                "r": false
+            }],
+            "m": {
+                "roomId": 8890,
+                "players": [
+                    { "who": 0, "id": 1, "name": "#1刻雷甘v6.0" },
+                    { "who": 1, "id": 2, "name": "Challenger" }
+                ]
+            }
+        });
+        let draw_ext = extract_opponent_deck_from_gamelog_json(
+            &draw_log.to_string(),
+            &ExtractHints::default(),
+        )
+        .expect("standalone R15 draw should parse");
+        assert_eq!(draw_ext.outcome, "DRAW");
+        assert!(!draw_ext.opp_conceded);
     }
 }

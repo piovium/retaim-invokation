@@ -602,6 +602,8 @@ fn count_in_template(tmpl: &[OfficialId; 30], oid: OfficialId) -> u8 {
 
 fn load_universal_pool() -> DeckPool {
     let candidates = [
+        Path::new("decks/universal_v6.toml").to_path_buf(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/universal_v6.toml"),
         Path::new("decks/universal.toml").to_path_buf(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/universal.toml"),
     ];

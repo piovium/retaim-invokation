@@ -1151,7 +1151,18 @@ impl OppLegalCardPool {
         let mut weapon_mask = 0u64;
         let mut team_tags = [0u64; 3];
         for (i, ch) in p_opp.characters.iter().enumerate() {
-            if let Some(cdef) = reg.characters.get(usize::from(ch.def_idx)) {
+            // Prefer immutable starting character official ID (preserved across mid-game form
+            // changes such as Furina/Skirk/Signora/Azhdaha) so deck-legality & template lookup
+            // never collapse mid-match; fall back to runtime `ch.def_idx` only when unset (`0`).
+            let init_oid = p_opp.initial_char_ids[i];
+            let cdef_opt = if init_oid != 0 {
+                reg.find_char(init_oid)
+                    .and_then(|didx| reg.characters.get(usize::from(didx)))
+            } else {
+                None
+            }
+            .or_else(|| reg.characters.get(usize::from(ch.def_idx)));
+            if let Some(cdef) = cdef_opt {
                 team_char_ids[i] = cdef.official_id;
                 team_tags[i] = cdef.tags;
                 let elem = tag_bit::element_from_tags(cdef.tags) as usize;
@@ -2777,23 +2788,39 @@ impl<'a> LethalSolverCtx<'a> {
 
 /// Build a strictly public-belief-derived expected dice pool summing to `total_dice`
 /// without ever reading raw hidden opponent dice lanes.
-fn expected_dice_from_belief(total_dice: u8, root_belief: &[f32; PRIVILEGED_DIM]) -> DicePoolV2 {
+/// Subtracts `pinned_counts` (`0=Omni, 1..=7=Cryo..=Dendro`) from `root_belief[..8] * 4.0`
+/// (`0..=6=Cryo..=Dendro, 7=Omni`) so already-pinned lanes are never double-counted.
+fn expected_dice_from_belief(
+    total_dice: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    pinned_counts: [u8; 8],
+) -> DicePoolV2 {
     if total_dice == 0 {
         return DicePoolV2::EMPTY;
     }
+    let mut raw_weights = [0.0f32; 8];
     let mut weights = [0.0f32; 8];
+    let mut raw_sum = 0.0f32;
     let mut w_sum = 0.0f32;
-    for (dst, &raw) in weights.iter_mut().zip(root_belief[..8].iter()) {
-        let w = if raw.is_finite() {
+    for (i, &raw) in root_belief[..8].iter().enumerate() {
+        let base = if raw.is_finite() {
             raw.clamp(0.0, 4.0) * 4.0
         } else {
             0.0
         };
-        *dst = w;
-        w_sum += w;
+        let pinned_lane = if i == 7 { 0 } else { i + 1 };
+        let residual = (base - f32::from(pinned_counts[pinned_lane])).max(0.0);
+        raw_weights[i] = base;
+        raw_sum += base;
+        weights[i] = residual;
+        w_sum += residual;
     }
     if w_sum <= 1e-6 {
-        return DicePoolV2::EMPTY;
+        if raw_sum <= 1e-6 {
+            return DicePoolV2::EMPTY;
+        }
+        weights = raw_weights;
+        w_sum = raw_sum;
     }
     let total_f = f32::from(total_dice);
     let mut counts = [0u8; 8];
@@ -3032,8 +3059,11 @@ fn find_defensive_opp_lethal_candidates_tracked(
             opp_evidence.map_or([0u8; 8], |ev| ev.min_known_dice),
             opp_dice_total,
         );
-        let mut opp_dice =
-            expected_dice_from_belief(opp_dice_total.saturating_sub(pinned_total), root_belief);
+        let mut opp_dice = expected_dice_from_belief(
+            opp_dice_total.saturating_sub(pinned_total),
+            root_belief,
+            pinned_counts,
+        );
         for (lane, &cnt) in pinned_counts.iter().enumerate() {
             if cnt > 0 {
                 opp_dice.add(dice_kind_for_lane(lane), cnt);
@@ -3872,6 +3902,17 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         .map(|&(a, _)| root_lp[a])
         .filter(|v| v.is_finite())
         .fold(f32::NEG_INFINITY, f32::max);
+    // Count ALL distinct root candidates subject to OOD tail penalty (not only post-halving finalists).
+    for &(a, _) in &candidates {
+        let root_rel = if root_lp[a].is_finite() && root_max_lp.is_finite() {
+            root_lp[a] - root_max_lp
+        } else {
+            -4.0
+        };
+        if ood_tail_penalty(root_rel, is_stochastic_root, cfg.ood_tail_threshold) < 0.0 {
+            stats.ood_penalized_cnt = stats.ood_penalized_cnt.saturating_add(1);
+        }
+    }
 
     // Compute root top-1 softmax probability across candidate actions for live early stopping.
     let (top_prior_action, p_max) = {
@@ -4555,9 +4596,6 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 -4.0
             };
             let ood_tail = ood_tail_penalty(root_rel, is_stochastic_root, ood_threshold);
-            if ood_tail < 0.0 {
-                stats.ood_penalized_cnt = stats.ood_penalized_cnt.saturating_add(1);
-            }
             let lcb_tiebreak = if e.visits > 0 {
                 0.06 / (e.visits as f32).sqrt()
             } else {
@@ -7550,5 +7588,66 @@ mod tests {
             "pile suffix should be uniformly shuffled across seeds, saw only {} distinct top cards",
             unique.len()
         );
+    }
+
+    #[test]
+    fn opp_legal_pool_uses_initial_char_ids_across_form_change() {
+        let reg = &REGISTRY_V2;
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        // Furina-Columbina-Lauma is deck 0 in builtin_v73 (contains Furina 1211).
+        let furina_deck = pool
+            .decks
+            .iter()
+            .find(|d| d.characters.contains(&1211))
+            .expect("builtin_v73 contains a Furina (1211) deck");
+        let mut game = GameV2::new_game(
+            reg,
+            pool.decks[1].characters,
+            &pool.decks[1].cards,
+            furina_deck.characters,
+            &furina_deck.cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+
+        let before = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+        assert!(
+            before.posterior.n_exact_templates() > 0,
+            "expected exact templates for Furina team before form change"
+        );
+        // Simulate Furina form change (`1211 -> 1212`) on opponent's runtime `CharInst.def_idx`.
+        let pneuma_idx = reg.find_char(1212).expect("Furina Pneuma 1212 exists");
+        let slot = game.state.players[1]
+            .initial_char_ids
+            .iter()
+            .position(|&id| id == 1211)
+            .unwrap();
+        game.state.players[1].characters[slot].def_idx = pneuma_idx;
+
+        let after = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+        assert_eq!(
+            after.posterior.n_exact_templates(),
+            before.posterior.n_exact_templates(),
+            "form change must NOT collapse OppDeckPosterior exact templates"
+        );
+    }
+
+    #[test]
+    fn expected_dice_from_belief_subtracts_pinned_lanes() {
+        // Belief expects 2 Omni (`belief[7]=0.5 -> 2.0`) and 2 Pyro (`belief[2]=0.5 -> 2.0`).
+        // With 2 Omni already pinned (`pinned[0]=2`), the remaining 2 dice must allocate to Pyro,
+        // NOT double-count Omni!
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        belief[2] = 0.5; // Pyro (lane 3)
+        belief[7] = 0.5; // Omni (lane 0)
+        let mut pinned = [0u8; 8];
+        pinned[0] = 2; // 2 Omni already pinned
+        let rem_pool = expected_dice_from_belief(2, &belief, pinned);
+        assert_eq!(rem_pool.count(DiceKind::OmniOrAligned), 0);
+        assert_eq!(rem_pool.count(DiceKind::Pyro), 2);
+        assert_eq!(rem_pool.total(), 2);
     }
 }

@@ -763,8 +763,17 @@ fn pad_in_place<T: Copy + Default>(buf: &mut Vec<T>, bsz: usize, padded_bsz: usi
     if padded_bsz <= bsz {
         return;
     }
-    let extra = (padded_bsz - bsz) * stride;
-    buf.resize(buf.len() + extra, T::default());
+    let extra_rows = padded_bsz - bsz;
+    if bsz == 0 || stride == 0 || buf.len() < stride {
+        buf.resize(buf.len() + extra_rows * stride, T::default());
+        return;
+    }
+    let last_start = (bsz - 1) * stride;
+    let last_end = last_start + stride;
+    buf.reserve(extra_rows * stride);
+    for _ in 0..extra_rows {
+        buf.extend_from_within(last_start..last_end);
+    }
 }
 
 fn process_leaves_batch(
