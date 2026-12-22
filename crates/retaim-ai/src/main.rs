@@ -2136,7 +2136,13 @@ fn main() {
                     "--opp-burst-tilt",
                     "--precision",
                 ],
-                &["--relu-sq", "--opp-oracle-leaf", "--adaptive-budget"],
+                &[
+                    "--relu-sq",
+                    "--opp-oracle-leaf",
+                    "--adaptive-budget",
+                    "--belief-hand-order",
+                    "--weight-opp-templates",
+                ],
             );
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
@@ -2257,6 +2263,8 @@ fn main() {
                     "--private",
                     "--opp-oracle-leaf",
                     "--adaptive-budget",
+                    "--belief-hand-order",
+                    "--weight-opp-templates",
                     "--loop",
                 ],
             );
@@ -2477,6 +2485,10 @@ fn main() {
                     "--opp-oracle-leaf-b",
                     "--adaptive-budget-a",
                     "--adaptive-budget-b",
+                    "--belief-hand-order-a",
+                    "--belief-hand-order-b",
+                    "--weight-opp-templates-a",
+                    "--weight-opp-templates-b",
                     "--relu-sq-a",
                     "--relu-sq-b",
                 ],
