@@ -96,8 +96,12 @@ pub struct BeliefSearchConfig {
     pub root_min_keep: usize,
     /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled, clamped to `[0.0, 3.0]`).
     pub opp_burst_tilt: f32,
-    /// Opt-in dynamic early-stopping based on live inter-world `world_q_std` variance.
+    /// Opt-in dynamic early-stopping based on paired-CRN inter-world Q-diff variance.
     pub adaptive_budget: bool,
+    /// Opt-in tempered Belief Head `[32..64]` hand-vs-pile ordering inside template sampling.
+    pub belief_hand_order: bool,
+    /// Opt-in `deck.weight` prior weighting inside `OppDeckPosterior` template scoring.
+    pub weight_opp_templates: bool,
 }
 
 impl Default for BeliefSearchConfig {
@@ -114,6 +118,8 @@ impl Default for BeliefSearchConfig {
             root_min_keep: 2,
             opp_burst_tilt: 0.0,
             adaptive_budget: false,
+            belief_hand_order: false,
+            weight_opp_templates: false,
         }
     }
 }
@@ -1045,6 +1051,8 @@ struct OppLegalCardPool {
     candidates: Vec<OppCandidate>,
     /// Compact per-card slots `(slot, threat_bucket)` for `OppDeckPosterior::sample_coherent_deck`.
     legal_slots: Vec<(crate::opp_card_prior::LegalCardSlot, Option<u8>)>,
+    /// Precomputed `official_id -> index` in `legal_slots` (reused across all K particles).
+    avail_idx: HashMap<u32, usize>,
     posterior: crate::opp_card_prior::OppDeckPosterior,
     seen_defs: Vec<(DefIdx, u8)>,
     unseen_budget: usize,
@@ -1061,12 +1069,24 @@ struct OppLegalCardPool {
 }
 
 impl OppLegalCardPool {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn build(
         reg: &RegistryV2,
         game: &GameV2,
         observer: u8,
         evidence: Option<&OppDeckEvidence>,
         opp_burst_tilt: f32,
+    ) -> Self {
+        Self::build_with_options(reg, game, observer, evidence, opp_burst_tilt, false)
+    }
+
+    fn build_with_options(
+        reg: &RegistryV2,
+        game: &GameV2,
+        observer: u8,
+        evidence: Option<&OppDeckEvidence>,
+        opp_burst_tilt: f32,
+        weight_opp_templates: bool,
     ) -> Self {
         let opp = ((observer & 1) ^ 1) as usize;
         let p_opp = &game.state.players[opp];
@@ -1162,13 +1182,13 @@ impl OppLegalCardPool {
             MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
 
         let team_prior = crate::opp_card_prior::TeamDeckPrior::lookup(team_char_ids);
-        let posterior =
-            crate::opp_card_prior::OppDeckPosterior::from_evidence_with_legend_and_burst_tilt(
-                team_char_ids,
-                &seen_oid_pairs,
-                legend_already_seen,
-                opp_burst_tilt,
-            );
+        let posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_options(
+            team_char_ids,
+            &seen_oid_pairs,
+            legend_already_seen,
+            opp_burst_tilt,
+            weight_opp_templates,
+        );
         let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
         let opp_pair_fallback_used = posterior.used_pair_fallback();
@@ -1253,9 +1273,15 @@ impl OppLegalCardPool {
             }
         }
 
+        let mut avail_idx: HashMap<u32, usize> = HashMap::with_capacity(legal_slots.len());
+        for (i, &(slot, _)) in legal_slots.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+
         Self {
             candidates,
             legal_slots,
+            avail_idx,
             posterior,
             seen_defs,
             unseen_budget,
@@ -1294,12 +1320,74 @@ fn sample_belief_determinization(
     )
 }
 
+fn precompute_weighted_slots(
+    pool: &OppLegalCardPool,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    belief_hand_order: bool,
+) -> (Vec<crate::opp_card_prior::LegalCardSlot>, Option<Vec<f32>>) {
+    let mut bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
+    let mut hand_bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
+    for bi in 0..NUM_THREAT_BUCKETS {
+        let raw = root_belief[32 + bi];
+        let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
+        bucket_w[bi] = 0.25 + 2.5 * sig;
+        if belief_hand_order {
+            // Tempered <=3.0x ratio decoupled from deck `prior_w` to prevent particle collapse.
+            hand_bucket_w[bi] = 0.5 + 1.0 * sig;
+        }
+    }
+    let weighted_slots: Vec<crate::opp_card_prior::LegalCardSlot> = pool
+        .legal_slots
+        .iter()
+        .map(|&(mut slot, tb)| {
+            let base_w = tb.map_or(1.0, |bi| bucket_w[usize::from(bi)]);
+            slot.weight = (base_w * slot.weight).max(1e-4);
+            slot
+        })
+        .collect();
+    let hand_bw = belief_hand_order.then(|| {
+        pool.legal_slots
+            .iter()
+            .map(|&(_, tb)| tb.map_or(1.0, |bi| hand_bucket_w[usize::from(bi)]))
+            .collect()
+    });
+    (weighted_slots, hand_bw)
+}
+
+#[cfg(test)]
 fn sample_belief_determinization_with_pool(
     reg: &RegistryV2,
     game: &GameV2,
     observer: u8,
     root_belief: &[f32; PRIVILEGED_DIM],
     pool_opt: Option<&OppLegalCardPool>,
+    blind_opp_deck: bool,
+    rng: &mut MinStdRng,
+) -> GameV2 {
+    let prepped = pool_opt.map(|pool| precompute_weighted_slots(pool, root_belief, false));
+    let prepped_ref = prepped
+        .as_ref()
+        .map(|(ws, hbw)| (ws.as_slice(), hbw.as_deref()));
+    sample_belief_determinization_with_prepped(
+        reg,
+        game,
+        observer,
+        root_belief,
+        pool_opt,
+        prepped_ref,
+        blind_opp_deck,
+        rng,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_belief_determinization_with_prepped(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    pool_opt: Option<&OppLegalCardPool>,
+    prepped_opt: Option<(&[crate::opp_card_prior::LegalCardSlot], Option<&[f32]>)>,
     blind_opp_deck: bool,
     rng: &mut MinStdRng,
 ) -> GameV2 {
@@ -1522,29 +1610,22 @@ fn sample_belief_determinization_with_pool(
             }
         }
 
-        // Precompute universal functional threat-bucket modulation once per world.
-        let mut bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
-        for (bi, dst) in bucket_w.iter_mut().enumerate() {
-            let raw = root_belief[32 + bi];
-            let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
-            *dst = 0.25 + 2.5 * sig;
-        }
-
         let mut sampled: Vec<(DefIdx, bool)> = Vec::with_capacity(unpinned_slots);
         let initial_cap = unpinned_slots.min(pool.unseen_budget);
         if initial_cap > 0 && !pool.legal_slots.is_empty() {
-            let weighted_slots: Vec<crate::opp_card_prior::LegalCardSlot> = pool
-                .legal_slots
-                .iter()
-                .map(|&(mut slot, tb)| {
-                    let base_w = tb.map_or(1.0, |bi| bucket_w[usize::from(bi)]);
-                    slot.weight = (base_w * slot.weight).max(1e-4);
-                    slot
-                })
-                .collect();
-            let coherent_oids = pool.posterior.sample_coherent_deck(
+            let owned_fallback;
+            let (weighted_slots, hand_bw) = match prepped_opt {
+                Some(pair) => pair,
+                None => {
+                    owned_fallback = precompute_weighted_slots(pool, root_belief, false);
+                    (owned_fallback.0.as_slice(), owned_fallback.1.as_deref())
+                }
+            };
+            let coherent_oids = pool.posterior.sample_coherent_deck_with_belief(
                 initial_cap,
-                &weighted_slots,
+                weighted_slots,
+                &pool.avail_idx,
+                hand_bw,
                 forbid_unpinned_legend || pool.legend_already_seen,
                 rng,
             );
@@ -1557,6 +1638,12 @@ fn sample_belief_determinization_with_pool(
         // If opponent holds extra generated cards beyond remaining initial-deck budget,
         // fill remaining slots with non-legend legal cards without violating legend <= 1.
         if sampled.len() < unpinned_slots && !pool.candidates.is_empty() {
+            let mut bucket_w = [1.0f32; NUM_THREAT_BUCKETS];
+            for (bi, dst) in bucket_w.iter_mut().enumerate() {
+                let raw = root_belief[32 + bi];
+                let sig = if raw.is_finite() { sigmoid(raw) } else { 0.5 };
+                *dst = 0.25 + 2.5 * sig;
+            }
             let need = unpinned_slots - sampled.len();
             let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(pool.candidates.len());
             for (ci, cand) in pool.candidates.iter().enumerate() {
@@ -1795,17 +1882,52 @@ fn action_root_nucleus_keep(
     keep.max(min_keep.min(candidates.len()))
 }
 
+/// Compute the paired-CRN standard deviation of `Q(best, k) - Q(second, k)` across particles `k`
+/// visited by BOTH root edges. Unlike pooled leaf variance, this measures true inter-world
+/// disagreement on WHICH move is stronger and is never inflated by a large `Q(best) - Q(second)` gap.
+fn paired_crn_diff_std(
+    pq_sum: &[f64],
+    pq_cnt: &[u32],
+    k_particles: usize,
+    n_root_edges: usize,
+    ei_a: usize,
+    ei_b: usize,
+) -> Option<f32> {
+    if k_particles == 0 || ei_a >= n_root_edges || ei_b >= n_root_edges || ei_a == ei_b {
+        return None;
+    }
+    let off_a = ei_a * k_particles;
+    let off_b = ei_b * k_particles;
+    let mut n = 0u32;
+    let mut mean = 0.0f64;
+    let mut m2 = 0.0f64;
+    for p in 0..k_particles {
+        let ca = pq_cnt[off_a + p];
+        let cb = pq_cnt[off_b + p];
+        if ca == 0 || cb == 0 {
+            continue;
+        }
+        let d = pq_sum[off_a + p] / (ca as f64) - pq_sum[off_b + p] / (cb as f64);
+        n += 1;
+        let delta = d - mean;
+        mean += delta / (n as f64);
+        m2 += delta * (d - mean);
+    }
+    (n >= 6).then(|| (m2 / (n as f64)).max(0.0).sqrt() as f32)
+}
+
 /// Decide whether to trigger an early stop during Sequential Halving.
 /// When `adaptive_budget` is `false`, preserves the exact legacy `early_high_conf` /
-/// `early_blowout` rules. When `true`, suppresses `early_high_conf` under high inter-world
-/// disagreement (`std > 0.28`) and allows `early_low_var` under low variance (`std < 0.12`).
+/// `early_blowout` rules. When `true`, suppresses `early_high_conf` under high paired-CRN
+/// inter-world disagreement (`std > 0.28`) and allows `early_low_var` under low variance (`std < 0.12`,
+/// requiring `>= 128` visits to align with the intra-phase `cand_done >= 128` check cadence).
 fn adaptive_early_stop_reason(
     best_v: u32,
     second_v: u32,
     q_gap: f32,
     p_max: f32,
     best_matches_top_prior: bool,
-    cur_world_q_std: Option<f32>,
+    cur_paired_q_std: Option<f32>,
     adaptive_budget: bool,
 ) -> Option<&'static str> {
     let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
@@ -1823,8 +1945,8 @@ fn adaptive_early_stop_reason(
             None
         };
     }
-    let high_var = cur_world_q_std.is_some_and(|s| s > 0.28);
-    let low_var = cur_world_q_std.is_some_and(|s| s < 0.12);
+    let high_var = cur_paired_q_std.is_some_and(|s| s > 0.28);
+    let low_var = cur_paired_q_std.is_some_and(|s| s < 0.12);
     let high_conf = !high_var
         && best_v >= 128
         && second_v >= 128
@@ -1832,7 +1954,7 @@ fn adaptive_early_stop_reason(
         && p_max > 0.92
         && best_matches_top_prior;
     let early_low_var =
-        low_var && best_v >= 96 && second_v >= 96 && q_gap > 0.22 && best_matches_top_prior;
+        low_var && best_v >= 128 && second_v >= 128 && q_gap > 0.22 && best_matches_top_prior;
     if high_conf {
         Some("early_high_conf")
     } else if early_low_var {
@@ -2236,6 +2358,41 @@ struct LethalSolverCtx<'a> {
     scratch: Vec<GameV2>,
 }
 
+/// Re-verify a single-ply RNG-advancing terminal win across 24 independent RNG seeds
+/// (probability of a 2/3 gamble passing all 24 seeds is `5.9e-5`), strictly requiring zero
+/// pile-length change on every seed so hidden draw piles are never peeked.
+fn verify_rng_invariant_1ply_win(
+    reg: &RegistryV2,
+    base: &GameV2,
+    act: Action,
+    observer: u8,
+    p0_pile: usize,
+    p1_pile: usize,
+    rng_before: RngV2,
+) -> bool {
+    const SEEDS: u64 = 24;
+    let base_word = rng_before.raw_state() as u64;
+    let mut probe = *base;
+    for k in 1..=SEEDS {
+        let mixed = base_word
+            .wrapping_add(k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .rotate_left(17)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let seed = ((mixed >> 32) ^ mixed) as u32;
+        base.clone_into(&mut probe);
+        probe.state.rng = RngV2::new_exact(seed.max(1));
+        probe.step_rl(reg, act);
+        if probe.state.players[0].pile.len() != p0_pile
+            || probe.state.players[1].pile.len() != p1_pile
+            || !probe.state.is_terminal()
+            || probe.state.winner != observer
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl<'a> LethalSolverCtx<'a> {
     #[inline]
     fn get_game(&self, sp: Option<usize>) -> &GameV2 {
@@ -2311,15 +2468,39 @@ impl<'a> LethalSolverCtx<'a> {
                     b.state.waiting,
                 )
             };
-            if np0 != p0_pile || np1 != p1_pile || nrng != rng_before {
+            if np0 != p0_pile || np1 != p1_pile {
                 if is_opp {
                     return false;
                 }
                 continue;
             }
-            let wins = if is_term {
-                winner == self.observer
-            } else if let WaitingV2::ChooseActive { who, .. } = waiting {
+            if is_term {
+                let win_ok = winner == self.observer
+                    && (nrng == rng_before
+                        || verify_rng_invariant_1ply_win(
+                            self.reg,
+                            self.get_game(cur_sp),
+                            ca,
+                            self.observer,
+                            p0_pile,
+                            p1_pile,
+                            rng_before,
+                        ));
+                if is_opp && !win_ok {
+                    return false;
+                }
+                if !is_opp && win_ok {
+                    return true;
+                }
+                continue;
+            }
+            if nrng != rng_before {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            }
+            let wins = if let WaitingV2::ChooseActive { who, .. } = waiting {
                 self.solve_choose_active(
                     Some(next_sp),
                     who,
@@ -2423,14 +2604,28 @@ impl<'a> LethalSolverCtx<'a> {
                     n.state.waiting,
                 )
             };
-            if np0 != p0_pile || np1 != p1_pile || nrng != rng_before {
+            if np0 != p0_pile || np1 != p1_pile {
                 continue;
             }
             if is_term {
-                if winner == self.observer {
+                if winner == self.observer
+                    && (nrng == rng_before
+                        || verify_rng_invariant_1ply_win(
+                            self.reg,
+                            self.get_game(cur_sp),
+                            act,
+                            self.observer,
+                            p0_pile,
+                            p1_pile,
+                            rng_before,
+                        ))
+                {
                     self.aborted = aborted_before;
                     return Some(idx);
                 }
+                continue;
+            }
+            if nrng != rng_before {
                 continue;
             }
             let wins = match waiting {
@@ -2643,10 +2838,11 @@ fn find_defensive_opp_lethal_candidates_tracked(
     candidates: &[(usize, usize)],
     deadline: Option<Instant>,
     opp_evidence: Option<&OppDeckEvidence>,
-) -> (Vec<bool>, u8, u8) {
+) -> (Vec<bool>, Vec<bool>, u8, u8) {
     let mut lethal_flags = vec![false; candidates.len()];
+    let mut fast_flags = vec![false; candidates.len()];
     if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
-        return (lethal_flags, 0, 0);
+        return (lethal_flags, fast_flags, 0, 0);
     }
     let my_p = &game.state.players[(observer & 1) as usize];
     let my_alive_chars = my_p
@@ -2661,7 +2857,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
         .map(|c| c.hp.max(0))
         .sum();
     if my_alive_chars != 1 && my_total_hp > 12 {
-        return (lethal_flags, 0, 0);
+        return (lethal_flags, fast_flags, 0, 0);
     }
     let mut guard_cap = Instant::now() + Duration::from_millis(DEFENSIVE_LETHAL_TIME_CAP_MS);
     if let Some(d) = deadline
@@ -2672,6 +2868,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
     if Instant::now() >= guard_cap {
         return (
             lethal_flags,
+            fast_flags,
             0,
             candidates.len().min(u8::MAX as usize) as u8,
         );
@@ -2744,7 +2941,9 @@ fn find_defensive_opp_lethal_candidates_tracked(
             }
             continue;
         }
-        if matches!(probe.state.waiting, WaitingV2::Action { who } if who == opp) {
+        if matches!(probe.state.waiting, WaitingV2::Action { who } if who == observer) {
+            fast_flags[ci] = true;
+        } else if matches!(probe.state.waiting, WaitingV2::Action { who } if who == opp) {
             let opp_bits = probe.legal_action_bits(reg);
             if opp_bits != 0 {
                 if iterative_deepening_lethal_dfs_bounded(
@@ -2766,7 +2965,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
             }
         }
     }
-    (lethal_flags, checked, timed_out)
+    (lethal_flags, fast_flags, checked, timed_out)
 }
 
 /// Maximum number of root search candidates reported in `SearchDecision`.
@@ -3186,9 +3385,16 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     }
 
     // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
-    let opp_pool = cfg
-        .blind_opp_deck
-        .then(|| OppLegalCardPool::build(reg, game, observer, evidence, cfg.opp_burst_tilt));
+    let opp_pool = cfg.blind_opp_deck.then(|| {
+        OppLegalCardPool::build_with_options(
+            reg,
+            game,
+            observer,
+            evidence,
+            cfg.opp_burst_tilt,
+            cfg.weight_opp_templates,
+        )
+    });
     let mut stats = SearchStats {
         stop_reason: "budget",
         ..SearchStats::default()
@@ -3473,32 +3679,51 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     }
 
     // Defensive 3-ply public-board opponent-lethal guard (danger/endgame only, 1.5 ms/cand, <= 12 ms).
+    // Never hard-deletes all combat actions to leave only unchecked fast actions, and never
+    // short-circuits to a 0-sim `def_guard_only` return when the sole survivor is a fast action.
+    let n_root_edges = tree.edges.len();
+    let mut def_penalized_edges: Vec<bool> = vec![false; n_root_edges];
     if !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
-        let (lethal_flags, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
-            reg,
-            game,
-            observer,
-            &root_belief,
-            &candidates,
-            deadline,
-            evidence,
-        );
+        let (lethal_flags, fast_flags, checked, timed_out) =
+            find_defensive_opp_lethal_candidates_tracked(
+                reg,
+                game,
+                observer,
+                &root_belief,
+                &candidates,
+                deadline,
+                evidence,
+            );
         stats.def_guard_checked = checked;
         stats.def_guard_timed_out = timed_out;
-        let safe_count = lethal_flags.iter().filter(|&&l| !l).count();
-        if safe_count > 0 && safe_count < candidates.len() {
-            let mut safe = Vec::with_capacity(safe_count);
+        let lethal_count = lethal_flags.iter().filter(|&&l| l).count();
+        let safe_non_fast_count = (0..candidates.len())
+            .filter(|&i| !lethal_flags[i] && !fast_flags[i])
+            .count();
+        if lethal_count > 0 && safe_non_fast_count == 0 {
+            // Only unchecked fast actions (or zero actions) appear safe: keep all candidates and
+            // apply a soft penalty to flagged lethal edges so SO-ISMCTS actually searches continuations.
+            for (i, &(_, ei)) in candidates.iter().enumerate() {
+                if lethal_flags[i] && ei < def_penalized_edges.len() {
+                    def_penalized_edges[ei] = true;
+                    stats.def_vetoed_cnt = stats.def_vetoed_cnt.saturating_add(1);
+                }
+            }
+        } else if safe_non_fast_count > 0 && lethal_count > 0 {
+            let mut safe = Vec::with_capacity(candidates.len() - lethal_count);
+            let mut sole_is_fast = false;
             for (i, &(a, ei)) in candidates.iter().enumerate() {
                 if lethal_flags[i] {
                     tree.edges[ei].visits = 1;
                     tree.edges[ei].value_sum = -1.0;
                     stats.def_vetoed_cnt = stats.def_vetoed_cnt.saturating_add(1);
                 } else {
+                    sole_is_fast = fast_flags[i];
                     safe.push((a, ei));
                 }
             }
             candidates = safe;
-            if candidates.len() == 1 {
+            if candidates.len() == 1 && !sole_is_fast {
                 let (only_a, only_ei) = candidates[0];
                 let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
                 top_candidates[0] = SearchCandidate {
@@ -3566,9 +3791,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         stats.root_entropy = r_ent;
         (best_a, pm)
     };
-    let mut w_v_count = 0u32;
-    let mut w_v_mean = 0.0f64;
-    let mut w_v_m2 = 0.0f64;
+    let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
+    let mut pq_sum: Vec<f64> = vec![0.0; n_root_edges * k_particles];
+    let mut pq_cnt: Vec<u32> = vec![0u32; n_root_edges * k_particles];
 
     let num_phases = (candidates.len() as f32).log2().ceil().max(1.0) as usize;
     let sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
@@ -3577,6 +3802,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         leaf_node: Option<usize>,
         leaf_state: GameStateV2,
         leaf_actor: u8,
+        root_ei: usize,
+        pid: u8,
         path: Vec<(usize, usize)>,
         bits: u128,
         batch_slot: usize,
@@ -3586,6 +3813,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         leaf_node: Option<usize>,
         leaf_state: GameV2,
         leaf_actor: u8,
+        root_ei: usize,
+        pid: u8,
         path: Vec<(usize, usize)>,
     }
 
@@ -3626,17 +3855,22 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     let mut sims_used = 0usize;
 
     // Pre-sample persistent K coherent opponent particle worlds once per root decision.
-    // Reusing particles across waves eliminates World-0 opponent lobotomy (`opp_unseen_appended == 0`
-    // on Action roots) and dramatically boosts `eval_cache` hit rates.
-    let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
+    // Hoist weighted-slot preparation outside the loop to skip K redundant HashMap/Vec rebuilds.
+    let prepped_slots = opp_pool
+        .as_ref()
+        .map(|pool| precompute_weighted_slots(pool, &root_belief, cfg.belief_hand_order));
+    let prepped_ref = prepped_slots
+        .as_ref()
+        .map(|(ws, hbw)| (ws.as_slice(), hbw.as_deref()));
     let mut particles: Vec<GameV2> = Vec::with_capacity(k_particles);
     for _ in 0..k_particles {
-        particles.push(sample_belief_determinization_with_pool(
+        particles.push(sample_belief_determinization_with_prepped(
             reg,
             game,
             observer,
             &root_belief,
             opp_pool.as_ref(),
+            prepped_ref,
             cfg.blind_opp_deck,
             &mut rng,
         ));
@@ -3772,10 +4006,11 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     if let Some(tval) = term_opt {
                         stats.terminal_hits = stats.terminal_hits.saturating_add(1);
                         let rv = if leaf_actor == observer { tval } else { -tval } as f64;
-                        w_v_count += 1;
-                        let delta = rv - w_v_mean;
-                        w_v_mean += delta / (w_v_count as f64);
-                        w_v_m2 += delta * (rv - w_v_mean);
+                        if root_ei < n_root_edges && (pid as usize) < k_particles {
+                            let idx = root_ei * k_particles + (pid as usize);
+                            pq_sum[idx] += rv;
+                            pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
+                        }
                         tree.backup(&path_scratch, leaf_actor, tval);
                         continue;
                     }
@@ -3784,6 +4019,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                         leaf_node,
                         leaf_state,
                         leaf_actor,
+                        root_ei,
+                        pid,
                         path: path_scratch.clone(),
                     });
                 }
@@ -3836,10 +4073,11 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             } else {
                                 -*cached_val
                             } as f64;
-                            w_v_count += 1;
-                            let delta = rv - w_v_mean;
-                            w_v_mean += delta / (w_v_count as f64);
-                            w_v_m2 += delta * (rv - w_v_mean);
+                            if item.root_ei < n_root_edges && (item.pid as usize) < k_particles {
+                                let idx = item.root_ei * k_particles + (item.pid as usize);
+                                pq_sum[idx] += rv;
+                                pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
+                            }
                             if let Some(ln) = item.leaf_node {
                                 tree.expand_node(
                                     ln,
@@ -3877,6 +4115,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             leaf_node: item.leaf_node,
                             leaf_state: item.leaf_state.state,
                             leaf_actor: item.leaf_actor,
+                            root_ei: item.root_ei,
+                            pid: item.pid,
                             path: item.path,
                             bits: enc.bits,
                             batch_slot,
@@ -3981,10 +4221,11 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 let lrow = &row[..ACTION_SPACE_SIZE];
                 let val = batch_vals[p.batch_slot];
                 let rv = if p.leaf_actor == observer { val } else { -val } as f64;
-                w_v_count += 1;
-                let delta = rv - w_v_mean;
-                w_v_mean += delta / (w_v_count as f64);
-                w_v_m2 += delta * (rv - w_v_mean);
+                if p.root_ei < n_root_edges && (p.pid as usize) < k_particles {
+                    let idx = p.root_ei * k_particles + (p.pid as usize);
+                    pq_sum[idx] += rv;
+                    pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
+                }
                 if let Some(ln) = p.leaf_node {
                     tree.expand_node(ln, p.leaf_actor, reg, &p.leaf_state, lrow, p.bits, val);
                 }
@@ -4000,8 +4241,10 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 && (cand_done / 128) > (prev_cand_done / 128)
             {
                 let mut best_a = candidates[0].0;
+                let mut best_ei = candidates[0].1;
                 let mut best_q = f32::NEG_INFINITY;
                 let mut best_v = 0u32;
+                let mut second_ei = candidates[0].1;
                 let mut second_q = f32::NEG_INFINITY;
                 let mut second_v = 0u32;
                 for &(a, ei) in &candidates {
@@ -4012,26 +4255,35 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                         f32::NEG_INFINITY
                     };
                     if q > best_q {
+                        second_ei = best_ei;
                         second_q = best_q;
                         second_v = best_v;
+                        best_ei = ei;
                         best_q = q;
                         best_v = e.visits;
                         best_a = a;
                     } else if q > second_q {
+                        second_ei = ei;
                         second_q = q;
                         second_v = e.visits;
                     }
                 }
                 let q_gap = best_q - second_q;
-                let cur_world_q_std =
-                    (w_v_count >= 8).then(|| (w_v_m2 / (w_v_count as f64)).max(0.0).sqrt() as f32);
+                let cur_paired_q_std = paired_crn_diff_std(
+                    &pq_sum,
+                    &pq_cnt,
+                    k_particles,
+                    n_root_edges,
+                    best_ei,
+                    second_ei,
+                );
                 if let Some(reason) = adaptive_early_stop_reason(
                     best_v,
                     second_v,
                     q_gap,
                     p_max,
                     best_a == top_prior_action,
-                    cur_world_q_std,
+                    cur_paired_q_std,
                     cfg.adaptive_budget,
                 ) {
                     stats.stop_reason = reason;
@@ -4084,7 +4336,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             } else {
                 -4.0
             };
-            let s1 = halving_score_with_phase_and_ood(
+            let mut s1 = halving_score_with_phase_and_ood(
                 rel1,
                 root_rel1,
                 q1,
@@ -4094,7 +4346,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 prior_floor,
                 ood_threshold,
             );
-            let s2 = halving_score_with_phase_and_ood(
+            let mut s2 = halving_score_with_phase_and_ood(
                 rel2,
                 root_rel2,
                 q2,
@@ -4104,6 +4356,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 prior_floor,
                 ood_threshold,
             );
+            if ei1 < def_penalized_edges.len() && def_penalized_edges[ei1] {
+                s1 -= 0.18;
+            }
+            if ei2 < def_penalized_edges.len() && def_penalized_edges[ei2] {
+                s2 -= 0.18;
+            }
             s2.total_cmp(&s1)
         });
         // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
@@ -4120,15 +4378,15 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 let q0 = e0.value_sum / (e0.visits as f32);
                 let q1 = e1.value_sum / (e1.visits as f32);
                 let q_gap = q0 - q1;
-                let cur_world_q_std =
-                    (w_v_count >= 8).then(|| (w_v_m2 / (w_v_count as f64)).max(0.0).sqrt() as f32);
+                let cur_paired_q_std =
+                    paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ei1);
                 if let Some(reason) = adaptive_early_stop_reason(
                     e0.visits,
                     e1.visits,
                     q_gap,
                     p_max,
                     a0 == top_prior_action,
-                    cur_world_q_std,
+                    cur_paired_q_std,
                     cfg.adaptive_budget,
                 ) {
                     stats.stop_reason = reason;
@@ -4183,7 +4441,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             } else {
                 0.5
             };
-            let score = q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail;
+            let def_pen = if ei < def_penalized_edges.len() && def_penalized_edges[ei] {
+                -0.18
+            } else {
+                0.0
+            };
+            let score = q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen;
             if best_finalist.is_none_or(|(_, _, bs)| score > bs) {
                 best_finalist = Some((a, q, score));
             }
@@ -4246,9 +4509,25 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         re = e.next_edge;
     }
     stats.chosen_prior_rank = prior_rank;
-    if w_v_count > 0 {
-        stats.world_v_mean = w_v_mean as f32;
-        stats.world_q_std = (w_v_m2 / (w_v_count as f64)).max(0.0).sqrt() as f32;
+    {
+        let mut total_cnt = 0u64;
+        let mut total_sum = 0.0f64;
+        for (&s, &c) in pq_sum.iter().zip(pq_cnt.iter()) {
+            total_sum += s;
+            total_cnt += u64::from(c);
+        }
+        if total_cnt > 0 {
+            stats.world_v_mean = (total_sum / (total_cnt as f64)) as f32;
+        }
+        if candidates.len() >= 2 {
+            let ei_a = candidates[0].1;
+            let ei_b = candidates[1].1;
+            if let Some(s) =
+                paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei_a, ei_b)
+            {
+                stats.world_q_std = s;
+            }
+        }
     }
     // Count visits on unseen opponent edges (`prior_count == 0`).
     for ni in 1..tree.nodes.len() {
@@ -6681,21 +6960,22 @@ mod tests {
             Some("early_high_conf")
         );
 
-        // Adaptive mode triggers early_low_var when variance < 0.12, visits >= 96, q_gap > 0.22, top-prior agrees.
+        // Adaptive mode triggers early_low_var when paired-CRN diff std < 0.12, visits >= 128,
+        // q_gap > 0.22, and top-prior agrees (aligned with intra-phase `cand_done >= 128` gate).
         assert_eq!(
-            adaptive_early_stop_reason(96, 96, 0.23, 0.60, true, Some(0.11), true),
+            adaptive_early_stop_reason(128, 128, 0.23, 0.60, true, Some(0.11), true),
             Some("early_low_var")
         );
         assert_eq!(
-            adaptive_early_stop_reason(96, 96, 0.23, 0.60, false, Some(0.11), true),
+            adaptive_early_stop_reason(128, 128, 0.23, 0.60, false, Some(0.11), true),
             None
         );
         assert_eq!(
-            adaptive_early_stop_reason(95, 96, 0.23, 0.60, true, Some(0.11), true),
+            adaptive_early_stop_reason(127, 128, 0.23, 0.60, true, Some(0.11), true),
             None
         );
         assert_eq!(
-            adaptive_early_stop_reason(96, 96, 0.23, 0.60, true, Some(0.12), true),
+            adaptive_early_stop_reason(128, 128, 0.23, 0.60, true, Some(0.12), true),
             None
         );
 
@@ -6704,6 +6984,44 @@ mod tests {
             adaptive_early_stop_reason(256, 256, 0.45, 0.30, false, Some(0.50), true),
             Some("early_blowout")
         );
+    }
+
+    #[test]
+    fn paired_crn_diff_std_ignores_action_gap_and_detects_disagreement() {
+        let k = 8usize;
+        let n_edges = 2usize;
+        // Action 0 = +0.9, Action 1 = -0.9 on EVERY particle -> paired diff is constant +1.8, std = 0.0!
+        let mut sum = vec![0.0f64; n_edges * k];
+        let mut cnt = vec![1u32; n_edges * k];
+        for p in 0..k {
+            sum[p] = 0.9;
+            sum[k + p] = -0.9;
+        }
+        let std_const = paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
+        assert!(std_const < 1e-6, "expected ~0.0, got {std_const}");
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 1.80, 0.95, true, Some(std_const), true),
+            Some("early_high_conf")
+        );
+
+        // Flip half the particles -> massive true inter-world disagreement.
+        for p in 0..(k / 2) {
+            sum[p] = -0.9;
+            sum[k + p] = 0.9;
+        }
+        let std_split = paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
+        assert!(
+            std_split > 1.5,
+            "expected high disagreement, got {std_split}"
+        );
+        assert_eq!(
+            adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(std_split), true),
+            None
+        );
+
+        // Fewer than 6 shared particles -> None.
+        cnt[5..k].fill(0);
+        assert!(paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).is_none());
     }
 
     #[test]

@@ -1405,12 +1405,12 @@ impl ShadowSession {
                                 }
                             }
                             "onPlayCard" => {
+                                let st_snap =
+                                    notif.state.clone().or_else(|| self.prev_state.clone());
                                 if let Some(pc) = self.top_frame_mut().queued_play_cards.pop_front()
                                 {
                                     self.record_on_play_card_exts(pc.who, pc.ent_id, pc.def_id);
                                     // Kusava (`323008`, `item.gts:270`): hidden `cardPlayed` becomes 1 on `onPlayCard`.
-                                    let st_snap =
-                                        notif.state.clone().or_else(|| self.prev_state.clone());
                                     self.set_support_hidden_var(
                                         st_snap.as_ref(),
                                         Some(pc.who & 1),
@@ -1419,9 +1419,17 @@ impl ShadowSession {
                                         1,
                                     );
                                 } else {
-                                    // Equip-override or non-hand playCard still triggers `onPlayCard`.
-                                    self.extensions.lyresong_is_first
-                                        [(self.tracked_turn as usize) & 1] = false;
+                                    // Equip-override or non-hand playCard still triggers `onPlayCard`
+                                    // (e.g. Countdown/via-select when `queued_play_cards` is empty).
+                                    let turn_w = (self.tracked_turn as usize) & 1;
+                                    self.extensions.lyresong_is_first[turn_w] = false;
+                                    self.set_support_hidden_var(
+                                        st_snap.as_ref(),
+                                        Some(turn_w),
+                                        323008,
+                                        "cardPlayed",
+                                        1,
+                                    );
                                 }
                             }
                             "onAction" => {
@@ -1567,6 +1575,7 @@ impl ShadowSession {
                             .map_or(0, |p| p.dice.len())
                     };
                     if w != me {
+                        let (sid, cid) = batch_gen_skill[w].unwrap_or(self.active_gen_skill[w]);
                         match rd.reason {
                             x if x == pb::ResetDiceReason::Roll as i32 => {
                                 self.opp_min_known_dice = [0; 8];
@@ -1579,6 +1588,41 @@ impl ShadowSession {
                                         self.opp_min_known_dice[lane].saturating_add(1);
                                 }
                             }
+                            x if x == pb::ResetDiceReason::Generate as i32 => {
+                                let added = rd.dice.len().saturating_sub(prev_len).min(16) as u8;
+                                if added > 0
+                                    && let Some(kind) = reg.generated_dice_kind_for(sid, cid)
+                                {
+                                    let lane_opt = if kind
+                                        == retaim_core::v2::defs::DICE_GEN_ACTIVE_ELEMENT
+                                    {
+                                        let st_ref =
+                                            notif.state.as_ref().or(self.prev_state.as_ref());
+                                        st_ref
+                                            .and_then(|st| st.player.get(w))
+                                            .and_then(|p| {
+                                                let aid = p.active_character_id?;
+                                                p.character.iter().find(|c| c.id == aid)
+                                            })
+                                            .and_then(|ch| reg.find_char(ch.definition_id as u32))
+                                            .and_then(|ci| {
+                                                let elem = retaim_core::v2::types::tag_bit::element_from_tags(
+                                                    reg.characters[ci as usize].tags,
+                                                ) as i32;
+                                                pb_dice_to_pool_lane(elem)
+                                            })
+                                    } else {
+                                        pb_dice_to_pool_lane(i32::from(kind))
+                                    };
+                                    if let Some(lane) = lane_opt {
+                                        let cap = rd.dice.len().min(16) as u8;
+                                        self.opp_min_known_dice[lane] = self.opp_min_known_dice
+                                            [lane]
+                                            .saturating_add(added)
+                                            .min(cap);
+                                    }
+                                }
+                            }
                             x if x == pb::ResetDiceReason::Convert as i32 => {
                                 // Clear all previously pinned lanes so a converted die is never
                                 // double-pinned alongside its old element.
@@ -1586,7 +1630,12 @@ impl ShadowSession {
                                 if let Some(hint) = rd.conversion_target_hint
                                     && let Some(lane) = pb_dice_to_pool_lane(hint)
                                 {
-                                    self.opp_min_known_dice[lane] = 1;
+                                    let cnt = if reg.converts_all_dice_for(sid, cid) {
+                                        rd.dice.len().min(16) as u8
+                                    } else {
+                                        1
+                                    };
+                                    self.opp_min_known_dice[lane] = cnt;
                                 }
                             }
                             x if x == pb::ResetDiceReason::Consume as i32 => {
@@ -2056,6 +2105,16 @@ impl ShadowSession {
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         self.record_public_played_bucket(w, def_idx);
+                        if self.event_depth() == 0 {
+                            let st_snap = notif.state.clone().or_else(|| self.prev_state.clone());
+                            self.set_support_hidden_var(
+                                st_snap.as_ref(),
+                                Some(w & 1),
+                                323008,
+                                "cardPlayed",
+                                1,
+                            );
+                        }
                         let pc_info = PlayCardInfo {
                             who: w,
                             ent_id,
@@ -2275,6 +2334,16 @@ impl ShadowSession {
                         }
                         let def_idx = reg.find_entity(did).unwrap_or(INVALID_DEF);
                         self.record_public_played_bucket(from_w, def_idx);
+                        if self.event_depth() == 0 {
+                            let st_snap = notif.state.clone().or_else(|| self.prev_state.clone());
+                            self.set_support_hidden_var(
+                                st_snap.as_ref(),
+                                Some(from_w & 1),
+                                323008,
+                                "cardPlayed",
+                                1,
+                            );
+                        }
                         let pc_info = PlayCardInfo {
                             who: from_w,
                             ent_id,

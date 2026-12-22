@@ -224,6 +224,9 @@ pub struct ExtensionDefV2 {
     pub skills: &'static [SkillIdx],
 }
 
+/// Sentinel for AOT deterministic `generateDice("activeElement", ...)` tables.
+pub const DICE_GEN_ACTIVE_ELEMENT: u8 = 9;
+
 /// Complete compiled static registry for the v2 micro-kernel.
 pub struct RegistryV2 {
     pub characters: &'static [CharDefV2],
@@ -242,6 +245,16 @@ pub struct RegistryV2 {
     /// AOT-compiled mapping `caller_official_id -> &[DefIdx]` for entity/equipment/status
     /// hooks that create hand cards (sorted by `OfficialId`).
     pub generated_hand_cards_by_caller: &'static [(OfficialId, &'static [DefIdx])],
+    /// AOT-compiled mapping `skill_official_id -> dice_kind` (`1..=8` or
+    /// `DICE_GEN_ACTIVE_ELEMENT`) for unambiguous deterministic `generateDice` hooks.
+    pub generated_dice_kind_by_skill: &'static [(OfficialId, u8)],
+    /// AOT-compiled mapping `caller_official_id -> dice_kind` (`1..=8` or
+    /// `DICE_GEN_ACTIVE_ELEMENT`) for unambiguous deterministic `generateDice` hooks.
+    pub generated_dice_kind_by_caller: &'static [(OfficialId, u8)],
+    /// Sorted `skill_official_id`s whose `convertDice` hooks unambiguously pass `"all"`.
+    pub convert_all_dice_by_skill: &'static [OfficialId],
+    /// Sorted `caller_official_id`s whose `convertDice` hooks unambiguously pass `"all"`.
+    pub convert_all_dice_by_caller: &'static [OfficialId],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -311,6 +324,50 @@ impl RegistryV2 {
             return self.generated_hand_cards_by_caller[i].1;
         }
         &[]
+    }
+
+    #[inline]
+    pub fn generated_dice_kind_for(
+        &self,
+        skill_id: OfficialId,
+        caller_id: OfficialId,
+    ) -> Option<u8> {
+        if skill_id != 0
+            && let Ok(i) = self
+                .generated_dice_kind_by_skill
+                .binary_search_by_key(&skill_id, |&(id, _)| id)
+        {
+            return Some(self.generated_dice_kind_by_skill[i].1);
+        }
+        if caller_id != 0
+            && let Ok(i) = self
+                .generated_dice_kind_by_caller
+                .binary_search_by_key(&caller_id, |&(id, _)| id)
+        {
+            return Some(self.generated_dice_kind_by_caller[i].1);
+        }
+        None
+    }
+
+    #[inline]
+    pub fn converts_all_dice_for(&self, skill_id: OfficialId, caller_id: OfficialId) -> bool {
+        if skill_id != 0
+            && self
+                .convert_all_dice_by_skill
+                .binary_search(&skill_id)
+                .is_ok()
+        {
+            return true;
+        }
+        if caller_id != 0
+            && self
+                .convert_all_dice_by_caller
+                .binary_search(&caller_id)
+                .is_ok()
+        {
+            return true;
+        }
+        false
     }
 
     #[inline]

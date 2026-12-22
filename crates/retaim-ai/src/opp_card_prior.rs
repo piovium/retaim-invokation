@@ -568,6 +568,8 @@ struct TeamEntry {
 /// - `team_marginals`: unweighted team-marginal card priors for `TeamDeckPrior`
 struct UniversalDeckLibrary {
     templates: Vec<[OfficialId; 30]>,
+    template_weights: Vec<f32>,
+    median_weight: f32,
     team_tmpls: Vec<u32>,
     team_ranges: HashMap<[u32; 3], (u32, u32)>,
     pair_tmpls: Vec<u32>,
@@ -632,6 +634,8 @@ fn global_library() -> &'static UniversalDeckLibrary {
     LIB.get_or_init(|| {
         let pool = load_universal_pool();
         let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
+        let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
+        let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
         let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
         let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
         let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
@@ -641,6 +645,13 @@ fn global_library() -> &'static UniversalDeckLibrary {
             let mut sorted_cards = deck.cards;
             sorted_cards.sort_unstable();
             templates.push(sorted_cards);
+            let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
+                deck.weight
+            } else {
+                1.0
+            };
+            template_weights.push(dw);
+            pos_weights.push(dw);
 
             let key = canonical_team_key(deck.characters);
             raw_team_idx.entry(key).or_default().push(ti);
@@ -684,8 +695,17 @@ fn global_library() -> &'static UniversalDeckLibrary {
             );
         }
 
+        pos_weights.sort_unstable_by(f32::total_cmp);
+        let median_weight = if pos_weights.is_empty() {
+            1.0
+        } else {
+            pos_weights[pos_weights.len() / 2].max(1e-4)
+        };
+
         UniversalDeckLibrary {
             templates,
+            template_weights,
+            median_weight,
             team_tmpls,
             team_ranges,
             pair_tmpls,
@@ -741,11 +761,24 @@ impl OppDeckPosterior {
     }
 
     /// Construct a posterior with optional `legend_used` and burst-staple posterior tilt.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
     pub fn from_evidence_with_legend_and_burst_tilt(
         opp_chars: [u32; 3],
         seen_counts: &[(u32, u8)],
         legend_used: bool,
         burst_tilt: f32,
+    ) -> Self {
+        Self::from_evidence_with_options(opp_chars, seen_counts, legend_used, burst_tilt, false)
+    }
+
+    /// Construct a posterior with optional `legend_used`, burst-staple tilt, and template weights.
+    pub fn from_evidence_with_options(
+        opp_chars: [u32; 3],
+        seen_counts: &[(u32, u8)],
+        legend_used: bool,
+        burst_tilt: f32,
+        weight_templates: bool,
     ) -> Self {
         let burst_tilt = sanitize_burst_tilt(burst_tilt);
         let lib = global_library();
@@ -810,6 +843,11 @@ impl OppDeckPosterior {
                     }
                 }
                 ll += burst_tilt * 0.25 * f32::from(unseen_burst);
+            }
+            if weight_templates {
+                let rel_w =
+                    (lib.template_weights[ti as usize] / lib.median_weight).clamp(0.1, 10.0);
+                ll += 0.5 * rel_w.ln();
             }
             ll
         };
@@ -938,10 +976,37 @@ impl OppDeckPosterior {
     /// (`== remaining_budget` whenever `legal_pool` contains enough legal non-legend copies).
     /// Strictly enforces remaining copy limits, Arcane Legend cap (`<= 1` total, `0` when
     /// `legend_used` or already seen), deterministic ordering given `rng`, and zero hidden-info peeking.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sample_coherent_deck(
         &self,
         remaining_budget: usize,
         legal_pool: &[LegalCardSlot],
+        legend_used: bool,
+        rng: &mut MinStdRng,
+    ) -> Vec<OfficialId> {
+        let mut avail_idx: HashMap<OfficialId, usize> = HashMap::with_capacity(legal_pool.len());
+        for (i, slot) in legal_pool.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+        self.sample_coherent_deck_with_belief(
+            remaining_budget,
+            legal_pool,
+            &avail_idx,
+            None,
+            legend_used,
+            rng,
+        )
+    }
+
+    /// Precomputed-index variant of [`Self::sample_coherent_deck`] that avoids rebuilding
+    /// `avail_idx` across K particles and optionally orders template-matched hand vs pile slots
+    /// via tempered exponential keys (`-ln(u) / w_hand`, decoupled from deck `prior_w`).
+    pub fn sample_coherent_deck_with_belief(
+        &self,
+        remaining_budget: usize,
+        legal_pool: &[LegalCardSlot],
+        avail_idx: &HashMap<OfficialId, usize>,
+        belief_hand_weights: Option<&[f32]>,
         legend_used: bool,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
@@ -952,10 +1017,6 @@ impl OppDeckPosterior {
         let mut legend_taken = self.legend_already_seen || legend_used;
 
         let mut avail: Vec<LegalCardSlot> = legal_pool.to_vec();
-        let mut avail_idx: HashMap<OfficialId, usize> = HashMap::with_capacity(avail.len());
-        for (i, slot) in avail.iter().enumerate() {
-            avail_idx.entry(slot.official_id).or_insert(i);
-        }
 
         if !self.candidates.is_empty() {
             let u = (rng.next_u32() as f32) / 2_147_483_647.0;
@@ -995,8 +1056,23 @@ impl OppDeckPosterior {
                 }
             }
 
-            // Shuffle template remainder before truncating so every unseen copy has equal chance.
-            rng.shuffle(&mut tmpl_rem);
+            if let Some(bw) = belief_hand_weights
+                && bw.len() == avail.len()
+            {
+                // Higher belief weight -> smaller exponential key -> placed earlier in `out` (opp hand).
+                let mut keyed: Vec<(f32, OfficialId, usize)> = Vec::with_capacity(tmpl_rem.len());
+                for (oid, ai) in tmpl_rem {
+                    let w = bw[ai].clamp(0.5, 1.5);
+                    let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                    let key = -u_k.ln() / w;
+                    keyed.push((key, oid, ai));
+                }
+                keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                tmpl_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
+            } else {
+                // Shuffle template remainder before truncating so every unseen copy has equal chance.
+                rng.shuffle(&mut tmpl_rem);
+            }
             for (oid, ai) in tmpl_rem {
                 if out.len() >= remaining_budget {
                     break;
@@ -1549,5 +1625,59 @@ mod tests {
             assert!(usize::from(*c) <= card_max_copies(ed));
         }
         assert!(legends <= 1);
+    }
+
+    #[test]
+    fn belief_hand_order_biases_front_slots_and_weight_templates_normalizes() {
+        let lib = global_library();
+        let (team_key, &(start, _)) = lib
+            .team_ranges
+            .iter()
+            .find(|(_, r)| r.1 >= 2)
+            .expect("team with >=2 templates");
+        let ti = lib.team_tmpls[start as usize];
+        let tmpl = &lib.templates[ti as usize];
+        let mut distinct: Vec<OfficialId> = tmpl.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let hi_card = distinct[0];
+        let lo_card = distinct[distinct.len() - 1];
+
+        let post = OppDeckPosterior::from_evidence_with_options(*team_key, &[], false, 0.0, true);
+        let p_sum: f32 = post.candidates.iter().map(|&(_, p)| p).sum();
+        assert!((p_sum - 1.0).abs() < 1e-4, "expected sum=1, got {p_sum}");
+
+        let legal_pool = build_test_legal_pool(*team_key, &[], false);
+        let mut avail_idx: HashMap<OfficialId, usize> = HashMap::with_capacity(legal_pool.len());
+        let mut bw = vec![0.5f32; legal_pool.len()];
+        for (i, slot) in legal_pool.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+            if slot.official_id == hi_card {
+                bw[i] = 1.5;
+            } else if slot.official_id == lo_card {
+                bw[i] = 0.5;
+            } else {
+                bw[i] = 1.0;
+            }
+        }
+        let mut hi_front = 0usize;
+        let mut lo_front = 0usize;
+        for seed in 1u32..=200 {
+            let mut rng = MinStdRng::new(seed * 37);
+            let sample = post.sample_coherent_deck_with_belief(
+                30,
+                &legal_pool,
+                &avail_idx,
+                Some(&bw),
+                false,
+                &mut rng,
+            );
+            hi_front += sample.iter().take(5).filter(|&&id| id == hi_card).count();
+            lo_front += sample.iter().take(5).filter(|&&id| id == lo_card).count();
+        }
+        assert!(
+            hi_front > lo_front,
+            "expected high-belief card in hand prefix more often ({hi_front} vs {lo_front})"
+        );
     }
 }

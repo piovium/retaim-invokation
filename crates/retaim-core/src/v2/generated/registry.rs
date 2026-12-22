@@ -98068,6 +98068,55 @@ pub static GENERATED_HAND_CARDS_BY_CALLER: &[(OfficialId, &[DefIdx])] = &[
     (331014, &[795, 796]),
 ];
 
+pub static GENERATED_DICE_KIND_BY_SKILL: &[(OfficialId, u8)] = &[
+    (15093, 5),
+];
+
+pub static GENERATED_DICE_KIND_BY_CALLER: &[(OfficialId, u8)] = &[
+    (113158, 8),
+    (115096, 5),
+    (301042, 8),
+    (301043, 8),
+    (302202, 8),
+    (303182, 8),
+    (303225, 8),
+    (303236, 8),
+    (303243, 8),
+    (312004, 8),
+    (312028, 8),
+    (321003, 8),
+    (321007, 8),
+    (321008, 8),
+    (321014, 8),
+    (321021, 8),
+    (322001, 8),
+    (322007, 8),
+    (322008, 8),
+    (322014, 8),
+    (323007, 8),
+    (331101, 1),
+    (331201, 2),
+    (331301, 3),
+    (331401, 4),
+    (331501, 5),
+    (331601, 6),
+    (331701, 7),
+    (332001, 8),
+    (332005, 8),
+    (332055, 8),
+];
+
+pub static CONVERT_ALL_DICE_BY_SKILL: &[OfficialId] = &[
+];
+
+pub static CONVERT_ALL_DICE_BY_CALLER: &[OfficialId] = &[
+    331803,
+    332032,
+    332033,
+    332034,
+    332035,
+];
+
 pub static REGISTRY_V2: RegistryV2 = RegistryV2 {
     characters: CHARACTERS,
     entities: ENTITIES,
@@ -98097,4 +98146,8 @@ pub static REGISTRY_V2: RegistryV2 = RegistryV2 {
     },
     generated_hand_cards_by_skill: GENERATED_HAND_CARDS_BY_SKILL,
     generated_hand_cards_by_caller: GENERATED_HAND_CARDS_BY_CALLER,
+    generated_dice_kind_by_skill: GENERATED_DICE_KIND_BY_SKILL,
+    generated_dice_kind_by_caller: GENERATED_DICE_KIND_BY_CALLER,
+    convert_all_dice_by_skill: CONVERT_ALL_DICE_BY_SKILL,
+    convert_all_dice_by_caller: CONVERT_ALL_DICE_BY_CALLER,
 };

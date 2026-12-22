@@ -2171,6 +2171,8 @@ fn main() {
             let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
                 .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
             let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
+            let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
+            let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
             let precision_arg = arg_val(&args, "--precision");
             let net =
                 load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
@@ -2186,6 +2188,8 @@ fn main() {
                     root_min_keep,
                     opp_burst_tilt,
                     adaptive_budget,
+                    belief_hand_order,
+                    weight_opp_templates,
                     ..BeliefSearchConfig::default()
                 };
                 let wr_so = evaluate_belief_puct_vs_search(
@@ -2394,6 +2398,8 @@ fn main() {
                 let opp_burst_tilt: f32 = parse_arg(&args, "--opp-burst-tilt")
                     .unwrap_or(BeliefSearchConfig::default().opp_burst_tilt);
                 let adaptive_budget = args.iter().any(|a| a == "--adaptive-budget");
+                let belief_hand_order = args.iter().any(|a| a == "--belief-hand-order");
+                let weight_opp_templates = args.iter().any(|a| a == "--weight-opp-templates");
                 let search_cfg = (search_sims > 0).then_some(BeliefSearchConfig {
                     num_worlds: search_worlds,
                     sims_per_world: search_sims,
@@ -2403,6 +2409,8 @@ fn main() {
                     root_min_keep,
                     opp_burst_tilt,
                     adaptive_budget,
+                    belief_hand_order,
+                    weight_opp_templates,
                     ..BeliefSearchConfig::default()
                 });
                 let is_private = args.iter().any(|a| a == "--private");
@@ -2508,6 +2516,8 @@ fn main() {
                 opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-a")
                     .unwrap_or(default_burst_tilt),
                 adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-a"),
+                belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-a"),
+                weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-a"),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2526,6 +2536,8 @@ fn main() {
                 opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-b")
                     .unwrap_or(default_burst_tilt),
                 adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-b"),
+                belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-b"),
+                weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-b"),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,

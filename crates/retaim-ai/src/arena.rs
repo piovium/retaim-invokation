@@ -49,8 +49,12 @@ pub struct ArenaSideConfig {
     pub root_min_keep: usize,
     /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled).
     pub opp_burst_tilt: f32,
-    /// Opt-in dynamic early-stopping based on live inter-world `world_q_std` variance.
+    /// Opt-in dynamic early-stopping based on paired-CRN inter-world Q-diff variance.
     pub adaptive_budget: bool,
+    /// Opt-in tempered Belief Head `[32..64]` hand-vs-pile ordering inside template sampling.
+    pub belief_hand_order: bool,
+    /// Opt-in `deck.weight` prior weighting inside `OppDeckPosterior` template scoring.
+    pub weight_opp_templates: bool,
 }
 
 impl ArenaSideConfig {
@@ -67,6 +71,8 @@ impl ArenaSideConfig {
             root_min_keep: self.root_min_keep.max(2),
             opp_burst_tilt: self.opp_burst_tilt,
             adaptive_budget: self.adaptive_budget,
+            belief_hand_order: self.belief_hand_order,
+            weight_opp_templates: self.weight_opp_templates,
         })
     }
 
@@ -99,8 +105,14 @@ impl ArenaSideConfig {
                 String::new()
             };
             let ab_tag = if self.adaptive_budget { ", ab" } else { "" };
+            let bh_tag = if self.belief_hand_order { ", bho" } else { "" };
+            let wt_tag = if self.weight_opp_templates {
+                ", wt"
+            } else {
+                ""
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -742,6 +754,8 @@ pub fn run_arena(
                     "root_min_keep": cfg.side_a.root_min_keep.max(2),
                     "opp_burst_tilt": cfg.side_a.opp_burst_tilt,
                     "adaptive_budget": cfg.side_a.adaptive_budget,
+                    "belief_hand_order": cfg.side_a.belief_hand_order,
+                    "weight_opp_templates": cfg.side_a.weight_opp_templates,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -756,6 +770,8 @@ pub fn run_arena(
                     "root_min_keep": cfg.side_b.root_min_keep.max(2),
                     "opp_burst_tilt": cfg.side_b.opp_burst_tilt,
                     "adaptive_budget": cfg.side_b.adaptive_budget,
+                    "belief_hand_order": cfg.side_b.belief_hand_order,
+                    "weight_opp_templates": cfg.side_b.weight_opp_templates,
                 },
             },
             "results": {

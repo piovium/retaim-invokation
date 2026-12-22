@@ -897,6 +897,8 @@ struct KothConfig {
     root_min_keep: usize,
     opp_burst_tilt: f32,
     adaptive_budget: bool,
+    belief_hand_order: bool,
+    weight_opp_templates: bool,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -968,6 +970,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         root_min_keep: BeliefSearchConfig::default().root_min_keep,
         opp_burst_tilt: BeliefSearchConfig::default().opp_burst_tilt,
         adaptive_budget: BeliefSearchConfig::default().adaptive_budget,
+        belief_hand_order: BeliefSearchConfig::default().belief_hand_order,
+        weight_opp_templates: BeliefSearchConfig::default().weight_opp_templates,
         names_json: None,
         share_id_json: None,
     };
@@ -1079,6 +1083,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     .map_err(|_| format!("invalid --opp-burst-tilt: `{raw}`"))?;
             }
             "--adaptive-budget" => cfg.adaptive_budget = true,
+            "--belief-hand-order" => cfg.belief_hand_order = true,
+            "--weight-opp-templates" => cfg.weight_opp_templates = true,
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
@@ -1543,6 +1549,8 @@ fn run_slot_loop(
         root_min_keep: cfg.root_min_keep,
         opp_burst_tilt: cfg.opp_burst_tilt,
         adaptive_budget: cfg.adaptive_budget,
+        belief_hand_order: cfg.belief_hand_order,
+        weight_opp_templates: cfg.weight_opp_templates,
         ..BeliefSearchConfig::default()
     });
 

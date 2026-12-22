@@ -3259,6 +3259,179 @@ export async function emitRegistryAndQueries(
         return `    (${id}, &[${sortedDefs}]),`;
       });
 
+  // AOT-compile unambiguous deterministic `generateDice` kinds (`1..=8`, `9 = activeElement`)
+  // and unambiguous `convertDice(..., "all")` IDs for `ShadowSession::opp_min_known_dice`.
+  interface DiceInfoAcc {
+    diceKinds: Set<number>;
+    diceAmbiguous: boolean;
+    hasConvertAll: boolean;
+    convertAmbiguous: boolean;
+  }
+  const newDiceAcc = (): DiceInfoAcc => ({
+    diceKinds: new Set<number>(),
+    diceAmbiguous: false,
+    hasConvertAll: false,
+    convertAmbiguous: false,
+  });
+  const resolveDiceKindVal = (raw: unknown): number | null => {
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 8) {
+      return raw;
+    }
+    if (raw === "activeElement") {
+      return 9;
+    }
+    return null;
+  };
+  const resolveDiceKindAst = (expr: unknown, vars: Map<string, unknown>): number | null => {
+    if (!expr || typeof expr !== "object") {
+      return null;
+    }
+    const n = expr as Record<string, unknown>;
+    if (n.type === "ParenthesizedExpression" || n.type === "TSAsExpression" || n.type === "TSNonNullExpression") {
+      return resolveDiceKindAst(n.expression, vars);
+    }
+    if (n.type === "NumericLiteral" && typeof n.value === "number") {
+      return resolveDiceKindVal(n.value);
+    }
+    if (n.type === "StringLiteral" && typeof n.value === "string") {
+      return resolveDiceKindVal(n.value);
+    }
+    if (n.type === "MemberExpression") {
+      const obj = n.object as Record<string, unknown> | undefined;
+      const prop = n.property as Record<string, unknown> | undefined;
+      if (obj?.type === "Identifier" && obj.name === "DiceType" && typeof prop?.name === "string") {
+        const dtMap: Record<string, number> = {
+          Cryo: 1,
+          Hydro: 2,
+          Pyro: 3,
+          Electro: 4,
+          Anemo: 5,
+          Geo: 6,
+          Dendro: 7,
+          Omni: 8,
+        };
+        return dtMap[prop.name] ?? null;
+      }
+    }
+    if (n.type === "Identifier" && typeof n.name === "string" && vars.has(n.name)) {
+      return resolveDiceKindAst(vars.get(n.name), vars);
+    }
+    return null;
+  };
+  const isConvertAllAst = (expr: unknown): boolean => {
+    if (!expr || typeof expr !== "object") {
+      return false;
+    }
+    const n = expr as Record<string, unknown>;
+    if (n.type === "ParenthesizedExpression" || n.type === "TSAsExpression" || n.type === "TSNonNullExpression") {
+      return isConvertAllAst(n.expression);
+    }
+    return n.type === "StringLiteral" && n.value === "all";
+  };
+  const walkAstForDiceInfo = (
+    node: unknown,
+    vars: Map<string, unknown>,
+    acc: DiceInfoAcc,
+  ): void => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walkAstForDiceInfo(item, vars, acc);
+      }
+      return;
+    }
+    const n = node as Record<string, unknown>;
+    if (n.type === "CallExpression") {
+      const callee = n.callee as Record<string, unknown> | undefined;
+      let cname = "";
+      if (callee?.type === "Identifier" && typeof callee.name === "string") {
+        cname = callee.name;
+      } else if (
+        callee?.type === "GTSShortcutArgumentExpression" ||
+        callee?.type === "MemberExpression"
+      ) {
+        const prop = callee.property as Record<string, unknown> | undefined;
+        if (typeof prop?.name === "string") {
+          cname = prop.name;
+        }
+      }
+      const args = (n.arguments as unknown[]) ?? [];
+      if (cname === "generateDice") {
+        const k = args.length > 0 ? resolveDiceKindAst(args[0], vars) : null;
+        if (k !== null) {
+          acc.diceKinds.add(k);
+        } else {
+          acc.diceAmbiguous = true;
+        }
+      } else if (cname === "convertDice") {
+        if (args.length >= 2 && isConvertAllAst(args[1])) {
+          acc.hasConvertAll = true;
+        } else {
+          acc.convertAmbiguous = true;
+        }
+      }
+    }
+    for (const v of Object.values(n)) {
+      walkAstForDiceInfo(v, vars, acc);
+    }
+  };
+  const collectDiceInfo = (hook: SkillIr["hook"], acc: DiceInfoAcc): void => {
+    if (!hook) {
+      return;
+    }
+    for (const op of hook.ops ?? []) {
+      if (op.op === ":generateDice") {
+        const k = op.args && op.args.length > 0 ? resolveDiceKindVal(op.args[0]) : null;
+        if (k !== null) {
+          acc.diceKinds.add(k);
+        } else {
+          acc.diceAmbiguous = true;
+        }
+      } else if (op.op === ":convertDice") {
+        if (op.args && op.args.length >= 2 && op.args[1] === "all") {
+          acc.hasConvertAll = true;
+        } else {
+          acc.convertAmbiguous = true;
+        }
+      }
+    }
+    if (hook.ast) {
+      const vars = new Map<string, unknown>();
+      collectVarInits(hook.ast, vars);
+      walkAstForDiceInfo(hook.ast, vars, acc);
+    }
+  };
+  const diceAccBySkill = new Map<number, DiceInfoAcc>();
+  for (const s of ir.skills) {
+    const sk = (s as { skill?: SkillIr }).skill ?? (s as unknown as SkillIr);
+    if (!sk?.hook) {
+      continue;
+    }
+    const acc = diceAccBySkill.get(s.id) ?? newDiceAcc();
+    collectDiceInfo(sk.hook, acc);
+    diceAccBySkill.set(s.id, acc);
+  }
+  const diceAccByCaller = new Map<number, DiceInfoAcc>();
+  for (const e of allEnts) {
+    const acc = diceAccByCaller.get(e.id) ?? newDiceAcc();
+    for (const sk of e.skills ?? []) {
+      collectDiceInfo(sk.hook, acc);
+    }
+    diceAccByCaller.set(e.id, acc);
+  }
+  const formatDiceKindTable = (m: Map<number, DiceInfoAcc>): string[] =>
+    [...m.entries()]
+      .filter(([, acc]) => !acc.diceAmbiguous && acc.diceKinds.size === 1)
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, acc]) => `    (${id}, ${[...acc.diceKinds][0]}),`);
+  const formatConvertAllList = (m: Map<number, DiceInfoAcc>): string[] =>
+    [...m.entries()]
+      .filter(([, acc]) => acc.hasConvertAll && !acc.convertAmbiguous)
+      .sort((a, b) => a[0] - b[0])
+      .map(([id]) => `    ${id},`);
+
   const regLines = [
     HEADER,
     `use super::meta::{CUSTOM_EVENT_NAMES, VAR_NAMES};`,
@@ -3309,6 +3482,22 @@ export async function emitRegistryAndQueries(
     ...formatGenTable(genByCaller),
     `];`,
     "",
+    `pub static GENERATED_DICE_KIND_BY_SKILL: &[(OfficialId, u8)] = &[`,
+    ...formatDiceKindTable(diceAccBySkill),
+    `];`,
+    "",
+    `pub static GENERATED_DICE_KIND_BY_CALLER: &[(OfficialId, u8)] = &[`,
+    ...formatDiceKindTable(diceAccByCaller),
+    `];`,
+    "",
+    `pub static CONVERT_ALL_DICE_BY_SKILL: &[OfficialId] = &[`,
+    ...formatConvertAllList(diceAccBySkill),
+    `];`,
+    "",
+    `pub static CONVERT_ALL_DICE_BY_CALLER: &[OfficialId] = &[`,
+    ...formatConvertAllList(diceAccByCaller),
+    `];`,
+    "",
     `pub static REGISTRY_V2: RegistryV2 = RegistryV2 {`,
     `    characters: CHARACTERS,`,
     `    entities: ENTITIES,`,
@@ -3338,6 +3527,10 @@ export async function emitRegistryAndQueries(
     `    },`,
     `    generated_hand_cards_by_skill: GENERATED_HAND_CARDS_BY_SKILL,`,
     `    generated_hand_cards_by_caller: GENERATED_HAND_CARDS_BY_CALLER,`,
+    `    generated_dice_kind_by_skill: GENERATED_DICE_KIND_BY_SKILL,`,
+    `    generated_dice_kind_by_caller: GENERATED_DICE_KIND_BY_CALLER,`,
+    `    convert_all_dice_by_skill: CONVERT_ALL_DICE_BY_SKILL,`,
+    `    convert_all_dice_by_caller: CONVERT_ALL_DICE_BY_CALLER,`,
     `};`,
     "",
   ];

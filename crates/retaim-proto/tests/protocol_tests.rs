@@ -5232,6 +5232,128 @@ fn shadow_session_tracks_kusava_hidden_card_played_across_play_and_action_phase(
         .build_shadow_game(&st, 0, Some(&req), None, false)
         .expect("shadow");
     assert_eq!(s2.state.players[0].supports.as_slice()[0].vars[k_slot], 0);
+
+    // An `onPlayCard` notification with empty `queued_play_cards` (e.g. non-hand / equip-override)
+    // must still flip Kusava's hidden `cardPlayed` 0 -> 1 on the active turn owner.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onPlayCard".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onPlayCard".into(),
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let s3 = session
+        .build_shadow_game(&st, 0, Some(&req), None, false)
+        .expect("shadow");
+    assert_eq!(s3.state.players[0].supports.as_slice()[0].vars[k_slot], 1);
+}
+
+#[test]
+fn shadow_session_tracks_aot_generated_and_convert_all_opp_dice() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::bridge::ShadowSession;
+
+    assert_eq!(REGISTRY_V2.generated_dice_kind_for(0, 312004), Some(8)); // Gambler's -> Omni
+    assert_eq!(REGISTRY_V2.generated_dice_kind_for(0, 322001), Some(8)); // Paimon -> Omni
+    assert_eq!(REGISTRY_V2.generated_dice_kind_for(0, 331201), Some(2)); // Woven Waters -> Hydro
+    assert!(REGISTRY_V2.converts_all_dice_for(0, 332033)); // Countdown: 2 -> convert all
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 4];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Opponent plays Gambler's-like generateDice (+2 Omni: 4 -> 6 dice).
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 6];
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9101,
+                                definition_id: 322001, // Paimon (AOT: generates Omni)
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 6],
+                        reason: pb::ResetDiceReason::Generate as i32,
+                        conversion_target_hint: None,
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [2, 0, 0, 0, 0, 0, 0, 0]);
+
+    // Opponent plays Countdown: 2 (`332033`), converting all 6 dice to Omni.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9102,
+                                definition_id: 332033, // Countdown: 2 (AOT: convert all)
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 6],
+                        reason: pb::ResetDiceReason::Convert as i32,
+                        conversion_target_hint: Some(pb::DiceType::Omni as i32),
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [6, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
