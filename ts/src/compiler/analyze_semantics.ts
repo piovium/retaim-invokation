@@ -628,7 +628,7 @@ function main(): void {
   const cq = fitConstantQBuckets(clusterVecs, NUM_THREAT_BUCKETS);
   const deadBuckets = cq.counts.filter((x) => x === 0).length;
 
-  // Write binary [prodTable (8192*32 f32), consTable (8192*32 f32)]
+  // Write dense binary [prodTable (8192*32 f32), consTable (8192*32 f32)]
   fs.mkdirSync(path.dirname(outBinPath), { recursive: true });
   const outBuf = Buffer.alloc((prodTable.length + consTable.length) * 4);
   for (let i = 0; i < prodTable.length; i++) outBuf.writeFloatLE(prodTable[i]!, i * 4);
@@ -636,8 +636,38 @@ function main(): void {
   for (let i = 0; i < consTable.length; i++) outBuf.writeFloatLE(consTable[i]!, baseOff + i * 4);
   fs.writeFileSync(outBinPath, outBuf);
 
+  // Also write compact sparse SSOT binary `[u16 vocab_id, 32*f32 prod, 32*f32 cons]` for `retaim-core`
+  const sparseBinPath =
+    process.argv[4] ?? path.join(repoRoot, "crates/retaim-core/src/v2/generated/gts_bus.bin");
+  const sparseRecBytes = 2 + BUS_DIM * 2 * 4;
+  const nonZeroVids: number[] = [];
+  for (let vid = 1; vid < VOCAB_SIZE; vid++) {
+    let any = false;
+    const off = vid * BUS_DIM;
+    for (let j = 0; j < BUS_DIM; j++) {
+      if ((prodTable[off + j] ?? 0) !== 0 || (consTable[off + j] ?? 0) !== 0) {
+        any = true;
+        break;
+      }
+    }
+    if (any) nonZeroVids.push(vid);
+  }
+  const sparseBuf = Buffer.alloc(nonZeroVids.length * sparseRecBytes);
+  for (let idx = 0; idx < nonZeroVids.length; idx++) {
+    const vid = nonZeroVids[idx]!;
+    const recOff = idx * sparseRecBytes;
+    sparseBuf.writeUInt16LE(vid, recOff);
+    const srcOff = vid * BUS_DIM;
+    for (let j = 0; j < BUS_DIM; j++) {
+      sparseBuf.writeFloatLE(prodTable[srcOff + j]!, recOff + 2 + j * 4);
+      sparseBuf.writeFloatLE(consTable[srcOff + j]!, recOff + 2 + (BUS_DIM + j) * 4);
+    }
+  }
+  fs.mkdirSync(path.dirname(sparseBinPath), { recursive: true });
+  fs.writeFileSync(sparseBinPath, sparseBuf);
+
   console.log(
-    `[analyze_semantics] populated=${populated} vocab rows -> ${outBinPath} (${(outBuf.length / 1024).toFixed(1)} KiB)`,
+    `[analyze_semantics] populated=${populated} vocab rows -> ${outBinPath} (${(outBuf.length / 1024).toFixed(1)} KiB) + sparse ${sparseBinPath} (${nonZeroVids.length} non-zero rows, ${(sparseBuf.length / 1024).toFixed(1)} KiB)`,
   );
   console.log(
     `[analyze_semantics] obtainable_cards=${obtainable.length} | STATIC_SEM_V2 collision=${(v2Collision * 100).toFixed(1)}% (${v2Sigs.size} unique) -> V3 collision=${(v3Collision * 100).toFixed(1)}% (${v3Sigs.size} unique)`,

@@ -596,6 +596,11 @@ fn static_sem_table() -> Vec<f32> {
 }
 
 #[pyfunction]
+fn gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
+    retaim_core::v2::gts_bus::build_gts_bus_tables()
+}
+
+#[pyfunction]
 fn hl_bin_centers() -> Vec<f32> {
     hl_bin_centers_f32().to_vec()
 }
@@ -628,6 +633,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DENSE_VOCAB_SIZE", DENSE_VOCAB_SIZE)?;
     m.add("VOCAB_SIZE", VOCAB_SIZE)?;
     m.add("STATIC_SEM_DIM", STATIC_SEM_DIM)?;
+    m.add("GTS_BUS_DIM", retaim_core::v2::gts_bus::GTS_BUS_DIM)?;
     m.add("GLOBAL_CLS_TOK_IDX", GLOBAL_CLS_TOK_IDX)?;
     m.add("MY_CHARS_TOK_START", MY_CHARS_TOK_START)?;
     m.add("OPP_CHARS_TOK_START", OPP_CHARS_TOK_START)?;
@@ -655,6 +661,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_gae_eor_hl_targets_ptrs, m)?)?;
     m.add_function(wrap_pyfunction!(dense_to_vocab_lut, m)?)?;
     m.add_function(wrap_pyfunction!(static_sem_table, m)?)?;
+    m.add_function(wrap_pyfunction!(gts_bus_tables, m)?)?;
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
     Ok(())

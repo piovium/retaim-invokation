@@ -834,9 +834,14 @@ class RetaimNetV7(nn.Module):
         self.register_buffer("hl_bin_centers", hl_centers, persistent=False)
         self.register_buffer("mulligan_bits", mull_bits, persistent=False)
 
-        # Stack A1 constant GPU-only Bus Incidence buffers (`persistent=False`)
+        # Stack A1 constant GPU-only Bus Incidence buffers (`persistent=False`), SSOT from `retaim-core`
         if cfg.use_sheaf_bus:
-            bus_prod, bus_cons = _build_default_bus_tables(static_sem, cfg.bus_channels)
+            if cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_tables"):
+                raw_prod, raw_cons = native.gts_bus_tables()
+                bus_prod = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+                bus_cons = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            else:
+                bus_prod, bus_cons = _build_default_bus_tables(static_sem, cfg.bus_channels)
             self.register_buffer("bus_prod", bus_prod, persistent=False)
             self.register_buffer("bus_cons", bus_cons, persistent=False)
 

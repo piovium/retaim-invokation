@@ -10,6 +10,7 @@ pub mod events;
 pub mod game;
 #[rustfmt::skip]
 pub mod generated;
+pub mod gts_bus;
 pub mod hook_rt;
 pub mod primitives;
 pub mod query_rt;
