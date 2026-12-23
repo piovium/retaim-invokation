@@ -8,7 +8,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 ---
 
-## Architecture (v2 GTS-Compiled Micro-Kernel + RetaimNet v6.0 RL)
+## Architecture (v2 GTS-Compiled Micro-Kernel + RetaimNet v6.0 / v7.0 RL)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -44,10 +44,13 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
 | `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python) exposing GIL-free `PyBatchEnv`, `compute_gae_eor_hl_targets_ptrs`, and static LUTs to `train/` |
 | `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, `AdamW` / `Muon` / `SlicedMuon`), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
-| `crates/retaim-ai` | Pure-inference Burn 0.22 + CubeCL **`RetaimNet` v6.0** (`SafetensorsStore` + `PyTorchToBurnAdapter`, `verify-parity` CLI, `--precision` override, startup warmup), **Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS (`opp_card_prior.rs` empirical card prior, `m=2` batching, Wave CRN, `InitActives` prior floor `0.010`, defensive `depth=3` opp-lethal guard, nucleus pruning) + universal blind Bayesian determinization (`OppDeckEvidence` + AOT generated-hand pinning) + 6-ply lethal DFS**, single-process multi-room `koth` & paired-mirror `arena` servers, and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
+| `crates/retaim-build-info` | Pure-Rust non-const build provenance crate (`git_sha`, `build_utc`) |
+| `crates/retaim-search` | Zero-Burn, zero-Proto search crate: `SearchEvaluator`, `generated_cli` (SSOT from `schema/model_spec.toml`), empirical `opp_card_prior.rs` (`OT Tech-Swap` + EB shrinkage + optional `RETAIM_LIVE_META_OVERLAY`), `U(1)×Z_2` `mps_prior.rs`, Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + blind Bayesian determinization + `depth=3` opp-lethal guard + **9-ply (`depth 1..=9`) Dynamic POR+CDCL lethal DFS** |
+| `crates/retaim-infer-metal` | Native Apple Silicon Metal inference engine (zero Burn dispatch overhead, FP16 weights/arena, auto-dispatching `v6` and `v7` `MetalRetaimV7` with universal `r0_cache`) |
+| `crates/retaim-ai` | Pure-inference Burn 0.22 + CubeCL + native Metal **`RetaimNet` v6.0 & v7.0** (`model.rs`, `model_v7.rs`, `SafetensorsStore` + `PyTorchToBurnAdapter`, `verify-parity` CLI, `--precision`, `--native-metal`, startup warmup), paired-mirror `arena`, **immutable single-weight dynamic-slot `koth`** (Option B-Lite: `--max-rooms`, `--caps-file`, cross-process cap-4 blind-box `blind_box_seats.{lock,json}`, `koth_pid_<pid>.{lock,json}`), and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
 | `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 190 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
-| `crates/xtask` | Automated repo workflow (`cargo xtask verify`, `check-upstream`, `check-decks`, `sync`) |
+| `crates/xtask` | Automated repo workflow (`verify` incl. `check-spdx` & `codegen --check`, `codegen`, `ladder` Bradley-Terry, `check-upstream`, `check-decks`, `sync`) driven by `schema/model_spec.toml` |
 | `ts/` | TypeScript compiler, canonical snapshot serializer, strict TS oracle worker, Vitest trace capture, and Layer 4 / 4.5 Live Protobuf Wire E2E runner (`ts/src/e2e_proto/run_e2e.ts`) |
 
 ---
@@ -129,11 +132,12 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --checkpoint checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors --loop \
   --search-worlds 32 --search-sims 128 --search-max-actions 16
 
-# Single-process multi-room King-of-the-Hill ("擂台") server: defends title on WIN (🔥N), swaps to opponent's deck on LOSS/DRAW or instant forfeit
+# Immutable single-weight dynamic-slot King-of-the-Hill ("擂台") server: defends title on WIN (🔥N), auto-blinds & keeps on forfeit at streak >= 6 (global cap 4 across processes), supports --max-rooms / --caps-file
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
-  --no-default-features --features metal -- koth --slots 1..10 \
-  --checkpoint checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors \
-  --tag v6.0 --search-worlds 32 --search-sims 128 --search-max-actions 16
+  --no-default-features --features metal,native-metal -- koth --native-metal --slots 1..10 \
+  --checkpoint checkpoints/pt_bw_d384_l6_v7_u4500.ema.safetensors \
+  --tag v7-u4500 --streak-blind-threshold 6 --max-blind-box-rooms 4 \
+  --search-worlds 32 --search-sims 128 --search-max-actions 16
 ```
 
 ### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)

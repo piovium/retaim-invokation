@@ -1,16 +1,18 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Single-process multi-room King-of-the-Hill ("擂台") server (`retaim-ai koth`)
+// Immutable single-weight dynamic-slot King-of-the-Hill ("擂台") server (`retaim-ai koth`)
 // backed by a centralized micro-batching `InferenceServer`, plus a pure-Rust
 // opponent deck extractor reading official gameLog JSON files.
 //
 // On-disk format compatibility:
-// - `<runs-dir>/slot<N>_deck.json` (atomic `.tmp` + rename)
-// - `<runs-dir>/stolen_decks.jsonl` (mutex-serialized append)
+// - `<runs-dir>/slot<N>_deck.json` (atomic `.<pid>.tmp` + rename)
+// - `<runs-dir>/stolen_decks.jsonl` (cross-process `flock`-serialized `O_APPEND`)
 // - `<runs-dir>/matches/*` (shared `MatchThoughtLogger` + official gameLog JSON)
 // - `<runs-dir>/bot_room<N>.log` (includes `Live room active: #<id> (<room_name>)`)
-// - `<runs-dir>/current_deployed_upd.txt` (single coordinator fail-closed hot-reload)
+// - `<runs-dir>/current_deployed_upd.txt` (optional one-shot startup fallback when `--checkpoint` omitted)
+// - `<runs-dir>/koth_pid_<pid>.{lock,json}` (live fleet status & kernel-verified liveness)
+// - `<runs-dir>/blind_box_seats.{lock,json}` (cross-process global blind-box cap with 30s handover)
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};

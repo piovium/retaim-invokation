@@ -1063,7 +1063,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 };
             }
             let opts = CreateRoomOptions {
-                watchable: Some(true),
+                watchable: Some(!cfg.is_private),
                 private: cfg.is_private.then_some(true),
                 ..CreateRoomOptions::default()
             };
@@ -2656,7 +2656,7 @@ fn main() {
                             Arc::clone(&shutdown_requested),
                         );
                         let opts = CreateRoomOptions {
-                            watchable: Some(true),
+                            watchable: Some(!is_private),
                             private: is_private.then_some(true),
                             ..CreateRoomOptions::default()
                         };

@@ -878,7 +878,7 @@ impl SoTree {
         }
 
         let next_actor = det_game.state.current_actor().unwrap_or(0);
-        if mg_round_cutoff && det_game.state.round > root_round {
+        if mg_round_cutoff && root_round >= 1 && det_game.state.round > root_round {
             return Some((None, next_actor, None));
         }
 
@@ -1170,7 +1170,7 @@ impl SoTree {
             }
 
             let next_actor = det_game.state.current_actor().unwrap_or(0);
-            if mg_round_cutoff && det_game.state.round > root_round {
+            if mg_round_cutoff && root_round >= 1 && det_game.state.round > root_round {
                 return Some((None, next_actor, None));
             }
 
@@ -9378,6 +9378,59 @@ mod tests {
             1,
             "mg_round_cutoff=true must NOT allocate a Round-2 SoNode"
         );
+    }
+
+    #[test]
+    fn mg_round_cutoff_does_not_truncate_round_zero_init_actives() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            78,
+        )
+        .unwrap();
+        let _ = game.step_rl(reg, Action::SwitchHands(0)); // player 0 keep hand
+        let _ = game.step_rl(reg, Action::SwitchHands(0)); // player 1 keep hand -> InitActives
+        let _ = game.step_rl(reg, Action::ChooseActive(0)); // player 0 chooses char 0
+        assert_eq!(game.state.phase, PhaseKind::InitActives);
+        assert_eq!(game.state.round, 0);
+        assert_eq!(
+            game.state.waiting,
+            WaitingV2::ChooseActive {
+                who: 1,
+                is_init: true,
+            }
+        );
+
+        let root_bits = game.legal_action_bits(reg);
+        let lp = [0.0f32; ACTION_SPACE_SIZE];
+        let mut tree = SoTree::new(1, 16);
+        tree.expand_node(0, 1, reg, &game.state, &lp, root_bits, 0.0);
+        let root_ei = tree.find_root_edge(0).expect("ChooseActive(0) edge");
+        let mut g = game;
+        let mut path = Vec::new();
+        let mut stats = SearchStats::default();
+        let (leaf_node, _, term) = tree
+            .descend_from_root_edge_inner(
+                reg, &mut g, root_ei, 1, 1.5, &mut path, true, false, false, 0, true, 0.0,
+                &mut stats,
+            )
+            .expect("R0 InitActives descent");
+        assert!(term.is_none());
+        assert!(
+            g.state.round >= 1,
+            "InitActives switch should advance round 0 -> 1"
+        );
+        assert!(
+            leaf_node.is_some(),
+            "mg_round_cutoff=true must NOT truncate root_round=0 at 1-ply"
+        );
+        assert_eq!(tree.nodes.len(), 2);
     }
 
     #[test]

@@ -714,6 +714,31 @@ fn load_live_meta_pool() -> Option<DeckPool> {
     None
 }
 
+fn load_live_meta_overlay_pool() -> Option<DeckPool> {
+    let raw = std::env::var_os("RETAIM_LIVE_META_OVERLAY")?;
+    if raw.is_empty() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(raw);
+    if !path.exists() {
+        eprintln!(
+            "[retaim-search] RETAIM_LIVE_META_OVERLAY not found: {}",
+            path.display()
+        );
+        return None;
+    }
+    match DeckPool::from_file(&REGISTRY_V2, &path) {
+        Ok(pool) => Some(pool),
+        Err(e) => {
+            eprintln!(
+                "[retaim-search] failed to load RETAIM_LIVE_META_OVERLAY {}: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 fn flatten_index<K: Eq + std::hash::Hash>(
     map: HashMap<K, Vec<u32>>,
 ) -> (Vec<u32>, HashMap<K, (u32, u32)>) {
@@ -748,6 +773,22 @@ fn global_library() -> &'static UniversalDeckLibrary {
                 if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
                     pool.decks.push(deck);
                 }
+            }
+        }
+        if let Some(overlay_pool) = load_live_meta_overlay_pool() {
+            let mut added = 0usize;
+            for deck in overlay_pool.decks {
+                let mut cards = deck.cards;
+                cards.sort_unstable();
+                if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+                    pool.decks.push(deck);
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                eprintln!(
+                    "[retaim-search] loaded {added} unique overlay decks from RETAIM_LIVE_META_OVERLAY"
+                );
             }
         }
         let sem_table = build_static_sem_table();
