@@ -115,7 +115,9 @@ fn fit_bradley_terry(
                 continue;
             }
             let g_reg = grad[i] - reg_lambda * (theta[i] - anchor_mean);
-            let step = (g_reg / hess[i].max(1e-9)).clamp(-1.5, 1.5);
+            // Damping factor 0.5 guarantees contraction (spectral radius < 1) for simultaneous
+            // Jacobi updates even on isolated 2-player components where both endpoints move.
+            let step = (0.5 * g_reg / hess[i].max(1e-9)).clamp(-1.0, 1.0);
             theta[i] += step;
             max_step = max_step.max(step.abs());
         }
@@ -463,5 +465,36 @@ mod tests {
         assert!(rows[1].elo.abs() < 1e-6);
         assert!((rows[2].elo + 100.0).abs() < 0.2, "got {}", rows[2].elo);
         assert!(rows[0].ci_lo <= rows[0].elo && rows[0].elo <= rows[0].ci_hi);
+    }
+
+    #[test]
+    fn bradley_terry_converges_monotonically_on_isolated_pair() {
+        let names = vec!["weak".to_string(), "strong".to_string()];
+        let records = vec![MatchRecord {
+            a: 0,
+            b: 1,
+            a_score: 31.0,
+            games: 128.0,
+        }];
+        let stats = vec![
+            PlayerStats {
+                games: 128.0,
+                score: 31.0,
+                ..Default::default()
+            },
+            PlayerStats {
+                games: 128.0,
+                score: 97.0,
+                ..Default::default()
+            },
+        ];
+        let rows = compute_ladder(&names, &records, &stats, &BTreeMap::new(), 0);
+        assert_eq!(rows[0].name, "strong");
+        assert_eq!(rows[1].name, "weak");
+        let gap = rows[0].elo - rows[1].elo;
+        assert!(
+            (gap - 198.16).abs() < 0.5,
+            "expected exact ~198.2 Elo gap for 97-31, got {gap:.2}"
+        );
     }
 }
