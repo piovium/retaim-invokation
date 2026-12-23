@@ -16,20 +16,21 @@ const GTS_BUS_RECORD_BYTES: usize = 2 + GTS_BUS_DIM * 2 * 4;
 
 /// Build dense `[VOCAB_SIZE * GTS_BUS_DIM]` `prod` and `cons` semantic bus tables.
 pub fn build_gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
-    debug_assert!(GTS_BUS_BIN.len().is_multiple_of(GTS_BUS_RECORD_BYTES));
+    let (recs, rem) = GTS_BUS_BIN.as_chunks::<GTS_BUS_RECORD_BYTES>();
+    debug_assert!(rem.is_empty());
     let mut prod = vec![0.0f32; VOCAB_SIZE * GTS_BUS_DIM];
     let mut cons = vec![0.0f32; VOCAB_SIZE * GTS_BUS_DIM];
-    for rec in GTS_BUS_BIN.chunks_exact(GTS_BUS_RECORD_BYTES) {
+    for rec in recs {
         let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;
         let base = vocab_id * GTS_BUS_DIM;
         if vocab_id > 0 && base + GTS_BUS_DIM <= prod.len() {
-            let p_bytes = &rec[2..2 + GTS_BUS_DIM * 4];
-            let c_bytes = &rec[2 + GTS_BUS_DIM * 4..];
-            for (d, b) in p_bytes.chunks_exact(4).enumerate() {
-                prod[base + d] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            let (p_chunks, _) = rec[2..2 + GTS_BUS_DIM * 4].as_chunks::<4>();
+            let (c_chunks, _) = rec[2 + GTS_BUS_DIM * 4..].as_chunks::<4>();
+            for (d, &b) in p_chunks.iter().enumerate() {
+                prod[base + d] = f32::from_le_bytes(b);
             }
-            for (d, b) in c_bytes.chunks_exact(4).enumerate() {
-                cons[base + d] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (d, &b) in c_chunks.iter().enumerate() {
+                cons[base + d] = f32::from_le_bytes(b);
             }
         }
     }
