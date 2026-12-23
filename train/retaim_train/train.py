@@ -430,6 +430,9 @@ class TrainConfig:
     lr_schedule: str = "cosine"  # "cosine" | "wsd"
     gamma: float = 0.999
     gae_lambda: float = 0.95
+    mg_gae: bool = False
+    mg_lambda_coarse: float = 0.99
+    mg_lambda_fine: float = 0.92
     clip_coef: float = 0.2
     ent_coef: float = 0.015
     ent_coef_end: float | None = None
@@ -2331,6 +2334,9 @@ def run_training(cfg: TrainConfig) -> None:
                 h_hl_tgt.data_ptr(),
                 h_aux_ko.data_ptr(),
                 h_aux_surv.data_ptr(),
+                cfg.mg_gae,
+                cfg.mg_lambda_coarse,
+                cfg.mg_lambda_fine,
             )
             ema_adv_std = float(gae_sum["ema_adv_std"])
             adv_scale = float(gae_sum["adv_scale"])
@@ -2737,6 +2743,9 @@ def main() -> None:
     parser.add_argument("--pwin-z-weight", type=float)
     parser.add_argument("--hp-shaping", type=float)
     parser.add_argument("--gamma", type=float)
+    parser.add_argument("--mg-gae", action="store_true")
+    parser.add_argument("--mg-lambda-coarse", type=float)
+    parser.add_argument("--mg-lambda-fine", type=float)
     parser.add_argument("--d-model", type=int)
     parser.add_argument("--heads", type=int)
     parser.add_argument("--layers", type=int)
@@ -2805,6 +2814,8 @@ def main() -> None:
         ("pwin_z_weight", "pwin_z_weight"),
         ("hp_shaping", "hp_shaping"),
         ("gamma", "gamma"),
+        ("mg_lambda_coarse", "mg_lambda_coarse"),
+        ("mg_lambda_fine", "mg_lambda_fine"),
         ("d_model", "d_model"),
         ("n_heads", "heads"),
         ("n_layers", "layers"),
@@ -2870,6 +2881,8 @@ def main() -> None:
         cfg.simba_proj = True
     if args.imex_rnad:
         cfg.imex_rnad = True
+    if args.mg_gae:
+        cfg.mg_gae = True
     if args.fp8:
         cfg.fp8 = True
     if args.fp8_recipe is not None:

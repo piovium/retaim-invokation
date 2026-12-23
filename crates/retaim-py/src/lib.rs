@@ -26,7 +26,7 @@ use retaim_env::decks::{
 use retaim_env::parse_upstream_field;
 use retaim_env::rl_targets::{
     ADV_SCALE_MAX, ADV_SCALE_MIN, EMA_ADV_DECAY, GaeTargetsInput, GaeTargetsOutput, HL_NUM_BINS,
-    HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets, hl_bin_centers_f32,
+    HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets_opts, hl_bin_centers_f32,
 };
 use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
 
@@ -482,6 +482,15 @@ impl PyBatchEnv {
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
+#[pyo3(signature = (
+    n, t_steps, gamma, gae_lambda, ema_adv_std,
+    val_ptr, pwin_ptr, logp_ptr, rew_ptr, done_ptr, winner_ptr, actor_id_ptr,
+    learner_mask_ptr, sp_mask_ptr, cur_round_ptr, cur_hp_diff_ptr, cur_alive_ptr,
+    fin_hp_diff_ptr, fin_alive_ptr, next_vals_ptr, next_pwins_ptr,
+    boot_actors_ptr, boot_rounds_ptr, boot_hp_diff_ptr, boot_alive_ptr,
+    packed_targets_ptr, hl_targets_ptr, aux_eor_ko_ptr, aux_char_surv_ptr,
+    mg_gae=false, mg_lambda_coarse=0.99, mg_lambda_fine=0.92
+))]
 fn compute_gae_eor_hl_targets_ptrs(
     py: Python<'_>,
     n: usize,
@@ -513,6 +522,9 @@ fn compute_gae_eor_hl_targets_ptrs(
     hl_targets_ptr: usize,
     aux_eor_ko_ptr: usize,
     aux_char_surv_ptr: usize,
+    mg_gae: bool,
+    mg_lambda_coarse: f32,
+    mg_lambda_fine: f32,
 ) -> PyResult<Py<PyAny>> {
     let bt = n * t_steps;
     let inp = GaeTargetsInput {
@@ -550,7 +562,9 @@ fn compute_gae_eor_hl_targets_ptrs(
         aux_eor_ko: unsafe { slice_mut_from_ptr(aux_eor_ko_ptr, bt * 2, "aux_eor_ko")? },
         aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt * 6, "aux_char_surv")? },
     };
-    let summary = py.detach(move || compute_gae_eor_hl_targets(inp, out));
+    let summary = py.detach(move || {
+        compute_gae_eor_hl_targets_opts(inp, out, mg_gae, mg_lambda_coarse, mg_lambda_fine)
+    });
     let d = pyo3::types::PyDict::new(py);
     d.set_item("ema_adv_std", summary.ema_adv_std)?;
     d.set_item("adv_scale", summary.adv_scale)?;

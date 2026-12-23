@@ -180,6 +180,21 @@ pub fn compute_gae_eor_hl_targets(
     inp: GaeTargetsInput<'_>,
     out: GaeTargetsOutput<'_>,
 ) -> GaeTargetsSummary {
+    compute_gae_eor_hl_targets_opts(inp, out, false, 0.99, 0.92)
+}
+
+/// Extended variant supporting **Tier B2 `MG-TurnClock-GAE`** (`mg_gae = true`):
+/// - Pass 1 builds coarse round-boundary residuals (`done || next_round > cur_round`, `e_H = 0` at `T` truncation)
+///   with slow cross-round decay `mg_lambda_coarse` (default `0.99`).
+/// - Pass 2 prolongates inside each round on a **Turn-Clock** where same-actor fast-action chains have
+///   `Delta_tau = 0` (`lambda = 1.0`, zero combo dilution) and turn handoffs decay by `mg_lambda_fine` (`0.92`).
+pub fn compute_gae_eor_hl_targets_opts(
+    inp: GaeTargetsInput<'_>,
+    out: GaeTargetsOutput<'_>,
+    mg_gae: bool,
+    mg_lambda_coarse: f32,
+    mg_lambda_fine: f32,
+) -> GaeTargetsSummary {
     let n = inp.n;
     let t_steps = inp.t_steps;
     let batch_total = n * t_steps;
@@ -217,48 +232,174 @@ pub fn compute_gae_eor_hl_targets(
     let mut aux_valid_buf = vec![0.0f32; batch_total];
     let mut aux_eor_hp_buf = vec![0.0f32; batch_total];
 
-    for t in (0..t_steps).rev() {
-        let row = t * n;
-        for (i, gae_slot) in last_gae.iter_mut().enumerate() {
-            let idx = row + i;
-            let is_done = inp.done_buf[idx] != 0;
-            if is_done {
-                is_mc_grounded[i] = true;
-            }
-            grounded_buf[idx] = u8::from(is_mc_grounded[i]);
-            let non_term = if is_done { 0.0 } else { 1.0 };
-            let (nv, na) = if t == t_steps - 1 {
-                (inp.next_vals[i], inp.boot_actors[i])
-            } else {
-                (
-                    inp.val_buf[(t + 1) * n + i],
-                    inp.actor_id_buf[(t + 1) * n + i],
-                )
-            };
-            let same_actor = na == inp.actor_id_buf[idx];
-            let sign = if same_actor { 1.0 } else { -1.0 };
-            let delta = inp.rew_buf[idx] + inp.gamma * non_term * sign * nv - inp.val_buf[idx];
-            *gae_slot = delta + inp.gamma * inp.gae_lambda * non_term * sign * (*gae_slot);
-            advantages[idx] = *gae_slot;
-            returns[idx] = *gae_slot + inp.val_buf[idx];
+    if mg_gae {
+        // Tier B2 MG-TurnClock-GAE (Steel-Man 1 Rescue #2): exact 2-pass coarse-round + fine turn-clock.
+        let mut deltas = vec![0.0f32; t_steps];
+        let mut same_act = vec![true; t_steps];
+        let mut is_rb = vec![false; t_steps];
+        let mut segs: Vec<(usize, usize, bool)> = Vec::with_capacity(16);
+        let mut e_h_start = vec![0.0f32; t_steps];
 
-            z_targets[idx] = if is_done {
-                let w = inp.winner_buf[idx];
-                if w == inp.actor_id_buf[idx] {
-                    1.0
-                } else if w == 1u8.wrapping_sub(inp.actor_id_buf[idx]) {
-                    0.0
+        for i in 0..n {
+            segs.clear();
+            let mut seg_start = 0usize;
+            for t in 0..t_steps {
+                let idx = t * n + i;
+                let is_done = inp.done_buf[idx] != 0;
+                let non_term = if is_done { 0.0 } else { 1.0 };
+                let (nv, na, nr) = if t == t_steps - 1 {
+                    (inp.next_vals[i], inp.boot_actors[i], inp.boot_rounds[i])
                 } else {
-                    0.5
-                }
-            } else {
-                let z_next = if t == t_steps - 1 {
-                    inp.next_pwins[i].clamp(0.0, 1.0)
-                } else {
-                    z_targets[(t + 1) * n + i]
+                    let nxt = (t + 1) * n + i;
+                    (
+                        inp.val_buf[nxt],
+                        inp.actor_id_buf[nxt],
+                        inp.cur_round_buf[nxt],
+                    )
                 };
-                if same_actor { z_next } else { 1.0 - z_next }
-            };
+                let sa = na == inp.actor_id_buf[idx];
+                same_act[t] = sa;
+                let sign = if sa { 1.0 } else { -1.0 };
+                deltas[t] = inp.rew_buf[idx] + inp.gamma * non_term * sign * nv - inp.val_buf[idx];
+                let rb = is_done || nr > inp.cur_round_buf[idx];
+                is_rb[t] = rb;
+                if rb {
+                    segs.push((seg_start, t, is_done));
+                    seg_start = t + 1;
+                }
+            }
+            if seg_start < t_steps {
+                // Trailing partial round truncated at T: boundary e_H = 0.0 (Rescue #2).
+                segs.push((seg_start, t_steps - 1, false));
+            }
+
+            // Pass 1: backward coarse recursion over round boundaries.
+            e_h_start.fill(0.0);
+            let mut next_eh = 0.0f32;
+            let mut next_anchor_actor = inp.boot_actors[i];
+            let mut has_next_seg = false;
+            for &(s_m, e_m, ends_done) in segs.iter().rev() {
+                let anchor_actor = inp.actor_id_buf[s_m * n + i];
+                let mut r_h = 0.0f32;
+                let mut g_pow = 1.0f32;
+                for t in s_m..=e_m {
+                    let sgn = if inp.actor_id_buf[t * n + i] == anchor_actor {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    r_h += g_pow * sgn * deltas[t];
+                    g_pow *= inp.gamma;
+                }
+                let seg_eh = if ends_done || !has_next_seg {
+                    r_h
+                } else {
+                    let seg_sign = if next_anchor_actor == anchor_actor {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    r_h + g_pow * mg_lambda_coarse * seg_sign * next_eh
+                };
+                e_h_start[s_m] = seg_eh;
+                next_eh = seg_eh;
+                next_anchor_actor = anchor_actor;
+                has_next_seg = true;
+            }
+
+            // Pass 2: backward Turn-Clock fine prolongation + exact z_targets & MC grounding.
+            let mut carry = 0.0f32;
+            let mut grounded = false;
+            for t in (0..t_steps).rev() {
+                let idx = t * n + i;
+                let is_done = inp.done_buf[idx] != 0;
+                if is_done {
+                    grounded = true;
+                }
+                grounded_buf[idx] = u8::from(grounded);
+                let sa = same_act[t];
+                let sign = if sa { 1.0 } else { -1.0 };
+                if is_done {
+                    carry = deltas[t];
+                } else if is_rb[t] {
+                    // Cross-round boundary: inject coarse-grid round residual `e_H[t+1]` (0 at T).
+                    let eh_next = if t + 1 < t_steps {
+                        e_h_start[t + 1]
+                    } else {
+                        0.0
+                    };
+                    carry = deltas[t] + inp.gamma * mg_lambda_coarse * sign * eh_next;
+                } else {
+                    // Intra-round Turn-Clock: same-actor chain -> lambda=1.0 (zero dilution); turn switch -> lambda_fine.
+                    let lam_step = if sa { 1.0 } else { mg_lambda_fine };
+                    carry = deltas[t] + inp.gamma * lam_step * sign * carry;
+                }
+                advantages[idx] = carry;
+                returns[idx] = carry + inp.val_buf[idx];
+
+                z_targets[idx] = if is_done {
+                    let w = inp.winner_buf[idx];
+                    if w == inp.actor_id_buf[idx] {
+                        1.0
+                    } else if w == 1u8.wrapping_sub(inp.actor_id_buf[idx]) {
+                        0.0
+                    } else {
+                        0.5
+                    }
+                } else {
+                    let z_next = if t == t_steps - 1 {
+                        inp.next_pwins[i].clamp(0.0, 1.0)
+                    } else {
+                        z_targets[(t + 1) * n + i]
+                    };
+                    if sa { z_next } else { 1.0 - z_next }
+                };
+            }
+        }
+    } else {
+        for t in (0..t_steps).rev() {
+            let row = t * n;
+            for (i, gae_slot) in last_gae.iter_mut().enumerate() {
+                let idx = row + i;
+                let is_done = inp.done_buf[idx] != 0;
+                if is_done {
+                    is_mc_grounded[i] = true;
+                }
+                grounded_buf[idx] = u8::from(is_mc_grounded[i]);
+                let non_term = if is_done { 0.0 } else { 1.0 };
+                let (nv, na) = if t == t_steps - 1 {
+                    (inp.next_vals[i], inp.boot_actors[i])
+                } else {
+                    (
+                        inp.val_buf[(t + 1) * n + i],
+                        inp.actor_id_buf[(t + 1) * n + i],
+                    )
+                };
+                let same_actor = na == inp.actor_id_buf[idx];
+                let sign = if same_actor { 1.0 } else { -1.0 };
+                let delta = inp.rew_buf[idx] + inp.gamma * non_term * sign * nv - inp.val_buf[idx];
+                *gae_slot = delta + inp.gamma * inp.gae_lambda * non_term * sign * (*gae_slot);
+                advantages[idx] = *gae_slot;
+                returns[idx] = *gae_slot + inp.val_buf[idx];
+
+                z_targets[idx] = if is_done {
+                    let w = inp.winner_buf[idx];
+                    if w == inp.actor_id_buf[idx] {
+                        1.0
+                    } else if w == 1u8.wrapping_sub(inp.actor_id_buf[idx]) {
+                        0.0
+                    } else {
+                        0.5
+                    }
+                } else {
+                    let z_next = if t == t_steps - 1 {
+                        inp.next_pwins[i].clamp(0.0, 1.0)
+                    } else {
+                        z_targets[(t + 1) * n + i]
+                    };
+                    if same_actor { z_next } else { 1.0 - z_next }
+                };
+            }
         }
     }
 
@@ -603,5 +744,136 @@ mod tests {
         assert!((s.pwin_brier_mc_r3p - 0.25).abs() < 1e-6);
         assert!(s.adv_mean_s0 > s.adv_mean_s1);
         assert!((s.pwin_bias_s0 + 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mg_turnclock_gae_recovers_exact_mc_at_lambda_one_and_preserves_combo_credit() {
+        // 1 env, 6 steps across 2 rounds:
+        // R1: actor 0 plays 3 consecutive fast actions (t=0,1,2), then actor 1 plays (t=3, end of R1)
+        // R2: actor 0 plays (t=4), then actor 0 wins at t=5 (done=1, rew=+1.0)
+        let n = 1usize;
+        let t_steps = 6usize;
+        let bt = n * t_steps;
+        let val = [0.1f32, 0.2, 0.3, -0.2, 0.4, 0.5];
+        let pwin = [0.5f32; 6];
+        let logp = [-0.5f32; 6];
+        let rew = [0.0f32, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let done = [0u8, 0, 0, 0, 0, 1];
+        let winner = [255u8, 255, 255, 255, 255, 0];
+        let actor = [0u8, 0, 0, 1, 0, 0];
+        let lm = [1.0f32; 6];
+        let sp = [1.0f32; 6];
+        let cur_round = [1u16, 1, 1, 1, 2, 2];
+        let cur_hp = [0i16; 6];
+        let cur_alive = [0x3Fu8; 6];
+        let fin_hp = [0i16; 6];
+        let fin_alive = [0x3Fu8; 6];
+        let next_vals = [0.0f32];
+        let next_pwins = [0.5f32];
+        let boot_actors = [0u8];
+        let boot_rounds = [2u16];
+        let boot_hp = [0i16];
+        let boot_alive = [0x3Fu8];
+
+        let mut packed_mc = vec![0.0f32; bt * 9];
+        let mut hl = vec![0.0f32; bt * HL_NUM_BINS];
+        let mut ko = vec![0.0f32; bt * 2];
+        let mut surv = vec![0.0f32; bt * 6];
+        compute_gae_eor_hl_targets_opts(
+            GaeTargetsInput {
+                n,
+                t_steps,
+                gamma: 1.0,
+                gae_lambda: 0.95,
+                ema_adv_std: 0.5,
+                val_buf: &val,
+                pwin_buf: &pwin,
+                logp_buf: &logp,
+                rew_buf: &rew,
+                done_buf: &done,
+                winner_buf: &winner,
+                actor_id_buf: &actor,
+                learner_mask_buf: &lm,
+                sp_mask_buf: &sp,
+                cur_round_buf: &cur_round,
+                cur_hp_diff_buf: &cur_hp,
+                cur_alive_buf: &cur_alive,
+                fin_hp_diff_buf: &fin_hp,
+                fin_alive_buf: &fin_alive,
+                next_vals: &next_vals,
+                next_pwins: &next_pwins,
+                boot_actors: &boot_actors,
+                boot_rounds: &boot_rounds,
+                boot_hp_diff: &boot_hp,
+                boot_alive: &boot_alive,
+            },
+            GaeTargetsOutput {
+                packed_targets: &mut packed_mc,
+                hl_targets: &mut hl,
+                aux_eor_ko: &mut ko,
+                aux_char_surv: &mut surv,
+            },
+            true,
+            1.0,
+            1.0,
+        );
+        // At lambda_coarse=1.0, lambda_fine=1.0, gamma=1.0, returns must equal exact MC (+1 for P0, -1 for P1)
+        for t in 0..t_steps {
+            let ret = packed_mc[t * 9 + 3];
+            let exp = if actor[t] == 0 { 1.0 } else { -1.0 };
+            assert!(
+                (ret - exp).abs() < 1e-5,
+                "t={t} expected exact MC return {exp}, got {ret}"
+            );
+        }
+
+        // Now with MG-TurnClock (0.99, 0.92): t=0,1,2 are same-actor fast chain so return[0] == return[1] == return[2]
+        let mut packed_mg = vec![0.0f32; bt * 9];
+        compute_gae_eor_hl_targets_opts(
+            GaeTargetsInput {
+                n,
+                t_steps,
+                gamma: 1.0,
+                gae_lambda: 0.95,
+                ema_adv_std: 0.5,
+                val_buf: &val,
+                pwin_buf: &pwin,
+                logp_buf: &logp,
+                rew_buf: &rew,
+                done_buf: &done,
+                winner_buf: &winner,
+                actor_id_buf: &actor,
+                learner_mask_buf: &lm,
+                sp_mask_buf: &sp,
+                cur_round_buf: &cur_round,
+                cur_hp_diff_buf: &cur_hp,
+                cur_alive_buf: &cur_alive,
+                fin_hp_diff_buf: &fin_hp,
+                fin_alive_buf: &fin_alive,
+                next_vals: &next_vals,
+                next_pwins: &next_pwins,
+                boot_actors: &boot_actors,
+                boot_rounds: &boot_rounds,
+                boot_hp_diff: &boot_hp,
+                boot_alive: &boot_alive,
+            },
+            GaeTargetsOutput {
+                packed_targets: &mut packed_mg,
+                hl_targets: &mut hl,
+                aux_eor_ko: &mut ko,
+                aux_char_surv: &mut surv,
+            },
+            true,
+            0.99,
+            0.92,
+        );
+        // Zero dilution across same-actor fast chain t=0,1,2: all share exact same return target!
+        let r0 = packed_mg[3];
+        let r1 = packed_mg[9 + 3];
+        let r2 = packed_mg[18 + 3];
+        assert!(
+            (r0 - r1).abs() < 1e-5 && (r1 - r2).abs() < 1e-5,
+            "r0={r0} r1={r1} r2={r2}"
+        );
     }
 }
