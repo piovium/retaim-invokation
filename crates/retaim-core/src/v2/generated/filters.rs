@@ -6,15 +6,16 @@
 
 #![allow(unused_imports, unused_variables, unused_mut, unused_parens, unused_braces, unused_labels, unreachable_code, non_snake_case, clippy::all)]
 use super::constants::*;
-use crate::v2::context::EngineCtx;
+use crate::v2::context::FilterCtx;
 use crate::v2::defs::*;
 use crate::v2::events::{CustomArgV2, PlayTargetMode};
-use crate::v2::hook_rt::*;
+use crate::v2::hook_rt::HVal;
+use crate::v2::hook_rt::filter_rt::*;
 use crate::v2::primitives::*;
 use crate::v2::query_rt::*;
 use crate::v2::types::*;
 
-pub fn run_compiled_filter(ctx: &EngineCtx<'_>, filter_idx: FilterIdx) -> bool {
+pub fn run_compiled_filter(ctx: &FilterCtx<'_>, filter_idx: FilterIdx) -> bool {
     match filter_idx {
         0 => filter_0(ctx),
         1 => filter_1(ctx),
@@ -828,119 +829,119 @@ pub fn run_compiled_filter(ctx: &EngineCtx<'_>, filter_idx: FilterIdx) -> bool {
 }
 
 #[inline(never)]
-fn filter_0(ctx: &EngineCtx<'_>) -> bool {
+fn filter_0(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(0i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_1(ctx: &EngineCtx<'_>) -> bool {
+fn filter_1(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(4i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let l = ctx.query(181, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_2(ctx: &EngineCtx<'_>) -> bool {
+fn filter_2(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(4i32)); arr.push(HVal::Int(7i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let l = ctx.query(181, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_3(ctx: &EngineCtx<'_>) -> bool {
+fn filter_3(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "healInfo") }; h_get_prop(ctx, &o, "healKind") }).js_eq(&(HVal::Str("distribution"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_4(ctx: &EngineCtx<'_>) -> bool {
+fn filter_4(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_5(ctx: &EngineCtx<'_>) -> bool {
+fn filter_5(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_6(ctx: &EngineCtx<'_>) -> bool {
+fn filter_6(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_7(ctx: &EngineCtx<'_>) -> bool {
+fn filter_7(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_8(ctx: &EngineCtx<'_>) -> bool {
+fn filter_8(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "area") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_9(ctx: &EngineCtx<'_>) -> bool {
+fn filter_9(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_10(ctx: &EngineCtx<'_>) -> bool {
+fn filter_10(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_11(ctx: &EngineCtx<'_>) -> bool {
+fn filter_11(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32)))); if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_12(ctx: &EngineCtx<'_>) -> bool {
+fn filter_12(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32)))); if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_13(ctx: &EngineCtx<'_>) -> bool {
+fn filter_13(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))); if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_14(ctx: &EngineCtx<'_>) -> bool {
+fn filter_14(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32)))); if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_15(ctx: &EngineCtx<'_>) -> bool {
+fn filter_15(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(5i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_16(ctx: &EngineCtx<'_>) -> bool {
+fn filter_16(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_17(ctx: &EngineCtx<'_>) -> bool {
+fn filter_17(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_18(ctx: &EngineCtx<'_>) -> bool {
+fn filter_18(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(111054u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_19(ctx: &EngineCtx<'_>) -> bool {
+fn filter_19(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_20(ctx: &EngineCtx<'_>) -> bool {
+fn filter_20(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(111141u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_21(ctx: &EngineCtx<'_>) -> bool {
+fn filter_21(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "gainNightsoulUsagePerRound") }).as_i32() > (HVal::Int(0i32)).as_i32()); if lv.is_truthy() { { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(111141u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_22(ctx: &EngineCtx<'_>) -> bool {
+fn filter_22(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "gainNightsoulUsagePerRound") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }; if lv.is_truthy() { { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(111141u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_23(ctx: &EngineCtx<'_>) -> bool {
+fn filter_23(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1116u32)))); if lv.is_truthy() { { let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "canE") } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_24(ctx: &EngineCtx<'_>) -> bool {
+fn filter_24(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(106i32)); arr.push(HVal::Int(107i32)); arr.push(HVal::Int(104i32)); arr.push(HVal::Int(111i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_25(ctx: &EngineCtx<'_>) -> bool {
+fn filter_25(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_26(ctx: &EngineCtx<'_>) -> bool {
+fn filter_26(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(112042u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_27(ctx: &EngineCtx<'_>) -> bool {
+fn filter_27(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(54, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_28(ctx: &EngineCtx<'_>) -> bool {
+fn filter_28(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({
         let mut _res = HVal::Null;
         if let HVal::List(xs_0) = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") } {
@@ -953,231 +954,231 @@ fn filter_28(ctx: &EngineCtx<'_>) -> bool {
       }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_29(ctx: &EngineCtx<'_>) -> bool {
+fn filter_29(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_30(ctx: &EngineCtx<'_>) -> bool {
+fn filter_30(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(112141u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_31(ctx: &EngineCtx<'_>) -> bool {
+fn filter_31(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(206u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_32(ctx: &EngineCtx<'_>) -> bool {
+fn filter_32(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = HVal::Ext(2u8); h_get_prop(ctx, &o, "reactionCount") }; let k = { let v = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }; match v { HVal::Str("my") => HVal::Str("opp"), HVal::Str("opp") => HVal::Str("my"), _ => HVal::Int(v.as_i32() ^ 1) } }; h_index(ctx, &o, &k) }).as_i32() >= (HVal::Int(4i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(12171u32)))) } else { lv } }; if lv.is_truthy() { { let l = ctx.query(88, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_33(ctx: &EngineCtx<'_>) -> bool {
+fn filter_33(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_34(ctx: &EngineCtx<'_>) -> bool {
+fn filter_34(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(103i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_35(ctx: &EngineCtx<'_>) -> bool {
+fn filter_35(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13132u32)))); if lv.is_truthy() { { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "canShot") } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_36(ctx: &EngineCtx<'_>) -> bool {
+fn filter_36(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13143u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_37(ctx: &EngineCtx<'_>) -> bool {
+fn filter_37(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))); if lv.is_truthy() { { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(122u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_38(ctx: &EngineCtx<'_>) -> bool {
+fn filter_38(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(213141u32); h_call_method_ro(ctx, &r, "hasEquipment", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_39(ctx: &EngineCtx<'_>) -> bool {
+fn filter_39(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "arg") }; h_get_prop(ctx, &o, "damages") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13141u32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_40(ctx: &EngineCtx<'_>) -> bool {
+fn filter_40(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_41(ctx: &EngineCtx<'_>) -> bool {
+fn filter_41(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_42(ctx: &EngineCtx<'_>) -> bool {
+fn filter_42(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1317u32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_43(ctx: &EngineCtx<'_>) -> bool {
+fn filter_43(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(6606u32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_44(ctx: &EngineCtx<'_>) -> bool {
+fn filter_44(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_45(ctx: &EngineCtx<'_>) -> bool {
+fn filter_45(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let lv = { let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; if lv.is_truthy() { { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "gainNightsoulPassiveUsagePerRound") } } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))) } else { lv } }; if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("preparingSkill"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_46(ctx: &EngineCtx<'_>) -> bool {
+fn filter_46(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_47(ctx: &EngineCtx<'_>) -> bool {
+fn filter_47(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; if lv.is_truthy() { { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "gainNightsoulPassiveUsagePerRound") } } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let a = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "switchCount") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_48(ctx: &EngineCtx<'_>) -> bool {
+fn filter_48(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_49(ctx: &EngineCtx<'_>) -> bool {
+fn filter_49(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14152u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_50(ctx: &EngineCtx<'_>) -> bool {
+fn filter_50(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(105i32)); arr.push(HVal::Int(3001i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let lv = { let o = { let o = { let r = HVal::Uid(ctx.self_uid);  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_51(ctx: &EngineCtx<'_>) -> bool {
+fn filter_51(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(4i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(2i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } }; if lv.is_truthy() { HVal::Bool(!(HVal::Int(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damages") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).as_i32())).js_eq(&(HVal::Int(({ let o = { let o = h_skill_info(ctx); h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).as_i32())))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_52(ctx: &EngineCtx<'_>) -> bool {
+fn filter_52(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(204u32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_53(ctx: &EngineCtx<'_>) -> bool {
+fn filter_53(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool((HVal::Int(ctx.count_of_skill_by_def(ctx.self_char_official_id(), ctx.reg.skills[ctx.skill_ref.skill_idx as usize].official_id))).js_eq(&(HVal::Int(0i32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "energy") }).as_i32() >= (HVal::Int(1i32)).as_i32()) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_54(ctx: &EngineCtx<'_>) -> bool {
+fn filter_54(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(204u32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_55(ctx: &EngineCtx<'_>) -> bool {
+fn filter_55(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14182u32)))); if lv.is_truthy() { HVal::Bool((HVal::Int(ctx.count_of_skill_by_def((HVal::Def(1418u32)).as_u32(), (HVal::Def(14182u32)).as_u32()))).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "energy") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_56(ctx: &EngineCtx<'_>) -> bool {
+fn filter_56(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(15052u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_57(ctx: &EngineCtx<'_>) -> bool {
+fn filter_57(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(115111u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_58(ctx: &EngineCtx<'_>) -> bool {
+fn filter_58(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_59(ctx: &EngineCtx<'_>) -> bool {
+fn filter_59(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(115151u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_60(ctx: &EngineCtx<'_>) -> bool {
+fn filter_60(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_61(ctx: &EngineCtx<'_>) -> bool {
+fn filter_61(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "hasReactionRelatedTo", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_62(ctx: &EngineCtx<'_>) -> bool {
+fn filter_62(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(116104u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_63(ctx: &EngineCtx<'_>) -> bool {
+fn filter_63(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(116111u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_64(ctx: &EngineCtx<'_>) -> bool {
+fn filter_64(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "entity") })))).is_truthy()); if lv.is_truthy() { { let l = ctx.query(191, &[h_get_event_prop(ctx, "entity").as_i32()]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_65(ctx: &EngineCtx<'_>) -> bool {
+fn filter_65(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_66(ctx: &EngineCtx<'_>) -> bool {
+fn filter_66(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(115u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_67(ctx: &EngineCtx<'_>) -> bool {
+fn filter_67(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3002i32)))); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_68(ctx: &EngineCtx<'_>) -> bool {
+fn filter_68(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3002i32)))) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(82, &[])); h_get_prop(ctx, &o, "length") }).as_i32() < (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_69(ctx: &EngineCtx<'_>) -> bool {
+fn filter_69(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(121021u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_70(ctx: &EngineCtx<'_>) -> bool {
+fn filter_70(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon")))); if lv.is_truthy() { HVal::Bool(!({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(122061u32)); arr.push(HVal::Def(122062u32)); arr.push(HVal::Def(122063u32)); arr.push(HVal::Def(122064u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_71(ctx: &EngineCtx<'_>) -> bool {
+fn filter_71(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(22062u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_72(ctx: &EngineCtx<'_>) -> bool {
+fn filter_72(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(22062u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_73(ctx: &EngineCtx<'_>) -> bool {
+fn filter_73(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(22062u32)))); if lv.is_truthy() { { let l = ctx.query(118, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_74(ctx: &EngineCtx<'_>) -> bool {
+fn filter_74(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(22063u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_75(ctx: &EngineCtx<'_>) -> bool {
+fn filter_75(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_76(ctx: &EngineCtx<'_>) -> bool {
+fn filter_76(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_77(ctx: &EngineCtx<'_>) -> bool {
+fn filter_77(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(122081u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_78(ctx: &EngineCtx<'_>) -> bool {
+fn filter_78(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(7i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "energy") }).as_i32() < ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "maxEnergy") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_79(ctx: &EngineCtx<'_>) -> bool {
+fn filter_79(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(23033u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_80(ctx: &EngineCtx<'_>) -> bool {
+fn filter_80(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(11, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_81(ctx: &EngineCtx<'_>) -> bool {
+fn filter_81(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let a = (HVal::Int(i32::from(ctx.state.round))).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_82(ctx: &EngineCtx<'_>) -> bool {
+fn filter_82(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(24032u32)))); if lv.is_truthy() { { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(124032u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_83(ctx: &EngineCtx<'_>) -> bool {
+fn filter_83(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_84(ctx: &EngineCtx<'_>) -> bool {
+fn filter_84(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("combatStatus")))) } } } else { lv } }; if lv.is_truthy() { { let lv = { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("shield"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("barrier"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_85(ctx: &EngineCtx<'_>) -> bool {
+fn filter_85(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_entities = HVal::from_entity_list(&ctx.query(232, &[]));
 return {
@@ -1194,35 +1195,35 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_86(ctx: &EngineCtx<'_>) -> bool {
+fn filter_86(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "shouldAttachCatalysisOfStone") }).is_truthy()
 }
 #[inline(never)]
-fn filter_87(ctx: &EngineCtx<'_>) -> bool {
+fn filter_87(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(7i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_88(ctx: &EngineCtx<'_>) -> bool {
+fn filter_88(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(27033u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_89(ctx: &EngineCtx<'_>) -> bool {
+fn filter_89(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("food"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_90(ctx: &EngineCtx<'_>) -> bool {
+fn filter_90(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(303300u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_91(ctx: &EngineCtx<'_>) -> bool {
+fn filter_91(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124053u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_92(ctx: &EngineCtx<'_>) -> bool {
+fn filter_92(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_93(ctx: &EngineCtx<'_>) -> bool {
+fn filter_93(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
 return HVal::Bool(false);
@@ -1234,7 +1235,7 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_94(ctx: &EngineCtx<'_>) -> bool {
+fn filter_94(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
 return HVal::Bool(false);
@@ -1246,7 +1247,7 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_95(ctx: &EngineCtx<'_>) -> bool {
+fn filter_95(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy())).is_truthy() {
 return HVal::Bool(false);
@@ -1258,51 +1259,51 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_96(ctx: &EngineCtx<'_>) -> bool {
+fn filter_96(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_97(ctx: &EngineCtx<'_>) -> bool {
+fn filter_97(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_98(ctx: &EngineCtx<'_>) -> bool {
+fn filter_98(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_99(ctx: &EngineCtx<'_>) -> bool {
+fn filter_99(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_100(ctx: &EngineCtx<'_>) -> bool {
+fn filter_100(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11062u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_101(ctx: &EngineCtx<'_>) -> bool {
+fn filter_101(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11061u32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11062u32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_102(ctx: &EngineCtx<'_>) -> bool {
+fn filter_102(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("character")))); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_103(ctx: &EngineCtx<'_>) -> bool {
+fn filter_103(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("character")))); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_104(ctx: &EngineCtx<'_>) -> bool {
+fn filter_104(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(1i32)); arr.push(HVal::Int(0i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_105(ctx: &EngineCtx<'_>) -> bool {
+fn filter_105(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1108u32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_106(ctx: &EngineCtx<'_>) -> bool {
+fn filter_106(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1108u32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }; if lv.is_truthy() { { let l = ctx.query(49, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_107(ctx: &EngineCtx<'_>) -> bool {
+fn filter_107(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11083u32))))).is_truthy() {
 {
@@ -1314,35 +1315,35 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_108(ctx: &EngineCtx<'_>) -> bool {
+fn filter_108(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(6i32)).as_i32()); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_109(ctx: &EngineCtx<'_>) -> bool {
+fn filter_109(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_110(ctx: &EngineCtx<'_>) -> bool {
+fn filter_110(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_111(ctx: &EngineCtx<'_>) -> bool {
+fn filter_111(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11122u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_112(ctx: &EngineCtx<'_>) -> bool {
+fn filter_112(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "triggerOnUseSkill") }).is_truthy()
 }
 #[inline(never)]
-fn filter_113(ctx: &EngineCtx<'_>) -> bool {
+fn filter_113(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "drawnCard") }).js_eq(&(HVal::Int(3i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_114(ctx: &EngineCtx<'_>) -> bool {
+fn filter_114(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_115(ctx: &EngineCtx<'_>) -> bool {
+fn filter_115(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_st = { let r = { let l = ctx.query(23, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) };
 return { let lv = l_st.clone(); if lv.is_truthy() { HVal::Bool(({ let o = { let o = l_st.clone(); h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } };
@@ -1350,7 +1351,7 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_116(ctx: &EngineCtx<'_>) -> bool {
+fn filter_116(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(111141u32))))).is_truthy() {
 {
@@ -1362,7 +1363,7 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_117(ctx: &EngineCtx<'_>) -> bool {
+fn filter_117(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_escoffier = { let l = ctx.query(24, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };
 if ({ let lv = HVal::Bool(!(l_escoffier.clone()).is_truthy()); if lv.is_truthy() { lv } else { HVal::Bool(!({ let r = l_escoffier.clone(); let _arg_0 = HVal::Def(211151u32); h_call_method_ro(ctx, &r, "hasEquipment", &[_arg_0]) }).is_truthy()) } }).is_truthy() {
@@ -1375,103 +1376,103 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_118(ctx: &EngineCtx<'_>) -> bool {
+fn filter_118(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_119(ctx: &EngineCtx<'_>) -> bool {
+fn filter_119(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let o = { let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "serpentsSubtlety") } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_120(ctx: &EngineCtx<'_>) -> bool {
+fn filter_120(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_121(ctx: &EngineCtx<'_>) -> bool {
+fn filter_121(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(86, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_122(ctx: &EngineCtx<'_>) -> bool {
+fn filter_122(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_123(ctx: &EngineCtx<'_>) -> bool {
+fn filter_123(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_124(ctx: &EngineCtx<'_>) -> bool {
+fn filter_124(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_125(ctx: &EngineCtx<'_>) -> bool {
+fn filter_125(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_126(ctx: &EngineCtx<'_>) -> bool {
+fn filter_126(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_127(ctx: &EngineCtx<'_>) -> bool {
+fn filter_127(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_128(ctx: &EngineCtx<'_>) -> bool {
+fn filter_128(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "value") }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_129(ctx: &EngineCtx<'_>) -> bool {
+fn filter_129(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_130(ctx: &EngineCtx<'_>) -> bool {
+fn filter_130(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "value") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_131(ctx: &EngineCtx<'_>) -> bool {
+fn filter_131(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_132(ctx: &EngineCtx<'_>) -> bool {
+fn filter_132(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_133(ctx: &EngineCtx<'_>) -> bool {
+fn filter_133(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; let _arg_0 = HVal::Def(112043u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_134(ctx: &EngineCtx<'_>) -> bool {
+fn filter_134(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; let _arg_0 = HVal::Def(112043u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_135(ctx: &EngineCtx<'_>) -> bool {
+fn filter_135(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_136(ctx: &EngineCtx<'_>) -> bool {
+fn filter_136(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_137(ctx: &EngineCtx<'_>) -> bool {
+fn filter_137(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_138(ctx: &EngineCtx<'_>) -> bool {
+fn filter_138(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_139(ctx: &EngineCtx<'_>) -> bool {
+fn filter_139(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_140(ctx: &EngineCtx<'_>) -> bool {
+fn filter_140(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_141(ctx: &EngineCtx<'_>) -> bool {
+fn filter_141(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_142(ctx: &EngineCtx<'_>) -> bool {
+fn filter_142(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
 return HVal::Bool(false);
@@ -1483,11 +1484,11 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_143(ctx: &EngineCtx<'_>) -> bool {
+fn filter_143(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_144(ctx: &EngineCtx<'_>) -> bool {
+fn filter_144(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
 return HVal::Bool(false);
@@ -1499,207 +1500,207 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_145(ctx: &EngineCtx<'_>) -> bool {
+fn filter_145(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_146(ctx: &EngineCtx<'_>) -> bool {
+fn filter_146(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(116i32)))); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "character") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_147(ctx: &EngineCtx<'_>) -> bool {
+fn filter_147(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_148(ctx: &EngineCtx<'_>) -> bool {
+fn filter_148(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "break") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_149(ctx: &EngineCtx<'_>) -> bool {
+fn filter_149(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_150(ctx: &EngineCtx<'_>) -> bool {
+fn filter_150(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(220, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_151(ctx: &EngineCtx<'_>) -> bool {
+fn filter_151(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "character") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_152(ctx: &EngineCtx<'_>) -> bool {
+fn filter_152(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_153(ctx: &EngineCtx<'_>) -> bool {
+fn filter_153(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_154(ctx: &EngineCtx<'_>) -> bool {
+fn filter_154(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon")))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_155(ctx: &EngineCtx<'_>) -> bool {
+fn filter_155(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(122u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_156(ctx: &EngineCtx<'_>) -> bool {
+fn filter_156(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_157(ctx: &EngineCtx<'_>) -> bool {
+fn filter_157(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1214u32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(112144u32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_158(ctx: &EngineCtx<'_>) -> bool {
+fn filter_158(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).js_eq(&(HVal::Int(3001i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_159(ctx: &EngineCtx<'_>) -> bool {
+fn filter_159(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_160(ctx: &EngineCtx<'_>) -> bool {
+fn filter_160(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_161(ctx: &EngineCtx<'_>) -> bool {
+fn filter_161(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_162(ctx: &EngineCtx<'_>) -> bool {
+fn filter_162(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_163(ctx: &EngineCtx<'_>) -> bool {
+fn filter_163(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_164(ctx: &EngineCtx<'_>) -> bool {
+fn filter_164(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13023u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_165(ctx: &EngineCtx<'_>) -> bool {
+fn filter_165(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "source") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(7i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_166(ctx: &EngineCtx<'_>) -> bool {
+fn filter_166(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "skillCaller") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_167(ctx: &EngineCtx<'_>) -> bool {
+fn filter_167(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "skillCaller") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_168(ctx: &EngineCtx<'_>) -> bool {
+fn filter_168(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_169(ctx: &EngineCtx<'_>) -> bool {
+fn filter_169(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() <= (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_170(ctx: &EngineCtx<'_>) -> bool {
+fn filter_170(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(189, &[h_get_event_prop(ctx, "skillCaller").as_i32()]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_171(ctx: &EngineCtx<'_>) -> bool {
+fn filter_171(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_172(ctx: &EngineCtx<'_>) -> bool {
+fn filter_172(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_173(ctx: &EngineCtx<'_>) -> bool {
+fn filter_173(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1305u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_174(ctx: &EngineCtx<'_>) -> bool {
+fn filter_174(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_175(ctx: &EngineCtx<'_>) -> bool {
+fn filter_175(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_176(ctx: &EngineCtx<'_>) -> bool {
+fn filter_176(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_177(ctx: &EngineCtx<'_>) -> bool {
+fn filter_177(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_178(ctx: &EngineCtx<'_>) -> bool {
+fn filter_178(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_179(ctx: &EngineCtx<'_>) -> bool {
+fn filter_179(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_180(ctx: &EngineCtx<'_>) -> bool {
+fn filter_180(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_181(ctx: &EngineCtx<'_>) -> bool {
+fn filter_181(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_182(ctx: &EngineCtx<'_>) -> bool {
+fn filter_182(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_183(ctx: &EngineCtx<'_>) -> bool {
+fn filter_183(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_184(ctx: &EngineCtx<'_>) -> bool {
+fn filter_184(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "triggerSeal") }).is_truthy()
 }
 #[inline(never)]
-fn filter_185(ctx: &EngineCtx<'_>) -> bool {
+fn filter_185(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_186(ctx: &EngineCtx<'_>) -> bool {
+fn filter_186(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { { let l = ctx.query(149, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_187(ctx: &EngineCtx<'_>) -> bool {
+fn filter_187(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13103u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_188(ctx: &EngineCtx<'_>) -> bool {
+fn filter_188(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13103u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_189(ctx: &EngineCtx<'_>) -> bool {
+fn filter_189(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_190(ctx: &EngineCtx<'_>) -> bool {
+fn filter_190(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_191(ctx: &EngineCtx<'_>) -> bool {
+fn filter_191(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(1i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_192(ctx: &EngineCtx<'_>) -> bool {
+fn filter_192(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_193(ctx: &EngineCtx<'_>) -> bool {
+fn filter_193(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(103i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_194(ctx: &EngineCtx<'_>) -> bool {
+fn filter_194(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_195(ctx: &EngineCtx<'_>) -> bool {
+fn filter_195(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy() {
 {
@@ -1716,135 +1717,135 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_196(ctx: &EngineCtx<'_>) -> bool {
+fn filter_196(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_197(ctx: &EngineCtx<'_>) -> bool {
+fn filter_197(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_198(ctx: &EngineCtx<'_>) -> bool {
+fn filter_198(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13173u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_199(ctx: &EngineCtx<'_>) -> bool {
+fn filter_199(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(1317u32)); arr.push(HVal::Def(6606u32)); arr.push(HVal::Def(113172u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_200(ctx: &EngineCtx<'_>) -> bool {
+fn filter_200(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_201(ctx: &EngineCtx<'_>) -> bool {
+fn filter_201(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_202(ctx: &EngineCtx<'_>) -> bool {
+fn filter_202(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Def(1317u32)); arr.push(HVal::Def(6606u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let l = ctx.query(197, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(102i32)); arr.push(HVal::Int(101i32)); HVal::List(arr) }; let _arg_0 = { let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_203(ctx: &EngineCtx<'_>) -> bool {
+fn filter_203(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1401u32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_204(ctx: &EngineCtx<'_>) -> bool {
+fn filter_204(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_205(ctx: &EngineCtx<'_>) -> bool {
+fn filter_205(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_206(ctx: &EngineCtx<'_>) -> bool {
+fn filter_206(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_207(ctx: &EngineCtx<'_>) -> bool {
+fn filter_207(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_208(ctx: &EngineCtx<'_>) -> bool {
+fn filter_208(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "reliance") }).as_i32() >= (HVal::Int(2i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_209(ctx: &EngineCtx<'_>) -> bool {
+fn filter_209(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "reliance") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_210(ctx: &EngineCtx<'_>) -> bool {
+fn filter_210(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_211(ctx: &EngineCtx<'_>) -> bool {
+fn filter_211(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_212(ctx: &EngineCtx<'_>) -> bool {
+fn filter_212(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_213(ctx: &EngineCtx<'_>) -> bool {
+fn filter_213(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "value") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_214(ctx: &EngineCtx<'_>) -> bool {
+fn filter_214(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_215(ctx: &EngineCtx<'_>) -> bool {
+fn filter_215(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_216(ctx: &EngineCtx<'_>) -> bool {
+fn filter_216(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_217(ctx: &EngineCtx<'_>) -> bool {
+fn filter_217(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14073u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_218(ctx: &EngineCtx<'_>) -> bool {
+fn filter_218(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_219(ctx: &EngineCtx<'_>) -> bool {
+fn filter_219(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14082u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_220(ctx: &EngineCtx<'_>) -> bool {
+fn filter_220(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14092u32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(114092u32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_221(ctx: &EngineCtx<'_>) -> bool {
+fn filter_221(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14122u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_222(ctx: &EngineCtx<'_>) -> bool {
+fn filter_222(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_223(ctx: &EngineCtx<'_>) -> bool {
+fn filter_223(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14121u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_224(ctx: &EngineCtx<'_>) -> bool {
+fn filter_224(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_225(ctx: &EngineCtx<'_>) -> bool {
+fn filter_225(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_226(ctx: &EngineCtx<'_>) -> bool {
+fn filter_226(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_227(ctx: &EngineCtx<'_>) -> bool {
+fn filter_227(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_228(ctx: &EngineCtx<'_>) -> bool {
+fn filter_228(ctx: &FilterCtx<'_>) -> bool {
     ({
             let _wm = { let s = (HVal::Str("my")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -1856,23 +1857,23 @@ fn filter_228(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_229(ctx: &EngineCtx<'_>) -> bool {
+fn filter_229(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_230(ctx: &EngineCtx<'_>) -> bool {
+fn filter_230(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_231(ctx: &EngineCtx<'_>) -> bool {
+fn filter_231(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_232(ctx: &EngineCtx<'_>) -> bool {
+fn filter_232(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_233(ctx: &EngineCtx<'_>) -> bool {
+fn filter_233(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_color = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "hintIcon") };
 return { let lv = HVal::Bool(!(l_color.clone()).js_eq(&(HVal::Int(5i32)))); if lv.is_truthy() { HVal::Bool((l_color.clone()).js_eq(&({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }))) } else { lv } };
@@ -1880,323 +1881,323 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_234(ctx: &EngineCtx<'_>) -> bool {
+fn filter_234(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(133, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(5i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_235(ctx: &EngineCtx<'_>) -> bool {
+fn filter_235(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_236(ctx: &EngineCtx<'_>) -> bool {
+fn filter_236(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_237(ctx: &EngineCtx<'_>) -> bool {
+fn filter_237(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(5i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_238(ctx: &EngineCtx<'_>) -> bool {
+fn filter_238(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_plunging())).is_truthy()
 }
 #[inline(never)]
-fn filter_239(ctx: &EngineCtx<'_>) -> bool {
+fn filter_239(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_240(ctx: &EngineCtx<'_>) -> bool {
+fn filter_240(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(15042u32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_241(ctx: &EngineCtx<'_>) -> bool {
+fn filter_241(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(115041u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_242(ctx: &EngineCtx<'_>) -> bool {
+fn filter_242(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Str("character")); arr.push(HVal::Str("summon")); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_243(ctx: &EngineCtx<'_>) -> bool {
+fn filter_243(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_244(ctx: &EngineCtx<'_>) -> bool {
+fn filter_244(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_245(ctx: &EngineCtx<'_>) -> bool {
+fn filter_245(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_246(ctx: &EngineCtx<'_>) -> bool {
+fn filter_246(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_247(ctx: &EngineCtx<'_>) -> bool {
+fn filter_247(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_248(ctx: &EngineCtx<'_>) -> bool {
+fn filter_248(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_249(ctx: &EngineCtx<'_>) -> bool {
+fn filter_249(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_250(ctx: &EngineCtx<'_>) -> bool {
+fn filter_250(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_251(ctx: &EngineCtx<'_>) -> bool {
+fn filter_251(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_252(ctx: &EngineCtx<'_>) -> bool {
+fn filter_252(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_253(ctx: &EngineCtx<'_>) -> bool {
+fn filter_253(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_254(ctx: &EngineCtx<'_>) -> bool {
+fn filter_254(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_255(ctx: &EngineCtx<'_>) -> bool {
+fn filter_255(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_256(ctx: &EngineCtx<'_>) -> bool {
+fn filter_256(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_257(ctx: &EngineCtx<'_>) -> bool {
+fn filter_257(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_258(ctx: &EngineCtx<'_>) -> bool {
+fn filter_258(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Str("character")); arr.push(HVal::Str("summon")); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_259(ctx: &EngineCtx<'_>) -> bool {
+fn filter_259(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Str("character")); arr.push(HVal::Str("summon")); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_260(ctx: &EngineCtx<'_>) -> bool {
+fn filter_260(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Str("character")); arr.push(HVal::Str("summon")); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_261(ctx: &EngineCtx<'_>) -> bool {
+fn filter_261(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_262(ctx: &EngineCtx<'_>) -> bool {
+fn filter_262(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_263(ctx: &EngineCtx<'_>) -> bool {
+fn filter_263(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "dealDamage") } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_264(ctx: &EngineCtx<'_>) -> bool {
+fn filter_264(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(6i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_265(ctx: &EngineCtx<'_>) -> bool {
+fn filter_265(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_266(ctx: &EngineCtx<'_>) -> bool {
+fn filter_266(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_267(ctx: &EngineCtx<'_>) -> bool {
+fn filter_267(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_268(ctx: &EngineCtx<'_>) -> bool {
+fn filter_268(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(5i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_269(ctx: &EngineCtx<'_>) -> bool {
+fn filter_269(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(5i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_270(ctx: &EngineCtx<'_>) -> bool {
+fn filter_270(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_271(ctx: &EngineCtx<'_>) -> bool {
+fn filter_271(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_272(ctx: &EngineCtx<'_>) -> bool {
+fn filter_272(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_273(ctx: &EngineCtx<'_>) -> bool {
+fn filter_273(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_274(ctx: &EngineCtx<'_>) -> bool {
+fn filter_274(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_275(ctx: &EngineCtx<'_>) -> bool {
+fn filter_275(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_276(ctx: &EngineCtx<'_>) -> bool {
+fn filter_276(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_277(ctx: &EngineCtx<'_>) -> bool {
+fn filter_277(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_278(ctx: &EngineCtx<'_>) -> bool {
+fn filter_278(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(15132u32)))); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "henkaku") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_279(ctx: &EngineCtx<'_>) -> bool {
+fn filter_279(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1516u32)))); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(2i32)); arr.push(HVal::Int(4i32)); arr.push(HVal::Int(1i32)); arr.push(HVal::Int(113i32)); HVal::List(arr) }; let _arg_0 = { let o = { let l = ctx.query(199, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "aura") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_280(ctx: &EngineCtx<'_>) -> bool {
+fn filter_280(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_281(ctx: &EngineCtx<'_>) -> bool {
+fn filter_281(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "normalAttackCount") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_282(ctx: &EngineCtx<'_>) -> bool {
+fn filter_282(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "value") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_283(ctx: &EngineCtx<'_>) -> bool {
+fn filter_283(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32)))); if lv.is_truthy() { { let l = ctx.query(134, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_284(ctx: &EngineCtx<'_>) -> bool {
+fn filter_284(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_285(ctx: &EngineCtx<'_>) -> bool {
+fn filter_285(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_286(ctx: &EngineCtx<'_>) -> bool {
+fn filter_286(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_287(ctx: &EngineCtx<'_>) -> bool {
+fn filter_287(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_288(ctx: &EngineCtx<'_>) -> bool {
+fn filter_288(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_used_plunging()); if lv.is_truthy() { { let r = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "skillCaller") };  h_call_method_ro(ctx, &r, "cast", &[]) };  h_call_method_ro(ctx, &r, "isActive", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_289(ctx: &EngineCtx<'_>) -> bool {
+fn filter_289(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_290(ctx: &EngineCtx<'_>) -> bool {
+fn filter_290(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_291(ctx: &EngineCtx<'_>) -> bool {
+fn filter_291(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_292(ctx: &EngineCtx<'_>) -> bool {
+fn filter_292(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_293(ctx: &EngineCtx<'_>) -> bool {
+fn filter_293(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_294(ctx: &EngineCtx<'_>) -> bool {
+fn filter_294(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() >= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_295(ctx: &EngineCtx<'_>) -> bool {
+fn filter_295(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_296(ctx: &EngineCtx<'_>) -> bool {
+fn filter_296(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_297(ctx: &EngineCtx<'_>) -> bool {
+fn filter_297(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(1i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_298(ctx: &EngineCtx<'_>) -> bool {
+fn filter_298(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(1i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_299(ctx: &EngineCtx<'_>) -> bool {
+fn filter_299(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_300(ctx: &EngineCtx<'_>) -> bool {
+fn filter_300(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1609u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_301(ctx: &EngineCtx<'_>) -> bool {
+fn filter_301(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); if let HVal::List(xs) = const_DOLLS() { arr.extend(xs); } arr.push(HVal::Def(1609u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_302(ctx: &EngineCtx<'_>) -> bool {
+fn filter_302(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(16091u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_303(ctx: &EngineCtx<'_>) -> bool {
+fn filter_303(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_304(ctx: &EngineCtx<'_>) -> bool {
+fn filter_304(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_305(ctx: &EngineCtx<'_>) -> bool {
+fn filter_305(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_306(ctx: &EngineCtx<'_>) -> bool {
+fn filter_306(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_307(ctx: &EngineCtx<'_>) -> bool {
+fn filter_307(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_308(ctx: &EngineCtx<'_>) -> bool {
+fn filter_308(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_309(ctx: &EngineCtx<'_>) -> bool {
+fn filter_309(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "firstSource") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon")))); if lv.is_truthy() { HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "firstSource") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_310(ctx: &EngineCtx<'_>) -> bool {
+fn filter_310(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_311(ctx: &EngineCtx<'_>) -> bool {
+fn filter_311(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let l = ctx.query(225, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_312(ctx: &EngineCtx<'_>) -> bool {
+fn filter_312(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let l = ctx.query(225, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_313(ctx: &EngineCtx<'_>) -> bool {
+fn filter_313(ctx: &FilterCtx<'_>) -> bool {
     ({
             let _wm = { let s = (HVal::Str("my")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -2208,23 +2209,23 @@ fn filter_313(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_314(ctx: &EngineCtx<'_>) -> bool {
+fn filter_314(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_315(ctx: &EngineCtx<'_>) -> bool {
+fn filter_315(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_316(ctx: &EngineCtx<'_>) -> bool {
+fn filter_316(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_317(ctx: &EngineCtx<'_>) -> bool {
+fn filter_317(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_318(ctx: &EngineCtx<'_>) -> bool {
+fn filter_318(ctx: &FilterCtx<'_>) -> bool {
     ({
             let mut _hit = false;
             for dd_0 in h_defeating_phase_damages(ctx) {
@@ -2235,171 +2236,171 @@ fn filter_318(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_319(ctx: &EngineCtx<'_>) -> bool {
+fn filter_319(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_320(ctx: &EngineCtx<'_>) -> bool {
+fn filter_320(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(38, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { { let l = ctx.query(192, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_321(ctx: &EngineCtx<'_>) -> bool {
+fn filter_321(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_322(ctx: &EngineCtx<'_>) -> bool {
+fn filter_322(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(38, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { { let l = ctx.query(192, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_323(ctx: &EngineCtx<'_>) -> bool {
+fn filter_323(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Event; h_get_prop(ctx, &o, "overridden") }).is_truthy()
 }
 #[inline(never)]
-fn filter_324(ctx: &EngineCtx<'_>) -> bool {
+fn filter_324(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_325(ctx: &EngineCtx<'_>) -> bool {
+fn filter_325(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_326(ctx: &EngineCtx<'_>) -> bool {
+fn filter_326(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_327(ctx: &EngineCtx<'_>) -> bool {
+fn filter_327(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1707u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_328(ctx: &EngineCtx<'_>) -> bool {
+fn filter_328(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "playedCard") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_329(ctx: &EngineCtx<'_>) -> bool {
+fn filter_329(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_330(ctx: &EngineCtx<'_>) -> bool {
+fn filter_330(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_331(ctx: &EngineCtx<'_>) -> bool {
+fn filter_331(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_332(ctx: &EngineCtx<'_>) -> bool {
+fn filter_332(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(222, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "pile") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_333(ctx: &EngineCtx<'_>) -> bool {
+fn filter_333(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_334(ctx: &EngineCtx<'_>) -> bool {
+fn filter_334(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("place"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_335(ctx: &EngineCtx<'_>) -> bool {
+fn filter_335(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(115i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_336(ctx: &EngineCtx<'_>) -> bool {
+fn filter_336(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "techniqueCaller") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_337(ctx: &EngineCtx<'_>) -> bool {
+fn filter_337(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_338(ctx: &EngineCtx<'_>) -> bool {
+fn filter_338(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(115i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_339(ctx: &EngineCtx<'_>) -> bool {
+fn filter_339(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).js_eq(&(HVal::Int(3002i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_340(ctx: &EngineCtx<'_>) -> bool {
+fn filter_340(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(21011u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_341(ctx: &EngineCtx<'_>) -> bool {
+fn filter_341(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(2101u32)))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_342(ctx: &EngineCtx<'_>) -> bool {
+fn filter_342(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "talentExtraDamage") }).is_truthy()
 }
 #[inline(never)]
-fn filter_343(ctx: &EngineCtx<'_>) -> bool {
+fn filter_343(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_344(ctx: &EngineCtx<'_>) -> bool {
+fn filter_344(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_345(ctx: &EngineCtx<'_>) -> bool {
+fn filter_345(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_346(ctx: &EngineCtx<'_>) -> bool {
+fn filter_346(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_347(ctx: &EngineCtx<'_>) -> bool {
+fn filter_347(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() <= (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_348(ctx: &EngineCtx<'_>) -> bool {
+fn filter_348(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_349(ctx: &EngineCtx<'_>) -> bool {
+fn filter_349(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() <= (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_350(ctx: &EngineCtx<'_>) -> bool {
+fn filter_350(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("switchActive")))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_351(ctx: &EngineCtx<'_>) -> bool {
+fn filter_351(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_352(ctx: &EngineCtx<'_>) -> bool {
+fn filter_352(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("switchActive")))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_353(ctx: &EngineCtx<'_>) -> bool {
+fn filter_353(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_354(ctx: &EngineCtx<'_>) -> bool {
+fn filter_354(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(2203u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_355(ctx: &EngineCtx<'_>) -> bool {
+fn filter_355(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_356(ctx: &EngineCtx<'_>) -> bool {
+fn filter_356(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_357(ctx: &EngineCtx<'_>) -> bool {
+fn filter_357(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands")))); if lv.is_truthy() { lv } else { { let r = HVal::Event;  h_call_method_ro(ctx, &r, "isTuning", &[]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_358(ctx: &EngineCtx<'_>) -> bool {
+fn filter_358(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "barrierUsage") }; if lv.is_truthy() { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isActive", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_359(ctx: &EngineCtx<'_>) -> bool {
+fn filter_359(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "barrierUsage") }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_360(ctx: &EngineCtx<'_>) -> bool {
+fn filter_360(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_ch = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };
 return { let lv = { let lv = HVal::Bool(({ let o = l_ch.clone(); h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(!(HVal::Bool(!({ let r = l_ch.clone(); let _arg_0 = HVal::Def(122053u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(0i32)))) } else { lv } };
@@ -2407,111 +2408,111 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_361(ctx: &EngineCtx<'_>) -> bool {
+fn filter_361(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(122051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_362(ctx: &EngineCtx<'_>) -> bool {
+fn filter_362(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_363(ctx: &EngineCtx<'_>) -> bool {
+fn filter_363(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_364(ctx: &EngineCtx<'_>) -> bool {
+fn filter_364(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "energy") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_365(ctx: &EngineCtx<'_>) -> bool {
+fn filter_365(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Int(1230311i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_366(ctx: &EngineCtx<'_>) -> bool {
+fn filter_366(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_367(ctx: &EngineCtx<'_>) -> bool {
+fn filter_367(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "who") }))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("switchActive")))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_368(ctx: &EngineCtx<'_>) -> bool {
+fn filter_368(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(2402u32)); arr.push(HVal::Def(124023u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_369(ctx: &EngineCtx<'_>) -> bool {
+fn filter_369(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "disposeDrawCard") }).is_truthy()
 }
 #[inline(never)]
-fn filter_370(ctx: &EngineCtx<'_>) -> bool {
+fn filter_370(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_371(ctx: &EngineCtx<'_>) -> bool {
+fn filter_371(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(2404u32)))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_372(ctx: &EngineCtx<'_>) -> bool {
+fn filter_372(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "playedCard") }).as_i32() >= (HVal::Int(3i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let lv = { let o = { let o = { let l = ctx.query(173, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "usage") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }).as_i32() < (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_373(ctx: &EngineCtx<'_>) -> bool {
+fn filter_373(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let l = ctx.query(66, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_374(ctx: &EngineCtx<'_>) -> bool {
+fn filter_374(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_375(ctx: &EngineCtx<'_>) -> bool {
+fn filter_375(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(2406u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_376(ctx: &EngineCtx<'_>) -> bool {
+fn filter_376(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(25014u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_377(ctx: &EngineCtx<'_>) -> bool {
+fn filter_377(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(25014u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_378(ctx: &EngineCtx<'_>) -> bool {
+fn filter_378(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(0i32)); arr.push(HVal::Int(5i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_379(ctx: &EngineCtx<'_>) -> bool {
+fn filter_379(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_380(ctx: &EngineCtx<'_>) -> bool {
+fn filter_380(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_381(ctx: &EngineCtx<'_>) -> bool {
+fn filter_381(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(126011u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_382(ctx: &EngineCtx<'_>) -> bool {
+fn filter_382(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(177, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { lv } else { HVal::Bool(!({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_383(ctx: &EngineCtx<'_>) -> bool {
+fn filter_383(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(26053u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_384(ctx: &EngineCtx<'_>) -> bool {
+fn filter_384(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_385(ctx: &EngineCtx<'_>) -> bool {
+fn filter_385(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "hasElementalType", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_386(ctx: &EngineCtx<'_>) -> bool {
+fn filter_386(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "hasElementalType", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_387(ctx: &EngineCtx<'_>) -> bool {
+fn filter_387(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_max = if ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(227011u32); h_call_method_ro(ctx, &r, "hasEquipment", &[_arg_0]) }).is_truthy() { HVal::Int(4i32) } else { HVal::Int(3i32) };
 return HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "vitality") }).as_i32() >= (l_max.clone()).as_i32());
@@ -2519,99 +2520,99 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_388(ctx: &EngineCtx<'_>) -> bool {
+fn filter_388(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(127021u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_389(ctx: &EngineCtx<'_>) -> bool {
+fn filter_389(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(127022u32)); arr.push(HVal::Def(127023u32)); arr.push(HVal::Def(127024u32)); arr.push(HVal::Def(127025u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_390(ctx: &EngineCtx<'_>) -> bool {
+fn filter_390(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(!(HVal::Bool(!({ let l = ctx.query(36, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_391(ctx: &EngineCtx<'_>) -> bool {
+fn filter_391(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1270321u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_392(ctx: &EngineCtx<'_>) -> bool {
+fn filter_392(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11032u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_393(ctx: &EngineCtx<'_>) -> bool {
+fn filter_393(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_394(ctx: &EngineCtx<'_>) -> bool {
+fn filter_394(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(185, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_395(ctx: &EngineCtx<'_>) -> bool {
+fn filter_395(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "count") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_396(ctx: &EngineCtx<'_>) -> bool {
+fn filter_396(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(11132u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_397(ctx: &EngineCtx<'_>) -> bool {
+fn filter_397(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(111133u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_398(ctx: &EngineCtx<'_>) -> bool {
+fn filter_398(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(106i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Int(101i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_399(ctx: &EngineCtx<'_>) -> bool {
+fn filter_399(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let l = ctx.query(23, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_400(ctx: &EngineCtx<'_>) -> bool {
+fn filter_400(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_401(ctx: &EngineCtx<'_>) -> bool {
+fn filter_401(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(111163u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_402(ctx: &EngineCtx<'_>) -> bool {
+fn filter_402(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(111163u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_403(ctx: &EngineCtx<'_>) -> bool {
+fn filter_403(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(93, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_404(ctx: &EngineCtx<'_>) -> bool {
+fn filter_404(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(2i32); h_call_method_ro(ctx, &r, "isReactionRelatedTo", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_405(ctx: &EngineCtx<'_>) -> bool {
+fn filter_405(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_406(ctx: &EngineCtx<'_>) -> bool {
+fn filter_406(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_407(ctx: &EngineCtx<'_>) -> bool {
+fn filter_407(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).js_eq(&(HVal::Int(102i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_408(ctx: &EngineCtx<'_>) -> bool {
+fn filter_408(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(179, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_409(ctx: &EngineCtx<'_>) -> bool {
+fn filter_409(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_410(ctx: &EngineCtx<'_>) -> bool {
+fn filter_410(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_411(ctx: &EngineCtx<'_>) -> bool {
+fn filter_411(ctx: &FilterCtx<'_>) -> bool {
     ({
             let _wm = { let s = (HVal::Str("my")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -2623,59 +2624,59 @@ fn filter_411(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_412(ctx: &EngineCtx<'_>) -> bool {
+fn filter_412(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_413(ctx: &EngineCtx<'_>) -> bool {
+fn filter_413(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(12132u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_414(ctx: &EngineCtx<'_>) -> bool {
+fn filter_414(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(118, &[])); h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_415(ctx: &EngineCtx<'_>) -> bool {
+fn filter_415(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(55, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_416(ctx: &EngineCtx<'_>) -> bool {
+fn filter_416(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(105i32)); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(116i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(112i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_417(ctx: &EngineCtx<'_>) -> bool {
+fn filter_417(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_418(ctx: &EngineCtx<'_>) -> bool {
+fn filter_418(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13012u32)))); if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(1i32)); arr.push(HVal::Int(2i32)); HVal::List(arr) }; let _arg_0 = HVal::Int(ctx.count_of_skill_by_def((HVal::Def(1301u32)).as_u32(), (HVal::Def(13012u32)).as_u32())); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_419(ctx: &EngineCtx<'_>) -> bool {
+fn filter_419(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_420(ctx: &EngineCtx<'_>) -> bool {
+fn filter_420(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_421(ctx: &EngineCtx<'_>) -> bool {
+fn filter_421(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(ctx.check_is_charged()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_422(ctx: &EngineCtx<'_>) -> bool {
+fn filter_422(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_423(ctx: &EngineCtx<'_>) -> bool {
+fn filter_423(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Def(1310u32)); arr.push(HVal::Def(113101u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "aura") }).js_eq(&(HVal::Int(3i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_424(ctx: &EngineCtx<'_>) -> bool {
+fn filter_424(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(1i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_425(ctx: &EngineCtx<'_>) -> bool {
+fn filter_425(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_elements = {
             let mut s = Vec::new();
@@ -2698,47 +2699,47 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_426(ctx: &EngineCtx<'_>) -> bool {
+fn filter_426(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(103i32); h_call_method_ro(ctx, &r, "hasReaction", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_427(ctx: &EngineCtx<'_>) -> bool {
+fn filter_427(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("technique"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }; if lv.is_truthy() { { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(113151u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_428(ctx: &EngineCtx<'_>) -> bool {
+fn filter_428(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_plunging())).is_truthy()
 }
 #[inline(never)]
-fn filter_429(ctx: &EngineCtx<'_>) -> bool {
+fn filter_429(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_430(ctx: &EngineCtx<'_>) -> bool {
+fn filter_430(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13173u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_431(ctx: &EngineCtx<'_>) -> bool {
+fn filter_431(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(13174u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_432(ctx: &EngineCtx<'_>) -> bool {
+fn filter_432(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(139, &[])); h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_433(ctx: &EngineCtx<'_>) -> bool {
+fn filter_433(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let l = ctx.query(99, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { lv } else { { let l = ctx.query(100, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(4i32); h_call_method_ro(ctx, &r, "isReactionRelatedTo", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_434(ctx: &EngineCtx<'_>) -> bool {
+fn filter_434(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14022u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_435(ctx: &EngineCtx<'_>) -> bool {
+fn filter_435(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(114021u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_436(ctx: &EngineCtx<'_>) -> bool {
+fn filter_436(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_status = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(114041u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) };
 return { let lv = HVal::Bool(({ let o = { let o = l_status.clone(); h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "reliance") }).as_i32() >= (HVal::Int(2i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(14042u32)))) } else { lv } };
@@ -2746,15 +2747,15 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_437(ctx: &EngineCtx<'_>) -> bool {
+fn filter_437(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_438(ctx: &EngineCtx<'_>) -> bool {
+fn filter_438(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "source") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(5i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_439(ctx: &EngineCtx<'_>) -> bool {
+fn filter_439(ctx: &FilterCtx<'_>) -> bool {
     ({
             let _wm = { let s = (HVal::Str("my")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -2766,106 +2767,106 @@ fn filter_439(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_440(ctx: &EngineCtx<'_>) -> bool {
+fn filter_440(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_441(ctx: &EngineCtx<'_>) -> bool {
+fn filter_441(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(105i32)))); if lv.is_truthy() { { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactionInfo") }; h_get_prop(ctx, &o, "fromDamage") } } else { lv } }; if lv.is_truthy() { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_442(ctx: &EngineCtx<'_>) -> bool {
+fn filter_442(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(105i32)))); if lv.is_truthy() { { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactionInfo") }; h_get_prop(ctx, &o, "fromDamage") } } else { lv } }; if lv.is_truthy() { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_443(ctx: &EngineCtx<'_>) -> bool {
+fn filter_443(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3001i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_444(ctx: &EngineCtx<'_>) -> bool {
+fn filter_444(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3001i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_445(ctx: &EngineCtx<'_>) -> bool {
+fn filter_445(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let l = ctx.query(103, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { lv } else { { let l = ctx.query(104, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } }; if lv.is_truthy() { { let l = ctx.query(13, &[h_get_prop(ctx, &h_get_event_prop(ctx, "source"), "id").as_i32()]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_446(ctx: &EngineCtx<'_>) -> bool {
+fn filter_446(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(115034u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_447(ctx: &EngineCtx<'_>) -> bool {
+fn filter_447(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_448(ctx: &EngineCtx<'_>) -> bool {
+fn filter_448(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_449(ctx: &EngineCtx<'_>) -> bool {
+fn filter_449(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "isSwirl", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_450(ctx: &EngineCtx<'_>) -> bool {
+fn filter_450(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { { let r = HVal::Event;  h_call_method_ro(ctx, &r, "isSwirl", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_451(ctx: &EngineCtx<'_>) -> bool {
+fn filter_451(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(15101u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_452(ctx: &EngineCtx<'_>) -> bool {
+fn filter_452(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_453(ctx: &EngineCtx<'_>) -> bool {
+fn filter_453(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(1i32)); arr.push(HVal::Int(2i32)); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(4i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_454(ctx: &EngineCtx<'_>) -> bool {
+fn filter_454(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(105i32)); arr.push(HVal::Int(3001i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } }).is_truthy()
 }
 #[inline(never)]
-fn filter_455(ctx: &EngineCtx<'_>) -> bool {
+fn filter_455(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1516u32)))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() >= ({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_456(ctx: &EngineCtx<'_>) -> bool {
+fn filter_456(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_457(ctx: &EngineCtx<'_>) -> bool {
+fn filter_457(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_458(ctx: &EngineCtx<'_>) -> bool {
+fn filter_458(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(60, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_459(ctx: &EngineCtx<'_>) -> bool {
+fn filter_459(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 return { let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(7i32)).as_i32()); if lv.is_truthy() { { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1603u32)))); if lv.is_truthy() { lv } else { { let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32)))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon")))) } else { lv } } } } } else { lv } };
 HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_460(ctx: &EngineCtx<'_>) -> bool {
+fn filter_460(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(105, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { HVal::Bool(ctx.check_is_plunging()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_461(ctx: &EngineCtx<'_>) -> bool {
+fn filter_461(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(105, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { HVal::Bool(ctx.check_is_plunging()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_462(ctx: &EngineCtx<'_>) -> bool {
+fn filter_462(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(116041u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_463(ctx: &EngineCtx<'_>) -> bool {
+fn filter_463(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(61, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_464(ctx: &EngineCtx<'_>) -> bool {
+fn filter_464(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_ch = { let l = ctx.query(30, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };
 return { let lv = l_ch.clone(); if lv.is_truthy() { HVal::Bool(!({ let r = l_ch.clone();  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }).is_truthy()) } else { lv } };
@@ -2873,110 +2874,110 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_465(ctx: &EngineCtx<'_>) -> bool {
+fn filter_465(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_466(ctx: &EngineCtx<'_>) -> bool {
+fn filter_466(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(6i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_467(ctx: &EngineCtx<'_>) -> bool {
+fn filter_467(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_468(ctx: &EngineCtx<'_>) -> bool {
+fn filter_468(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_469(ctx: &EngineCtx<'_>) -> bool {
+fn filter_469(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(1i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_470(ctx: &EngineCtx<'_>) -> bool {
+fn filter_470(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(4i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_471(ctx: &EngineCtx<'_>) -> bool {
+fn filter_471(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(116122u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_472(ctx: &EngineCtx<'_>) -> bool {
+fn filter_472(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(16141u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_473(ctx: &EngineCtx<'_>) -> bool {
+fn filter_473(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(16141u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_474(ctx: &EngineCtx<'_>) -> bool {
+fn filter_474(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(117021u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(ctx.check_is_charged()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_475(ctx: &EngineCtx<'_>) -> bool {
+fn filter_475(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_476(ctx: &EngineCtx<'_>) -> bool {
+fn filter_476(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= ({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32()) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_477(ctx: &EngineCtx<'_>) -> bool {
+fn filter_477(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_478(ctx: &EngineCtx<'_>) -> bool {
+fn filter_478(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_479(ctx: &EngineCtx<'_>) -> bool {
+fn filter_479(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(116i32)); arr.push(HVal::Int(3002i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(49, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_480(ctx: &EngineCtx<'_>) -> bool {
+fn filter_480(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damages") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(17126u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_481(ctx: &EngineCtx<'_>) -> bool {
+fn filter_481(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "value") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_482(ctx: &EngineCtx<'_>) -> bool {
+fn filter_482(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(121051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_483(ctx: &EngineCtx<'_>) -> bool {
+fn filter_483(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(3i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(118, &[])); h_get_prop(ctx, &o, "length") }).as_i32() < ({ let o = { let o = HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)]))]); h_get_prop(ctx, &o, "config") }; h_get_prop(ctx, &o, "maxSummonsCount") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_484(ctx: &EngineCtx<'_>) -> bool {
+fn filter_484(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "aura") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_485(ctx: &EngineCtx<'_>) -> bool {
+fn filter_485(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_486(ctx: &EngineCtx<'_>) -> bool {
+fn filter_486(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_487(ctx: &EngineCtx<'_>) -> bool {
+fn filter_487(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(2208u32)); arr.push(HVal::Def(122082u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "firstSource") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_488(ctx: &EngineCtx<'_>) -> bool {
+fn filter_488(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damages") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Int(1230311i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_489(ctx: &EngineCtx<'_>) -> bool {
+fn filter_489(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 return { let lv = { let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("combatStatus")))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))) } }; if lv.is_truthy() { HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(123041u32)))) } else { lv } }; if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("shield"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } };
 HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_490(ctx: &EngineCtx<'_>) -> bool {
+fn filter_490(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") })))).is_truthy() {
 {
@@ -2988,163 +2989,163 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_491(ctx: &EngineCtx<'_>) -> bool {
+fn filter_491(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "arg") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_492(ctx: &EngineCtx<'_>) -> bool {
+fn filter_492(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let lv = { let o = { let o = { let l = ctx.query(111, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "usage") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_493(ctx: &EngineCtx<'_>) -> bool {
+fn filter_493(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_494(ctx: &EngineCtx<'_>) -> bool {
+fn filter_494(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(125021u32)))); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_495(ctx: &EngineCtx<'_>) -> bool {
+fn filter_495(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_496(ctx: &EngineCtx<'_>) -> bool {
+fn filter_496(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "firstSource") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_497(ctx: &EngineCtx<'_>) -> bool {
+fn filter_497(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_plunging())).is_truthy()
 }
 #[inline(never)]
-fn filter_498(ctx: &EngineCtx<'_>) -> bool {
+fn filter_498(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(127022u32)); arr.push(HVal::Def(127023u32)); arr.push(HVal::Def(127024u32)); arr.push(HVal::Def(127025u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_499(ctx: &EngineCtx<'_>) -> bool {
+fn filter_499(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_500(ctx: &EngineCtx<'_>) -> bool {
+fn filter_500(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_501(ctx: &EngineCtx<'_>) -> bool {
+fn filter_501(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(124051u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_502(ctx: &EngineCtx<'_>) -> bool {
+fn filter_502(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_503(ctx: &EngineCtx<'_>) -> bool {
+fn filter_503(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let lv = HVal::Bool(ctx.state.current_turn == ctx.self_who); if lv.is_truthy() { HVal::Bool(!({ let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "declaredEnd") }).is_truthy()) } else { lv } }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { { let lv = { let lv = HVal::Bool((HVal::Str(match ctx.state.phase { PhaseKind::Action => "action", PhaseKind::End => "end", PhaseKind::Roll => "roll", _ => "other" })).js_eq(&(HVal::Str("action")))); if lv.is_truthy() { lv } else { { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "defeatedSwitching") } } }; if lv.is_truthy() { lv } else { { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "defeatedSwitching") } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_504(ctx: &EngineCtx<'_>) -> bool {
+fn filter_504(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("eventCard"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_505(ctx: &EngineCtx<'_>) -> bool {
+fn filter_505(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_506(ctx: &EngineCtx<'_>) -> bool {
+fn filter_506(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() <= (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_507(ctx: &EngineCtx<'_>) -> bool {
+fn filter_507(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("eventCard"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_508(ctx: &EngineCtx<'_>) -> bool {
+fn filter_508(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let l = ctx.query(76, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_509(ctx: &EngineCtx<'_>) -> bool {
+fn filter_509(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_510(ctx: &EngineCtx<'_>) -> bool {
+fn filter_510(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let lv = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "overridden") }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "layer") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }).as_i32() < (HVal::Int(3i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "layer") }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_511(ctx: &EngineCtx<'_>) -> bool {
+fn filter_511(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "layer") }).js_eq(&(HVal::Int(5i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_512(ctx: &EngineCtx<'_>) -> bool {
+fn filter_512(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(301033u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_513(ctx: &EngineCtx<'_>) -> bool {
+fn filter_513(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(301028u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_514(ctx: &EngineCtx<'_>) -> bool {
+fn filter_514(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_515(ctx: &EngineCtx<'_>) -> bool {
+fn filter_515(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_516(ctx: &EngineCtx<'_>) -> bool {
+fn filter_516(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_517(ctx: &EngineCtx<'_>) -> bool {
+fn filter_517(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_518(ctx: &EngineCtx<'_>) -> bool {
+fn filter_518(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_519(ctx: &EngineCtx<'_>) -> bool {
+fn filter_519(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_520(ctx: &EngineCtx<'_>) -> bool {
+fn filter_520(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_521(ctx: &EngineCtx<'_>) -> bool {
+fn filter_521(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_522(ctx: &EngineCtx<'_>) -> bool {
+fn filter_522(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_523(ctx: &EngineCtx<'_>) -> bool {
+fn filter_523(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_524(ctx: &EngineCtx<'_>) -> bool {
+fn filter_524(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_525(ctx: &EngineCtx<'_>) -> bool {
+fn filter_525(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("equipment")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("technique"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_526(ctx: &EngineCtx<'_>) -> bool {
+fn filter_526(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("technique"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_527(ctx: &EngineCtx<'_>) -> bool {
+fn filter_527(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_528(ctx: &EngineCtx<'_>) -> bool {
+fn filter_528(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_529(ctx: &EngineCtx<'_>) -> bool {
+fn filter_529(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "triggered") }).is_truthy()
 }
 #[inline(never)]
-fn filter_530(ctx: &EngineCtx<'_>) -> bool {
+fn filter_530(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { {
             let _wm = { let s = (HVal::Str("opp")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -3156,23 +3157,23 @@ fn filter_530(ctx: &EngineCtx<'_>) -> bool {
           } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_531(ctx: &EngineCtx<'_>) -> bool {
+fn filter_531(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(104i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_532(ctx: &EngineCtx<'_>) -> bool {
+fn filter_532(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(102i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_533(ctx: &EngineCtx<'_>) -> bool {
+fn filter_533(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let r = { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "cast", &[]) };  h_call_method_ro(ctx, &r, "element", &[]) }).js_eq(&(HVal::Int(3i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_534(ctx: &EngineCtx<'_>) -> bool {
+fn filter_534(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(303061u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_535(ctx: &EngineCtx<'_>) -> bool {
+fn filter_535(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(6i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy())).is_truthy() {
 {
@@ -3184,622 +3185,622 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_536(ctx: &EngineCtx<'_>) -> bool {
+fn filter_536(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_537(ctx: &EngineCtx<'_>) -> bool {
+fn filter_537(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let l = ctx.query(181, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "aura") }).js_eq(&(HVal::Int(113i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_538(ctx: &EngineCtx<'_>) -> bool {
+fn filter_538(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_539(ctx: &EngineCtx<'_>) -> bool {
+fn filter_539(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "isReactionRelatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_540(ctx: &EngineCtx<'_>) -> bool {
+fn filter_540(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(63, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_541(ctx: &EngineCtx<'_>) -> bool {
+fn filter_541(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_542(ctx: &EngineCtx<'_>) -> bool {
+fn filter_542(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "switchCount") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_543(ctx: &EngineCtx<'_>) -> bool {
+fn filter_543(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_544(ctx: &EngineCtx<'_>) -> bool {
+fn filter_544(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(115i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_545(ctx: &EngineCtx<'_>) -> bool {
+fn filter_545(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "card") };  h_call_method_ro(ctx, &r, "diceCost", &[]) }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_546(ctx: &EngineCtx<'_>) -> bool {
+fn filter_546(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "isReactionRelatedTo", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_547(ctx: &EngineCtx<'_>) -> bool {
+fn filter_547(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let mut arr = Vec::new(); arr.push(HVal::Int(107i32)); arr.push(HVal::Int(110i32)); arr.push(HVal::Int(108i32)); arr.push(HVal::Int(109i32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "damageInfo") }; h_get_prop(ctx, &o, "fromReaction") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_548(ctx: &EngineCtx<'_>) -> bool {
+fn filter_548(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactionInfo") }; h_get_prop(ctx, &o, "fromDamage") }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactionInfo") }; h_get_prop(ctx, &o, "fromDamage") }; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }))) } else { lv } }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "relatedTo", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_549(ctx: &EngineCtx<'_>) -> bool {
+fn filter_549(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_550(ctx: &EngineCtx<'_>) -> bool {
+fn filter_550(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(106i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_551(ctx: &EngineCtx<'_>) -> bool {
+fn filter_551(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_552(ctx: &EngineCtx<'_>) -> bool {
+fn filter_552(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_553(ctx: &EngineCtx<'_>) -> bool {
+fn filter_553(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(331807u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_554(ctx: &EngineCtx<'_>) -> bool {
+fn filter_554(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_555(ctx: &EngineCtx<'_>) -> bool {
+fn filter_555(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_556(ctx: &EngineCtx<'_>) -> bool {
+fn filter_556(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_557(ctx: &EngineCtx<'_>) -> bool {
+fn filter_557(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("equipment"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_558(ctx: &EngineCtx<'_>) -> bool {
+fn filter_558(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("switchActive"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_559(ctx: &EngineCtx<'_>) -> bool {
+fn filter_559(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1]) }; if lv.is_truthy() { HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "currentDiceCostSize", &[]) }).as_i32() <= ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "readiness") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_560(ctx: &EngineCtx<'_>) -> bool {
+fn filter_560(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_561(ctx: &EngineCtx<'_>) -> bool {
+fn filter_561(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_562(ctx: &EngineCtx<'_>) -> bool {
+fn filter_562(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_563(ctx: &EngineCtx<'_>) -> bool {
+fn filter_563(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_564(ctx: &EngineCtx<'_>) -> bool {
+fn filter_564(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() >= ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "reignite") }).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_565(ctx: &EngineCtx<'_>) -> bool {
+fn filter_565(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("preparingSkill"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }; if lv.is_truthy() { { let lv = HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "area") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("characters")))); if lv.is_truthy() { lv } else { HVal::Bool(!({ let o = { let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))) } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_566(ctx: &EngineCtx<'_>) -> bool {
+fn filter_566(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_567(ctx: &EngineCtx<'_>) -> bool {
+fn filter_567(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("technique"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_568(ctx: &EngineCtx<'_>) -> bool {
+fn filter_568(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "duration") }).js_eq(&(HVal::Int(1i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_569(ctx: &EngineCtx<'_>) -> bool {
+fn filter_569(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "originalPlayCost", &[]) }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_570(ctx: &EngineCtx<'_>) -> bool {
+fn filter_570(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_571(ctx: &EngineCtx<'_>) -> bool {
+fn filter_571(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_572(ctx: &EngineCtx<'_>) -> bool {
+fn filter_572(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_573(ctx: &EngineCtx<'_>) -> bool {
+fn filter_573(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_574(ctx: &EngineCtx<'_>) -> bool {
+fn filter_574(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_575(ctx: &EngineCtx<'_>) -> bool {
+fn filter_575(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_576(ctx: &EngineCtx<'_>) -> bool {
+fn filter_576(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "entity") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_577(ctx: &EngineCtx<'_>) -> bool {
+fn filter_577(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("preparingSkill"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_578(ctx: &EngineCtx<'_>) -> bool {
+fn filter_578(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_579(ctx: &EngineCtx<'_>) -> bool {
+fn filter_579(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_580(ctx: &EngineCtx<'_>) -> bool {
+fn filter_580(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_581(ctx: &EngineCtx<'_>) -> bool {
+fn filter_581(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_582(ctx: &EngineCtx<'_>) -> bool {
+fn filter_582(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "count") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_583(ctx: &EngineCtx<'_>) -> bool {
+fn filter_583(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(301111u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_584(ctx: &EngineCtx<'_>) -> bool {
+fn filter_584(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_0 = HVal::Def(122u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_585(ctx: &EngineCtx<'_>) -> bool {
+fn filter_585(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(11i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_586(ctx: &EngineCtx<'_>) -> bool {
+fn filter_586(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_587(ctx: &EngineCtx<'_>) -> bool {
+fn filter_587(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_588(ctx: &EngineCtx<'_>) -> bool {
+fn filter_588(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_589(ctx: &EngineCtx<'_>) -> bool {
+fn filter_589(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let lv = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "via") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "initiativeSkillConfig") }; h_get_prop(ctx, &o, "computed$costSize") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }).as_i32() >= (HVal::Int(5i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_590(ctx: &EngineCtx<'_>) -> bool {
+fn filter_590(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_591(ctx: &EngineCtx<'_>) -> bool {
+fn filter_591(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "fishing") }).as_i32() < (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_592(ctx: &EngineCtx<'_>) -> bool {
+fn filter_592(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "fishing") }).is_truthy()
 }
 #[inline(never)]
-fn filter_593(ctx: &EngineCtx<'_>) -> bool {
+fn filter_593(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "fishing") }).is_truthy()
 }
 #[inline(never)]
-fn filter_594(ctx: &EngineCtx<'_>) -> bool {
+fn filter_594(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(11i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_595(ctx: &EngineCtx<'_>) -> bool {
+fn filter_595(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_596(ctx: &EngineCtx<'_>) -> bool {
+fn filter_596(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_597(ctx: &EngineCtx<'_>) -> bool {
+fn filter_597(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_598(ctx: &EngineCtx<'_>) -> bool {
+fn filter_598(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_599(ctx: &EngineCtx<'_>) -> bool {
+fn filter_599(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_600(ctx: &EngineCtx<'_>) -> bool {
+fn filter_600(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "stoic") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_601(ctx: &EngineCtx<'_>) -> bool {
+fn filter_601(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_602(ctx: &EngineCtx<'_>) -> bool {
+fn filter_602(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_603(ctx: &EngineCtx<'_>) -> bool {
+fn filter_603(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 return HVal::Bool(!(HVal::Bool(!({ let l = ctx.query(223, &[h_get_prop(ctx, &HVal::Uid(ctx.self_uid), "master").as_i32()]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy());
 HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_604(ctx: &EngineCtx<'_>) -> bool {
+fn filter_604(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(79, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_605(ctx: &EngineCtx<'_>) -> bool {
+fn filter_605(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "energy") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_606(ctx: &EngineCtx<'_>) -> bool {
+fn filter_606(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_607(ctx: &EngineCtx<'_>) -> bool {
+fn filter_607(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "character") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_608(ctx: &EngineCtx<'_>) -> bool {
+fn filter_608(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_609(ctx: &EngineCtx<'_>) -> bool {
+fn filter_609(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "solidarity") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_610(ctx: &EngineCtx<'_>) -> bool {
+fn filter_610(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_611(ctx: &EngineCtx<'_>) -> bool {
+fn filter_611(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_612(ctx: &EngineCtx<'_>) -> bool {
+fn filter_612(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_613(ctx: &EngineCtx<'_>) -> bool {
+fn filter_613(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_614(ctx: &EngineCtx<'_>) -> bool {
+fn filter_614(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_615(ctx: &EngineCtx<'_>) -> bool {
+fn filter_615(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "lake") }).as_i32() >= (HVal::Int(12i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_616(ctx: &EngineCtx<'_>) -> bool {
+fn filter_616(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "lake") }).as_i32() >= (HVal::Int(12i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_617(ctx: &EngineCtx<'_>) -> bool {
+fn filter_617(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_618(ctx: &EngineCtx<'_>) -> bool {
+fn filter_618(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "solidarity") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_619(ctx: &EngineCtx<'_>) -> bool {
+fn filter_619(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_620(ctx: &EngineCtx<'_>) -> bool {
+fn filter_620(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_621(ctx: &EngineCtx<'_>) -> bool {
+fn filter_621(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_622(ctx: &EngineCtx<'_>) -> bool {
+fn filter_622(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_623(ctx: &EngineCtx<'_>) -> bool {
+fn filter_623(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!h_phase_reaction_list(ctx, { let s = (HVal::Str("my")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } }).is_empty())).is_truthy()
 }
 #[inline(never)]
-fn filter_624(ctx: &EngineCtx<'_>) -> bool {
+fn filter_624(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_625(ctx: &EngineCtx<'_>) -> bool {
+fn filter_625(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_626(ctx: &EngineCtx<'_>) -> bool {
+fn filter_626(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_627(ctx: &EngineCtx<'_>) -> bool {
+fn filter_627(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_628(ctx: &EngineCtx<'_>) -> bool {
+fn filter_628(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_629(ctx: &EngineCtx<'_>) -> bool {
+fn filter_629(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_630(ctx: &EngineCtx<'_>) -> bool {
+fn filter_630(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_631(ctx: &EngineCtx<'_>) -> bool {
+fn filter_631(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_632(ctx: &EngineCtx<'_>) -> bool {
+fn filter_632(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_633(ctx: &EngineCtx<'_>) -> bool {
+fn filter_633(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_634(ctx: &EngineCtx<'_>) -> bool {
+fn filter_634(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "energy") }).as_i32() >= (HVal::Int(2i32)).as_i32()); if lv.is_truthy() { { let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_635(ctx: &EngineCtx<'_>) -> bool {
+fn filter_635(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) } } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_636(ctx: &EngineCtx<'_>) -> bool {
+fn filter_636(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) } } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_637(ctx: &EngineCtx<'_>) -> bool {
+fn filter_637(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_638(ctx: &EngineCtx<'_>) -> bool {
+fn filter_638(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_639(ctx: &EngineCtx<'_>) -> bool {
+fn filter_639(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() <= ({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_640(ctx: &EngineCtx<'_>) -> bool {
+fn filter_640(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_641(ctx: &EngineCtx<'_>) -> bool {
+fn filter_641(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_642(ctx: &EngineCtx<'_>) -> bool {
+fn filter_642(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "shouldHeal") }).is_truthy()
 }
 #[inline(never)]
-fn filter_643(ctx: &EngineCtx<'_>) -> bool {
+fn filter_643(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_644(ctx: &EngineCtx<'_>) -> bool {
+fn filter_644(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_645(ctx: &EngineCtx<'_>) -> bool {
+fn filter_645(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_646(ctx: &EngineCtx<'_>) -> bool {
+fn filter_646(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; let _arg_1 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0, _arg_1]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_647(ctx: &EngineCtx<'_>) -> bool {
+fn filter_647(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "crystal") }).as_i32() < (HVal::Int(2i32)).as_i32()); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { { let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "hasReactionRelatedTo", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_648(ctx: &EngineCtx<'_>) -> bool {
+fn filter_648(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "crystal") }).js_eq(&(HVal::Int(2i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_649(ctx: &EngineCtx<'_>) -> bool {
+fn filter_649(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "crystal") }).as_i32() < (HVal::Int(5i32)).as_i32()); if lv.is_truthy() { HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { { let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "types") }; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "hasReactionRelatedTo", &[_arg_0]) } } } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_650(ctx: &EngineCtx<'_>) -> bool {
+fn filter_650(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "crystal") }).js_eq(&(HVal::Int(5i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_651(ctx: &EngineCtx<'_>) -> bool {
+fn filter_651(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "crystal") }).js_eq(&(HVal::Int(5i32)))); if lv.is_truthy() { { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_652(ctx: &EngineCtx<'_>) -> bool {
+fn filter_652(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_653(ctx: &EngineCtx<'_>) -> bool {
+fn filter_653(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_654(ctx: &EngineCtx<'_>) -> bool {
+fn filter_654(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("equipment")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_655(ctx: &EngineCtx<'_>) -> bool {
+fn filter_655(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(115i32)))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_656(ctx: &EngineCtx<'_>) -> bool {
+fn filter_656(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(147, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_657(ctx: &EngineCtx<'_>) -> bool {
+fn filter_657(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).js_eq(&(HVal::Int(115i32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(115u32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_658(ctx: &EngineCtx<'_>) -> bool {
+fn filter_658(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_659(ctx: &EngineCtx<'_>) -> bool {
+fn filter_659(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_660(ctx: &EngineCtx<'_>) -> bool {
+fn filter_660(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(69, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_661(ctx: &EngineCtx<'_>) -> bool {
+fn filter_661(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_662(ctx: &EngineCtx<'_>) -> bool {
+fn filter_662(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_used_plunging())).is_truthy()
 }
 #[inline(never)]
-fn filter_663(ctx: &EngineCtx<'_>) -> bool {
+fn filter_663(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_664(ctx: &EngineCtx<'_>) -> bool {
+fn filter_664(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(52, &[])); h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(1i32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_665(ctx: &EngineCtx<'_>) -> bool {
+fn filter_665(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(52, &[])); h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(1i32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("normal"); h_call_method_ro(ctx, &r, "viaSkillType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_666(ctx: &EngineCtx<'_>) -> bool {
+fn filter_666(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("equipment")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_667(ctx: &EngineCtx<'_>) -> bool {
+fn filter_667(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("equipment")))); if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_668(ctx: &EngineCtx<'_>) -> bool {
+fn filter_668(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "longing") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_669(ctx: &EngineCtx<'_>) -> bool {
+fn filter_669(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_670(ctx: &EngineCtx<'_>) -> bool {
+fn filter_670(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_671(ctx: &EngineCtx<'_>) -> bool {
+fn filter_671(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(2i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_672(ctx: &EngineCtx<'_>) -> bool {
+fn filter_672(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(2i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_673(ctx: &EngineCtx<'_>) -> bool {
+fn filter_673(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_674(ctx: &EngineCtx<'_>) -> bool {
+fn filter_674(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_675(ctx: &EngineCtx<'_>) -> bool {
+fn filter_675(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(4i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_676(ctx: &EngineCtx<'_>) -> bool {
+fn filter_676(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(4i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_677(ctx: &EngineCtx<'_>) -> bool {
+fn filter_677(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_678(ctx: &EngineCtx<'_>) -> bool {
+fn filter_678(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(5i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_679(ctx: &EngineCtx<'_>) -> bool {
+fn filter_679(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_680(ctx: &EngineCtx<'_>) -> bool {
+fn filter_680(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(6i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_681(ctx: &EngineCtx<'_>) -> bool {
+fn filter_681(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_682(ctx: &EngineCtx<'_>) -> bool {
+fn filter_682(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_call_method_ro(ctx, &r, "isSkillOrTalentOf", &[_arg_0]) }; if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Int(7i32); h_call_method_ro(ctx, &r, "canDeductCostOfType", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_683(ctx: &EngineCtx<'_>) -> bool {
+fn filter_683(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Int(3130021i32)))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(2i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_684(ctx: &EngineCtx<'_>) -> bool {
+fn filter_684(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { { let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; let _arg_0 = HVal::Def(301302u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_685(ctx: &EngineCtx<'_>) -> bool {
+fn filter_685(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "from") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_686(ctx: &EngineCtx<'_>) -> bool {
+fn filter_686(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_687(ctx: &EngineCtx<'_>) -> bool {
+fn filter_687(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(151, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_688(ctx: &EngineCtx<'_>) -> bool {
+fn filter_688(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(144, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_689(ctx: &EngineCtx<'_>) -> bool {
+fn filter_689(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_omniCount = HVal::Int(0i32);
 let mut l_nonOmniDice = HVal::List(Vec::new());
@@ -3822,42 +3823,42 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_690(ctx: &EngineCtx<'_>) -> bool {
+fn filter_690(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let a = ({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) }).js_eq(&(HVal::Int(1i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_691(ctx: &EngineCtx<'_>) -> bool {
+fn filter_691(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(49, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_692(ctx: &EngineCtx<'_>) -> bool {
+fn filter_692(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let r = HVal::Event;  h_call_method_ro(ctx, &r, "isUseSkill", &[]) }; if lv.is_truthy() { lv } else { { let r = HVal::Event; let _arg_0 = HVal::Str("talent"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) } } }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() <= ({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_693(ctx: &EngineCtx<'_>) -> bool {
+fn filter_693(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(ctx.check_is_charged())).is_truthy()
 }
 #[inline(never)]
-fn filter_694(ctx: &EngineCtx<'_>) -> bool {
+fn filter_694(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1]) }; if lv.is_truthy() { HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "currentDiceCostSize", &[]) }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_695(ctx: &EngineCtx<'_>) -> bool {
+fn filter_695(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_696(ctx: &EngineCtx<'_>) -> bool {
+fn filter_696(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 return { let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("talent"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }; if lv.is_truthy() { lv } else { { let lv = { let r = HVal::Event;  h_call_method_ro(ctx, &r, "isUseSkill", &[]) }; if lv.is_truthy() { HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "currentDiceCostSize", &[]) }).as_i32() >= (HVal::Int(4i32)).as_i32()) } else { lv } } } };
 HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_697(ctx: &EngineCtx<'_>) -> bool {
+fn filter_697(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() <= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_698(ctx: &EngineCtx<'_>) -> bool {
+fn filter_698(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 
 let mut l_myCost = {
@@ -3903,135 +3904,135 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_699(ctx: &EngineCtx<'_>) -> bool {
+fn filter_699(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "character") };  h_call_method_ro(ctx, &r, "isActive", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_700(ctx: &EngineCtx<'_>) -> bool {
+fn filter_700(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_701(ctx: &EngineCtx<'_>) -> bool {
+fn filter_701(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "originalPlayCost", &[]) }).as_i32() >= ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "point") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_702(ctx: &EngineCtx<'_>) -> bool {
+fn filter_702(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_703(ctx: &EngineCtx<'_>) -> bool {
+fn filter_703(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "disposedCardCount") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_704(ctx: &EngineCtx<'_>) -> bool {
+fn filter_704(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "intuition") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_705(ctx: &EngineCtx<'_>) -> bool {
+fn filter_705(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("status")))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "area") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("characters")))) } else { lv } }; if lv.is_truthy() { { let r = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("preparingSkill"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_706(ctx: &EngineCtx<'_>) -> bool {
+fn filter_706(ctx: &FilterCtx<'_>) -> bool {
     ({ let v = const_SIMULANKA_QUERY(); match v { HVal::List(xs) => xs.into_iter().next().unwrap_or(HVal::Null), HVal::Uid(u) if u.is_some() => HVal::Uid(u), HVal::Int(qid) if qid >= 0 => ctx.query(qid as QueryIdx, &[]).as_slice().first().copied().map_or(HVal::Null, HVal::Uid), _ => HVal::Null } }).is_truthy()
 }
 #[inline(never)]
-fn filter_707(ctx: &EngineCtx<'_>) -> bool {
+fn filter_707(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_708(ctx: &EngineCtx<'_>) -> bool {
+fn filter_708(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_709(ctx: &EngineCtx<'_>) -> bool {
+fn filter_709(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_710(ctx: &EngineCtx<'_>) -> bool {
+fn filter_710(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(8i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_711(ctx: &EngineCtx<'_>) -> bool {
+fn filter_711(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let a = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_712(ctx: &EngineCtx<'_>) -> bool {
+fn filter_712(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(5i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_713(ctx: &EngineCtx<'_>) -> bool {
+fn filter_713(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(12i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_714(ctx: &EngineCtx<'_>) -> bool {
+fn filter_714(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).js_eq(&(HVal::Int(1i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_715(ctx: &EngineCtx<'_>) -> bool {
+fn filter_715(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_716(ctx: &EngineCtx<'_>) -> bool {
+fn filter_716(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_717(ctx: &EngineCtx<'_>) -> bool {
+fn filter_717(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(6i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_718(ctx: &EngineCtx<'_>) -> bool {
+fn filter_718(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Def(202u32)); arr.push(HVal::Def(206u32)); HVal::List(arr) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_719(ctx: &EngineCtx<'_>) -> bool {
+fn filter_719(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "count") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_720(ctx: &EngineCtx<'_>) -> bool {
+fn filter_720(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }))); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_721(ctx: &EngineCtx<'_>) -> bool {
+fn filter_721(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_722(ctx: &EngineCtx<'_>) -> bool {
+fn filter_722(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "isDiscardOrTuning", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_723(ctx: &EngineCtx<'_>) -> bool {
+fn filter_723(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let a = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32(); let b = (HVal::Int(2i32)).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_724(ctx: &EngineCtx<'_>) -> bool {
+fn filter_724(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "exp") }).as_i32() >= (HVal::Int(10i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_725(ctx: &EngineCtx<'_>) -> bool {
+fn filter_725(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "area") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("hands"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_726(ctx: &EngineCtx<'_>) -> bool {
+fn filter_726(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "material") }).as_i32() >= ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "diceCostSize", &[]) }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_727(ctx: &EngineCtx<'_>) -> bool {
+fn filter_727(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "material") }).as_i32() >= ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "diceCostSize", &[]) }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_728(ctx: &EngineCtx<'_>) -> bool {
+fn filter_728(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("food"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_729(ctx: &EngineCtx<'_>) -> bool {
+fn filter_729(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("food"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_730(ctx: &EngineCtx<'_>) -> bool {
+fn filter_730(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("place"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_731(ctx: &EngineCtx<'_>) -> bool {
+fn filter_731(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = {
             let _wm = { let s = (HVal::Str("all")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -4043,98 +4044,98 @@ fn filter_731(ctx: &EngineCtx<'_>) -> bool {
           }; if lv.is_truthy() { lv } else { HVal::Bool(!h_phase_reaction_list(ctx, { let s = (HVal::Str("all")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } }).is_empty()) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_732(ctx: &EngineCtx<'_>) -> bool {
+fn filter_732(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 return HVal::Bool((HVal::Int(ctx.count_of_skill_by_def(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).as_u32(), ({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).as_u32()))).as_i32() > (HVal::Int(0i32)).as_i32());
 HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_733(ctx: &EngineCtx<'_>) -> bool {
+fn filter_733(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "switchInfo") }; h_get_prop(ctx, &o, "to") }; h_get_prop(ctx, &o, "energy") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_734(ctx: &EngineCtx<'_>) -> bool {
+fn filter_734(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_735(ctx: &EngineCtx<'_>) -> bool {
+fn filter_735(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1]) }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "progress") }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_736(ctx: &EngineCtx<'_>) -> bool {
+fn filter_736(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("food"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_737(ctx: &EngineCtx<'_>) -> bool {
+fn filter_737(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("ally"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_738(ctx: &EngineCtx<'_>) -> bool {
+fn filter_738(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") }))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("ally"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_739(ctx: &EngineCtx<'_>) -> bool {
+fn filter_739(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(147, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_740(ctx: &EngineCtx<'_>) -> bool {
+fn filter_740(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_741(ctx: &EngineCtx<'_>) -> bool {
+fn filter_741(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_742(ctx: &EngineCtx<'_>) -> bool {
+fn filter_742(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("artifact"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_743(ctx: &EngineCtx<'_>) -> bool {
+fn filter_743(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(322021u32)))); if lv.is_truthy() { { let r = HVal::Event; let _arg_0 = HVal::Str("food"); let _arg_1 = HVal::Str("place"); let _arg_2 = HVal::Str("ally"); let _arg_3 = HVal::Str("item"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1, _arg_2, _arg_3]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_744(ctx: &EngineCtx<'_>) -> bool {
+fn filter_744(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_745(ctx: &EngineCtx<'_>) -> bool {
+fn filter_745(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { HVal::Bool(!({ let r = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "skillCaller") };  h_call_method_ro(ctx, &r, "cast", &[]) }; let _arg_0 = HVal::Def(302205u32); h_call_method_ro(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy()) } else { lv } }; if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "experience") }).as_i32() >= (HVal::Int(6i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_746(ctx: &EngineCtx<'_>) -> bool {
+fn filter_746(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_747(ctx: &EngineCtx<'_>) -> bool {
+fn filter_747(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(302202u32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_748(ctx: &EngineCtx<'_>) -> bool {
+fn filter_748(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "clue") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_749(ctx: &EngineCtx<'_>) -> bool {
+fn filter_749(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "caller") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_750(ctx: &EngineCtx<'_>) -> bool {
+fn filter_750(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon")))); if lv.is_truthy() { { let r = const_SIMULANKA_SUMMONS(); let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_751(ctx: &EngineCtx<'_>) -> bool {
+fn filter_751(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, ctx.self_who, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_752(ctx: &EngineCtx<'_>) -> bool {
+fn filter_752(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(3001i32)); arr.push(HVal::Int(3002i32)); arr.push(HVal::Int(3003i32)); HVal::List(arr) }; let _arg_0 = { let o = HVal::Event; h_get_prop(ctx, &o, "type") }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_753(ctx: &EngineCtx<'_>) -> bool {
+fn filter_753(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }))); if lv.is_truthy() { HVal::Bool(!(HVal::Bool(h_is_in_initial_pile(ctx, { let wv = HVal::Str("my"); let wv_inner = wv.get_obj_field("who").unwrap_or(&wv); match wv_inner { HVal::Str("opp") => ctx.self_who ^ 1, HVal::Str("my") => ctx.self_who, HVal::Player(w) => *w, HVal::Int(n) => (*n & 1) as u8, _ => ctx.self_who } }, &({ let o = HVal::Event; h_get_prop(ctx, &o, "card") })))).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_754(ctx: &EngineCtx<'_>) -> bool {
+fn filter_754(ctx: &FilterCtx<'_>) -> bool {
     ({
             let _wm = { let s = (HVal::Str("all")).as_str(); if s == "all" { 2u8 } else if s == "opp" { ctx.self_who ^ 1 } else { ctx.self_who } };
             let mut _hit = false;
@@ -4146,15 +4147,15 @@ fn filter_754(ctx: &EngineCtx<'_>) -> bool {
           }).is_truthy()
 }
 #[inline(never)]
-fn filter_755(ctx: &EngineCtx<'_>) -> bool {
+fn filter_755(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event; let _arg_0 = HVal::Str("food"); h_call_method_ro(ctx, &r, "hasCardTag", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_756(ctx: &EngineCtx<'_>) -> bool {
+fn filter_756(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "currentDiceCostSize", &[]) }).as_i32() >= (HVal::Int(2i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "action") }; h_get_prop(ctx, &o, "skill") }; h_get_prop(ctx, &o, "caller") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support")))) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_757(ctx: &EngineCtx<'_>) -> bool {
+fn filter_757(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool(!({ let r = HVal::Event; let _arg_0 = HVal::Str("weapon"); let _arg_1 = HVal::Str("artifact"); let _arg_2 = HVal::Str("place"); let _arg_3 = HVal::Str("ally"); h_call_method_ro(ctx, &r, "hasOneOfCardTag", &[_arg_0, _arg_1, _arg_2, _arg_3]) }).is_truthy())).is_truthy() {
 {
@@ -4166,31 +4167,31 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_758(ctx: &EngineCtx<'_>) -> bool {
+fn filter_758(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "id") })))).is_truthy()
 }
 #[inline(never)]
-fn filter_759(ctx: &EngineCtx<'_>) -> bool {
+fn filter_759(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "playedCard") }).js_eq(&(HVal::Int(3i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_760(ctx: &EngineCtx<'_>) -> bool {
+fn filter_760(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "cardPlayed") }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "memory") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_761(ctx: &EngineCtx<'_>) -> bool {
+fn filter_761(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(221, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_762(ctx: &EngineCtx<'_>) -> bool {
+fn filter_762(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(0i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_763(ctx: &EngineCtx<'_>) -> bool {
+fn filter_763(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let mut arr = Vec::new(); arr.push(HVal::Int(1i32)); arr.push(HVal::Int(2i32)); arr.push(HVal::Int(3i32)); arr.push(HVal::Int(4i32)); arr.push(HVal::Int(7i32)); HVal::List(arr) }; let _arg_0 = { let r = { let l = ctx.query(146, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method_ro(ctx, &r, "element", &[]) }; h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_764(ctx: &EngineCtx<'_>) -> bool {
+fn filter_764(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 if (HVal::Bool((HVal::Int(i32::from(ctx.state.round))).js_eq(&(HVal::Int(1i32))))).is_truthy() {
 {
@@ -4227,7 +4228,7 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_765(ctx: &EngineCtx<'_>) -> bool {
+fn filter_765(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = {
             let mut s = Vec::new();
             if let HVal::List(xs) = {
@@ -4246,115 +4247,115 @@ fn filter_765(ctx: &EngineCtx<'_>) -> bool {
           }; h_get_prop(ctx, &o, "size") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_766(ctx: &EngineCtx<'_>) -> bool {
+fn filter_766(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = HVal::Event;  h_call_method_ro(ctx, &r, "getReaction", &[]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_767(ctx: &EngineCtx<'_>) -> bool {
+fn filter_767(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(!({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "target") };  h_call_method_ro(ctx, &r, "isMine", &[]) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "reactions") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_768(ctx: &EngineCtx<'_>) -> bool {
+fn filter_768(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(104i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_769(ctx: &EngineCtx<'_>) -> bool {
+fn filter_769(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(102i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_770(ctx: &EngineCtx<'_>) -> bool {
+fn filter_770(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(116i32)))); if lv.is_truthy() { lv } else { HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(3002i32)))) } }).is_truthy()
 }
 #[inline(never)]
-fn filter_771(ctx: &EngineCtx<'_>) -> bool {
+fn filter_771(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(113i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_772(ctx: &EngineCtx<'_>) -> bool {
+fn filter_772(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(165, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_773(ctx: &EngineCtx<'_>) -> bool {
+fn filter_773(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(110i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_774(ctx: &EngineCtx<'_>) -> bool {
+fn filter_774(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(108i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_775(ctx: &EngineCtx<'_>) -> bool {
+fn filter_775(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(117i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_776(ctx: &EngineCtx<'_>) -> bool {
+fn filter_776(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(103i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_777(ctx: &EngineCtx<'_>) -> bool {
+fn filter_777(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(115i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_778(ctx: &EngineCtx<'_>) -> bool {
+fn filter_778(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::Event; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Int(106i32))))).is_truthy()
 }
 #[inline(never)]
-fn filter_779(ctx: &EngineCtx<'_>) -> bool {
+fn filter_779(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(48, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_780(ctx: &EngineCtx<'_>) -> bool {
+fn filter_780(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(390, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_781(ctx: &EngineCtx<'_>) -> bool {
+fn filter_781(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(153, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_782(ctx: &EngineCtx<'_>) -> bool {
+fn filter_782(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(49, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_783(ctx: &EngineCtx<'_>) -> bool {
+fn filter_783(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(153, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_784(ctx: &EngineCtx<'_>) -> bool {
+fn filter_784(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_785(ctx: &EngineCtx<'_>) -> bool {
+fn filter_785(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hasDefeated") }; if lv.is_truthy() { HVal::Bool(!({ let l = ctx.query(77, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_786(ctx: &EngineCtx<'_>) -> bool {
+fn filter_786(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(153, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_787(ctx: &EngineCtx<'_>) -> bool {
+fn filter_787(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(153, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_788(ctx: &EngineCtx<'_>) -> bool {
+fn filter_788(ctx: &FilterCtx<'_>) -> bool {
     ({ let l = ctx.query(143, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()
 }
 #[inline(never)]
-fn filter_789(ctx: &EngineCtx<'_>) -> bool {
+fn filter_789(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let l = ctx.query(152, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; if lv.is_truthy() { { let l = ctx.query(143, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_790(ctx: &EngineCtx<'_>) -> bool {
+fn filter_790(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(8i32)).as_i32()); if lv.is_truthy() { HVal::Bool(!({ let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "declaredEnd") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_791(ctx: &EngineCtx<'_>) -> bool {
+fn filter_791(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "dice") }; h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(8i32)).as_i32()); if lv.is_truthy() { HVal::Bool(!({ let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "declaredEnd") }).is_truthy()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_792(ctx: &EngineCtx<'_>) -> bool {
+fn filter_792(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(230, &[])); h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_793(ctx: &EngineCtx<'_>) -> bool {
+fn filter_793(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_characters = HVal::from_entity_list(&ctx.query(196, &[]));
 let mut l_elements = {
@@ -4410,23 +4411,23 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_794(ctx: &EngineCtx<'_>) -> bool {
+fn filter_794(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(12, &[])); h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_795(ctx: &EngineCtx<'_>) -> bool {
+fn filter_795(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(5i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_796(ctx: &EngineCtx<'_>) -> bool {
+fn filter_796(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_797(ctx: &EngineCtx<'_>) -> bool {
+fn filter_797(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("summon"))))).is_truthy()
 }
 #[inline(never)]
-fn filter_798(ctx: &EngineCtx<'_>) -> bool {
+fn filter_798(ctx: &FilterCtx<'_>) -> bool {
     ((|| -> HVal {
 let mut l_characters = HVal::from_entity_list(&ctx.query(196, &[]));
 let mut l_elements = {
@@ -4482,34 +4483,34 @@ HVal::Bool(false)
 })()).is_truthy()
 }
 #[inline(never)]
-fn filter_799(ctx: &EngineCtx<'_>) -> bool {
+fn filter_799(ctx: &FilterCtx<'_>) -> bool {
     ({ let r = { let o = { let o = { let r = { let o = HVal::Event; h_get_prop(ctx, &o, "skillCaller") };  h_call_method_ro(ctx, &r, "cast", &[]) }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("monster"); h_call_method_ro(ctx, &r, "includes", &[_arg_0]) }).is_truthy()
 }
 #[inline(never)]
-fn filter_800(ctx: &EngineCtx<'_>) -> bool {
+fn filter_800(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(!({ let l = ctx.query(78, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy())).is_truthy()
 }
 #[inline(never)]
-fn filter_801(ctx: &EngineCtx<'_>) -> bool {
+fn filter_801(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = { let o = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }).is_truthy()
 }
 #[inline(never)]
-fn filter_802(ctx: &EngineCtx<'_>) -> bool {
+fn filter_802(ctx: &FilterCtx<'_>) -> bool {
     ({ let o = { let o = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }).is_truthy()
 }
 #[inline(never)]
-fn filter_803(ctx: &EngineCtx<'_>) -> bool {
+fn filter_803(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let o = { let o = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method_ro(ctx, &r, "hasNightsoulsBlessing", &[]) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "nightsoul") }; if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_804(ctx: &EngineCtx<'_>) -> bool {
+fn filter_804(ctx: &FilterCtx<'_>) -> bool {
     ({ let lv = { let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method_ro(ctx, &r, "isSkillType", &[_arg_0]) }; if lv.is_truthy() { { let l = ctx.query(63, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) } } else { lv } }).is_truthy()
 }
 #[inline(never)]
-fn filter_805(ctx: &EngineCtx<'_>) -> bool {
+fn filter_805(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "card") };  h_call_method_ro(ctx, &r, "diceCost", &[]) }).as_i32() >= (HVal::Int(2i32)).as_i32())).is_truthy()
 }
 #[inline(never)]
-fn filter_806(ctx: &EngineCtx<'_>) -> bool {
+fn filter_806(ctx: &FilterCtx<'_>) -> bool {
     (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "source") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(115u32))))).is_truthy()
 }

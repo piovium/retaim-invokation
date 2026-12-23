@@ -8,11 +8,16 @@
 
 use crate::fixed_vec::FixedVec;
 
-use super::context::{CurrentEvent, EngineCtx, collect_all_skills_v2, eval_detailed_event};
+use super::context::{
+    CurrentEvent, CurrentEventRo, EngineCtx, FilterCtx, collect_all_skills_v2,
+    eval_detailed_event_modify_action,
+};
 use super::defs::{BuiltinSkill, FoodMode, RegistryV2, skill_flag};
 use super::events::{
     ContFrame, EventBatchV2, ModifyActionArg, ModifyRollArg, QueuedEventV2, SkillRef,
 };
+use super::generated::filters::run_compiled_filter;
+use super::generated::hooks::run_pure_modify_action;
 use super::primitives::{
     compute_inserted_vars, effective_card_cost, ensure_listen_masks, get_var_raw,
     is_core_char_var_id, remove_entity_to_graveyard, strip_card_attachments, write_var_raw,
@@ -30,9 +35,10 @@ use super::state::{
     MAX_CHARS, MAX_INITIAL_PILE, MAX_PILE, PlayerStateV2, RngV2, WaitingV2,
 };
 use super::types::{
-    AreaKind, AuraKind, DefIdx, DiceKind, DisposeReason, EntityArea, EntityKind, EntryStatusKind,
-    ExactCost, INVALID_DEF, INVALID_FILTER, INVALID_SKILL, InsufficientDiceBehavior,
-    MODIFY_ACTION_BITS, OfficialId, PhaseKind, PlungingKind, SkillIdx, TriggerOn, Uid, tag_bit,
+    AreaKind, AuraKind, DefIdx, DetailedEvent, DiceKind, DisposeReason, EntityArea, EntityKind,
+    EntryStatusKind, ExactCost, INVALID_DEF, INVALID_FILTER, INVALID_SKILL,
+    InsufficientDiceBehavior, ListenTo, MODIFY_ACTION_BITS, OfficialId, PhaseKind, PlungingKind,
+    SkillIdx, TriggerOn, Uid, tag_bit,
 };
 
 /// Legal action entry produced by `GameV2::legal_actions`, matching `ts/src/canonical.ts` 1:1.
@@ -627,10 +633,12 @@ impl GameV2 {
                                     slot: c1_slot,
                                     fast: None,
                                 });
+                            let mut batch: Option<EventBatchV2> = None;
                             run_switch_active_immediate(
                                 reg,
                                 &mut self.state,
                                 &mut self.stack,
+                                &mut batch,
                                 0,
                                 c0_uid,
                                 None,
@@ -813,7 +821,7 @@ impl GameV2 {
         };
         let active_ch = &p.characters[act_slot];
         let useful_mask = p.useful_elem_mask(reg);
-        let mut filter_scratch: Option<(GameStateV2, EventBatchV2)> = None;
+        let mod_cache = ModifyActionCache::build(reg, &self.state);
         let mut mod_scratch: Option<GameStateV2> = None;
 
         // 1. Initiative Skills (Techniques BEFORE innate skills, matching `initiativeSkillsOfPlayer`).
@@ -861,7 +869,6 @@ impl GameV2 {
                     if !eval_filter_readonly(
                         reg,
                         &self.state,
-                        &mut filter_scratch,
                         skill_ref,
                         who,
                         targets,
@@ -871,31 +878,37 @@ impl GameV2 {
                     ) {
                         continue;
                     }
-                    let target_uid = if target_len > 0 {
-                        targets[0]
+                    let action_kind = if is_technique { 3 } else { 2 };
+                    let (cost, is_fast) = if let Some(ref cache) = mod_cache
+                        && cache.may_match(who, action_kind)
+                    {
+                        let target_uid = if target_len > 0 {
+                            targets[0]
+                        } else {
+                            Uid::NONE
+                        };
+                        let target_area = find_entity_info(reg, &self.state, target_uid)
+                            .map_or(EntityArea::NONE, |i| i.area);
+                        let mod_arg = ModifyActionArg {
+                            who,
+                            action_kind,
+                            card_or_skill_uid: caller_uid,
+                            card_or_skill_def: caller_def_idx,
+                            skill_idx,
+                            caller_uid,
+                            caller_area,
+                            target_uid,
+                            target_area,
+                            cost: ic.required_cost,
+                            is_fast: ic.should_fast,
+                            is_charged,
+                            is_plunging,
+                            snapshot_dice_cost: ic.required_cost.dice_total(),
+                        };
+                        cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
                     } else {
-                        Uid::NONE
+                        (ic.required_cost, ic.should_fast)
                     };
-                    let target_area = find_entity_info(reg, &self.state, target_uid)
-                        .map_or(EntityArea::NONE, |i| i.area);
-                    let mod_arg = ModifyActionArg {
-                        who,
-                        action_kind: if is_technique { 3 } else { 2 },
-                        card_or_skill_uid: caller_uid,
-                        card_or_skill_def: caller_def_idx,
-                        skill_idx,
-                        caller_uid,
-                        caller_area,
-                        target_uid,
-                        target_area,
-                        cost: ic.required_cost,
-                        is_fast: ic.should_fast,
-                        is_charged,
-                        is_plunging,
-                        snapshot_dice_cost: ic.required_cost.dice_total(),
-                    };
-                    let (cost, is_fast) =
-                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
@@ -957,7 +970,6 @@ impl GameV2 {
                     if !eval_filter_readonly(
                         reg,
                         &self.state,
-                        &mut filter_scratch,
                         skill_ref,
                         who,
                         targets,
@@ -967,31 +979,36 @@ impl GameV2 {
                     ) {
                         continue;
                     }
-                    let target_uid = if target_len > 0 {
-                        targets[0]
+                    let (cost, is_fast) = if let Some(ref cache) = mod_cache
+                        && cache.may_match(who, 1)
+                    {
+                        let target_uid = if target_len > 0 {
+                            targets[0]
+                        } else {
+                            Uid::NONE
+                        };
+                        let target_area = find_entity_info(reg, &self.state, target_uid)
+                            .map_or(EntityArea::NONE, |i| i.area);
+                        let mod_arg = ModifyActionArg {
+                            who,
+                            action_kind: 1,
+                            card_or_skill_uid: card.uid,
+                            card_or_skill_def: card.def_idx,
+                            skill_idx: ed.play_skill,
+                            caller_uid: card.uid,
+                            caller_area: skill_ref.caller_area,
+                            target_uid,
+                            target_area,
+                            cost: base_cost,
+                            is_fast: should_fast,
+                            is_charged: false,
+                            is_plunging: false,
+                            snapshot_dice_cost: base_cost.dice_total(),
+                        };
+                        cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
                     } else {
-                        Uid::NONE
+                        (base_cost, should_fast)
                     };
-                    let target_area = find_entity_info(reg, &self.state, target_uid)
-                        .map_or(EntityArea::NONE, |i| i.area);
-                    let mod_arg = ModifyActionArg {
-                        who,
-                        action_kind: 1,
-                        card_or_skill_uid: card.uid,
-                        card_or_skill_def: card.def_idx,
-                        skill_idx: ed.play_skill,
-                        caller_uid: card.uid,
-                        caller_area: skill_ref.caller_area,
-                        target_uid,
-                        target_area,
-                        cost: base_cost,
-                        is_fast: should_fast,
-                        is_charged: false,
-                        is_plunging: false,
-                        snapshot_dice_cost: base_cost.dice_total(),
-                    };
-                    let (cost, is_fast) =
-                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
@@ -1017,28 +1034,33 @@ impl GameV2 {
                 };
                 let mut tune_cost = ExactCost::ZERO;
                 tune_cost.add(DiceKind::Void, 1);
-                let mod_arg = ModifyActionArg {
-                    who,
-                    action_kind: 4,
-                    card_or_skill_uid: card.uid,
-                    card_or_skill_def: card.def_idx,
-                    skill_idx: INVALID_SKILL,
-                    caller_uid: card.uid,
-                    caller_area: EntityArea {
+                let (cost, is_fast) = if let Some(ref cache) = mod_cache
+                    && cache.may_match(who, 4)
+                {
+                    let mod_arg = ModifyActionArg {
                         who,
-                        kind: AreaKind::Hands,
-                        host_uid: Uid::NONE,
-                    },
-                    target_uid: Uid::NONE,
-                    target_area: EntityArea::NONE,
-                    cost: tune_cost,
-                    is_fast: true,
-                    is_charged: false,
-                    is_plunging: false,
-                    snapshot_dice_cost: 1,
+                        action_kind: 4,
+                        card_or_skill_uid: card.uid,
+                        card_or_skill_def: card.def_idx,
+                        skill_idx: INVALID_SKILL,
+                        caller_uid: card.uid,
+                        caller_area: EntityArea {
+                            who,
+                            kind: AreaKind::Hands,
+                            host_uid: Uid::NONE,
+                        },
+                        target_uid: Uid::NONE,
+                        target_area: EntityArea::NONE,
+                        cost: tune_cost,
+                        is_fast: true,
+                        is_charged: false,
+                        is_plunging: false,
+                        snapshot_dice_cost: 1,
+                    };
+                    cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+                } else {
+                    (tune_cost, true)
                 };
-                let (cost, is_fast) =
-                    self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
                 if can_afford_tuning(p.dice, cost, target_dice, allow_any_tuning, useful_mask) {
                     out.push(LegalActionV2::ElementalTuning {
                         hand_idx: hand_idx as u8,
@@ -1060,32 +1082,37 @@ impl GameV2 {
             if !ch.alive || ch.uid == active_ch.uid {
                 continue;
             }
-            let mod_arg = ModifyActionArg {
-                who,
-                action_kind: 0,
-                card_or_skill_uid: ch.uid,
-                card_or_skill_def: ch.def_idx,
-                skill_idx: INVALID_SKILL,
-                caller_uid: active_ch.uid,
-                caller_area: EntityArea {
+            let (cost, is_fast) = if let Some(ref cache) = mod_cache
+                && cache.may_match(who, 0)
+            {
+                let mod_arg = ModifyActionArg {
                     who,
-                    kind: AreaKind::Characters,
-                    host_uid: Uid::NONE,
-                },
-                target_uid: ch.uid,
-                target_area: EntityArea {
-                    who,
-                    kind: AreaKind::Characters,
-                    host_uid: Uid::NONE,
-                },
-                cost: switch_base_cost,
-                is_fast: false,
-                is_charged: false,
-                is_plunging: false,
-                snapshot_dice_cost: 1,
+                    action_kind: 0,
+                    card_or_skill_uid: ch.uid,
+                    card_or_skill_def: ch.def_idx,
+                    skill_idx: INVALID_SKILL,
+                    caller_uid: active_ch.uid,
+                    caller_area: EntityArea {
+                        who,
+                        kind: AreaKind::Characters,
+                        host_uid: Uid::NONE,
+                    },
+                    target_uid: ch.uid,
+                    target_area: EntityArea {
+                        who,
+                        kind: AreaKind::Characters,
+                        host_uid: Uid::NONE,
+                    },
+                    cost: switch_base_cost,
+                    is_fast: false,
+                    is_charged: false,
+                    is_plunging: false,
+                    snapshot_dice_cost: 1,
+                };
+                cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+            } else {
+                (switch_base_cost, false)
             };
-            let (cost, is_fast) =
-                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
             if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                 continue;
             }
@@ -1122,32 +1149,13 @@ impl GameV2 {
     pub(crate) fn precalculate_action_cost_with_scratch(
         &self,
         reg: &RegistryV2,
-        mut mod_arg: ModifyActionArg,
+        mod_arg: ModifyActionArg,
         scratch_slot: &mut Option<GameStateV2>,
     ) -> (ExactCost, bool) {
-        let dirty = self.state.players[0].listen_dirty || self.state.players[1].listen_dirty;
-        if !dirty {
-            let combined = (self.state.players[0].listen_mask | self.state.players[1].listen_mask)
-                & MODIFY_ACTION_BITS;
-            if combined == 0 || !any_modify_action_could_fire(reg, &self.state, &mod_arg) {
-                return (mod_arg.cost, mod_arg.is_fast);
-            }
+        match ModifyActionCache::build(reg, &self.state) {
+            Some(mod_cache) => mod_cache.precalculate(reg, &self.state, mod_arg, scratch_slot),
+            None => (mod_arg.cost, mod_arg.is_fast),
         }
-        let scratch = match scratch_slot {
-            Some(s) => {
-                self.state.copy_active_into(s);
-                s
-            }
-            None => scratch_slot.insert(self.state),
-        };
-        ensure_listen_masks(reg, scratch);
-        if ((scratch.players[0].listen_mask | scratch.players[1].listen_mask) & MODIFY_ACTION_BITS)
-            == 0
-        {
-            return (mod_arg.cost, mod_arg.is_fast);
-        }
-        run_modify_action_phases(reg, scratch, &mut mod_arg, true);
-        (mod_arg.cost, mod_arg.is_fast)
     }
 
     /// Resolve a single RL action index (`Action::to_index()`) directly without materializing all
@@ -1167,7 +1175,6 @@ impl GameV2 {
         let act_slot = p.active_slot()?;
         let active_ch = &p.characters[act_slot];
         let useful_mask = p.useful_elem_mask(reg);
-        let mut filter_scratch: Option<(GameStateV2, EventBatchV2)> = None;
         let mut mod_scratch: Option<GameStateV2> = None;
 
         if target_idx == IDX_DECLARE_END {
@@ -1280,7 +1287,6 @@ impl GameV2 {
                     if !eval_filter_readonly(
                         reg,
                         &self.state,
-                        &mut filter_scratch,
                         skill_ref,
                         who,
                         targets,
@@ -1377,7 +1383,6 @@ impl GameV2 {
                 if !eval_filter_readonly(
                     reg,
                     &self.state,
-                    &mut filter_scratch,
                     skill_ref,
                     who,
                     targets,
@@ -1857,10 +1862,12 @@ impl GameV2 {
                 who,
             };
             self.stack.push_deferred(DeferredStep::FinishReplacedAction);
+            let mut batch: Option<EventBatchV2> = None;
             resolve_skill_into_stack(
                 reg,
                 &mut self.state,
                 &mut self.stack,
+                &mut batch,
                 rep_ref,
                 [Uid::NONE; 2],
                 0,
@@ -2323,10 +2330,12 @@ impl GameV2 {
                         fast: mod_arg.is_fast,
                         action_event: action_ev,
                     });
+                    let mut batch: Option<EventBatchV2> = None;
                     run_switch_active_immediate(
                         reg,
                         &mut self.state,
                         &mut self.stack,
+                        &mut batch,
                         who,
                         target_ch.uid,
                         Some(mod_arg.is_fast),
@@ -2453,8 +2462,9 @@ impl GameV2 {
 
     /// Main zero-alloc continuation driver loop. Runs until game over or next player RPC prompt.
     fn drive(&mut self, reg: &RegistryV2) {
+        let mut batch: Option<EventBatchV2> = None;
         for _ in 0..8192 {
-            match step_resolver_frame(reg, &mut self.state, &mut self.stack) {
+            match step_resolver_frame(reg, &mut self.state, &mut self.stack, &mut batch) {
                 ResolverStep::Continue => continue,
                 ResolverStep::Paused => {
                     ensure_listen_masks(reg, &mut self.state);
@@ -2488,6 +2498,7 @@ impl GameV2 {
                             reg,
                             &mut self.state,
                             &mut self.stack,
+                            &mut batch,
                             skill_ref,
                             targets,
                             target_len,
@@ -2532,6 +2543,7 @@ impl GameV2 {
                             reg,
                             &mut self.state,
                             &mut self.stack,
+                            &mut batch,
                             who,
                             card_uid,
                             card_def,
@@ -2685,158 +2697,510 @@ impl GameV2 {
 // Supporting Helpers
 // -----------------------------------------------------------------------------
 
-/// Zero-copy pre-check: returns `true` iff at least one live entity with a `MODIFY_ACTION_BITS`
-/// listener passes its zone/alive/usage/`eval_detailed_event` check for `mod_arg`.
-fn any_modify_action_could_fire(
-    reg: &RegistryV2,
-    state: &GameStateV2,
-    mod_arg: &ModifyActionArg,
-) -> bool {
-    let mut mod_copy = *mod_arg;
-    let ev = CurrentEvent::ModifyAction(&mut mod_copy);
-    let check_skills = |uid: Uid, area: EntityArea, skills: &[SkillIdx], req_flag: u8| -> bool {
+#[derive(Clone, Copy)]
+struct CachedModListener {
+    caller_uid: Uid,
+    caller_area: EntityArea,
+    caller_def_idx: DefIdx,
+    skill_idx: SkillIdx,
+    phase: u8,
+    kind_mask: u8,
+    who_mask: u8,
+}
+
+impl Default for CachedModListener {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            caller_uid: Uid::NONE,
+            caller_area: EntityArea::NONE,
+            caller_def_idx: INVALID_DEF,
+            skill_idx: INVALID_SKILL,
+            phase: 0,
+            kind_mask: 0,
+            who_mask: 0,
+        }
+    }
+}
+
+/// Hoisted per-state cache of active `ModifyAction0..4` listeners for zero-copy preview evaluation.
+/// Collected once per `legal_actions_into` call in exact `collect_all_skills_v2` + phase order.
+struct ModifyActionCache {
+    entries: FixedVec<CachedModListener, 16>,
+    action_kind_mask: [u8; 2],
+    overflowed: bool,
+}
+
+impl ModifyActionCache {
+    #[inline(always)]
+    fn may_match(&self, who: u8, action_kind: u8) -> bool {
+        self.overflowed || (self.action_kind_mask[who as usize] & (1u8 << action_kind)) != 0
+    }
+
+    #[inline]
+    fn phase_of(trigger: TriggerOn) -> Option<u8> {
+        match trigger {
+            TriggerOn::ModifyAction0 => Some(0),
+            TriggerOn::ModifyAction1 => Some(1),
+            TriggerOn::ModifyAction2 => Some(2),
+            TriggerOn::ModifyAction3 => Some(3),
+            TriggerOn::ModifyAction4 => Some(4),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_skills(
+        &mut self,
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        uid: Uid,
+        area: EntityArea,
+        def_idx: DefIdx,
+        skills: &[SkillIdx],
+        req_flag: u8,
+        entity_alive: bool,
+    ) {
         for &si in skills {
             let sk = &reg.skills[si as usize];
-            if (sk.trigger_on.bit() & MODIFY_ACTION_BITS) == 0 {
+            let Some(phase) = Self::phase_of(sk.trigger_on) else {
                 continue;
-            }
+            };
             if req_flag != 0 && (sk.flags & req_flag) == 0 {
                 continue;
             }
-            if sk.usage_var != u8::MAX
-                && get_var_raw(reg, state, uid, sk.usage_var).unwrap_or(0) <= 0
-            {
+            let is_ext_mut = (sk.flags & skill_flag::IS_EXTENSION_MUTATE) != 0;
+            if !is_ext_mut {
+                if !entity_alive && (sk.flags & skill_flag::BYPASS_DEFEATED) == 0 {
+                    continue;
+                }
+                if sk.usage_var != u8::MAX
+                    && get_var_raw(reg, state, uid, sk.usage_var).unwrap_or(0) <= 0
+                {
+                    continue;
+                }
+                if sk.usage_per_round_var != u8::MAX
+                    && get_var_raw(reg, state, uid, sk.usage_per_round_var).unwrap_or(0) <= 0
+                {
+                    continue;
+                }
+            }
+            let kind_mask = if is_ext_mut {
+                0b1_1111
+            } else {
+                match sk.detailed_event {
+                    DetailedEvent::DeductOmniDiceSwitch | DetailedEvent::BeforeFastSwitch => 1 << 0,
+                    DetailedEvent::DeductOmniDiceCard | DetailedEvent::DeductAllDiceCard => 1 << 1,
+                    DetailedEvent::DeductVoidDiceSkill
+                    | DetailedEvent::DeductElementDiceSkill
+                    | DetailedEvent::DeductOmniDiceSkill => 1 << 2,
+                    DetailedEvent::DeductOmniDiceTechnique => 1 << 3,
+                    DetailedEvent::AddDice
+                    | DetailedEvent::DeductElementDice
+                    | DetailedEvent::DeductOmniDice
+                    | DetailedEvent::Raw => 0b1_1111,
+                    _ => 0,
+                }
+            };
+            if kind_mask == 0 {
                 continue;
             }
-            if sk.usage_per_round_var != u8::MAX
-                && get_var_raw(reg, state, uid, sk.usage_per_round_var).unwrap_or(0) <= 0
-            {
-                continue;
+            let who_mask = if is_ext_mut || sk.listen_to == ListenTo::All {
+                0b11
+            } else {
+                1u8 << area.who
+            };
+            let entry = CachedModListener {
+                caller_uid: uid,
+                caller_area: area,
+                caller_def_idx: def_idx,
+                skill_idx: si,
+                phase,
+                kind_mask,
+                who_mask,
+            };
+            if !self.entries.push(entry) {
+                self.overflowed = true;
             }
-            if eval_detailed_event(reg, state, sk, uid, area, &ev) {
-                return true;
+            if (who_mask & 1) != 0 {
+                self.action_kind_mask[0] |= kind_mask;
             }
-        }
-        false
-    };
-
-    for who in 0..2u8 {
-        let p = &state.players[who as usize];
-        if (p.listen_mask & MODIFY_ACTION_BITS) == 0 {
-            continue;
-        }
-        for ch in &p.characters {
-            let cd = &reg.characters[ch.def_idx as usize];
-            if (cd.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                let area = EntityArea {
-                    who,
-                    kind: AreaKind::Characters,
-                    host_uid: Uid::NONE,
-                };
-                if check_skills(ch.uid, area, cd.all_skills, 0) {
-                    return true;
-                }
-            }
-            for ce in ch.entities.iter() {
-                let ed = &reg.entities[ce.def_idx as usize];
-                if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                    let area = EntityArea {
-                        who,
-                        kind: AreaKind::Characters,
-                        host_uid: ch.uid,
-                    };
-                    if check_skills(ce.uid, area, ed.skills, 0) {
-                        return true;
-                    }
-                }
-            }
-        }
-        for cs in p.combat_statuses.iter() {
-            let ed = &reg.entities[cs.def_idx as usize];
-            if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                let area = EntityArea {
-                    who,
-                    kind: AreaKind::CombatStatuses,
-                    host_uid: Uid::NONE,
-                };
-                if check_skills(cs.uid, area, ed.skills, 0) {
-                    return true;
-                }
-            }
-        }
-        for sm in p.summons.iter() {
-            let ed = &reg.entities[sm.def_idx as usize];
-            if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                let area = EntityArea {
-                    who,
-                    kind: AreaKind::Summons,
-                    host_uid: Uid::NONE,
-                };
-                if check_skills(sm.uid, area, ed.skills, 0) {
-                    return true;
-                }
-            }
-        }
-        for sp in p.supports.iter() {
-            let ed = &reg.entities[sp.def_idx as usize];
-            if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                let area = EntityArea {
-                    who,
-                    kind: AreaKind::Supports,
-                    host_uid: Uid::NONE,
-                };
-                if check_skills(sp.uid, area, ed.skills, 0) {
-                    return true;
-                }
-            }
-        }
-        if (p.hand_pile_listen_mask & MODIFY_ACTION_BITS) != 0 {
-            for c in p.hands.iter() {
-                let ed = &reg.entities[c.def_idx as usize];
-                if (ed.hand_listen_mask & MODIFY_ACTION_BITS) != 0 {
-                    let area = EntityArea {
-                        who,
-                        kind: AreaKind::Hands,
-                        host_uid: Uid::NONE,
-                    };
-                    if check_skills(c.uid, area, ed.skills, skill_flag::ENABLE_HAND) {
-                        return true;
-                    }
-                }
-            }
-            for c in p.pile.iter() {
-                let ed = &reg.entities[c.def_idx as usize];
-                if (ed.pile_listen_mask & MODIFY_ACTION_BITS) != 0 {
-                    let area = EntityArea {
-                        who,
-                        kind: AreaKind::Pile,
-                        host_uid: Uid::NONE,
-                    };
-                    if check_skills(c.uid, area, ed.skills, skill_flag::ENABLE_PILE) {
-                        return true;
-                    }
-                }
-            }
-            for a in p.attachments.iter() {
-                let aed = &reg.entities[a.def_idx as usize];
-                if (aed.listen_mask & MODIFY_ACTION_BITS) != 0 {
-                    let area =
-                        find_entity_info(reg, state, a.uid).map_or(EntityArea::NONE, |i| i.area);
-                    if check_skills(a.uid, area, aed.skills, 0) {
-                        return true;
-                    }
-                }
+            if (who_mask & 2) != 0 {
+                self.action_kind_mask[1] |= kind_mask;
             }
         }
     }
-    false
+
+    fn push_char(&mut self, reg: &RegistryV2, state: &GameStateV2, who: u8, ch: &CharInst) {
+        let cd = &reg.characters[ch.def_idx as usize];
+        if (cd.listen_mask & MODIFY_ACTION_BITS) != 0 {
+            let area = EntityArea {
+                who,
+                kind: AreaKind::Characters,
+                host_uid: Uid::NONE,
+            };
+            self.push_skills(
+                reg,
+                state,
+                ch.uid,
+                area,
+                ch.def_idx,
+                cd.all_skills,
+                0,
+                ch.alive,
+            );
+        }
+        for ce in ch.entities.iter() {
+            let ed = &reg.entities[ce.def_idx as usize];
+            if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                let area = EntityArea {
+                    who,
+                    kind: AreaKind::Characters,
+                    host_uid: ch.uid,
+                };
+                self.push_skills(reg, state, ce.uid, area, ce.def_idx, ed.skills, 0, ch.alive);
+            }
+        }
+    }
+
+    #[inline]
+    fn build(reg: &RegistryV2, state: &GameStateV2) -> Option<Self> {
+        let dirty = state.players[0].listen_dirty || state.players[1].listen_dirty;
+        let ext_mask = state.extensions.active_mask;
+        if !dirty
+            && ext_mask == 0
+            && ((state.players[0].listen_mask | state.players[1].listen_mask) & MODIFY_ACTION_BITS)
+                == 0
+        {
+            return None;
+        }
+        let mut cache = Self {
+            entries: FixedVec::new(),
+            action_kind_mask: [0; 2],
+            overflowed: false,
+        };
+
+        let cur = state.current_turn;
+
+        // 1. Active global extensions FIRST (matching `collect_all_skills_v2`).
+        if ext_mask != 0 && state.players[cur as usize].active_char_uid.is_some() {
+            for (ei, ext) in reg.extensions.iter().enumerate() {
+                if (ext_mask & (1 << ei)) != 0 && (ext.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                    let area = EntityArea {
+                        who: cur,
+                        kind: AreaKind::Extensions,
+                        host_uid: Uid::NONE,
+                    };
+                    cache.push_skills(
+                        reg,
+                        state,
+                        Uid::NONE,
+                        area,
+                        INVALID_DEF,
+                        ext.skills,
+                        0,
+                        true,
+                    );
+                }
+            }
+        }
+
+        let rotated_slots = |p: &PlayerStateV2| -> [usize; MAX_CHARS] {
+            let act = p.active_slot().unwrap_or(0);
+            [act, (act + 1) % MAX_CHARS, (act + 2) % MAX_CHARS]
+        };
+
+        // 2. Defeated characters (both players `[cur, cur^1]`, rotated from active).
+        for who in [cur, cur ^ 1] {
+            let p = &state.players[who as usize];
+            if !dirty && (p.listen_mask & MODIFY_ACTION_BITS) == 0 {
+                continue;
+            }
+            for s in rotated_slots(p) {
+                let ch = &p.characters[s];
+                if !ch.alive {
+                    cache.push_char(reg, state, who, ch);
+                }
+            }
+        }
+
+        // 3. Per-player live zones in exact `collect_all_skills_v2` order.
+        for who in [cur, cur ^ 1] {
+            let p = &state.players[who as usize];
+            if !dirty && (p.listen_mask & MODIFY_ACTION_BITS) == 0 {
+                continue;
+            }
+            let slots = rotated_slots(p);
+            if p.characters[slots[0]].alive {
+                cache.push_char(reg, state, who, &p.characters[slots[0]]);
+            }
+            for cs in p.combat_statuses.iter() {
+                let ed = &reg.entities[cs.def_idx as usize];
+                if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                    let area = EntityArea {
+                        who,
+                        kind: AreaKind::CombatStatuses,
+                        host_uid: Uid::NONE,
+                    };
+                    cache.push_skills(reg, state, cs.uid, area, cs.def_idx, ed.skills, 0, true);
+                }
+            }
+            for &s in &slots[1..] {
+                if p.characters[s].alive {
+                    cache.push_char(reg, state, who, &p.characters[s]);
+                }
+            }
+            for sm in p.summons.iter() {
+                let ed = &reg.entities[sm.def_idx as usize];
+                if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                    let area = EntityArea {
+                        who,
+                        kind: AreaKind::Summons,
+                        host_uid: Uid::NONE,
+                    };
+                    cache.push_skills(reg, state, sm.uid, area, sm.def_idx, ed.skills, 0, true);
+                }
+            }
+            for sp in p.supports.iter() {
+                let ed = &reg.entities[sp.def_idx as usize];
+                if (ed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                    let area = EntityArea {
+                        who,
+                        kind: AreaKind::Supports,
+                        host_uid: Uid::NONE,
+                    };
+                    cache.push_skills(reg, state, sp.uid, area, sp.def_idx, ed.skills, 0, true);
+                }
+            }
+            if dirty || (p.hand_pile_listen_mask & MODIFY_ACTION_BITS) != 0 {
+                let has_atts = !p.attachments.is_empty();
+                for c in p.hands.iter() {
+                    let ed = &reg.entities[c.def_idx as usize];
+                    if (ed.hand_listen_mask & MODIFY_ACTION_BITS) != 0 {
+                        let area = EntityArea {
+                            who,
+                            kind: AreaKind::Hands,
+                            host_uid: Uid::NONE,
+                        };
+                        cache.push_skills(
+                            reg,
+                            state,
+                            c.uid,
+                            area,
+                            c.def_idx,
+                            ed.skills,
+                            skill_flag::ENABLE_HAND,
+                            true,
+                        );
+                    }
+                    if has_atts {
+                        for a in p.attachments.iter() {
+                            if a.host_uid == c.uid {
+                                let aed = &reg.entities[a.def_idx as usize];
+                                if (aed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                                    let area = EntityArea {
+                                        who,
+                                        kind: AreaKind::Hands,
+                                        host_uid: c.uid,
+                                    };
+                                    cache.push_skills(
+                                        reg, state, a.uid, area, a.def_idx, aed.skills, 0, true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                for c in p.pile.as_slice().iter().rev() {
+                    let ed = &reg.entities[c.def_idx as usize];
+                    if (ed.pile_listen_mask & MODIFY_ACTION_BITS) != 0 {
+                        let area = EntityArea {
+                            who,
+                            kind: AreaKind::Pile,
+                            host_uid: Uid::NONE,
+                        };
+                        cache.push_skills(
+                            reg,
+                            state,
+                            c.uid,
+                            area,
+                            c.def_idx,
+                            ed.skills,
+                            skill_flag::ENABLE_PILE,
+                            true,
+                        );
+                    }
+                    if has_atts {
+                        for a in p.attachments.iter() {
+                            if a.host_uid == c.uid {
+                                let aed = &reg.entities[a.def_idx as usize];
+                                if (aed.listen_mask & MODIFY_ACTION_BITS) != 0 {
+                                    let area = EntityArea {
+                                        who,
+                                        kind: AreaKind::Pile,
+                                        host_uid: c.uid,
+                                    };
+                                    cache.push_skills(
+                                        reg, state, a.uid, area, a.def_idx, aed.skills, 0, true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if cache.entries.is_empty() && !cache.overflowed {
+            return None;
+        }
+
+        // Stable insertion sort by `phase` (0..5), preserving exact `collect_all_skills_v2` order within each phase.
+        let n = cache.entries.len();
+        if n > 1 {
+            let slice = cache.entries.as_mut_slice();
+            for i in 1..n {
+                let mut j = i;
+                while j > 0 && slice[j].phase < slice[j - 1].phase {
+                    slice.swap(j - 1, j);
+                    j -= 1;
+                }
+            }
+        }
+        Some(cache)
+    }
+
+    #[inline(never)]
+    fn fallback_with_scratch(
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        mut mod_arg: ModifyActionArg,
+        scratch_slot: &mut Option<GameStateV2>,
+    ) -> (ExactCost, bool) {
+        let scratch = match scratch_slot {
+            Some(s) => {
+                state.copy_active_into(s);
+                s
+            }
+            None => scratch_slot.insert(*state),
+        };
+        ensure_listen_masks(reg, scratch);
+        if ((scratch.players[0].listen_mask | scratch.players[1].listen_mask) & MODIFY_ACTION_BITS)
+            == 0
+        {
+            return (mod_arg.cost, mod_arg.is_fast);
+        }
+        run_modify_action_phases(reg, scratch, &mut mod_arg, true);
+        (mod_arg.cost, mod_arg.is_fast)
+    }
+
+    /// Zero-copy pure-RO `ModifyAction0..4` evaluator with conservative scratch fallback
+    /// whenever a non-pure hook fires or a multi-listener usage/disposal hazard exists.
+    #[inline]
+    fn precalculate(
+        &self,
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        mut mod_arg: ModifyActionArg,
+        scratch_slot: &mut Option<GameStateV2>,
+    ) -> (ExactCost, bool) {
+        let kind_bit = 1u8 << mod_arg.action_kind;
+        if !self.overflowed && (self.action_kind_mask[mod_arg.who as usize] & kind_bit) == 0 {
+            return (mod_arg.cost, mod_arg.is_fast);
+        }
+        if self.overflowed {
+            return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+        }
+
+        let orig_cost = mod_arg.cost;
+        let orig_fast = mod_arg.is_fast;
+        let who_bit = 1u8 << mod_arg.who;
+        let mut mutated_uids = [Uid::NONE; 4];
+        let mut mutated_len = 0usize;
+
+        for entry in self.entries.iter() {
+            if (entry.kind_mask & kind_bit) == 0 || (entry.who_mask & who_bit) == 0 {
+                continue;
+            }
+            let sk = &reg.skills[entry.skill_idx as usize];
+            if (sk.flags & skill_flag::IS_EXTENSION_MUTATE) != 0 {
+                mod_arg.cost = orig_cost;
+                mod_arg.is_fast = orig_fast;
+                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+            }
+            if !eval_detailed_event_modify_action(sk, entry.caller_uid, entry.caller_area, &mod_arg)
+            {
+                continue;
+            }
+            let is_pure = (sk.flags & skill_flag::PURE_RO_MODIFY_ACTION) != 0;
+            let has_filter = sk.filter_idx != INVALID_FILTER;
+            if mutated_len > 0
+                && (!is_pure
+                    || has_filter
+                    || mutated_uids[..mutated_len].contains(&entry.caller_uid))
+            {
+                mod_arg.cost = orig_cost;
+                mod_arg.is_fast = orig_fast;
+                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+            }
+            if has_filter {
+                let skill_ref = SkillRef {
+                    caller_uid: entry.caller_uid,
+                    caller_area: entry.caller_area,
+                    caller_def_idx: entry.caller_def_idx,
+                    skill_idx: entry.skill_idx,
+                    owner_kind: sk.owner_kind,
+                    skill_kind: sk.skill_kind,
+                    ..SkillRef::default()
+                };
+                let fctx = FilterCtx {
+                    reg,
+                    state,
+                    skill_ref,
+                    self_uid: entry.caller_uid,
+                    self_who: entry.caller_area.who,
+                    targets: [Uid::NONE; 2],
+                    target_len: 0,
+                    event: CurrentEventRo::ModifyAction(&mod_arg),
+                    from_reaction: None,
+                    is_charged_use: mod_arg.is_charged,
+                    is_plunging_use: mod_arg.is_plunging,
+                    is_preview: true,
+                };
+                if !run_compiled_filter(&fctx, sk.filter_idx) {
+                    continue;
+                }
+            }
+            if !is_pure {
+                mod_arg.cost = orig_cost;
+                mod_arg.is_fast = orig_fast;
+                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+            }
+            let ran = run_pure_modify_action(sk.hook_idx, &mut mod_arg);
+            debug_assert!(
+                ran,
+                "PURE_RO_MODIFY_ACTION hook {} missing from run_pure_modify_action",
+                sk.hook_idx
+            );
+            if (sk.flags & (skill_flag::AUTO_DEC_USAGE | skill_flag::AUTO_DEC_USAGE_PER_ROUND)) != 0
+            {
+                if mutated_len >= mutated_uids.len() {
+                    mod_arg.cost = orig_cost;
+                    mod_arg.is_fast = orig_fast;
+                    return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+                }
+                mutated_uids[mutated_len] = entry.caller_uid;
+                mutated_len += 1;
+            }
+        }
+        (mod_arg.cost, mod_arg.is_fast)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn eval_filter_readonly(
     reg: &RegistryV2,
     state: &GameStateV2,
-    scratch: &mut Option<(GameStateV2, EventBatchV2)>,
     skill_ref: SkillRef,
     who: u8,
     targets: [Uid; 2],
@@ -2872,23 +3236,19 @@ fn eval_filter_readonly(
             return true;
         }
     }
-    let (state_copy, dummy_batch) =
-        scratch.get_or_insert_with(|| (*state, EventBatchV2::default()));
-    let ctx = EngineCtx {
+    let ctx = FilterCtx {
         reg,
-        state: state_copy,
-        batch: dummy_batch,
+        state,
         skill_ref,
         self_uid: skill_ref.caller_uid,
         self_who: who,
         targets,
         target_len,
-        event: CurrentEvent::None,
+        event: CurrentEventRo::None,
         from_reaction: None,
         is_charged_use: is_charged,
         is_plunging_use: is_plunging,
         is_preview: true,
-        preview_aborted: false,
     };
     ctx.eval_skill_filter(skill_ref.skill_idx)
 }
@@ -3008,6 +3368,7 @@ fn run_modify_action_phases(
         TriggerOn::ModifyAction3,
         TriggerOn::ModifyAction4,
     ];
+    let mut batch_slot: Option<EventBatchV2> = None;
     for trigger in PHASES {
         ensure_listen_masks(reg, state);
         if ((state.players[0].listen_mask | state.players[1].listen_mask) & trigger.bit()) == 0 {
@@ -3016,14 +3377,33 @@ fn run_modify_action_phases(
         let listeners = collect_all_skills_v2(reg, state, trigger);
         for &entry in listeners.iter() {
             let skill_ref = build_listener_skill_ref(reg, state, entry, None);
-            let mut batch = EventBatchV2::default();
             let is_charged_use = mod_arg.is_charged;
             let is_plunging_use = mod_arg.is_plunging;
-            let ran = {
+            let passes = FilterCtx {
+                reg,
+                state,
+                skill_ref,
+                self_uid: skill_ref.caller_uid,
+                self_who: skill_ref.caller_area.who,
+                targets: [Uid::NONE; 2],
+                target_len: 0,
+                event: CurrentEventRo::ModifyAction(mod_arg),
+                from_reaction: None,
+                is_charged_use,
+                is_plunging_use,
+                is_preview,
+            }
+            .eval_skill_filter(entry.skill_idx);
+            if !passes {
+                continue;
+            }
+            let batch = batch_slot.get_or_insert_with(EventBatchV2::default);
+            batch.reset();
+            {
                 let mut ctx = EngineCtx {
                     reg,
                     state,
-                    batch: &mut batch,
+                    batch,
                     skill_ref,
                     self_uid: skill_ref.caller_uid,
                     self_who: skill_ref.caller_area.who,
@@ -3036,15 +3416,10 @@ fn run_modify_action_phases(
                     is_preview,
                     preview_aborted: false,
                 };
-                if ctx.eval_skill_filter(entry.skill_idx) {
-                    ctx.run_skill_with_lifecycle(entry.skill_idx);
-                    ctx.settle_boundary();
-                    true
-                } else {
-                    false
-                }
-            };
-            if ran && !is_preview && !batch.events_to_resolve.is_empty() {
+                ctx.run_skill_with_lifecycle(entry.skill_idx);
+                ctx.settle_boundary();
+            }
+            if !is_preview && !batch.events_to_resolve.is_empty() {
                 drain_sync_events(reg, state, batch.events_to_resolve.as_slice());
             }
         }
@@ -3054,14 +3429,34 @@ fn run_modify_action_phases(
 /// Run `modifyRoll` listeners synchronously for one player.
 fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut ModifyRollArg) {
     let listeners = collect_all_skills_v2(reg, state, TriggerOn::ModifyRoll);
+    let mut batch_slot: Option<EventBatchV2> = None;
     for &entry in listeners.iter() {
         let skill_ref = build_listener_skill_ref(reg, state, entry, None);
-        let mut batch = EventBatchV2::default();
-        let ran = {
+        let passes = FilterCtx {
+            reg,
+            state,
+            skill_ref,
+            self_uid: skill_ref.caller_uid,
+            self_who: skill_ref.caller_area.who,
+            targets: [Uid::NONE; 2],
+            target_len: 0,
+            event: CurrentEventRo::ModifyRoll(roll_arg),
+            from_reaction: None,
+            is_charged_use: false,
+            is_plunging_use: false,
+            is_preview: false,
+        }
+        .eval_skill_filter(entry.skill_idx);
+        if !passes {
+            continue;
+        }
+        let batch = batch_slot.get_or_insert_with(EventBatchV2::default);
+        batch.reset();
+        {
             let mut ctx = EngineCtx {
                 reg,
                 state,
-                batch: &mut batch,
+                batch,
                 skill_ref,
                 self_uid: skill_ref.caller_uid,
                 self_who: skill_ref.caller_area.who,
@@ -3074,15 +3469,10 @@ fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut Mod
                 is_preview: false,
                 preview_aborted: false,
             };
-            if ctx.eval_skill_filter(entry.skill_idx) {
-                ctx.run_skill_with_lifecycle(entry.skill_idx);
-                ctx.settle_boundary();
-                true
-            } else {
-                false
-            }
-        };
-        if ran && !batch.events_to_resolve.is_empty() {
+            ctx.run_skill_with_lifecycle(entry.skill_idx);
+            ctx.settle_boundary();
+        }
+        if !batch.events_to_resolve.is_empty() {
             drain_sync_events(reg, state, batch.events_to_resolve.as_slice());
         }
     }
@@ -3091,9 +3481,10 @@ fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut Mod
 /// Synchronously drain non-RPC sub-events produced inside `modifyAction0..4` / `modifyRoll`.
 fn drain_sync_events(reg: &RegistryV2, state: &mut GameStateV2, events: &[QueuedEventV2]) {
     let mut sub_stack = ContStack::new();
+    let mut batch: Option<EventBatchV2> = None;
     sub_stack.push_events_slice(events);
     for _ in 0..512 {
-        match step_resolver_frame(reg, state, &mut sub_stack) {
+        match step_resolver_frame(reg, state, &mut sub_stack, &mut batch) {
             ResolverStep::Continue => continue,
             _ => break,
         }

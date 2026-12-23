@@ -146,6 +146,9 @@ pub mod skill_flag {
     pub const AUTO_DEC_USAGE: u8 = 1 << 4;
     pub const AUTO_DEC_USAGE_PER_ROUND: u8 = 1 << 5;
     pub const IS_EXTENSION_MUTATE: u8 = 1 << 6;
+    /// AOT-verified pure read-only `ModifyAction` hook: mutates ONLY `ModifyActionArg`
+    /// (`cost`/`is_fast`), never touches `GameStateV2` or `EventBatchV2` in its hook body.
+    pub const PURE_RO_MODIFY_ACTION: u8 = 1 << 7;
 }
 
 /// Unified static definition for Characters (dense `DefIdx` `0..157`).

@@ -525,6 +525,7 @@ export interface EmitHooksResult {
   readonly filterIdxBySkillKey: Map<string, number>;
   readonly hookIdxBySkillKey: Map<string, number>;
   readonly stagedHooksByEntId: Map<number, number[]>;
+  readonly pureRoModifySkillKeys: Set<string>;
 }
 
 // ── Static Tables & Helpers ──────────────────────────────────────────────────
@@ -2977,7 +2978,7 @@ export function emitHooksAndFilters(
       return `(${comp.compileExpr(bodyNode)}).is_truthy()`;
     });
     filterFns.push(
-      `#[inline(never)]\nfn filter_${fidx}(ctx: &EngineCtx<'_>) -> bool {\n    ${checks.join(" && ")}\n}`,
+      `#[inline(never)]\nfn filter_${fidx}(ctx: &FilterCtx<'_>) -> bool {\n    ${checks.join(" && ")}\n}`,
     );
     filterArms.push(`        ${fidx} => filter_${fidx}(ctx),`);
   }
@@ -2986,15 +2987,16 @@ export function emitHooksAndFilters(
     HEADER,
     `#![allow(unused_imports, unused_variables, unused_mut, unused_parens, unused_braces, unused_labels, unreachable_code, non_snake_case, clippy::all)]`,
     `use super::constants::*;`,
-    `use crate::v2::context::EngineCtx;`,
+    `use crate::v2::context::FilterCtx;`,
     `use crate::v2::defs::*;`,
     `use crate::v2::events::{CustomArgV2, PlayTargetMode};`,
-    `use crate::v2::hook_rt::*;`,
+    `use crate::v2::hook_rt::HVal;`,
+    `use crate::v2::hook_rt::filter_rt::*;`,
     `use crate::v2::primitives::*;`,
     `use crate::v2::query_rt::*;`,
     `use crate::v2::types::*;`,
     "",
-    `pub fn run_compiled_filter(ctx: &EngineCtx<'_>, filter_idx: FilterIdx) -> bool {`,
+    `pub fn run_compiled_filter(ctx: &FilterCtx<'_>, filter_idx: FilterIdx) -> bool {`,
     `    match filter_idx {`,
     ...filterArms,
     `        _ => true,`,
@@ -3010,6 +3012,34 @@ export function emitHooksAndFilters(
   const hookEntries: HookEntry[] = [];
   const hookIdxBySkillKey = new Map<string, number>();
   const stagedHooksByEntId = new Map<number, number[]>();
+  const pureRoModifySkillKeys = new Set<string>();
+  const pureModifyByBody = new Map<string, number[]>();
+
+  const MODIFY_ACTION_TRIGGERS = new Set<string>([
+    "modifyAction0",
+    "modifyAction1",
+    "modifyAction2",
+    "modifyAction3",
+    "modifyAction4",
+  ]);
+
+  const compilePureModifyOp = (opObj: FastOpIr): string | null => {
+    const { op, args } = opObj;
+    switch (op) {
+      case ":e.setFastAction":
+        return `arg.set_fast_action();`;
+      case ":e.deductOmniCost":
+        return `arg.deduct_omni_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+      case ":e.deductVoidCost":
+        return `arg.deduct_void_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+      case ":e.deductCost":
+        return `arg.deduct_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+      case ":e.addCost":
+        return `arg.add_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+      default:
+        return null;
+    }
+  };
 
   const compileHookObj = (hook: HookIr, ownerId: number, isExtMutate = false): number => {
     const idx = hookEntries.length;
@@ -3060,7 +3090,30 @@ export function emitHooksAndFilters(
     }
     const isExtMut = sk.origin?.astKind === "extensionMutate";
     const hidx = compileHookObj(sk.hook, sk.mainId, isExtMut);
-    hookIdxBySkillKey.set(`${sk.mainId}.${sk.subId}`, hidx);
+    const skKey = `${sk.mainId}.${sk.subId}`;
+    hookIdxBySkillKey.set(skKey, hidx);
+
+    if (
+      MODIFY_ACTION_TRIGGERS.has(sk.triggerOn ?? "") &&
+      !isExtMut &&
+      sk.origin?.kind !== "builtin" &&
+      !sk.initiativeConfig &&
+      sk.hook.classification === "FastOp" &&
+      Array.isArray(sk.hook.ops) &&
+      sk.hook.ops.length > 0
+    ) {
+      const pureStmts = sk.hook.ops.map(compilePureModifyOp);
+      if (pureStmts.every((s): s is string => s !== null)) {
+        const body = pureStmts.join(" ");
+        pureRoModifySkillKeys.add(skKey);
+        const list = pureModifyByBody.get(body);
+        if (list) {
+          list.push(hidx);
+        } else {
+          pureModifyByBody.set(body, [hidx]);
+        }
+      }
+    }
   }
 
   for (const e of allEnts) {
@@ -3129,13 +3182,17 @@ export function emitHooksAndFilters(
     (sn) => `        ${sn.id} => snippet_${sn.id}(ctx),`,
   );
 
+  const pureModifyArms = [...pureModifyByBody.entries()].map(
+    ([body, idxs]) => `        ${idxs.join(" | ")} => { ${body} true }`,
+  );
+
   const hooksIndexLines = [
     HEADER,
     `#![allow(unused_imports, unused_variables, unused_mut, unused_parens, unused_braces, unused_assignments, unused_labels, non_snake_case, unreachable_code, clippy::all)]`,
     `use super::constants::*;`,
     `use crate::v2::context::EngineCtx;`,
     `use crate::v2::defs::*;`,
-    `use crate::v2::events::{CustomArgV2, PlayTargetMode};`,
+    `use crate::v2::events::{CustomArgV2, ModifyActionArg, PlayTargetMode};`,
     `use crate::v2::hook_rt::*;`,
     `use crate::v2::primitives::*;`,
     `use crate::v2::query_rt::*;`,
@@ -3145,6 +3202,15 @@ export function emitHooksAndFilters(
     `    match hook_idx {`,
     ...hookDispatchArms,
     `        _ => {}`,
+    `    }`,
+    `}`,
+    "",
+    `/// AOT-verified zero-copy fast path for pure-RO \`ModifyAction\` hooks (mutates \`arg\` only).`,
+    `#[inline]`,
+    `pub fn run_pure_modify_action(hook_idx: HookIdx, arg: &mut ModifyActionArg) -> bool {`,
+    `    match hook_idx {`,
+    ...pureModifyArms,
+    `        _ => false,`,
     `    }`,
     `}`,
     "",
@@ -3161,8 +3227,8 @@ export function emitHooksAndFilters(
   fs.writeFileSync(path.join(outDir, "hooks.rs"), hooksIndexLines.join("\n"));
 
   console.log(
-    `Emitted AOT filters & hooks: ${filterFns.length} filters, ${hookEntries.length} hooks across ${NUM_SHARDS} shards, ${snippets.length} snippets, ${constFns.length} constants.`,
+    `Emitted AOT filters & hooks: ${filterFns.length} filters, ${hookEntries.length} hooks across ${NUM_SHARDS} shards (${pureRoModifySkillKeys.size} pure-RO ModifyAction), ${snippets.length} snippets, ${constFns.length} constants.`,
   );
 
-  return { filterIdxBySkillKey, hookIdxBySkillKey, stagedHooksByEntId };
+  return { filterIdxBySkillKey, hookIdxBySkillKey, stagedHooksByEntId, pureRoModifySkillKeys };
 }

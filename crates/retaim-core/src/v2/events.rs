@@ -209,7 +209,7 @@ pub enum InlineEventArg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModifyActionArg {
     pub who: u8,
-    /// 0 = SwitchActive, 1 = PlayCard, 2 = UseSkill, 3 = UseTechnique
+    /// 0 = SwitchActive, 1 = PlayCard, 2 = UseSkill, 3 = UseTechnique, 4 = ElementalTuning
     pub action_kind: u8,
     pub card_or_skill_uid: Uid,
     pub card_or_skill_def: DefIdx,
@@ -223,6 +223,43 @@ pub struct ModifyActionArg {
     pub is_charged: bool,
     pub is_plunging: bool,
     pub snapshot_dice_cost: u8,
+}
+
+impl ModifyActionArg {
+    #[inline(always)]
+    pub fn set_fast_action(&mut self) {
+        self.is_fast = true;
+    }
+
+    #[inline(always)]
+    pub fn deduct_omni_cost(&mut self, n: u8) {
+        self.cost.deduct_omni(n);
+    }
+
+    #[inline(always)]
+    pub fn deduct_void_cost(&mut self, n: u8) {
+        self.cost.deduct_void(n);
+    }
+
+    #[inline(always)]
+    pub fn deduct_cost(&mut self, kind: DiceKind, n: u8) {
+        match kind {
+            DiceKind::Void => {
+                let _ = self.cost.deduct_void(n);
+            }
+            DiceKind::OmniOrAligned => {
+                let _ = self.cost.deduct_omni(n);
+            }
+            _ => {
+                let _ = self.cost.deduct_elem(kind, n);
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn add_cost(&mut self, kind: DiceKind, n: u8) {
+        self.cost.add(kind, n);
+    }
 }
 
 /// Mutable roll modification event (`modifyRoll`).
@@ -480,8 +517,34 @@ pub struct EventBatchV2 {
     pub settled_phase_log_idx: [u8; 6],
     /// Index in `events_to_resolve` of the first settled `DamageOrHeal` per slot (255 = none).
     pub settled_event_idx: [u8; 6],
+    /// Bitmask of character slots whose `damage_by_slot`/`settled_*` entries were touched
+    /// since the last `reset()`, allowing O(1) sparse reset without zeroing ~8 KiB.
+    pub touched_damage_mask: u8,
     pub has_main_damage: bool,
     pub caused_defeat: bool,
+}
+
+impl EventBatchV2 {
+    /// Reset this batch to an empty state in O(1) without zeroing unused `FixedVec` backing slots.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.pending_events.clear();
+        self.events_to_resolve.clear();
+        self.pending_damage_mask = 0;
+        self.pending_zero_health_mask = 0;
+        self.pending_damage_order.clear();
+        let mut m = self.touched_damage_mask;
+        while m != 0 {
+            let s = m.trailing_zeros() as usize;
+            m &= m - 1;
+            self.damage_by_slot[s] = DamageSetV2::default();
+            self.settled_phase_log_idx[s] = 255;
+            self.settled_event_idx[s] = 255;
+        }
+        self.touched_damage_mask = 0;
+        self.has_main_damage = false;
+        self.caused_defeat = false;
+    }
 }
 
 impl Default for EventBatchV2 {
@@ -495,6 +558,7 @@ impl Default for EventBatchV2 {
             damage_by_slot: [DamageSetV2::default(); 6],
             settled_phase_log_idx: [255; 6],
             settled_event_idx: [255; 6],
+            touched_damage_mask: 0,
             has_main_damage: false,
             caused_defeat: false,
         }

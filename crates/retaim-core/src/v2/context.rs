@@ -28,7 +28,50 @@ pub enum CurrentEvent<'a> {
     SnippetArg(Uid),
 }
 
-/// Complete mutable execution context passed to every compiled filter & AOT hook.
+/// Zero-copy read-only view of [`CurrentEvent`] for filter evaluation (`FilterCtx`).
+#[derive(Clone, Copy, Debug)]
+pub enum CurrentEventRo<'a> {
+    None,
+    Queued(&'a QueuedEventV2),
+    Inline(&'a InlineEventArg),
+    ModifyAction(&'a ModifyActionArg),
+    ModifyRoll(&'a ModifyRollArg),
+    SnippetArg(Uid),
+}
+
+impl<'a> CurrentEvent<'a> {
+    #[inline(always)]
+    pub fn as_ro(&self) -> CurrentEventRo<'_> {
+        match self {
+            Self::None => CurrentEventRo::None,
+            Self::Queued(q) => CurrentEventRo::Queued(q),
+            Self::Inline(i) => CurrentEventRo::Inline(i),
+            Self::ModifyAction(a) => CurrentEventRo::ModifyAction(a),
+            Self::ModifyRoll(r) => CurrentEventRo::ModifyRoll(r),
+            Self::SnippetArg(u) => CurrentEventRo::SnippetArg(*u),
+        }
+    }
+}
+
+/// Lightweight zero-copy, zero-batch read-only execution context for filter evaluation
+/// (`eval_skill_filter` / `generated/filters.rs`). Never clones `GameStateV2` or `EventBatchV2`.
+#[derive(Clone, Copy)]
+pub struct FilterCtx<'a> {
+    pub reg: &'a RegistryV2,
+    pub state: &'a GameStateV2,
+    pub skill_ref: SkillRef,
+    pub self_uid: Uid,
+    pub self_who: u8,
+    pub targets: [Uid; 2],
+    pub target_len: u8,
+    pub event: CurrentEventRo<'a>,
+    pub from_reaction: Option<ReactionKind>,
+    pub is_charged_use: bool,
+    pub is_plunging_use: bool,
+    pub is_preview: bool,
+}
+
+/// Complete mutable execution context passed to every compiled AOT hook.
 pub struct EngineCtx<'a> {
     pub reg: &'a RegistryV2,
     pub state: &'a mut GameStateV2,
@@ -44,6 +87,26 @@ pub struct EngineCtx<'a> {
     pub is_plunging_use: bool,
     pub is_preview: bool,
     pub preview_aborted: bool,
+}
+
+impl<'a> EngineCtx<'a> {
+    #[inline(always)]
+    pub fn as_filter_ctx(&self) -> FilterCtx<'_> {
+        FilterCtx {
+            reg: self.reg,
+            state: self.state,
+            skill_ref: self.skill_ref,
+            self_uid: self.self_uid,
+            self_who: self.self_who,
+            targets: self.targets,
+            target_len: self.target_len,
+            event: self.event.as_ro(),
+            from_reaction: self.from_reaction,
+            is_charged_use: self.is_charged_use,
+            is_plunging_use: self.is_plunging_use,
+            is_preview: self.is_preview,
+        }
+    }
 }
 
 /// Exact upstream `checkRelative(callerArea, targetArea, listenTo)` (`runtime/skill.ts`).
@@ -81,6 +144,61 @@ pub fn check_relative(
     }
 }
 
+/// Fast specialized `eval_detailed_event` for `ModifyActionArg` (used by zero-copy `ModifyActionCache`).
+#[inline]
+pub fn eval_detailed_event_modify_action(
+    skill: &SkillDefV2,
+    caller_uid: Uid,
+    caller_area: EntityArea,
+    a: &ModifyActionArg,
+) -> bool {
+    let listen = skill.listen_to;
+    match skill.detailed_event {
+        DetailedEvent::Raw => true,
+        DetailedEvent::AddDice | DetailedEvent::DeductElementDice => {
+            listen == ListenTo::All || caller_area.who == a.who
+        }
+        DetailedEvent::DeductOmniDice => {
+            a.cost.dice_total() > 0 && (listen == ListenTo::All || caller_area.who == a.who)
+        }
+        DetailedEvent::DeductOmniDiceSwitch => {
+            a.action_kind == 0
+                && a.cost.dice_total() > 0
+                && (listen == ListenTo::All || caller_area.who == a.who)
+        }
+        DetailedEvent::BeforeFastSwitch => {
+            a.action_kind == 0
+                && !a.is_fast
+                && (listen == ListenTo::All || caller_area.who == a.who)
+        }
+        DetailedEvent::DeductOmniDiceCard | DetailedEvent::DeductAllDiceCard => {
+            a.action_kind == 1
+                && a.cost.dice_total() > 0
+                && (listen == ListenTo::All || caller_area.who == a.who)
+        }
+        DetailedEvent::DeductVoidDiceSkill => {
+            a.action_kind == 2
+                && a.cost.counts[DiceKind::Void as usize] > 0
+                && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
+        }
+        DetailedEvent::DeductElementDiceSkill => {
+            a.action_kind == 2
+                && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
+        }
+        DetailedEvent::DeductOmniDiceSkill => {
+            a.action_kind == 2
+                && a.cost.dice_total() > 0
+                && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
+        }
+        DetailedEvent::DeductOmniDiceTechnique => {
+            a.action_kind == 3
+                && a.cost.dice_total() > 0
+                && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
+        }
+        _ => false,
+    }
+}
+
 /// Evaluate all 63 high-level GTS trigger predicates (`detailedEventDictionary` in `runtime/skill.ts`).
 pub fn eval_detailed_event(
     reg: &RegistryV2,
@@ -88,14 +206,17 @@ pub fn eval_detailed_event(
     skill: &SkillDefV2,
     caller_uid: Uid,
     caller_area: EntityArea,
-    ev: &CurrentEvent<'_>,
+    ev: CurrentEventRo<'_>,
 ) -> bool {
     let listen = skill.listen_to;
+    if let CurrentEventRo::ModifyAction(a) = ev {
+        return eval_detailed_event_modify_action(skill, caller_uid, caller_area, a);
+    }
     match (skill.detailed_event, ev) {
         (DetailedEvent::Raw, _) => true,
         (
             DetailedEvent::CustomEvent,
-            CurrentEvent::Queued(QueuedEventV2::Custom {
+            CurrentEventRo::Queued(QueuedEventV2::Custom {
                 custom_event_id,
                 who,
                 entity_uid,
@@ -119,7 +240,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::CustomEvent,
-            CurrentEvent::Inline(InlineEventArg::CustomInline {
+            CurrentEventRo::Inline(InlineEventArg::CustomInline {
                 custom_event_id,
                 who,
                 entity_uid,
@@ -142,50 +263,50 @@ pub fn eval_detailed_event(
             check_relative(caller_uid, caller_area, *entity_uid, area, listen)
         }
         // Roll
-        (DetailedEvent::Roll, CurrentEvent::ModifyRoll(r)) => {
+        (DetailedEvent::Roll, CurrentEventRo::ModifyRoll(r)) => {
             listen == ListenTo::All || caller_area.who == r.who
         }
         // Action cost/fast modifiers (`runtime/skill.ts:241-304`)
         (
             DetailedEvent::AddDice | DetailedEvent::DeductElementDice,
-            CurrentEvent::ModifyAction(a),
+            CurrentEventRo::ModifyAction(a),
         ) => listen == ListenTo::All || caller_area.who == a.who,
-        (DetailedEvent::DeductOmniDice, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductOmniDice, CurrentEventRo::ModifyAction(a)) => {
             a.cost.dice_total() > 0 && (listen == ListenTo::All || caller_area.who == a.who)
         }
-        (DetailedEvent::DeductOmniDiceSwitch, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductOmniDiceSwitch, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 0
                 && a.cost.dice_total() > 0
                 && (listen == ListenTo::All || caller_area.who == a.who)
         }
-        (DetailedEvent::BeforeFastSwitch, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::BeforeFastSwitch, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 0
                 && !a.is_fast
                 && (listen == ListenTo::All || caller_area.who == a.who)
         }
         (
             DetailedEvent::DeductOmniDiceCard | DetailedEvent::DeductAllDiceCard,
-            CurrentEvent::ModifyAction(a),
+            CurrentEventRo::ModifyAction(a),
         ) => {
             a.action_kind == 1
                 && a.cost.dice_total() > 0
                 && (listen == ListenTo::All || caller_area.who == a.who)
         }
-        (DetailedEvent::DeductVoidDiceSkill, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductVoidDiceSkill, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 2
                 && a.cost.counts[DiceKind::Void as usize] > 0
                 && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
         }
-        (DetailedEvent::DeductElementDiceSkill, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductElementDiceSkill, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 2
                 && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
         }
-        (DetailedEvent::DeductOmniDiceSkill, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductOmniDiceSkill, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 2
                 && a.cost.dice_total() > 0
                 && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
         }
-        (DetailedEvent::DeductOmniDiceTechnique, CurrentEvent::ModifyAction(a)) => {
+        (DetailedEvent::DeductOmniDiceTechnique, CurrentEventRo::ModifyAction(a)) => {
             a.action_kind == 3
                 && a.cost.dice_total() > 0
                 && check_relative(caller_uid, caller_area, a.caller_uid, a.caller_area, listen)
@@ -193,7 +314,7 @@ pub fn eval_detailed_event(
         // Damage / Heal / ZeroHealth inline modifiers (`runtime/skill.ts:305-381`)
         (
             DetailedEvent::ModifySkillDamageType,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 via, from_reaction, ..
             }),
         ) => {
@@ -209,7 +330,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::IncreaseDamage,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 via,
                 target_area,
                 is_self_debuff,
@@ -228,7 +349,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::IncreaseSkillDamage | DetailedEvent::MultiplySkillDamage,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 via,
                 from_reaction,
                 is_self_debuff,
@@ -248,7 +369,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::IncreaseTechniqueDamage,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 via,
                 from_reaction,
                 is_self_debuff,
@@ -268,7 +389,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::IncreaseDamaged | DetailedEvent::MultiplyDamaged,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 target_uid,
                 target_area,
                 ..
@@ -276,7 +397,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::DecreaseDamaged,
-            CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+            CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                 target_uid,
                 target_area,
                 base_value,
@@ -292,7 +413,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::CancelHealed | DetailedEvent::DecreaseHealed,
-            CurrentEvent::Inline(InlineEventArg::ModifyHeal {
+            CurrentEventRo::Inline(InlineEventArg::ModifyHeal {
                 target_uid,
                 target_area,
                 ..
@@ -300,7 +421,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::BeforeDefeated,
-            CurrentEvent::Inline(InlineEventArg::ModifyZeroHealth {
+            CurrentEventRo::Inline(InlineEventArg::ModifyZeroHealth {
                 target_uid,
                 target_area,
                 ..
@@ -308,7 +429,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::ModifyReaction,
-            CurrentEvent::Inline(InlineEventArg::ModifyReaction {
+            CurrentEventRo::Inline(InlineEventArg::ModifyReaction {
                 target_uid,
                 target_area,
                 ..
@@ -316,7 +437,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::CancelConsumeNightsoul,
-            CurrentEvent::Inline(InlineEventArg::ModifyChangeVariable {
+            CurrentEventRo::Inline(InlineEventArg::ModifyChangeVariable {
                 entity_uid,
                 entity_area,
                 var_id,
@@ -334,15 +455,15 @@ pub fn eval_detailed_event(
             | DetailedEvent::RoundEnd
             | DetailedEvent::ActionPhase
             | DetailedEvent::EndPhase,
-            CurrentEvent::Queued(QueuedEventV2::SimplePhase { .. }),
+            CurrentEventRo::Queued(QueuedEventV2::SimplePhase { .. }),
         ) => true,
         (
             DetailedEvent::BeforeAction | DetailedEvent::DeclareEnd,
-            CurrentEvent::Queued(QueuedEventV2::SimplePhase { who, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::SimplePhase { who, .. }),
         ) => listen == ListenTo::All || caller_area.who == *who,
         (
             DetailedEvent::ReplaceActionBySkill,
-            CurrentEvent::Queued(QueuedEventV2::SimplePhase { who, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::SimplePhase { who, .. }),
         ) => {
             let p = &state.players[*who as usize];
             let act_uid = p.active_char_uid;
@@ -353,15 +474,15 @@ pub fn eval_detailed_event(
             };
             check_relative(caller_uid, caller_area, act_uid, act_area, listen)
         }
-        (DetailedEvent::Action, CurrentEvent::Queued(QueuedEventV2::Action { who, .. })) => {
+        (DetailedEvent::Action, CurrentEventRo::Queued(QueuedEventV2::Action { who, .. })) => {
             listen == ListenTo::All || caller_area.who == *who
         }
-        (DetailedEvent::PlayCard, CurrentEvent::Queued(QueuedEventV2::PlayCard { who, .. })) => {
+        (DetailedEvent::PlayCard, CurrentEventRo::Queued(QueuedEventV2::PlayCard { who, .. })) => {
             listen == ListenTo::All || caller_area.who == *who
         }
         (
             DetailedEvent::BeforeSkill | DetailedEvent::UseSkill,
-            CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
             !reg.skill(via.skill_idx)
                 .and_then(|s| s.init_cfg)
@@ -377,7 +498,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::BeforeTechnique | DetailedEvent::UseTechnique,
-            CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
             !reg.skill(via.skill_idx)
                 .and_then(|s| s.init_cfg)
@@ -393,7 +514,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::UseSkillOrTechnique,
-            CurrentEvent::Queued(QueuedEventV2::UseSkill { via, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::UseSkill { via, .. }),
         ) => {
             !reg.skill(via.skill_idx)
                 .and_then(|s| s.init_cfg)
@@ -409,7 +530,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::SwitchActive,
-            CurrentEvent::Queued(QueuedEventV2::SwitchActive {
+            CurrentEventRo::Queued(QueuedEventV2::SwitchActive {
                 who,
                 from_uid,
                 to_uid,
@@ -428,7 +549,7 @@ pub fn eval_detailed_event(
         // Cards & Lifecycle (`runtime/skill.ts:453-604`)
         (
             DetailedEvent::Discard,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
+            CurrentEventRo::Queued(QueuedEventV2::Dispose {
                 entity_area,
                 reason,
                 ..
@@ -439,7 +560,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::DiscardOrTuneCard,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
+            CurrentEventRo::Queued(QueuedEventV2::Dispose {
                 entity_area,
                 reason,
                 ..
@@ -452,7 +573,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::SelfDiscard,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
+            CurrentEventRo::Queued(QueuedEventV2::Dispose {
                 entity_uid, reason, ..
             }),
         ) => {
@@ -461,11 +582,11 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::SelfEnter,
-            CurrentEvent::Queued(QueuedEventV2::Enter { entity_uid, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::Enter { entity_uid, .. }),
         ) => *entity_uid == caller_uid,
         (
             DetailedEvent::EntityEnter,
-            CurrentEvent::Queued(QueuedEventV2::Enter {
+            CurrentEventRo::Queued(QueuedEventV2::Enter {
                 entity_uid,
                 entity_area,
                 ..
@@ -473,11 +594,11 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *entity_uid, *entity_area, listen),
         (
             DetailedEvent::SelfDispose,
-            CurrentEvent::Queued(QueuedEventV2::Dispose { entity_uid, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::Dispose { entity_uid, .. }),
         ) => *entity_uid == caller_uid,
         (
             DetailedEvent::EntityDispose,
-            CurrentEvent::Queued(QueuedEventV2::Dispose {
+            CurrentEventRo::Queued(QueuedEventV2::Dispose {
                 entity_uid,
                 entity_area,
                 reason,
@@ -491,11 +612,11 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::SelfActivated,
-            CurrentEvent::Queued(QueuedEventV2::EntrySettled { entity_uid, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::EntrySettled { entity_uid, .. }),
         ) => *entity_uid == caller_uid,
         (
             DetailedEvent::SelfHandCardInserted,
-            CurrentEvent::Queued(QueuedEventV2::EntrySettled {
+            CurrentEventRo::Queued(QueuedEventV2::EntrySettled {
                 entity_uid,
                 entity_area,
                 ..
@@ -510,7 +631,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::HandCardInserted,
-            CurrentEvent::Queued(QueuedEventV2::EntrySettled {
+            CurrentEventRo::Queued(QueuedEventV2::EntrySettled {
                 entity_uid,
                 entity_area,
                 overflowed,
@@ -527,7 +648,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::DrawCard,
-            CurrentEvent::Queued(QueuedEventV2::EntrySettled {
+            CurrentEventRo::Queued(QueuedEventV2::EntrySettled {
                 entity_uid,
                 entity_area,
                 from_drawn,
@@ -548,7 +669,7 @@ pub fn eval_detailed_event(
         // Damage / Heal / Defeated queued events
         (
             DetailedEvent::DealDamage,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: false,
                 damage_set,
                 ..
@@ -564,7 +685,7 @@ pub fn eval_detailed_event(
         }),
         (
             DetailedEvent::SkillDamage,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: false,
                 damage_set,
                 ..
@@ -581,7 +702,7 @@ pub fn eval_detailed_event(
         }),
         (
             DetailedEvent::Damaged,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: false,
                 target_uid,
                 target_area,
@@ -590,7 +711,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::Healed,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: true,
                 target_uid,
                 target_area,
@@ -599,7 +720,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::DamagedOrHealed,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 target_uid,
                 target_area,
                 ..
@@ -607,7 +728,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::Defeated,
-            CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                 is_heal: false,
                 target_uid,
                 target_area,
@@ -620,7 +741,7 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::Reaction,
-            CurrentEvent::Queued(QueuedEventV2::Reaction {
+            CurrentEventRo::Queued(QueuedEventV2::Reaction {
                 target_uid,
                 target_area,
                 ..
@@ -628,7 +749,7 @@ pub fn eval_detailed_event(
         ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
         (
             DetailedEvent::DealReaction,
-            CurrentEvent::Queued(QueuedEventV2::Reaction { via, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::Reaction { via, .. }),
         ) => check_relative(
             caller_uid,
             caller_area,
@@ -639,7 +760,7 @@ pub fn eval_detailed_event(
         // Resources & Variables
         (
             DetailedEvent::GenerateDice,
-            CurrentEvent::Queued(QueuedEventV2::GenerateDice { who, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::GenerateDice { who, .. }),
         ) => listen == ListenTo::All || caller_area.who == *who,
         (
             DetailedEvent::ConsumeNightsoul
@@ -648,7 +769,7 @@ pub fn eval_detailed_event(
             | DetailedEvent::GainUsage
             | DetailedEvent::ConsumeEffect
             | DetailedEvent::GainEffect,
-            CurrentEvent::Queued(QueuedEventV2::ChangeVariable {
+            CurrentEventRo::Queued(QueuedEventV2::ChangeVariable {
                 entity_uid,
                 entity_area,
                 var_id,
@@ -670,15 +791,16 @@ pub fn eval_detailed_event(
         }
         (
             DetailedEvent::SelectCard,
-            CurrentEvent::Queued(QueuedEventV2::SelectCardDone { who, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::SelectCardDone { who, .. }),
         ) => listen == ListenTo::All || caller_area.who == *who,
         (
             DetailedEvent::SelectOption,
-            CurrentEvent::Queued(QueuedEventV2::SelectOptionDone { who, .. }),
+            CurrentEventRo::Queued(QueuedEventV2::SelectOptionDone { who, .. }),
         ) => listen == ListenTo::All || caller_area.who == *who,
-        (DetailedEvent::Adventure, CurrentEvent::Queued(QueuedEventV2::Adventure { who, .. })) => {
-            listen == ListenTo::All || caller_area.who == *who
-        }
+        (
+            DetailedEvent::Adventure,
+            CurrentEventRo::Queued(QueuedEventV2::Adventure { who, .. }),
+        ) => listen == ListenTo::All || caller_area.who == *who,
         _ => false,
     }
 }
@@ -1648,6 +1770,7 @@ impl<'a> EngineCtx<'a> {
             hit,
         );
         let bit = 1u8 << slot_idx;
+        self.batch.touched_damage_mask |= bit;
         if old_hp > 0 && new_hp == 0 {
             self.batch.pending_zero_health_mask |= bit;
         }
@@ -2216,6 +2339,169 @@ impl<'a> EngineCtx<'a> {
     }
 
     /// Evaluate all built-in + user filters for a skill (`TriggeredSkillModel.buildFilter`).
+    #[inline]
+    pub fn eval_skill_filter(&self, skill_idx: SkillIdx) -> bool {
+        self.as_filter_ctx().eval_skill_filter(skill_idx)
+    }
+}
+
+impl<'a> FilterCtx<'a> {
+    #[inline]
+    pub fn query(&self, query_id: QueryIdx, params: &[i32]) -> EntityList {
+        run_compiled_query(self.reg, self.state, self.self_who, query_id, params)
+    }
+
+    #[inline]
+    pub fn var_get(&self, uid: Uid, var_id: VarId) -> i32 {
+        get_var_raw(self.reg, self.state, uid, var_id).unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn find_char_pos(&self, uid: Uid) -> Option<(u8, usize)> {
+        if uid.is_none() {
+            return None;
+        }
+        for who in 0..2u8 {
+            for (slot, ch) in self.state.players[who as usize]
+                .characters
+                .iter()
+                .enumerate()
+            {
+                if ch.uid == uid {
+                    return Some((who, slot));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn self_char_official_id(&self) -> u32 {
+        if let Some((who, slot)) = self.find_char_pos(self.self_uid) {
+            let didx = self.state.players[who as usize].characters[slot].def_idx;
+            return self.reg.characters[didx as usize].official_id;
+        }
+        if let Some(info) = find_entity_info(self.reg, self.state, self.self_uid)
+            && info.area.host_uid.is_some()
+            && let Some((who, slot)) = self.find_char_pos(info.area.host_uid)
+        {
+            let didx = self.state.players[who as usize].characters[slot].def_idx;
+            return self.reg.characters[didx as usize].official_id;
+        }
+        0
+    }
+
+    pub fn count_of_skill_by_def(&self, char_official_id: u32, skill_official_id: u32) -> i32 {
+        let Some(char_def) = self.reg.find_char(char_official_id) else {
+            return 0;
+        };
+        let mut cnt = 0i32;
+        for entry in self.state.players[self.self_who as usize]
+            .round_skill_log
+            .iter()
+        {
+            if entry.char_def_idx == char_def
+                && entry.skill_idx != INVALID_SKILL
+                && (skill_official_id == 0
+                    || self.reg.skills[entry.skill_idx as usize].official_id == skill_official_id)
+            {
+                cnt += 1;
+            }
+        }
+        cnt
+    }
+
+    pub fn is_in_initial_pile(&self, who: u8, card_uid: Uid) -> bool {
+        let def_opt = find_entity_info(self.reg, self.state, card_uid)
+            .map(|i| i.def_idx)
+            .or_else(|| {
+                self.state
+                    .players
+                    .iter()
+                    .find_map(|p| p.removed_entities.iter().find(|r| r.uid == card_uid))
+                    .map(|r| r.def_idx)
+            });
+        def_opt.is_some_and(|didx| {
+            self.state.players[who as usize]
+                .initial_pile_defs
+                .as_slice()
+                .contains(&didx)
+        })
+    }
+
+    #[inline]
+    pub fn check_is_charged(&self) -> bool {
+        if self.is_charged_use {
+            return true;
+        }
+        match self.event {
+            CurrentEventRo::ModifyAction(a) => a.is_charged,
+            CurrentEventRo::Queued(QueuedEventV2::UseSkill { is_charged, .. }) => *is_charged,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub fn check_is_plunging(&self) -> bool {
+        if self.is_plunging_use {
+            return true;
+        }
+        match self.event {
+            CurrentEventRo::ModifyAction(a) => a.is_plunging,
+            CurrentEventRo::Queued(QueuedEventV2::UseSkill { is_plunging, .. }) => *is_plunging,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub fn check_is_used_plunging(&self) -> bool {
+        if let CurrentEventRo::Queued(QueuedEventV2::UseSkill { who, via, .. }) = self.event {
+            return super::resolver::is_charged_plunging(
+                self.reg,
+                self.state,
+                *who,
+                via.skill_idx,
+                PlungingKind::Consumed,
+            )
+            .1;
+        }
+        self.check_is_plunging()
+    }
+
+    pub fn is_self_dispose_caused_by_defeated(&self) -> bool {
+        if let CurrentEventRo::Queued(QueuedEventV2::Dispose { entity_area, .. }) = self.event {
+            let host = entity_area.host_uid;
+            if host.is_some() {
+                return self.state.players[entity_area.who as usize]
+                    .phase_damage_log
+                    .iter()
+                    .any(|r| r.target_uid == host && (r.flags & 1) != 0);
+            }
+        }
+        false
+    }
+
+    pub fn remaining_support_count(&self, who: u8) -> i32 {
+        (MAX_SUPPORTS - self.state.players[who as usize].supports.len()) as i32
+    }
+
+    pub fn current_event_as_custom_arg(&self) -> CustomArgV2 {
+        match self.event {
+            CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
+                is_heal: false,
+                damage_set,
+                cause_defeated,
+                ..
+            }) => CustomArgV2::DamageSet(*damage_set, *cause_defeated),
+            CurrentEventRo::Queued(QueuedEventV2::Dispose { entity_uid, .. })
+            | CurrentEventRo::Queued(QueuedEventV2::Enter { entity_uid, .. })
+            | CurrentEventRo::Queued(QueuedEventV2::EntrySettled { entity_uid, .. }) => {
+                CustomArgV2::Uid(*entity_uid)
+            }
+            _ => CustomArgV2::None,
+        }
+    }
+
+    /// Evaluate all built-in + user filters for a skill (`TriggeredSkillModel.buildFilter`).
     pub fn eval_skill_filter(&self, skill_idx: SkillIdx) -> bool {
         let sk = &self.reg.skills[skill_idx as usize];
         // Extension mutator skills always fire when extension is active
@@ -2289,7 +2575,7 @@ impl<'a> EngineCtx<'a> {
                 sk,
                 self.self_uid,
                 caller_area,
-                &self.event,
+                self.event,
             ) {
                 return false;
             }
@@ -2308,11 +2594,11 @@ impl<'a> EngineCtx<'a> {
         // Builtin-specific filters
         match sk.builtin {
             BuiltinSkill::Shield { is_combat_status } if is_combat_status => {
-                if let CurrentEvent::Inline(InlineEventArg::ModifyDamage {
+                if let CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
                     target_uid,
                     target_area,
                     ..
-                }) = &self.event
+                }) = self.event
                     && self.state.players[target_area.who as usize].active_char_uid != *target_uid
                 {
                     return false;
@@ -2321,8 +2607,8 @@ impl<'a> EngineCtx<'a> {
             BuiltinSkill::PrepareSwitch => {
                 let master = find_entity_info(self.reg, self.state, self.self_uid)
                     .map_or(Uid::NONE, |i| i.area.host_uid);
-                if let CurrentEvent::Queued(QueuedEventV2::SwitchActive { from_uid, .. }) =
-                    &self.event
+                if let CurrentEventRo::Queued(QueuedEventV2::SwitchActive { from_uid, .. }) =
+                    self.event
                 {
                     if *from_uid != master {
                         return false;
@@ -2332,7 +2618,7 @@ impl<'a> EngineCtx<'a> {
                 }
             }
             BuiltinSkill::HintSwirled => {
-                let ok = if let CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+                let ok = if let CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                     is_heal: false,
                     damage_set,
                     ..
@@ -2354,7 +2640,7 @@ impl<'a> EngineCtx<'a> {
                 }
             }
             BuiltinSkill::HintChpeDamaged => {
-                let ok = if let CurrentEvent::Queued(QueuedEventV2::DamageOrHeal {
+                let ok = if let CurrentEventRo::Queued(QueuedEventV2::DamageOrHeal {
                     is_heal: false,
                     damage_set,
                     ..
@@ -2437,7 +2723,9 @@ impl<'a> EngineCtx<'a> {
         // Compiled GTS user `when` / `filter` predicate
         sk.filter_idx == INVALID_FILTER || run_compiled_filter(self, sk.filter_idx)
     }
+}
 
+impl<'a> EngineCtx<'a> {
     /// Execute skill preOperations -> builtin/hook -> postOperations (exact `SkillModel.buildAction`).
     pub fn run_skill_with_lifecycle(&mut self, skill_idx: SkillIdx) {
         let sk = self.reg.skills[skill_idx as usize];

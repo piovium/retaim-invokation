@@ -2425,7 +2425,8 @@ export async function emitRegistryAndQueries(
 
   // Emit constants.rs, filters.rs, hooks.rs, hooks_0..7.rs first so we get filter_idx/hook_idx/staged_hooks!
   fs.mkdirSync(outDir, { recursive: true });
-  const { filterIdxBySkillKey, hookIdxBySkillKey, stagedHooksByEntId } = emitHooksAndFilters(
+  const { filterIdxBySkillKey, hookIdxBySkillKey, stagedHooksByEntId, pureRoModifySkillKeys } =
+    emitHooksAndFilters(
     ir,
     {
       skills,
@@ -2900,6 +2901,9 @@ export async function emitRegistryAndQueries(
     }
 
     const skKey = `${sk.mainId}.${sk.subId}`;
+    if (pureRoModifySkillKeys.has(skKey)) {
+      flags |= 128;
+    }
     const fidx = filterIdxBySkillKey.has(skKey)
       ? `${filterIdxBySkillKey.get(skKey)}u16`
       : "INVALID_FILTER";

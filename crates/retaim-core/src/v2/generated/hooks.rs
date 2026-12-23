@@ -8,7 +8,7 @@
 use super::constants::*;
 use crate::v2::context::EngineCtx;
 use crate::v2::defs::*;
-use crate::v2::events::{CustomArgV2, PlayTargetMode};
+use crate::v2::events::{CustomArgV2, ModifyActionArg, PlayTargetMode};
 use crate::v2::hook_rt::*;
 use crate::v2::primitives::*;
 use crate::v2::query_rt::*;
@@ -2283,6 +2283,29 @@ pub fn run_compiled_hook(ctx: &mut EngineCtx<'_>, hook_idx: HookIdx) {
         2264 => super::hooks_0::hook_2264(ctx),
         2265 => super::hooks_1::hook_2265(ctx),
         _ => {}
+    }
+}
+
+/// AOT-verified zero-copy fast path for pure-RO `ModifyAction` hooks (mutates `arg` only).
+#[inline]
+pub fn run_pure_modify_action(hook_idx: HookIdx, arg: &mut ModifyActionArg) -> bool {
+    match hook_idx {
+        7 | 9 | 688 | 701 | 820 | 885 | 892 | 938 | 1005 | 1021 | 1212 | 1222 | 1234 | 1313 | 1323 | 1379 | 1408 | 1412 | 1419 | 1460 | 1496 | 1515 | 1535 | 1537 | 1544 | 1561 | 1564 | 1570 | 1676 | 1677 | 1679 | 1680 | 1707 | 1753 | 1760 | 1766 | 1770 | 1772 | 1832 | 1839 | 1855 | 1868 | 2058 => { arg.deduct_omni_cost(1u8); true }
+        8 | 103 | 896 | 901 | 905 | 909 | 913 | 992 | 1499 | 1516 | 1820 => { arg.set_fast_action(); true }
+        666 | 1732 | 1733 => { arg.deduct_cost(DiceKind::from_u8(1u8), 1u8); true }
+        703 | 1281 | 1310 | 1660 => { arg.deduct_void_cost(2u8); true }
+        785 | 787 | 795 | 1250 | 1738 | 1739 => { arg.deduct_cost(DiceKind::from_u8(3u8), 1u8); true }
+        841 | 864 | 866 | 887 | 930 | 1001 | 1203 | 1236 | 1296 | 1312 | 1403 | 1555 | 1557 | 1586 | 1725 | 1769 => { arg.deduct_void_cost(1u8); true }
+        853 | 1075 | 1351 | 1396 | 1397 | 1418 | 1484 | 1527 | 1529 | 1541 | 1566 | 1574 | 1827 | 1838 => { arg.deduct_omni_cost(2u8); true }
+        893 | 1744 | 1745 => { arg.deduct_cost(DiceKind::from_u8(5u8), 1u8); true }
+        987 | 1747 | 1748 => { arg.deduct_cost(DiceKind::from_u8(6u8), 1u8); true }
+        1119 | 1121 | 1161 | 1531 => { arg.add_cost(DiceKind::from_u8(0u8), 1u8); true }
+        1123 => { arg.add_cost(DiceKind::from_u8(8u8), 1u8); true }
+        1424 => { arg.deduct_omni_cost(3u8); true }
+        1735 | 1736 => { arg.deduct_cost(DiceKind::from_u8(2u8), 1u8); true }
+        1741 | 1742 => { arg.deduct_cost(DiceKind::from_u8(4u8), 1u8); true }
+        1750 | 1751 => { arg.deduct_cost(DiceKind::from_u8(7u8), 1u8); true }
+        _ => false,
     }
 }
 

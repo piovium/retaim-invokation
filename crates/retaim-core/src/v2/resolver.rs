@@ -7,7 +7,7 @@
 
 use crate::fixed_vec::FixedVec;
 
-use super::context::{CurrentEvent, EngineCtx, collect_all_skills_v2};
+use super::context::{CurrentEvent, CurrentEventRo, EngineCtx, FilterCtx, collect_all_skills_v2};
 use super::defs::{FoodMode, RegistryV2};
 use super::events::{
     ContFrame, EventBatchV2, PlayTargetMode, QueuedEventV2, SkillRef, TriggerEntry,
@@ -736,24 +736,21 @@ pub fn find_replacement_skill(
         trigger: TriggerOn::ReplaceAction,
         who,
     };
-    let mut dummy_batch = EventBatchV2::default();
     for &entry in listeners.iter() {
         let skill_ref = build_listener_skill_ref(reg, state, entry, Some(&ev));
-        let ctx = EngineCtx {
+        let ctx = FilterCtx {
             reg,
             state,
-            batch: &mut dummy_batch,
             skill_ref,
             self_uid: skill_ref.caller_uid,
             self_who: skill_ref.caller_area.who,
             targets: [Uid::NONE; 2],
             target_len: 0,
-            event: CurrentEvent::Queued(&ev),
+            event: CurrentEventRo::Queued(&ev),
             from_reaction: None,
             is_charged_use: false,
             is_plunging_use: false,
             is_preview: false,
-            preview_aborted: false,
         };
         if ctx.eval_skill_filter(entry.skill_idx) {
             return Some(skill_ref);
@@ -770,6 +767,7 @@ pub fn resolve_skill_into_stack(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch_slot: &mut Option<EventBatchV2>,
     skill_ref: SkillRef,
     targets: [Uid; 2],
     target_len: u8,
@@ -785,12 +783,13 @@ pub fn resolve_skill_into_stack(
     let pre_caller_def = skill_ref.caller_def_idx;
     let caller_who = skill_ref.caller_area.who;
 
-    let mut batch = EventBatchV2::default();
+    let batch = batch_slot.get_or_insert_with(EventBatchV2::default);
+    batch.reset();
     {
         let mut ctx = EngineCtx {
             reg,
             state,
-            batch: &mut batch,
+            batch,
             skill_ref,
             self_uid: skill_ref.caller_uid,
             self_who: caller_who,
@@ -872,16 +871,18 @@ pub fn run_switch_active_immediate(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch_slot: &mut Option<EventBatchV2>,
     who: u8,
     target_uid: Uid,
     fast: Option<bool>,
 ) {
-    let mut batch = EventBatchV2::default();
+    let batch = batch_slot.get_or_insert_with(EventBatchV2::default);
+    batch.reset();
     {
         let mut ctx = EngineCtx {
             reg,
             state,
-            batch: &mut batch,
+            batch,
             skill_ref: SkillRef::default(),
             self_uid: Uid::NONE,
             self_who: who,
@@ -1072,6 +1073,7 @@ pub fn step_resolver_frame(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch: &mut Option<EventBatchV2>,
 ) -> ResolverStep {
     if state.is_terminal() {
         stack.clear();
@@ -1085,7 +1087,7 @@ pub fn step_resolver_frame(
 
     // Check if a deferred step is ready at the current frame depth.
     if let Some(step) = stack.pop_deferred_ready() {
-        return handle_internal_deferred(reg, state, stack, step);
+        return handle_internal_deferred(reg, state, stack, batch, step);
     }
 
     let Some(top) = stack.top_frame().copied() else {
@@ -1110,7 +1112,7 @@ pub fn step_resolver_frame(
             {
                 *cur_ref = ev_cur + 1;
             }
-            dispatch_queued_event(reg, state, stack, event)
+            dispatch_queued_event(reg, state, stack, batch, event)
         }
         ContFrame::IterTriggers {
             event,
@@ -1136,31 +1138,27 @@ pub fn step_resolver_frame(
                 *cur_ref = trig_cur + 1;
             }
             let skill_ref = build_listener_skill_ref(reg, state, entry, Some(&event));
-            let passes = {
-                let mut dummy_batch = EventBatchV2::default();
-                let ctx = EngineCtx {
-                    reg,
-                    state,
-                    batch: &mut dummy_batch,
-                    skill_ref,
-                    self_uid: skill_ref.caller_uid,
-                    self_who: skill_ref.caller_area.who,
-                    targets: [Uid::NONE; 2],
-                    target_len: 0,
-                    event: CurrentEvent::Queued(&event),
-                    from_reaction: None,
-                    is_charged_use: false,
-                    is_plunging_use: false,
-                    is_preview: false,
-                    preview_aborted: false,
-                };
-                ctx.eval_skill_filter(entry.skill_idx)
-            };
+            let passes = FilterCtx {
+                reg,
+                state,
+                skill_ref,
+                self_uid: skill_ref.caller_uid,
+                self_who: skill_ref.caller_area.who,
+                targets: [Uid::NONE; 2],
+                target_len: 0,
+                event: CurrentEventRo::Queued(&event),
+                from_reaction: None,
+                is_charged_use: false,
+                is_plunging_use: false,
+                is_preview: false,
+            }
+            .eval_skill_filter(entry.skill_idx);
             if passes {
                 resolve_skill_into_stack(
                     reg,
                     state,
                     stack,
+                    batch,
                     skill_ref,
                     [Uid::NONE; 2],
                     0,
@@ -1242,7 +1240,7 @@ pub fn step_resolver_frame(
             if chosen_slot[cur as usize] != 255 {
                 let target_uid =
                     state.players[cur as usize].characters[chosen_slot[cur as usize] as usize].uid;
-                run_switch_active_immediate(reg, state, stack, cur, target_uid, None);
+                run_switch_active_immediate(reg, state, stack, batch, cur, target_uid, None);
             }
             ResolverStep::Continue
         }
@@ -1258,6 +1256,7 @@ fn handle_internal_deferred(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch: &mut Option<EventBatchV2>,
     step: DeferredStep,
 ) -> ResolverStep {
     match step {
@@ -1268,7 +1267,7 @@ fn handle_internal_deferred(
         }
         DeferredStep::SwitchActiveImmediate { who, slot, fast } => {
             let target_uid = state.players[who as usize].characters[slot as usize].uid;
-            run_switch_active_immediate(reg, state, stack, who, target_uid, fast);
+            run_switch_active_immediate(reg, state, stack, batch, who, target_uid, fast);
             ResolverStep::Continue
         }
         DeferredStep::EmitSingleEvent(ev) => {
@@ -1299,6 +1298,7 @@ fn handle_internal_deferred(
                 reg,
                 state,
                 stack,
+                batch,
                 skill_ref,
                 targets,
                 target_len,
@@ -1342,6 +1342,7 @@ fn handle_internal_deferred(
                 reg,
                 state,
                 stack,
+                batch,
                 who,
                 card_uid,
                 card_def,
@@ -1361,6 +1362,7 @@ pub fn execute_play_card_body(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch: &mut Option<EventBatchV2>,
     who: u8,
     card_uid: Uid,
     card_def: DefIdx,
@@ -1389,7 +1391,7 @@ pub fn execute_play_card_body(
         ..SkillRef::default()
     };
     resolve_skill_into_stack(
-        reg, state, stack, skill_ref, targets, target_len, None, false, false,
+        reg, state, stack, batch, skill_ref, targets, target_len, None, false, false,
     );
 }
 
@@ -1397,6 +1399,7 @@ fn dispatch_queued_event(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch: &mut Option<EventBatchV2>,
     event: QueuedEventV2,
 ) -> ResolverStep {
     match event {
@@ -1467,7 +1470,16 @@ fn dispatch_queued_event(
             target_mode,
             ..
         } => {
-            handle_request_play_card(reg, state, stack, who, card_uid, via_select, target_mode);
+            handle_request_play_card(
+                reg,
+                state,
+                stack,
+                batch,
+                who,
+                card_uid,
+                via_select,
+                target_mode,
+            );
             ResolverStep::Continue
         }
         QueuedEventV2::RequestTriggerEndPhaseSkill { target_uid, .. } => {
@@ -1644,10 +1656,12 @@ fn handle_request_use_skill(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_request_play_card(
     reg: &RegistryV2,
     state: &mut GameStateV2,
     stack: &mut ContStack,
+    batch: &mut Option<EventBatchV2>,
     who: u8,
     card_uid: Uid,
     via_select: bool,
@@ -1688,22 +1702,19 @@ fn handle_request_play_card(
     };
 
     let chosen_target = if let PlayTargetMode::Explicit(t_uids, t_len) = target_mode {
-        let mut dummy_batch = EventBatchV2::default();
-        let ctx = EngineCtx {
+        let ctx = FilterCtx {
             reg,
             state,
-            batch: &mut dummy_batch,
             skill_ref,
             self_uid: card_uid,
             self_who: who,
             targets: t_uids,
             target_len: t_len,
-            event: CurrentEvent::None,
+            event: CurrentEventRo::None,
             from_reaction: None,
             is_charged_use: false,
             is_plunging_use: false,
             is_preview: false,
-            preview_aborted: false,
         };
         if ctx.eval_skill_filter(play_skill) {
             Some((t_uids, t_len))
@@ -1714,22 +1725,19 @@ fn handle_request_play_card(
         let candidates = get_play_card_target_candidates(reg, state, who, card_def, play_skill);
         let mut valid_cands = FixedVec::<([Uid; 2], u8), 32>::new();
         for &(t_uids, t_len) in candidates.iter() {
-            let mut dummy_batch = EventBatchV2::default();
-            let ctx = EngineCtx {
+            let ctx = FilterCtx {
                 reg,
                 state,
-                batch: &mut dummy_batch,
                 skill_ref,
                 self_uid: card_uid,
                 self_who: who,
                 targets: t_uids,
                 target_len: t_len,
-                event: CurrentEvent::None,
+                event: CurrentEventRo::None,
                 from_reaction: None,
                 is_charged_use: false,
                 is_plunging_use: false,
                 is_preview: false,
-                preview_aborted: false,
             };
             if ctx.eval_skill_filter(play_skill) {
                 valid_cands.push((t_uids, t_len));
@@ -1778,6 +1786,7 @@ fn handle_request_play_card(
             reg,
             state,
             stack,
+            batch,
             who,
             card_uid,
             card_def,
