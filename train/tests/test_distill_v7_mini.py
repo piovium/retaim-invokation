@@ -20,12 +20,21 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 import distill_v7_mini as distill
 
-from retaim_train.model import ACTION_SPACE_SIZE
+from retaim_train import _retaim_native as native
+from retaim_train.model import (
+    ACTION_SPACE_SIZE,
+    ACTOR_OBS_DIM,
+    CHAR_EQUIP_SLOTS,
+    HL_NUM_BINS,
+    NUM_ENTITY_TOKENS,
+    PRIVILEGED_DIM,
+)
 from retaim_train.model_v7 import (
     RetaimNetV7,
     RetaimNetV7Config,
     load_and_verify_safetensors_v7,
 )
+from retaim_train.train import alloc_step_host_buf
 
 
 class TestDistillV7Mini(unittest.TestCase):
@@ -124,6 +133,95 @@ class TestDistillV7Mini(unittest.TestCase):
             self.assertTrue(Path(summary_2["out_ema"]).is_file())
             self.assertEqual(summary_2["teacher_cfg"]["d_model"], "32")
             self.assertEqual(summary_2["student_cfg"]["d_model"], "32")
+
+    def test_cli_defaults_and_reject_reduce_overhead(self) -> None:
+        cfg = distill.parse_args([])
+        self.assertEqual(cfg.attn_backend, "hybrid")
+        self.assertEqual(cfg.compile_mode, "default")
+        with self.assertRaises(SystemExit):
+            distill.parse_args(["--compile", "reduce-overhead"])
+
+    def test_collect_fp32_tlp_and_callable_hooks(self) -> None:
+        t_cfg = RetaimNetV7Config.v7_locked(
+            d_model=32, n_heads=2, n_layers=1, r0_d_model=32, r0_n_heads=2, r0_n_layers=1, attn_backend="math"
+        )
+        teacher = RetaimNetV7(t_cfg).eval()
+        student = RetaimNetV7(t_cfg).eval()
+        calls = {"teacher": 0, "student": 0}
+
+        def t_fwd(*args):
+            calls["teacher"] += 1
+            return teacher.forward_all(*args)
+
+        def s_pol(*args):
+            calls["student"] += 1
+            return student.forward_policy(*args)
+
+        env = native.PyBatchEnv(4, 11, 0.0, None, 0.0, 0.0, None, 0.0, 1.0)
+        root_buf, root_ptrs = alloc_step_host_buf(4, is_bf16=False, pin=False)
+        env.encode_all_into_ptrs(root_ptrs)
+        cfg = distill.DistillConfig(
+            num_envs=4,
+            rollout_steps=2,
+            rounds=3,
+            student_rollout_ratio=0.5,
+            precision="bf16",
+            attn_backend="math",
+            compile_mode="none",
+        )
+        batch, _ = distill.collect_distill_round(
+            env,
+            teacher,
+            t_cfg,
+            student,
+            root_buf,
+            root_ptrs,
+            cfg,
+            round_idx=3,
+            device=torch.device("cpu"),
+            amp_dtype=torch.bfloat16,
+            teacher_forward_all=t_fwd,
+            student_forward_policy=s_pol,
+        )
+        assert batch["t_lp"] is not None
+        self.assertEqual(batch["t_lp"].dtype, torch.float32)
+        self.assertEqual(calls["teacher"], 2)
+        self.assertEqual(calls["student"], 2)
+
+        belief_col_w = torch.full((1, 32), 1.0 / 32.0, dtype=torch.float32)
+        loss, metrics = distill.compute_distill_loss(
+            student.forward_all,
+            torch.zeros((2, ACTOR_OBS_DIM), dtype=torch.float32),
+            torch.zeros((2, NUM_ENTITY_TOKENS), dtype=torch.int32),
+            torch.zeros((2, CHAR_EQUIP_SLOTS), dtype=torch.int32),
+            torch.zeros((2, PRIVILEGED_DIM), dtype=torch.float32),
+            torch.ones((2, ACTION_SPACE_SIZE), dtype=torch.float32),
+            torch.zeros((2, ACTION_SPACE_SIZE), dtype=torch.float32),
+            torch.full((2, HL_NUM_BINS), 1.0 / HL_NUM_BINS, dtype=torch.float32),
+            torch.full((2,), 0.5, dtype=torch.float32),
+            torch.full((2,), 0.5, dtype=torch.float32),
+            torch.zeros((2, PRIVILEGED_DIM), dtype=torch.float32),
+            torch.zeros((2, PRIVILEGED_DIM), dtype=torch.float32),
+            torch.zeros((2,), dtype=torch.float32),
+            torch.full((2, 2), 0.5, dtype=torch.float32),
+            torch.full((2, 6), 0.5, dtype=torch.float32),
+            torch.zeros((2, 8), dtype=torch.float32),
+            torch.zeros((2,), dtype=torch.float32),
+            torch.full((2, 4), 0.25, dtype=torch.float32),
+            belief_col_w,
+            policy_temp=1.0,
+            aux_temp=2.0,
+            aux_temp_weight=0.25,
+            teacher_belief_weight=0.70,
+            vf_coef=0.5,
+            belief_coef=0.15,
+            aux_coef=0.05,
+            amp_dtype=None,
+        )
+        self.assertTrue(bool(torch.isfinite(loss).item()))
+        for v in metrics.values():
+            self.assertIsInstance(v, torch.Tensor)
+            self.assertFalse(v.requires_grad)
 
 
 if __name__ == "__main__":

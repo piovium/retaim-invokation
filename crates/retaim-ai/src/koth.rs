@@ -719,7 +719,7 @@ pub fn parse_slots_spec(raw: &str) -> Result<Vec<usize>, String> {
     Ok(out)
 }
 
-/// Exact instant-forfeit predicate (R0 concede, or R1 <= 8 RPCs with 3 alive & >= 24 HP).
+/// Exact instant-forfeit predicate (R0 concede, R1 <= 8 RPCs with 3 alive & >= 24 HP, or R1 0-damage).
 pub fn is_instant_forfeit(
     outcome: &str,
     opp_conceded: bool,
@@ -727,11 +727,15 @@ pub fn is_instant_forfeit(
     rpc_count: usize,
     opp_alive_count: usize,
     opp_total_hp: i64,
+    opp_max_hp: i64,
 ) -> bool {
     outcome == "WIN"
         && opp_conceded
         && (final_round == 0
-            || (final_round == 1 && rpc_count <= 8 && opp_alive_count == 3 && opp_total_hp >= 24))
+            || (final_round == 1
+                && opp_alive_count == 3
+                && ((rpc_count <= 8 && opp_total_hp >= 24)
+                    || (opp_max_hp > 0 && opp_total_hp >= opp_max_hp))))
 }
 
 /// Load `share_id.json` (`{ "<share_id>": <official_id> }`) inverted to `official_id -> share_id`.
@@ -979,6 +983,20 @@ pub fn extract_opponent_deck_from_gamelog_json(
     let last_winner = get_field_ref(store, last_s, "winner").and_then(Value::as_i64);
     let last_round = get_field_ref(store, last_s, "roundNumber").and_then(Value::as_i64);
 
+    let opp_max_hp: i64 = get_field_ref(store, opp0, "characters")
+        .and_then(|v| get_array_ref(store, v))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|ch| {
+                    let vars = get_field_ref(store, ch, "variables")?;
+                    get_field_ref(store, vars, "maxHealth")
+                        .or_else(|| get_field_ref(store, vars, "health"))
+                        .and_then(|h| h.as_i64().or_else(|| h.as_f64().map(|f| f as i64)))
+                        .filter(|&hp| hp > 0)
+                })
+                .sum()
+        })
+        .unwrap_or(0);
     let mut opp_alive_count = 0usize;
     let mut opp_total_hp = 0i64;
     if let Some(opp_chars) = get_field_ref(store, last_s, "players")
@@ -1037,6 +1055,7 @@ pub fn extract_opponent_deck_from_gamelog_json(
         rpc_count,
         opp_alive_count,
         opp_total_hp,
+        opp_max_hp,
     );
 
     let share_code = encode_deck_clean(&characters, &cards, hints.share_id_map)?;
@@ -2537,18 +2556,21 @@ mod tests {
     #[test]
     fn instant_forfeit_edge_cases() {
         // R0 forfeit
-        assert!(is_instant_forfeit("WIN", true, 0, 0, 3, 30));
+        assert!(is_instant_forfeit("WIN", true, 0, 0, 3, 30, 30));
         // R1 boundary: rpc<=8, opp alive==3, HP>=24
-        assert!(is_instant_forfeit("WIN", true, 1, 8, 3, 24));
-        assert!(is_instant_forfeit("WIN", true, 1, 2, 3, 30));
-        // R1 rejects: rpc==9, HP==23, alive==2
-        assert!(!is_instant_forfeit("WIN", true, 1, 9, 3, 30));
-        assert!(!is_instant_forfeit("WIN", true, 1, 5, 3, 23));
-        assert!(!is_instant_forfeit("WIN", true, 1, 5, 2, 24));
-        // Normal R3 win or non-concede or loss
-        assert!(!is_instant_forfeit("WIN", true, 3, 5, 3, 30));
-        assert!(!is_instant_forfeit("WIN", false, 0, 0, 3, 30));
-        assert!(!is_instant_forfeit("LOSS", true, 0, 0, 3, 30));
+        assert!(is_instant_forfeit("WIN", true, 1, 8, 3, 24, 30));
+        assert!(is_instant_forfeit("WIN", true, 1, 2, 3, 30, 30));
+        // R1 0-damage forfeit even past rpc=8 (e.g. #8293 with 32/32 HP at rpc=10)
+        assert!(is_instant_forfeit("WIN", true, 1, 10, 3, 32, 32));
+        // R1 rejects: rpc==9 with damage taken, HP==23, alive==2
+        assert!(!is_instant_forfeit("WIN", true, 1, 9, 3, 29, 30));
+        assert!(!is_instant_forfeit("WIN", true, 1, 5, 3, 23, 30));
+        assert!(!is_instant_forfeit("WIN", true, 1, 5, 2, 24, 30));
+        // Normal R2/R3 win (even full HP) or non-concede or loss
+        assert!(!is_instant_forfeit("WIN", true, 2, 5, 3, 30, 30));
+        assert!(!is_instant_forfeit("WIN", true, 3, 5, 3, 30, 30));
+        assert!(!is_instant_forfeit("WIN", false, 0, 0, 3, 30, 30));
+        assert!(!is_instant_forfeit("LOSS", true, 0, 0, 3, 30, 30));
     }
 
     #[test]

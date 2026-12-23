@@ -20,8 +20,16 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import dr_exit_v7 as dr
 
 from retaim_train import _retaim_native as native
-from retaim_train.model import ACTION_SPACE_SIZE
+from retaim_train.model import (
+    ACTION_SPACE_SIZE,
+    ACTOR_OBS_DIM,
+    CHAR_EQUIP_SLOTS,
+    HL_NUM_BINS,
+    NUM_ENTITY_TOKENS,
+    PRIVILEGED_DIM,
+)
 from retaim_train.model_v7 import (
+    RetaimNetV7,
     RetaimNetV7Config,
     load_and_verify_safetensors_v7,
 )
@@ -228,6 +236,119 @@ class TestDrExitEngine(unittest.TestCase):
             self.assertTrue(inferred.use_r0_hypernet)
             self.assertFalse(inferred.use_sheaf_sdpa)
             self.assertFalse(inferred.use_mini_evoformer)
+
+    def test_cli_defaults_and_reject_reduce_overhead(self) -> None:
+        cfg = dr.parse_args([])
+        self.assertEqual(cfg.attn_backend, "hybrid")
+        self.assertEqual(cfg.compile_mode, "default")
+        with self.assertRaises(SystemExit):
+            dr.parse_args(["--compile", "reduce-overhead"])
+
+    def test_eval_children_compacts_live_rows_with_static_buckets(self) -> None:
+        net_cfg = RetaimNetV7Config.v7_locked(
+            d_model=32, n_heads=2, n_layers=1, r0_d_model=32, r0_n_heads=2, r0_n_layers=1, attn_backend="math"
+        )
+        net = RetaimNetV7(net_cfg).eval()
+        n = 6
+        obs = torch.zeros((n, ACTOR_OBS_DIM), dtype=torch.float32)
+        priv = torch.zeros((n, PRIVILEGED_DIM), dtype=torch.float32)
+        tok = torch.zeros((n, NUM_ENTITY_TOKENS), dtype=torch.int32)
+        eq = torch.zeros((n, CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        mask = torch.ones((n, ACTION_SPACE_SIZE), dtype=torch.float32)
+        for i in range(n):
+            obs[i, 0] = float(i + 1)
+        dones_mixed = torch.tensor([0, 2, 1, 0, 0, 2], dtype=torch.uint8)
+        seen_batch_sizes: list[int] = []
+
+        def fake_boot(c_obs, c_tok, c_eq, c_priv):
+            seen_batch_sizes.append(int(c_obs.shape[0]))
+            return c_obs[:, 0], torch.sigmoid(c_obs[:, 0] * 0.1)
+
+        lp, v_ora, pwin = dr._eval_children_batched(
+            net,
+            obs,
+            priv,
+            tok,
+            eq,
+            mask,
+            dones_mixed,
+            need_policy=False,
+            eval_chunk=8,
+            device=torch.device("cpu"),
+            amp_dtype=None,
+            bootstrap_fn=fake_boot,
+            bucket_size=4,
+        )
+        self.assertIsNone(lp)
+        self.assertEqual(seen_batch_sizes, [4])
+        for live_i in (0, 3, 4):
+            self.assertAlmostEqual(float(v_ora[live_i].item()), float(live_i + 1), places=5)
+            self.assertAlmostEqual(
+                float(pwin[live_i].item()), float(torch.sigmoid(torch.tensor((live_i + 1) * 0.1)).item()), places=5
+            )
+        for dead_i in (1, 2, 5):
+            self.assertEqual(float(v_ora[dead_i].item()), 0.0)
+            self.assertEqual(float(pwin[dead_i].item()), 0.5)
+
+        seen_batch_sizes.clear()
+        lp2, v2, p2 = dr._eval_children_batched(
+            net,
+            obs,
+            priv,
+            tok,
+            eq,
+            mask,
+            torch.tensor([1, 2, 1, 2, 1, 2], dtype=torch.uint8),
+            need_policy=True,
+            eval_chunk=8,
+            device=torch.device("cpu"),
+            amp_dtype=None,
+            bootstrap_fn=fake_boot,
+            bucket_size=4,
+        )
+        self.assertEqual(seen_batch_sizes, [])
+        assert lp2 is not None
+        self.assertEqual(tuple(lp2.shape), (n, ACTION_SPACE_SIZE))
+        self.assertTrue(bool((v2 == 0.0).all()))
+        self.assertTrue(bool((p2 == 0.5).all()))
+
+    def test_branchless_dr_exit_loss_all_false_masks_and_callable(self) -> None:
+        net_cfg = RetaimNetV7Config.v7_locked(
+            d_model=32, n_heads=2, n_layers=1, r0_d_model=32, r0_n_heads=2, r0_n_layers=1, attn_backend="math"
+        )
+        net = RetaimNetV7(net_cfg)
+        mask = torch.zeros((2, ACTION_SPACE_SIZE), dtype=torch.float32)
+        mask[:, :4] = 1.0
+        pi_exit = mask / 4.0
+        belief_col_w = torch.full((1, 32), 1.0 / 32.0, dtype=torch.float32)
+        loss, metrics = dr.compute_dr_exit_loss(
+            net.forward_all,
+            torch.zeros((2, ACTOR_OBS_DIM), dtype=torch.float32),
+            torch.zeros((2, NUM_ENTITY_TOKENS), dtype=torch.int32),
+            torch.zeros((2, CHAR_EQUIP_SLOTS), dtype=torch.int32),
+            torch.zeros((2, PRIVILEGED_DIM), dtype=torch.float32),
+            mask,
+            pi_exit,
+            torch.zeros((2, ACTION_SPACE_SIZE), dtype=torch.float32),
+            torch.zeros((2,), dtype=torch.float32),
+            torch.full((2,), 0.5, dtype=torch.float32),
+            torch.zeros((2,), dtype=torch.float32),
+            torch.full((2, HL_NUM_BINS), 1.0 / HL_NUM_BINS, dtype=torch.float32),
+            torch.zeros((2, 8), dtype=torch.float32),
+            torch.zeros((2,), dtype=torch.bool),
+            torch.zeros((2,), dtype=torch.bool),
+            belief_col_w,
+            beta_anchor=0.2,
+            vf_coef=0.18,
+            belief_coef=0.25,
+            ent_coef=0.004,
+            amp_dtype=None,
+        )
+        self.assertTrue(bool(torch.isfinite(loss).item()))
+        self.assertEqual(float(metrics["v_loss"].item()), 0.0)
+        for v in metrics.values():
+            self.assertIsInstance(v, torch.Tensor)
+            self.assertFalse(v.requires_grad)
 
 
 if __name__ == "__main__":

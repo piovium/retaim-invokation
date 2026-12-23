@@ -25,16 +25,17 @@ Usage:
     # Fast local CPU smoke test (< 10s)
     cd train && uv run python scripts/dr_exit_v7.py --smoke --out /tmp/dr_exit_smoke
 
-    # Safe Blackwell Stage-3 Canary Run (1-ply, 4 determinized worlds)
+    # Blackwell Stage-3 Canary Run (1-ply, 4 determinized worlds)
     cd train && uv run python scripts/dr_exit_v7.py \
         --init-from ../checkpoints/pt_bw_d384_l6_v7_s1.ema.safetensors \
-        --decks ../decks/universal_v6.toml \
+        --decks decks/universal_v6.toml \
         --num-envs 1024 --rollout-steps 128 --k-actions 8 --lookahead-plies 1 \
         --num-worlds 4 --leaf-value pub --c-scale 1.25 --gumbel-top-k 0.75 \
         --alpha-mc 0.50 --beta-anchor 0.20 --ent-coef 0.004 --sample-temp 1.0 \
         --rounds 6 --epochs 2 --minibatch 4096 \
         --optimizer adamw --lr 4e-5 --weight-decay 1e-2 \
         --vf-coef 0.18 --belief-coef 0.25 --ema-decay 0.995 \
+        --attn hybrid --compile default \
         --out ../checkpoints/pt_bw_d384_l6_v7_dr_exit_c1
 """
 
@@ -45,6 +46,7 @@ import copy
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -66,7 +68,6 @@ from retaim_train.model_v7 import (
     RetaimNetV7,
     RetaimNetV7Config,
     adt_mode_entropy,
-    expectile_loss,
     export_safetensors_v7,
     load_and_verify_safetensors_v7,
 )
@@ -124,8 +125,9 @@ class DrExitConfig:
     vf_coef: float = 0.18
     belief_coef: float = 0.25
     ema_decay: float = 0.995
+    compile_mode: str = "default"  # "none" | "default"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
-    attn_backend: str = "efficient"
+    attn_backend: str = "hybrid"
     d_model: int = 384
     n_heads: int = 6
     n_layers: int = 6
@@ -309,42 +311,67 @@ def _eval_children_batched(
     tok: torch.Tensor,
     eq: torch.Tensor,
     mask: torch.Tensor,
+    dones_host: torch.Tensor,
     *,
     need_policy: bool,
     eval_chunk: int,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    rollout_fn: Callable[..., Any] | None = None,
+    bootstrap_fn: Callable[..., Any] | None = None,
+    bucket_size: int = 1,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
-    """Evaluate `[M, ...]` children in chunked BF16/FP32 forward passes to bound peak VRAM."""
+    """Evaluate strictly live (`dones == 0`) children in static-bucketed chunks."""
     total = obs.shape[0]
     use_amp = amp_dtype is not None and device.type == "cuda"
     non_blocking = device.type == "cuda"
-    v_ora_chunks: list[torch.Tensor] = []
-    pwin_chunks: list[torch.Tensor] = []
-    lp_chunks: list[torch.Tensor] = []
+    v_ora_all = torch.zeros((total,), device=device, dtype=torch.float32)
+    pwin_all = torch.full((total,), 0.5, device=device, dtype=torch.float32)
+    lp_all = (
+        torch.zeros((total, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+        if need_policy
+        else None
+    )
+
+    live_idx_cpu = torch.nonzero(dones_host == 0, as_tuple=False).squeeze(-1)
+    n_live = int(live_idx_cpu.numel())
+    if n_live == 0:
+        return lp_all, v_ora_all, pwin_all
+
+    r_fn = rollout_fn if rollout_fn is not None else model.forward_rollout
+    b_fn = bootstrap_fn if bootstrap_fn is not None else model.forward_bootstrap
 
     with torch.inference_mode():
-        for start in range(0, total, eval_chunk):
-            end = min(total, start + eval_chunk)
-            c_obs = obs[start:end].to(device, non_blocking=non_blocking)
-            c_priv = priv[start:end].to(device, non_blocking=non_blocking)
-            c_tok = tok[start:end].to(device, non_blocking=non_blocking)
-            c_eq = eq[start:end].to(device, non_blocking=non_blocking)
+        for start in range(0, n_live, eval_chunk):
+            idx_chunk = live_idx_cpu[start : start + eval_chunk]
+            n_chunk = int(idx_chunk.numel())
+            if bucket_size > 1 and n_chunk % bucket_size != 0:
+                pad_n = min(eval_chunk, ((n_chunk + bucket_size - 1) // bucket_size) * bucket_size)
+                if pad_n > n_chunk:
+                    idx_padded = torch.cat(
+                        [idx_chunk, idx_chunk[:1].expand(pad_n - n_chunk)], dim=0
+                    )
+                else:
+                    idx_padded = idx_chunk
+            else:
+                idx_padded = idx_chunk
+
+            c_obs = obs.index_select(0, idx_padded).to(device, non_blocking=non_blocking)
+            c_priv = priv.index_select(0, idx_padded).to(device, non_blocking=non_blocking)
+            c_tok = tok.index_select(0, idx_padded).to(device, non_blocking=non_blocking)
+            c_eq = eq.index_select(0, idx_padded).to(device, non_blocking=non_blocking)
+            idx_dev = idx_chunk.to(device, non_blocking=non_blocking)
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
                 if need_policy:
-                    c_mask = mask[start:end].to(device, non_blocking=non_blocking)
-                    c_lp, c_v_ora, c_pwin = model.forward_rollout(
-                        c_obs, c_tok, c_eq, c_priv, c_mask
-                    )
-                    lp_chunks.append(c_lp.float())
+                    c_mask = mask.index_select(0, idx_padded).to(device, non_blocking=non_blocking)
+                    c_lp, c_v_ora, c_pwin = r_fn(c_obs, c_tok, c_eq, c_priv, c_mask)
+                    assert lp_all is not None
+                    lp_all.index_copy_(0, idx_dev, c_lp[:n_chunk].float())
                 else:
-                    c_v_ora, c_pwin = model.forward_bootstrap(c_obs, c_tok, c_eq, c_priv)
-            v_ora_chunks.append(c_v_ora.float())
-            pwin_chunks.append(c_pwin.float())
+                    c_v_ora, c_pwin = b_fn(c_obs, c_tok, c_eq, c_priv)
+            v_ora_all.index_copy_(0, idx_dev, c_v_ora[:n_chunk].float())
+            pwin_all.index_copy_(0, idx_dev, c_pwin[:n_chunk].float())
 
-    v_ora_all = torch.cat(v_ora_chunks, dim=0)
-    pwin_all = torch.cat(pwin_chunks, dim=0)
-    lp_all = torch.cat(lp_chunks, dim=0) if need_policy else None
     return lp_all, v_ora_all, pwin_all
 
 
@@ -390,6 +417,8 @@ def _warmup_envs_unsynced(
     warmup_steps: int,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    *,
+    anchor_policy_fn: Callable[..., Any] | None = None,
 ) -> None:
     """Advance envs by `warmup_steps` using `anchor_net` to break Round-0 synchronization."""
     if warmup_steps <= 0:
@@ -397,6 +426,7 @@ def _warmup_envs_unsynced(
     n_envs = env.num_envs()
     use_amp = amp_dtype is not None and device.type == "cuda"
     non_blocking = device.type == "cuda"
+    a_pol = anchor_policy_fn if anchor_policy_fn is not None else anchor_net.forward_policy
     with torch.inference_mode():
         for _ in range(warmup_steps):
             r_obs = root_buf["obs"].to(device, non_blocking=non_blocking)
@@ -405,7 +435,7 @@ def _warmup_envs_unsynced(
             r_mask = root_buf["mask"].to(device, non_blocking=non_blocking)
             mask_bool = r_mask > 0.5
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-                lp, _ = anchor_net.forward_policy(r_obs, r_tok, r_eq, r_mask)
+                lp, _ = a_pol(r_obs, r_tok, r_eq, r_mask)
             probs = torch.where(mask_bool, torch.exp(lp.float()), torch.zeros_like(lp.float()))
             acts = _sample_actions_from_probs(probs, mask_bool, 1.0)
             root_buf["actions_in"].copy_(acts.to(device="cpu", dtype=torch.int32))
@@ -439,6 +469,11 @@ def collect_dr_exit_round(
     round_idx: int,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    *,
+    teacher_rollout_fn: Callable[..., Any] | None = None,
+    teacher_bootstrap_fn: Callable[..., Any] | None = None,
+    anchor_policy_fn: Callable[..., Any] | None = None,
+    eval_bucket_size: int = 1,
 ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
     """Collect `[N_learn]` DR-ExIt transitions using observer-safe multi-world determinized lookahead."""
     n_envs = cfg.num_envs
@@ -485,6 +520,12 @@ def collect_dr_exit_round(
     sum_root_ent = 0.0
     sum_root_top1 = 0.0
 
+    t_roll_fn = teacher_rollout_fn if teacher_rollout_fn is not None else teacher_net.forward_rollout
+    t_boot_fn = (
+        teacher_bootstrap_fn if teacher_bootstrap_fn is not None else teacher_net.forward_bootstrap
+    )
+    a_pol_fn = anchor_policy_fn if anchor_policy_fn is not None else anchor_net.forward_policy
+
     t0_round = time.perf_counter()
     for t in range(t_steps):
         r_obs = root_buf["obs"].to(device, non_blocking=non_blocking)
@@ -497,8 +538,8 @@ def collect_dr_exit_round(
 
         t_nn0 = time.perf_counter()
         with torch.inference_mode(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-            log_pi_0, v_ora_0, pwin_0 = teacher_net.forward_rollout(r_obs, r_tok, r_eq, r_priv, r_mask)
-            anchor_lp, _ = anchor_net.forward_policy(r_obs, r_tok, r_eq, r_mask)
+            log_pi_0, v_ora_0, pwin_0 = t_roll_fn(r_obs, r_tok, r_eq, r_priv, r_mask)
+            anchor_lp, _ = a_pol_fn(r_obs, r_tok, r_eq, r_mask)
         log_pi_0 = log_pi_0.float()
         v_ora_0 = v_ora_0.float()
         pwin_0 = pwin_0.float()
@@ -516,6 +557,9 @@ def collect_dr_exit_round(
             scores = torch.where(mask_bool, scores + cfg.gumbel_top_k * gumbel, scores)
         _, topk_idx = torch.topk(scores, k=k, dim=-1)  # [N, K]
 
+        # Determine learner turns before expansion so anchor-opponent turns never pay lookahead cost.
+        is_learner_turn = env_is_sp | (r_actors == learner_seat)
+
         # Bypass lookahead policy boost on stochastic roots (Mulligan 68..100, RerollDice 100..116,
         # and Round-0 InitActives 0..3) so we never memorize single-seed luck or top-of-deck peeks.
         is_stochastic = (r_mask[:, 68:116].sum(dim=-1) > 0.5) | (
@@ -526,6 +570,7 @@ def collect_dr_exit_round(
             mask_bool.gather(1, topk_idx)
             & (n_legal.unsqueeze(1) > 1)
             & (~is_stochastic.unsqueeze(1))
+            & is_learner_turn.unsqueeze(1)
         )
         actions1 = torch.where(slot_valid, topk_idx, torch.full_like(topk_idx, -1))
         actions1_host.copy_(actions1.to(dtype=torch.int64, device="cpu"))
@@ -552,10 +597,14 @@ def collect_dr_exit_round(
                 child1_buf["tok"],
                 child1_buf["eq"],
                 child1_buf["mask"],
+                child1_buf["dones"],
                 need_policy=(plies >= 2),
                 eval_chunk=cfg.eval_chunk,
                 device=device,
                 amp_dtype=amp_dtype,
+                rollout_fn=t_roll_fn,
+                bootstrap_fn=t_boot_fn,
+                bucket_size=eval_bucket_size,
             )
             nn_sec += time.perf_counter() - t_nn1
 
@@ -595,10 +644,14 @@ def collect_dr_exit_round(
                     child2_buf["tok"],
                     child2_buf["eq"],
                     child2_buf["mask"],
+                    child2_buf["dones"],
                     need_policy=False,
                     eval_chunk=cfg.eval_chunk,
                     device=device,
                     amp_dtype=amp_dtype,
+                    rollout_fn=t_roll_fn,
+                    bootstrap_fn=t_boot_fn,
+                    bucket_size=eval_bucket_size,
                 )
                 nn_sec += time.perf_counter() - t_nn2
 
@@ -610,6 +663,9 @@ def collect_dr_exit_round(
 
             q_sum = q_sum + torch.where(w_valid, q_w, torch.zeros_like(q_w))
             q_cnt = q_cnt + w_valid.float()
+            # Ensure all async pinned DMA reads finish before world w+1 overwrites child buffers.
+            if device.type == "cuda":
+                torch.cuda.current_stream().synchronize()
 
         valid_child = q_cnt > 0.5
         q_vals = torch.where(valid_child, q_sum / q_cnt.clamp_min(1.0), torch.zeros_like(q_sum))
@@ -627,9 +683,6 @@ def collect_dr_exit_round(
         sum_kl_improve += float(kl_imp.item())
         sum_root_ent += float(-(pi_0_safe * lp_0_safe).sum(dim=-1).mean().item())
         sum_root_top1 += float(pi_0_safe.max(dim=-1).values.mean().item())
-
-        # Determine which envs are learner turns vs frozen anchor opponent turns
-        is_learner_turn = env_is_sp | (r_actors == learner_seat)
 
         s_obs[t] = r_obs.to(obs_store_dtype)
         s_priv[t] = r_priv.to(obs_store_dtype)
@@ -800,7 +853,7 @@ def _set_warmup_cosine_lr(
 
 
 def compute_dr_exit_loss(
-    model: RetaimNetV7,
+    model: torch.nn.Module | Callable[..., Any],
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -822,11 +875,15 @@ def compute_dr_exit_loss(
     belief_coef: float,
     ent_coef: float,
     amp_dtype: torch.dtype | None,
-) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute Stage-3 DR-ExIt distillation loss with MC-gated unbiased value BCE & entropy floor."""
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """Compute Stage-3 DR-ExIt distillation loss with branchless MC-gated value BCE."""
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        out = model.forward_all(obs, tok, eq, priv, mask)
+        out = (
+            model.forward_all(obs, tok, eq, priv, mask)
+            if isinstance(model, torch.nn.Module)
+            else model(obs, tok, eq, priv, mask)
+        )
 
     lp = out.log_probs.float()
     m_bool = mask > 0.5
@@ -850,26 +907,25 @@ def compute_dr_exit_loss(
     centered_lp = (lp_safe - mean_legal_lp) * mask
     z_loss = ((centered_lp * centered_lp).sum(dim=1) / n_legal.squeeze(1)).mean()
 
-    # 2. Value heads (P0-1): BCE strictly masked to finished-game symmetric SP steps (mc_valid & sp)
+    # 2. Value heads (P0-1): branchless masked means (zero device-to-host syncs inside step)
     zero_s = torch.zeros((), device=obs.device, dtype=torch.float32)
-    val_mask = mc_valid & sp_mask
-    if bool(sp_mask.any()):
-        v_log_probs = F.log_softmax(out.v_oracle_logits.float(), dim=1)
-        hl_rows = -(hl_tgt.float() * v_log_probs).sum(dim=1)
-        v_oracle_hl_loss = hl_rows[sp_mask].mean()
-    else:
-        v_oracle_hl_loss = zero_s
+    sp_f = sp_mask.float()
+    sp_denom = sp_f.sum().clamp_min(1.0)
+    val_f = (mc_valid & sp_mask).float()
+    val_denom = val_f.sum().clamp_min(1.0)
 
-    if bool(val_mask.any()):
-        oracle_win_loss = F.binary_cross_entropy_with_logits(
-            out.oracle_win_logit.float()[val_mask], z_prob.float()[val_mask]
-        )
-        p_win_loss = F.binary_cross_entropy_with_logits(
-            out.p_win_logit.float()[val_mask], z_prob.float()[val_mask]
-        )
-    else:
-        oracle_win_loss = zero_s
-        p_win_loss = zero_s
+    v_log_probs = F.log_softmax(out.v_oracle_logits.float(), dim=1)
+    hl_rows = -(hl_tgt.float() * v_log_probs).sum(dim=1)
+    v_oracle_hl_loss = (hl_rows * sp_f).sum() / sp_denom
+
+    oracle_win_rows = F.binary_cross_entropy_with_logits(
+        out.oracle_win_logit.float(), z_prob.float(), reduction="none"
+    )
+    oracle_win_loss = (oracle_win_rows * val_f).sum() / val_denom
+    p_win_rows = F.binary_cross_entropy_with_logits(
+        out.p_win_logit.float(), z_prob.float(), reduction="none"
+    )
+    p_win_loss = (p_win_rows * val_f).sum() / val_denom
     v_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss + p_win_loss
 
     # 3. Permutation-invariant 3-part Belief Head loss
@@ -894,20 +950,20 @@ def compute_dr_exit_loss(
             out.belief_static.float()[:, 32:], priv_f32[:, 32:], reduction="none"
         ).mean(dim=1)
         v7_aux = v7_aux + V7_BELIEF_STATIC_COEF * (bs_dice + bs_bkt).mean()
-    if out.v_jump is not None and bool(sp_mask.any()):
+    if out.v_jump is not None:
         v_jump_tgt = v_dr - v_old
-        v7_aux = v7_aux + V7_V_JUMP_COEF * (
-            out.v_jump.float()[sp_mask] - v_jump_tgt.float()[sp_mask]
-        ).square().mean()
-    if out.hji_cbf is not None and bool(sp_mask.any()):
+        vj_rows = (out.v_jump.float() - v_jump_tgt.float()).square()
+        v7_aux = v7_aux + V7_V_JUMP_COEF * ((vj_rows * sp_f).sum() / sp_denom)
+    if out.hji_cbf is not None:
         ds = (
             downside_tgt
             if downside_tgt.shape == out.hji_cbf.shape
             else torch.minimum(v_old, v_dr).unsqueeze(1).expand_as(out.hji_cbf)
         )
-        v7_aux = v7_aux + V7_HJI_CBF_COEF * expectile_loss(
-            out.hji_cbf.float()[sp_mask], ds.float()[sp_mask], tau=V7_HJI_CBF_TAU
-        )
+        diff = ds.float() - out.hji_cbf.float()
+        w_exp = torch.where(diff < 0.0, 1.0 - V7_HJI_CBF_TAU, V7_HJI_CBF_TAU)
+        hji_rows = (w_exp * diff.square()).mean(dim=-1)
+        v7_aux = v7_aux + V7_HJI_CBF_COEF * ((hji_rows * sp_f).sum() / sp_denom)
     if out.mode_probs is not None:
         v7_aux = v7_aux - V7_ADT_ENT_COEF * adt_mode_entropy(out.mode_probs)
 
@@ -921,14 +977,14 @@ def compute_dr_exit_loss(
         + Z_LOSS_COEF * z_loss
     )
     metrics = {
-        "total": float(total.detach().item()),
-        "kl_exit": float(kl_exit.detach().item()),
-        "kl_anchor": float(kl_anchor.detach().item()),
-        "ent": float(policy_ent.detach().item()),
-        "v_loss": float(v_loss.detach().item()),
-        "v_hl": float(v_oracle_hl_loss.detach().item()),
-        "belief": float(belief_loss.detach().item()),
-        "v7_aux": float(v7_aux.detach().item()),
+        "total": total.detach(),
+        "kl_exit": kl_exit.detach(),
+        "kl_anchor": kl_anchor.detach(),
+        "ent": policy_ent.detach(),
+        "v_loss": v_loss.detach(),
+        "v_hl": v_oracle_hl_loss.detach(),
+        "belief": belief_loss.detach(),
+        "v7_aux": v7_aux.detach(),
     }
     return total, metrics
 
@@ -962,6 +1018,7 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
         cfg.warmup_rounds = 1
         cfg.soap_freq = 2
         cfg.decks = None
+        cfg.compile_mode = "none"
         cfg.precision = "f32"
         cfg.attn_backend = "math"
 
@@ -1009,6 +1066,29 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
     optimizers = build_dr_exit_optimizers(student_net, cfg, device)
     base_lrs = [[float(pg["lr"]) for pg in opt.param_groups] for opt in optimizers]
 
+    use_compile = use_cuda and cfg.compile_mode != "none"
+    eval_bucket_size = min(1024, cfg.eval_chunk) if use_compile else 1
+    teacher_rollout_fn: Callable[..., Any] = (
+        torch.compile(teacher_net.forward_rollout, mode=cfg.compile_mode)
+        if use_compile
+        else teacher_net.forward_rollout
+    )
+    teacher_bootstrap_fn: Callable[..., Any] = (
+        torch.compile(teacher_net.forward_bootstrap, mode=cfg.compile_mode)
+        if use_compile
+        else teacher_net.forward_bootstrap
+    )
+    anchor_policy_fn: Callable[..., Any] = (
+        torch.compile(anchor_net.forward_policy, mode=cfg.compile_mode)
+        if use_compile
+        else anchor_net.forward_policy
+    )
+    student_all_fn: Callable[..., Any] = (
+        torch.compile(student_net.forward_all, mode=cfg.compile_mode)
+        if use_compile
+        else student_net.forward_all
+    )
+
     belief_col_w = torch.zeros((1, 32), device=device, dtype=torch.float32)
     belief_col_w[:, :8] = 1.0 / 8.0
     belief_col_w[:, 8:] = 1.0 / 24.0
@@ -1046,7 +1126,14 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
     if cfg.warmup_steps > 0:
         print(f"[DR-ExIt] Warming up {cfg.num_envs} envs for {cfg.warmup_steps} unsynced steps...")
         _warmup_envs_unsynced(
-            env, anchor_net, root_buf, root_ptrs, cfg.warmup_steps, device, amp_dtype
+            env,
+            anchor_net,
+            root_buf,
+            root_ptrs,
+            cfg.warmup_steps,
+            device,
+            amp_dtype,
+            anchor_policy_fn=anchor_policy_fn,
         )
 
     out_stem = Path(cfg.out)
@@ -1059,7 +1146,7 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
         1, int(cfg.num_envs * cfg.rollout_steps * (1.0 - 0.5 * max(0.0, min(0.95, cfg.anchor_opp_ratio))))
     )
     est_mb = min(cfg.minibatch, est_rows_per_round)
-    est_steps_per_round = max(1, cfg.epochs * math.ceil(est_rows_per_round / est_mb))
+    est_steps_per_round = max(1, cfg.epochs * max(1, est_rows_per_round // est_mb))
     total_opt_steps = max(1, cfg.rounds * est_steps_per_round)
     warmup_opt_steps = max(0, min(total_opt_steps, cfg.warmup_rounds * est_steps_per_round))
     opt_step = 0
@@ -1084,6 +1171,10 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
             rnd,
             device,
             amp_dtype,
+            teacher_rollout_fn=teacher_rollout_fn,
+            teacher_bootstrap_fn=teacher_bootstrap_fn,
+            anchor_policy_fn=anchor_policy_fn,
+            eval_bucket_size=eval_bucket_size,
         )
 
         student_net.train()
@@ -1094,9 +1185,10 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
 
         for _ep in range(cfg.epochs):
             perm = torch.randperm(total_n, device=device)
-            ep_acc: dict[str, float] = {}
+            ep_acc: dict[str, torch.Tensor] = {}
             n_steps = 0
-            for start in range(0, total_n, mb):
+            stop = total_n - (total_n % mb) if total_n >= mb else total_n
+            for start in range(0, stop, mb):
                 idx = perm[start : start + mb]
                 last_lr = _set_warmup_cosine_lr(
                     optimizers,
@@ -1109,7 +1201,7 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
                 for opt in optimizers:
                     opt.zero_grad(set_to_none=True)
                 loss, m = compute_dr_exit_loss(
-                    student_net,
+                    student_all_fn,
                     batch["obs"][idx],
                     batch["tok"][idx],
                     batch["eq"][idx],
@@ -1138,9 +1230,10 @@ def run_dr_exit(cfg: DrExitConfig) -> dict[str, Any]:
                 _update_ema_(ema_state, student_net, cfg.ema_decay)
                 opt_step += 1
                 for k_m, v_m in m.items():
-                    ep_acc[k_m] = ep_acc.get(k_m, 0.0) + v_m
+                    ep_acc[k_m] = ep_acc[k_m] + v_m if k_m in ep_acc else v_m
                 n_steps += 1
-            epoch_logs.append({k_m: v_m / max(n_steps, 1) for k_m, v_m in ep_acc.items()})
+            denom = max(n_steps, 1)
+            epoch_logs.append({k_m: float(v_m.item()) / denom for k_m, v_m in ep_acc.items()})
 
         copy_state_into_net_(teacher_net, ema_state)
         teacher_net.eval()
@@ -1226,13 +1319,20 @@ def parse_args(argv: list[str] | None = None) -> DrExitConfig:
     p.add_argument("--vf-coef", type=float, default=0.18)
     p.add_argument("--belief-coef", type=float, default=0.25)
     p.add_argument("--ema-decay", type=float, default=0.995)
+    p.add_argument(
+        "--compile",
+        dest="compile_mode",
+        type=str,
+        default="default",
+        choices=("none", "default"),
+    )
     p.add_argument("--precision", type=str, default="bf16", choices=("bf16", "f16", "f32"))
     p.add_argument(
         "--attn",
         dest="attn_backend",
         type=str,
-        default="efficient",
-        choices=("efficient", "sdpa", "flex", "math"),
+        default="hybrid",
+        choices=("hybrid", "efficient", "sdpa", "flex", "math"),
     )
     p.add_argument("--d-model", type=int, default=384)
     p.add_argument("--heads", dest="n_heads", type=int, default=6)

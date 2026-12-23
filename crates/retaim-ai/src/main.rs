@@ -785,10 +785,22 @@ impl MatchThoughtLogger {
                 "root_min_keep": sc.root_min_keep,
                 "opp_burst_tilt": sc.opp_burst_tilt,
                 "adaptive_budget": sc.adaptive_budget,
+                "meucci_ep": sc.meucci_ep,
+                "rpo_mcts": sc.rpo_mcts,
+                "dro_beta": sc.dro_beta,
+                "mg_round_cutoff": sc.mg_round_cutoff,
+                "na_st_mpc_rho": sc.na_st_mpc_rho,
+                "quantal_eps_pool": sc.quantal_eps_pool,
                 "mps_prior_weight": sc.mps_prior_weight,
                 "mps_prior_path": sc.mps_prior_path,
             })
         });
+        let checkpoint_arch = checkpoint
+            .map(std::path::Path::new)
+            .filter(|p| p.exists())
+            .and_then(|p| crate::model::read_safetensors_header(p).ok())
+            .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
+            .unwrap_or_else(|| retaim_env::ARCH_NAME.to_string());
         let rec = json!({
             "type": "match_start",
             "room_id": room_id,
@@ -796,7 +808,7 @@ impl MatchThoughtLogger {
             "my_who": my_who,
             "name": name,
             "server": server,
-            "arch": retaim_env::ARCH_NAME,
+            "arch": checkpoint_arch,
             "retaim_commit": retaim_build_info::git_sha(),
             "built_at_utc": retaim_build_info::build_utc(),
             "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),

@@ -30,7 +30,7 @@ Usage:
         --out ../checkpoints/pt_bw_d192_h3_l4_v7_mini \
         --decks decks/universal_v6.toml \
         --num-envs 2048 --rollout-steps 64 --rounds 32 --epochs 2 --minibatch 2048 \
-        --optimizer sliced-soap --soap-freq 10 --lr 5e-4 --compile default
+        --optimizer sliced-soap --soap-freq 10 --lr 5e-4 --attn hybrid --compile default
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ import argparse
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -128,9 +129,9 @@ class DistillConfig:
     vf_coef: float = 0.5
     belief_coef: float = 0.15
     aux_coef: float = 0.05
-    compile_mode: str = "default"  # "none" | "default" | "reduce-overhead"
+    compile_mode: str = "default"  # "none" | "default"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
-    attn_backend: str = "efficient"
+    attn_backend: str = "hybrid"
     seed: int = 42
     smoke: bool = False
 
@@ -302,6 +303,9 @@ def collect_distill_round(
     round_idx: int,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    *,
+    teacher_forward_all: Callable[..., Any] | None = None,
+    student_forward_policy: Callable[..., Any] | None = None,
 ) -> tuple[dict[str, torch.Tensor | None], dict[str, float]]:
     """Collect `[T * N]` online DAgger transitions labeled by the frozen `teacher_net`."""
     n_envs = cfg.num_envs
@@ -320,8 +324,8 @@ def collect_distill_round(
     s_eq = torch.empty((t_steps, n_envs, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
     s_mask = torch.empty((t_steps, n_envs, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
 
-    # Store raw legal teacher log_probs for exact dual-temperature Hinton distillation (P0-4).
-    s_t_lp = torch.empty((t_steps, n_envs, ACTION_SPACE_SIZE), device=device, dtype=store_dtype)
+    # Store raw legal teacher log_probs in FP32 for exact dual-temperature Hinton distillation (P0-4).
+    s_t_lp = torch.empty((t_steps, n_envs, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
     s_t_v_ora_probs = torch.empty((t_steps, n_envs, HL_NUM_BINS), device=device, dtype=torch.float32)
     s_t_pwin = torch.empty((t_steps, n_envs), device=device, dtype=torch.float32)
     s_t_orawin = torch.empty((t_steps, n_envs), device=device, dtype=torch.float32)
@@ -358,6 +362,10 @@ def collect_distill_round(
     total_finished = 0
     student_steps = 0
     t0 = time.perf_counter()
+    t_fwd = teacher_forward_all if teacher_forward_all is not None else teacher_net.forward_all
+    s_pol = (
+        student_forward_policy if student_forward_policy is not None else student_net.forward_policy
+    )
     prev_training = student_net.training
     student_net.eval()
 
@@ -372,12 +380,8 @@ def collect_distill_round(
             mask_bool = r_mask > 0.5
 
             with torch.inference_mode(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-                t_out = teacher_net.forward_all(r_obs, r_tok, r_eq, r_priv, r_mask)
-                s_lp = (
-                    student_net.forward_policy(r_obs, r_tok, r_eq, r_mask)[0]
-                    if use_dagger
-                    else None
-                )
+                t_out = t_fwd(r_obs, r_tok, r_eq, r_priv, r_mask)
+                s_lp = s_pol(r_obs, r_tok, r_eq, r_mask)[0] if use_dagger else None
 
             t_lp_safe = torch.where(mask_bool, t_out.log_probs.float(), torch.zeros_like(t_out.log_probs.float()))
             t_pi_sample = _masked_probs(t_out.log_probs, mask_bool, 1.0)
@@ -396,7 +400,7 @@ def collect_distill_round(
             s_tok[t] = r_tok
             s_eq[t] = r_eq
             s_mask[t] = r_mask
-            s_t_lp[t] = t_lp_safe.to(store_dtype)
+            s_t_lp[t] = t_lp_safe
             s_t_v_ora_probs[t] = t_v_ora_probs
             s_t_pwin[t] = t_pwin
             s_t_orawin[t] = t_orawin
@@ -598,7 +602,7 @@ def _hinton_policy_kl(
 
 
 def compute_distill_loss(
-    model: torch.nn.Module,
+    model: torch.nn.Module | Callable[..., Any],
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -626,11 +630,15 @@ def compute_distill_loss(
     belief_coef: float,
     aux_coef: float,
     amp_dtype: torch.dtype | None,
-) -> tuple[torch.Tensor, dict[str, float]]:
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Compute full-head distillation loss with exact Hinton scaling, soft belief & true-KL values."""
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        out = model.forward_all(obs, tok, eq, priv, mask)
+        out = (
+            model.forward_all(obs, tok, eq, priv, mask)
+            if isinstance(model, torch.nn.Module)
+            else model(obs, tok, eq, priv, mask)
+        )
 
     lp = out.log_probs.float()
     m_bool = mask > 0.5
@@ -720,12 +728,12 @@ def compute_distill_loss(
         + Z_LOSS_COEF * z_loss
     )
     metrics = {
-        "total": float(total.detach().item()),
-        "kl_pi": float(kl_pi.detach().item()),
-        "v_loss": float(v_loss.detach().item()),
-        "belief": float(belief_loss.detach().item()),
-        "aux": float(aux_loss.detach().item()),
-        "v7_aux": float(v7_aux.detach().item()),
+        "total": total.detach(),
+        "kl_pi": kl_pi.detach(),
+        "v_loss": v_loss.detach(),
+        "belief": belief_loss.detach(),
+        "aux": aux_loss.detach(),
+        "v7_aux": v7_aux.detach(),
     }
     return total, metrics
 
@@ -857,11 +865,20 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
     base_lrs = [[float(pg["lr"]) for pg in opt.param_groups] for opt in optimizers]
 
     use_compile = use_cuda and cfg.compile_mode != "none"
-    teacher_eval_mod: torch.nn.Module = (
-        torch.compile(raw_teacher, mode=cfg.compile_mode) if use_compile else raw_teacher
+    teacher_forward_all: Callable[..., Any] = (
+        torch.compile(raw_teacher.forward_all, mode=cfg.compile_mode)
+        if use_compile
+        else raw_teacher.forward_all
     )
-    student_train_mod: torch.nn.Module = (
-        torch.compile(raw_student, mode=cfg.compile_mode) if use_compile else raw_student
+    student_forward_policy: Callable[..., Any] = (
+        torch.compile(raw_student.forward_policy, mode=cfg.compile_mode)
+        if use_compile
+        else raw_student.forward_policy
+    )
+    student_forward_all: Callable[..., Any] = (
+        torch.compile(raw_student.forward_all, mode=cfg.compile_mode)
+        if use_compile
+        else raw_student.forward_all
     )
 
     belief_col_w = torch.zeros((1, 32), device=device, dtype=torch.float32)
@@ -893,7 +910,7 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
     summary_path = out_model_path.with_suffix(".summary.json")
 
     transitions_per_round = cfg.num_envs * cfg.rollout_steps
-    mb_per_epoch = max(1, math.ceil(transitions_per_round / min(cfg.minibatch, transitions_per_round)))
+    mb_per_epoch = max(1, transitions_per_round // min(cfg.minibatch, transitions_per_round))
     total_opt_steps = max(1, cfg.rounds * cfg.epochs * mb_per_epoch)
     warmup_opt_steps = round(total_opt_steps * max(0.0, min(0.5, cfg.warmup_frac)))
     opt_step = 0
@@ -904,7 +921,7 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
     for rnd in range(1, cfg.rounds + 1):
         batch, c_stats = collect_distill_round(
             env,
-            teacher_eval_mod,
+            raw_teacher,
             teacher_cfg,
             raw_student,
             root_buf,
@@ -913,6 +930,8 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
             rnd,
             device,
             amp_dtype,
+            teacher_forward_all=teacher_forward_all,
+            student_forward_policy=student_forward_policy,
         )
 
         # Freeze transferred `id_emb` + `r0_hypernet` during early warmup rounds so random trunk
@@ -963,9 +982,10 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
 
         for _ep in range(cfg.epochs):
             perm = torch.randperm(total_n, device=device)
-            ep_acc: dict[str, float] = {}
+            ep_acc: dict[str, torch.Tensor] = {}
             n_steps = 0
-            for start in range(0, total_n, mb):
+            stop = total_n - (total_n % mb) if total_n >= mb else total_n
+            for start in range(0, stop, mb):
                 idx = perm[start : start + mb]
                 last_lr = _set_warmup_cosine_lr(
                     optimizers,
@@ -978,7 +998,7 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
                 for opt in optimizers:
                     opt.zero_grad(set_to_none=True)
                 loss, m = compute_distill_loss(
-                    student_train_mod,
+                    student_forward_all,
                     obs_all[idx],
                     tok_all[idx],
                     eq_all[idx],
@@ -1013,9 +1033,10 @@ def run_distill(cfg: DistillConfig) -> dict[str, Any]:
                 _update_ema_(ema_state, raw_student, cfg.ema_decay)
                 opt_step += 1
                 for k_m, v_m in m.items():
-                    ep_acc[k_m] = ep_acc.get(k_m, 0.0) + v_m
+                    ep_acc[k_m] = ep_acc[k_m] + v_m if k_m in ep_acc else v_m
                 n_steps += 1
-            epoch_logs.append({k_m: v_m / max(n_steps, 1) for k_m, v_m in ep_acc.items()})
+            denom = max(n_steps, 1)
+            epoch_logs.append({k_m: float(v_m.item()) / denom for k_m, v_m in ep_acc.items()})
 
         first_ep = epoch_logs[0]
         last_ep = epoch_logs[-1]
@@ -1161,15 +1182,15 @@ def parse_args(argv: list[str] | None = None) -> DistillConfig:
         dest="compile_mode",
         type=str,
         default="default",
-        choices=("none", "default", "reduce-overhead"),
+        choices=("none", "default"),
     )
     p.add_argument("--precision", type=str, default="bf16", choices=("bf16", "f16", "f32"))
     p.add_argument(
         "--attn",
         dest="attn_backend",
         type=str,
-        default="efficient",
-        choices=("efficient", "sdpa", "flex", "math"),
+        default="hybrid",
+        choices=("hybrid", "efficient", "sdpa", "flex", "math"),
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
