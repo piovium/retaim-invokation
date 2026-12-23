@@ -94,6 +94,24 @@ class TestHealthGate(unittest.TestCase):
         self.assertFalse(ok_bad)
         self.assertIn("mismatch", msg)
 
+    def test_lp_consistency_amp_tolerance_and_akl_check(self) -> None:
+        # Typical BF16 AOTAutograd rounding passes with low symmetric akl.
+        gate_ok = HealthGateState()
+        ok, _ = gate_ok.check_lp_consistency(0.010, is_amp=True, approx_kl=0.00025)
+        self.assertTrue(ok)
+
+        # Excessive mean_abs_lr still fails even under AMP.
+        gate_hi_lr = HealthGateState()
+        ok_lr, msg_lr = gate_hi_lr.check_lp_consistency(0.030, is_amp=True, approx_kl=0.00025)
+        self.assertFalse(ok_lr)
+        self.assertIn("is_amp=True", msg_lr)
+
+        # High asymmetric approx_kl fails even when mean_abs_lr is within AMP bound.
+        gate_hi_kl = HealthGateState()
+        ok_kl, msg_kl = gate_hi_kl.check_lp_consistency(0.010, is_amp=True, approx_kl=0.005)
+        self.assertFalse(ok_kl)
+        self.assertIn("approx_kl", msg_kl)
+
 
 if __name__ == "__main__":
     unittest.main()

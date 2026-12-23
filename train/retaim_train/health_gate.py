@@ -13,6 +13,8 @@ class HealthGateConfig:
     """Thresholds calibrated against historical `v6_s1`/`v6_abl_A3`/`v7_s1`/`v7_final` runs."""
 
     lp_consistency_max: float = 2e-3
+    lp_consistency_max_amp: float = 2.5e-2
+    lp_consistency_akl_max: float = 2e-3
     pg_loss_window_start: int = 50
     pg_loss_window_end: int = 100
     pg_loss_max_mean: float = 5e-4
@@ -49,15 +51,31 @@ class HealthGateState:
         self.zero_grad_checked = True
         return missing
 
-    def check_lp_consistency(self, mean_abs_lp_diff: float) -> tuple[bool, str]:
+    def check_lp_consistency(
+        self,
+        mean_abs_lp_diff: float,
+        *,
+        is_amp: bool = False,
+        approx_kl: float | None = None,
+    ) -> tuple[bool, str]:
         """Update-1 gate (epoch 0, mb 0 before optimizer step): detect train/rollout mismatch."""
         self.lp_consistency_checked = True
-        if mean_abs_lp_diff > self.cfg.lp_consistency_max:
+        limit = self.cfg.lp_consistency_max_amp if is_amp else self.cfg.lp_consistency_max
+        if mean_abs_lp_diff > limit:
             return (
                 False,
                 (
                     f"train-vs-rollout log_prob mismatch: mean(|new_lp - old_lp|)={mean_abs_lp_diff:.6f} "
-                    f"> {self.cfg.lp_consistency_max:.6f} (check id_dropout / eval-vs-train mode)"
+                    f"> {limit:.6f} (is_amp={is_amp}; check id_dropout / eval-vs-train mode)"
+                ),
+            )
+        if approx_kl is not None and approx_kl > self.cfg.lp_consistency_akl_max:
+            return (
+                False,
+                (
+                    f"train-vs-rollout approx_kl mismatch: akl={approx_kl:.6f} "
+                    f"> {self.cfg.lp_consistency_akl_max:.6f} (mean_abs_lr={mean_abs_lp_diff:.6f}; "
+                    f"check id_dropout / eval-vs-train mode)"
                 ),
             )
         return (True, "")

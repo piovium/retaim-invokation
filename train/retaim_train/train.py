@@ -3182,9 +3182,17 @@ def run_training(cfg: TrainConfig) -> None:
                         and epoch == 0
                         and mb_count == 0
                     ):
-                        _ok_lp, _msg_lp = health_gate.check_lp_consistency(float(m_vec[13].item()))
+                        _malr = float(m_vec[13].item())
+                        _akl0 = float(m_vec[7].item())
+                        _ok_lp, _msg_lp = health_gate.check_lp_consistency(
+                            _malr, is_amp=use_infer_amp, approx_kl=_akl0
+                        )
                         if not _ok_lp:
                             raise RuntimeError(f"[health_gate] {_msg_lp}")
+                        print(
+                            f"[health_gate] Gate 2 PASS (upd={update} mb=0): "
+                            f"mean_abs_lr={_malr:.6f} akl={_akl0:.6f} (amp={use_infer_amp})"
+                        )
                     if zero_sync_scaler is not None:
                         # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
                         is_fin = torch.isfinite(gn)
