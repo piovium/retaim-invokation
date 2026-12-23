@@ -1840,6 +1840,12 @@ impl SearchEvaluator for MetalBatchEvaluator {
         false
     }
 
+    /// Keep large GPU wave batching (`max_reps = 2/4/8` + cold-tree-safe refill) without padding.
+    #[inline]
+    fn prefers_large_gpu_waves(&self) -> bool {
+        true
+    }
+
     fn eval_root_with_belief(
         &self,
         obs: &[f32],

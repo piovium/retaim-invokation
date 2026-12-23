@@ -5169,7 +5169,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 stats.stop_reason = "deadline";
                 break 'phase_loop;
             }
-            let max_reps = if eval.uses_gpu_buckets() {
+            let max_reps = if eval.prefers_large_gpu_waves() {
                 if cand_done < 8 {
                     2usize
                 } else if cand_done < 32 {
@@ -5196,6 +5196,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
 
             let target_bucket = if eval.uses_gpu_buckets() && !was_first_wave {
                 eval.batch_bucket(m_cur.saturating_mul(reps).max(1))
+            } else if eval.prefers_large_gpu_waves() && !was_first_wave && prev_cand_done >= 8 {
+                m_cur.saturating_mul(reps).min(MAX_WAVE_LEAVES)
             } else {
                 0
             };

@@ -841,6 +841,383 @@ impl MetalRetaimV7 {
         self.r0_cache_order.push_back(key);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn encode_r0_hypernet(
+        batch: &mut crate::engine::ComputeBatch<'_>,
+        arena: &crate::engine::SharedArena,
+        w: &V7Weights,
+        r0_w: &R0HyperNetWeights,
+        in_tok: crate::engine::ArenaSlice,
+        tok_row_stride: u32,
+        r0_b: u32,
+        d_u32: u32,
+        vocab_clamped: u32,
+        r0_in: crate::engine::ArenaSlice,
+        r0_h_a: crate::engine::ArenaSlice,
+        r0_h_b: crate::engine::ArenaSlice,
+        r0_norm: crate::engine::ArenaSlice,
+        r0_qkv: crate::engine::ArenaSlice,
+        r0_gate: crate::engine::ArenaSlice,
+        r0_attn: crate::engine::ArenaSlice,
+        r0_ff1: crate::engine::ArenaSlice,
+        r0_ff2: crate::engine::ArenaSlice,
+        r0_pooled: crate::engine::ArenaSlice,
+        zc_out_view: BufferView<'_>,
+        zm_out_view: BufferView<'_>,
+    ) -> Result<(), MetalError> {
+        let r0_d = r0_w.d_m;
+        let r0_d_u32 = r0_d as u32;
+        let r0_h_u32 = r0_w.n_heads as u32;
+        let r0_dh = (r0_d / r0_w.n_heads) as u32;
+        let r0_d_bytes = r0_d * 2;
+        let r0_rows = r0_b * TOTAL_CHARS_LEN as u32;
+
+        batch.pack_r0_chars_f16(
+            arena.view(in_tok),
+            w.dense_to_vocab.view(),
+            w.id_emb_w.view(),
+            w.static_sem.view(),
+            arena.view(r0_in),
+            r0_b,
+            DENSE_VOCAB_SIZE as u32,
+            vocab_clamped,
+            tok_row_stride,
+        )?;
+        batch.gemm_f16(
+            arena.view(r0_in),
+            r0_w.id_sem_proj_w.view(),
+            None,
+            None,
+            arena.view(r0_h_b),
+            GemmConfig::new(r0_rows, r0_d_u32, CHAR_EQUIP_IN_DIM as u32),
+        )?;
+        batch.rmsnorm_f16(
+            arena.view(r0_h_b),
+            None,
+            None,
+            arena.view(r0_norm),
+            None,
+            RmsNormConfig {
+                apply_silu: true,
+                ..RmsNormConfig::new(r0_rows, r0_d_u32)
+            },
+        )?;
+        batch.add_pos_emb_f16(
+            arena.view(r0_norm),
+            r0_w.char_pos_emb_w.view(),
+            arena.view(r0_h_a),
+            r0_b,
+            TOTAL_CHARS_LEN as u32,
+            r0_d_u32,
+        )?;
+
+        let mut cur_r0 = r0_h_a;
+        let mut nxt_r0 = r0_h_b;
+        for r0_blk in &r0_w.blocks {
+            batch.rmsnorm_f16(
+                arena.view(cur_r0),
+                None,
+                None,
+                arena.view(r0_norm),
+                None,
+                RmsNormConfig::new(r0_rows, r0_d_u32),
+            )?;
+            batch.gemm_f16(
+                arena.view(r0_norm),
+                r0_blk.qkv.view(),
+                None,
+                None,
+                arena.view(r0_qkv),
+                GemmConfig::new(r0_rows, 3 * r0_d_u32, r0_d_u32),
+            )?;
+            batch.gemm_f16(
+                arena.view(r0_norm),
+                r0_blk.self_gate.view(),
+                None,
+                None,
+                arena.view(r0_gate),
+                GemmConfig::new(r0_rows, r0_h_u32, r0_d_u32),
+            )?;
+            batch.sdpa_qknorm_f16(
+                arena.subview(r0_qkv, 0),
+                arena.subview(r0_qkv, r0_d_bytes),
+                arena.subview(r0_qkv, 2 * r0_d_bytes),
+                None,
+                Some(arena.view(r0_gate)),
+                arena.view(r0_attn),
+                SdpaConfig {
+                    batch: r0_b,
+                    seq_q: TOTAL_CHARS_LEN as u32,
+                    seq_k: TOTAL_CHARS_LEN as u32,
+                    n_heads: r0_h_u32,
+                    d_head: r0_dh,
+                    q_row_stride: 3 * r0_d_u32,
+                    k_row_stride: 3 * r0_d_u32,
+                    v_row_stride: 3 * r0_d_u32,
+                    o_row_stride: r0_d_u32,
+                    scale: (r0_dh as f32).sqrt().recip(),
+                    eps: 1e-5,
+                    apply_qk_norm: true,
+                    mask_mode: SdpaMaskMode::None,
+                    apply_qwen_gate: true,
+                },
+            )?;
+            batch.gemm_f16(
+                arena.view(r0_attn),
+                r0_blk.o_proj.view(),
+                None,
+                Some(arena.view(cur_r0)),
+                arena.view(nxt_r0),
+                GemmConfig {
+                    m: r0_rows,
+                    n: r0_d_u32,
+                    k: r0_d_u32,
+                    has_bias: false,
+                    has_residual: true,
+                    apply_relu_sq: false,
+                },
+            )?;
+            std::mem::swap(&mut cur_r0, &mut nxt_r0);
+
+            batch.rmsnorm_f16(
+                arena.view(cur_r0),
+                None,
+                None,
+                arena.view(r0_norm),
+                None,
+                RmsNormConfig::new(r0_rows, r0_d_u32),
+            )?;
+            match &r0_blk.ffn {
+                FfnWeights::ReLuSq { fc1, fc2, d_ff } => {
+                    batch.gemm_f16(
+                        arena.view(r0_norm),
+                        fc1.view(),
+                        None,
+                        None,
+                        arena.view(r0_ff1),
+                        GemmConfig {
+                            m: r0_rows,
+                            n: *d_ff as u32,
+                            k: r0_d_u32,
+                            has_bias: false,
+                            has_residual: false,
+                            apply_relu_sq: true,
+                        },
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(r0_ff1),
+                        fc2.view(),
+                        None,
+                        Some(arena.view(cur_r0)),
+                        arena.view(nxt_r0),
+                        GemmConfig {
+                            m: r0_rows,
+                            n: r0_d_u32,
+                            k: *d_ff as u32,
+                            has_bias: false,
+                            has_residual: true,
+                            apply_relu_sq: false,
+                        },
+                    )?;
+                }
+                FfnWeights::SwiGlu {
+                    gate_up,
+                    down,
+                    d_ff,
+                } => {
+                    batch.gemm_f16(
+                        arena.view(r0_norm),
+                        gate_up.view(),
+                        None,
+                        None,
+                        arena.view(r0_ff1),
+                        GemmConfig::new(r0_rows, (*d_ff * 2) as u32, r0_d_u32),
+                    )?;
+                    batch.swiglu_f16(
+                        arena.view(r0_ff1),
+                        arena.view(r0_ff2),
+                        r0_rows,
+                        *d_ff as u32,
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(r0_ff2),
+                        down.view(),
+                        None,
+                        Some(arena.view(cur_r0)),
+                        arena.view(nxt_r0),
+                        GemmConfig {
+                            m: r0_rows,
+                            n: r0_d_u32,
+                            k: *d_ff as u32,
+                            has_bias: false,
+                            has_residual: true,
+                            apply_relu_sq: false,
+                        },
+                    )?;
+                }
+            }
+            std::mem::swap(&mut cur_r0, &mut nxt_r0);
+        }
+
+        batch.rmsnorm_f16(
+            arena.view(cur_r0),
+            None,
+            None,
+            arena.view(r0_norm),
+            None,
+            RmsNormConfig::new(r0_rows, r0_d_u32),
+        )?;
+        batch.gemm_f16(
+            arena.view(r0_norm),
+            r0_w.out_char_proj_w.view(),
+            None,
+            None,
+            zc_out_view,
+            GemmConfig::new(r0_rows, d_u32, r0_d_u32),
+        )?;
+        batch.r0_pool_mean_f16(arena.view(r0_norm), arena.view(r0_pooled), r0_b, r0_d_u32)?;
+        batch.gemm_f16(
+            arena.view(r0_pooled),
+            r0_w.out_matchup_proj_w.view(),
+            Some(r0_w.out_matchup_proj_b.view()),
+            None,
+            zm_out_view,
+            GemmConfig {
+                m: r0_b,
+                n: d_u32,
+                k: 2 * r0_d_u32,
+                has_bias: true,
+                has_residual: false,
+                apply_relu_sq: false,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn populate_r0_cache_for_keys(
+        &mut self,
+        missing: &[([u16; TOTAL_CHARS_LEN], [i32; TOTAL_CHARS_LEN])],
+    ) -> Result<(), MetalError> {
+        if missing.is_empty() || self.weights.r0_hypernet.is_none() {
+            return Ok(());
+        }
+        let d = self.metadata.d_model;
+        let d_u32 = d as u32;
+        let vocab_clamped = self.weights.vocab_size.min(VOCAB_SIZE) as u32;
+        let (r0_d, r0_h) = {
+            let r0_w = self.weights.r0_hypernet.as_ref().expect("checked");
+            (r0_w.d_m, r0_w.n_heads)
+        };
+        let zc_row_bytes = TOTAL_CHARS_LEN * d * 2;
+        let zm_row_bytes = d * 2;
+
+        for chunk in missing.chunks(MAX_METAL_BATCH) {
+            let r0_b = chunk.len();
+            let mut packed_tok = Vec::with_capacity(r0_b * TOTAL_CHARS_LEN);
+            for (_, raw_key) in chunk {
+                packed_tok.extend_from_slice(raw_key);
+            }
+            let (
+                in_tok,
+                r0_in,
+                r0_h_a,
+                r0_h_b,
+                r0_norm,
+                r0_qkv,
+                r0_gate,
+                r0_attn,
+                r0_ff1,
+                r0_ff2,
+                r0_pooled,
+                r0_zc_arena,
+                r0_zm_arena,
+            ) = {
+                let arena = self.engine.arena_mut();
+                arena.reset();
+                let in_tok = arena.alloc_i32(r0_b * TOTAL_CHARS_LEN)?;
+                arena.write_i32(in_tok, &packed_tok)?;
+                let r0_in = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * CHAR_EQUIP_IN_DIM)?;
+                let r0_h_a = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_d)?;
+                let r0_h_b = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_d)?;
+                let r0_norm = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_d)?;
+                let r0_qkv = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * 3 * r0_d)?;
+                let r0_gate = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_h)?;
+                let r0_attn = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_d)?;
+                let r0_ff1 = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * 4 * r0_d)?;
+                let r0_ff2 = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * 2 * r0_d)?;
+                let r0_pooled = arena.alloc_f16(r0_b * 2 * r0_d)?;
+                let r0_zc_arena = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * d)?;
+                let r0_zm_arena = arena.alloc_f16(r0_b * d)?;
+                (
+                    in_tok,
+                    r0_in,
+                    r0_h_a,
+                    r0_h_b,
+                    r0_norm,
+                    r0_qkv,
+                    r0_gate,
+                    r0_attn,
+                    r0_ff1,
+                    r0_ff2,
+                    r0_pooled,
+                    r0_zc_arena,
+                    r0_zm_arena,
+                )
+            };
+
+            let w = &self.weights;
+            let r0_w = w.r0_hypernet.as_ref().expect("checked");
+            self.engine.encode_batch(|batch| {
+                let arena = self.engine.arena();
+                Self::encode_r0_hypernet(
+                    batch,
+                    arena,
+                    w,
+                    r0_w,
+                    in_tok,
+                    TOTAL_CHARS_LEN as u32,
+                    r0_b as u32,
+                    d_u32,
+                    vocab_clamped,
+                    r0_in,
+                    r0_h_a,
+                    r0_h_b,
+                    r0_norm,
+                    r0_qkv,
+                    r0_gate,
+                    r0_attn,
+                    r0_ff1,
+                    r0_ff2,
+                    r0_pooled,
+                    arena.view(r0_zc_arena),
+                    arena.view(r0_zm_arena),
+                )
+            })?;
+
+            let mut entries = Vec::with_capacity(r0_b);
+            {
+                let abytes = self.engine.arena().buffer().as_bytes();
+                for (i, &(key, _)) in chunk.iter().enumerate() {
+                    let mut z_char = self.engine.alloc_shared(zc_row_bytes)?;
+                    let zc_off = r0_zc_arena.offset_bytes + i * zc_row_bytes;
+                    z_char
+                        .as_bytes_mut()
+                        .copy_from_slice(&abytes[zc_off..zc_off + zc_row_bytes]);
+                    let mut z_matchup = self.engine.alloc_shared(zm_row_bytes)?;
+                    let zm_off = r0_zm_arena.offset_bytes + i * zm_row_bytes;
+                    z_matchup
+                        .as_bytes_mut()
+                        .copy_from_slice(&abytes[zm_off..zm_off + zm_row_bytes]);
+                    entries.push((key, CachedR0Entry { z_char, z_matchup }));
+                }
+            }
+            for (key, entry) in entries {
+                self.insert_r0_cache(key, entry);
+            }
+        }
+        Ok(())
+    }
+
     /// Run `forward_search` returning `(log_probs [bsz*122], p_win [bsz])`.
     pub fn forward_search(
         &mut self,
@@ -1040,11 +1417,14 @@ impl MetalRetaimV7 {
         let vocab_clamped = self.weights.vocab_size.min(VOCAB_SIZE) as u32;
 
         // Decide R0-HyperNet execution plan (cache hit = 0 dispatches / 0.00 ms;
+        // heterogeneous batch w/ cache enabled = compile only missing unique keys once, then
+        // CPU-gather cached slices into arena with 0 R0 dispatches in main CB;
         // cache miss on homogeneous batch = B=1 compiled directly into new cached SharedBuffers;
-        // heterogeneous batch or cache disabled = full B compiled into arena).
+        // cache disabled = full B compiled into arena).
         enum R0ExecPlan {
             Disabled,
             CacheHit([u16; TOTAL_CHARS_LEN]),
+            GatheredCache(Vec<[u16; TOTAL_CHARS_LEN]>),
             CacheMiss {
                 key: [u16; TOTAL_CHARS_LEN],
                 entry: CachedR0Entry,
@@ -1053,18 +1433,38 @@ impl MetalRetaimV7 {
         }
 
         let r0_plan = if self.weights.r0_hypernet.is_some() {
-            if self.r0_cache_enabled
-                && let Some(key) = self.extract_homogeneous_matchup_key(token_ids, bsz)
-            {
-                if self.r0_cache.contains_key(&key) {
-                    R0ExecPlan::CacheHit(key)
-                } else {
-                    let z_char = self.engine.alloc_shared(TOTAL_CHARS_LEN * d * 2)?;
-                    let z_matchup = self.engine.alloc_shared(d * 2)?;
-                    R0ExecPlan::CacheMiss {
-                        key,
-                        entry: CachedR0Entry { z_char, z_matchup },
+            if self.r0_cache_enabled {
+                if let Some(key) = self.extract_homogeneous_matchup_key(token_ids, bsz) {
+                    if self.r0_cache.contains_key(&key) {
+                        R0ExecPlan::CacheHit(key)
+                    } else {
+                        let z_char = self.engine.alloc_shared(TOTAL_CHARS_LEN * d * 2)?;
+                        let z_matchup = self.engine.alloc_shared(d * 2)?;
+                        R0ExecPlan::CacheMiss {
+                            key,
+                            entry: CachedR0Entry { z_char, z_matchup },
+                        }
                     }
+                } else {
+                    let mut row_keys = Vec::with_capacity(bsz);
+                    let mut missing: Vec<([u16; TOTAL_CHARS_LEN], [i32; TOTAL_CHARS_LEN])> =
+                        Vec::new();
+                    let mut seen_missing: std::collections::HashSet<[u16; TOTAL_CHARS_LEN]> =
+                        std::collections::HashSet::new();
+                    for row in 0..bsz {
+                        let key = self.matchup_key_for_row(token_ids, row);
+                        if !self.r0_cache.contains_key(&key) && seen_missing.insert(key) {
+                            let base = row * NUM_ENTITY_TOKENS;
+                            let mut raw_key = [0i32; TOTAL_CHARS_LEN];
+                            raw_key.copy_from_slice(&token_ids[base..base + TOTAL_CHARS_LEN]);
+                            missing.push((key, raw_key));
+                        }
+                        row_keys.push(key);
+                    }
+                    if !missing.is_empty() {
+                        self.populate_r0_cache_for_keys(&missing)?;
+                    }
+                    R0ExecPlan::GatheredCache(row_keys)
                 }
             } else {
                 R0ExecPlan::BatchArena
@@ -1108,6 +1508,7 @@ impl MetalRetaimV7 {
             tok_lin,
             e_tok_raw,
             char_eq_proj,
+            r0_gathered_slices,
             r0_scratch,
             bus_scratch,
             ffn_mods_slice,
@@ -1205,11 +1606,35 @@ impl MetalRetaimV7 {
             let e_tok_raw = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * d)?;
             let char_eq_proj = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
 
+            let r0_gathered_slices = if let R0ExecPlan::GatheredCache(ref row_keys) = r0_plan {
+                let zc_row_bytes = TOTAL_CHARS_LEN * d * 2;
+                let zm_row_bytes = d * 2;
+                let r0_zc = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
+                let r0_zm = arena.alloc_f16(bsz * d)?;
+                let abytes = arena.buffer_mut().as_bytes_mut();
+                for (row, key) in row_keys.iter().enumerate() {
+                    let cached = self
+                        .r0_cache
+                        .get(key)
+                        .expect("populate_r0_cache_for_keys ensured cache hit");
+                    let zc_off = r0_zc.offset_bytes + row * zc_row_bytes;
+                    abytes[zc_off..zc_off + zc_row_bytes].copy_from_slice(cached.z_char.as_bytes());
+                    let zm_off = r0_zm.offset_bytes + row * zm_row_bytes;
+                    abytes[zm_off..zm_off + zm_row_bytes]
+                        .copy_from_slice(cached.z_matchup.as_bytes());
+                }
+                Some((r0_zc, r0_zm))
+            } else {
+                None
+            };
+
             let r0_scratch = if let Some((r0_d, r0_h)) = r0_dims {
                 let r0_b = match &r0_plan {
                     R0ExecPlan::CacheMiss { .. } => 1,
                     R0ExecPlan::BatchArena => bsz,
-                    R0ExecPlan::Disabled | R0ExecPlan::CacheHit(_) => 0,
+                    R0ExecPlan::Disabled
+                    | R0ExecPlan::CacheHit(_)
+                    | R0ExecPlan::GatheredCache(_) => 0,
                 };
                 if r0_b > 0 {
                     let r0_in = arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * CHAR_EQUIP_IN_DIM)?;
@@ -1333,6 +1758,7 @@ impl MetalRetaimV7 {
                 tok_lin,
                 e_tok_raw,
                 char_eq_proj,
+                r0_gathered_slices,
                 r0_scratch,
                 bus_scratch,
                 ffn_mods_slice,
@@ -1533,7 +1959,7 @@ impl MetalRetaimV7 {
                 }
             }
 
-            // --- Stage 2b (Stack A2): R0-HyperNet (skipped completely on matchup cache hit!) ---
+            // --- Stage 2b (Stack A2): R0-HyperNet (skipped completely on matchup cache hit / gathered cache!) ---
             let (r0_zc_view, r0_zm_view, r0_broadcast): (
                 Option<BufferView<'_>>,
                 Option<BufferView<'_>>,
@@ -1546,6 +1972,10 @@ impl MetalRetaimV7 {
                         Some(cached.z_matchup.view()),
                         true,
                     )
+                }
+                (Some(_), R0ExecPlan::GatheredCache(_)) => {
+                    let (zc, zm) = r0_gathered_slices.expect("allocated gathered r0 slices");
+                    (Some(arena.view(zc)), Some(arena.view(zm)), false)
                 }
                 (Some(r0_w), R0ExecPlan::CacheMiss { .. })
                 | (Some(r0_w), R0ExecPlan::BatchArena) => {
@@ -1565,210 +1995,6 @@ impl MetalRetaimV7 {
                         r0_zm_arena,
                     ) = r0_scratch.expect("allocated r0 scratch");
 
-                    let r0_d = r0_w.d_m;
-                    let r0_d_u32 = r0_d as u32;
-                    let r0_h_u32 = r0_w.n_heads as u32;
-                    let r0_dh = (r0_d / r0_w.n_heads) as u32;
-                    let r0_d_bytes = r0_d * 2;
-                    let r0_rows = r0_b * TOTAL_CHARS_LEN as u32;
-
-                    batch.pack_r0_chars_f16(
-                        arena.view(in_tok),
-                        w.dense_to_vocab.view(),
-                        w.id_emb_w.view(),
-                        w.static_sem.view(),
-                        arena.view(r0_in),
-                        r0_b,
-                        DENSE_VOCAB_SIZE as u32,
-                        vocab_clamped,
-                        NUM_ENTITY_TOKENS as u32,
-                    )?;
-                    batch.gemm_f16(
-                        arena.view(r0_in),
-                        r0_w.id_sem_proj_w.view(),
-                        None,
-                        None,
-                        arena.view(r0_h_b),
-                        GemmConfig::new(r0_rows, r0_d_u32, CHAR_EQUIP_IN_DIM as u32),
-                    )?;
-                    batch.rmsnorm_f16(
-                        arena.view(r0_h_b),
-                        None,
-                        None,
-                        arena.view(r0_norm),
-                        None,
-                        RmsNormConfig {
-                            apply_silu: true,
-                            ..RmsNormConfig::new(r0_rows, r0_d_u32)
-                        },
-                    )?;
-                    batch.add_pos_emb_f16(
-                        arena.view(r0_norm),
-                        r0_w.char_pos_emb_w.view(),
-                        arena.view(r0_h_a),
-                        r0_b,
-                        TOTAL_CHARS_LEN as u32,
-                        r0_d_u32,
-                    )?;
-
-                    let mut cur_r0 = r0_h_a;
-                    let mut nxt_r0 = r0_h_b;
-                    for r0_blk in &r0_w.blocks {
-                        batch.rmsnorm_f16(
-                            arena.view(cur_r0),
-                            None,
-                            None,
-                            arena.view(r0_norm),
-                            None,
-                            RmsNormConfig::new(r0_rows, r0_d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(r0_norm),
-                            r0_blk.qkv.view(),
-                            None,
-                            None,
-                            arena.view(r0_qkv),
-                            GemmConfig::new(r0_rows, 3 * r0_d_u32, r0_d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(r0_norm),
-                            r0_blk.self_gate.view(),
-                            None,
-                            None,
-                            arena.view(r0_gate),
-                            GemmConfig::new(r0_rows, r0_h_u32, r0_d_u32),
-                        )?;
-                        batch.sdpa_qknorm_f16(
-                            arena.subview(r0_qkv, 0),
-                            arena.subview(r0_qkv, r0_d_bytes),
-                            arena.subview(r0_qkv, 2 * r0_d_bytes),
-                            None,
-                            Some(arena.view(r0_gate)),
-                            arena.view(r0_attn),
-                            SdpaConfig {
-                                batch: r0_b,
-                                seq_q: TOTAL_CHARS_LEN as u32,
-                                seq_k: TOTAL_CHARS_LEN as u32,
-                                n_heads: r0_h_u32,
-                                d_head: r0_dh,
-                                q_row_stride: 3 * r0_d_u32,
-                                k_row_stride: 3 * r0_d_u32,
-                                v_row_stride: 3 * r0_d_u32,
-                                o_row_stride: r0_d_u32,
-                                scale: (r0_dh as f32).sqrt().recip(),
-                                eps: 1e-5,
-                                apply_qk_norm: true,
-                                mask_mode: SdpaMaskMode::None,
-                                apply_qwen_gate: true,
-                            },
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(r0_attn),
-                            r0_blk.o_proj.view(),
-                            None,
-                            Some(arena.view(cur_r0)),
-                            arena.view(nxt_r0),
-                            GemmConfig {
-                                m: r0_rows,
-                                n: r0_d_u32,
-                                k: r0_d_u32,
-                                has_bias: false,
-                                has_residual: true,
-                                apply_relu_sq: false,
-                            },
-                        )?;
-                        std::mem::swap(&mut cur_r0, &mut nxt_r0);
-
-                        batch.rmsnorm_f16(
-                            arena.view(cur_r0),
-                            None,
-                            None,
-                            arena.view(r0_norm),
-                            None,
-                            RmsNormConfig::new(r0_rows, r0_d_u32),
-                        )?;
-                        match &r0_blk.ffn {
-                            FfnWeights::ReLuSq { fc1, fc2, d_ff } => {
-                                batch.gemm_f16(
-                                    arena.view(r0_norm),
-                                    fc1.view(),
-                                    None,
-                                    None,
-                                    arena.view(r0_ff1),
-                                    GemmConfig {
-                                        m: r0_rows,
-                                        n: *d_ff as u32,
-                                        k: r0_d_u32,
-                                        has_bias: false,
-                                        has_residual: false,
-                                        apply_relu_sq: true,
-                                    },
-                                )?;
-                                batch.gemm_f16(
-                                    arena.view(r0_ff1),
-                                    fc2.view(),
-                                    None,
-                                    Some(arena.view(cur_r0)),
-                                    arena.view(nxt_r0),
-                                    GemmConfig {
-                                        m: r0_rows,
-                                        n: r0_d_u32,
-                                        k: *d_ff as u32,
-                                        has_bias: false,
-                                        has_residual: true,
-                                        apply_relu_sq: false,
-                                    },
-                                )?;
-                            }
-                            FfnWeights::SwiGlu {
-                                gate_up,
-                                down,
-                                d_ff,
-                            } => {
-                                batch.gemm_f16(
-                                    arena.view(r0_norm),
-                                    gate_up.view(),
-                                    None,
-                                    None,
-                                    arena.view(r0_ff1),
-                                    GemmConfig::new(r0_rows, (*d_ff * 2) as u32, r0_d_u32),
-                                )?;
-                                batch.swiglu_f16(
-                                    arena.view(r0_ff1),
-                                    arena.view(r0_ff2),
-                                    r0_rows,
-                                    *d_ff as u32,
-                                )?;
-                                batch.gemm_f16(
-                                    arena.view(r0_ff2),
-                                    down.view(),
-                                    None,
-                                    Some(arena.view(cur_r0)),
-                                    arena.view(nxt_r0),
-                                    GemmConfig {
-                                        m: r0_rows,
-                                        n: r0_d_u32,
-                                        k: *d_ff as u32,
-                                        has_bias: false,
-                                        has_residual: true,
-                                        apply_relu_sq: false,
-                                    },
-                                )?;
-                            }
-                        }
-                        std::mem::swap(&mut cur_r0, &mut nxt_r0);
-                    }
-
-                    // Final RMSNorm -> z_char [r0_b*6, D] and z_matchup [r0_b, D]
-                    batch.rmsnorm_f16(
-                        arena.view(cur_r0),
-                        None,
-                        None,
-                        arena.view(r0_norm),
-                        None,
-                        RmsNormConfig::new(r0_rows, r0_d_u32),
-                    )?;
-
                     let (zc_out_view, zm_out_view, is_bcast) = match &r0_plan {
                         R0ExecPlan::CacheMiss { entry, .. } => {
                             (entry.z_char.view(), entry.z_matchup.view(), true)
@@ -1781,34 +2007,28 @@ impl MetalRetaimV7 {
                         _ => unreachable!(),
                     };
 
-                    batch.gemm_f16(
-                        arena.view(r0_norm),
-                        r0_w.out_char_proj_w.view(),
-                        None,
-                        None,
-                        zc_out_view,
-                        GemmConfig::new(r0_rows, d_u32, r0_d_u32),
-                    )?;
-                    batch.r0_pool_mean_f16(
-                        arena.view(r0_norm),
-                        arena.view(r0_pooled),
+                    Self::encode_r0_hypernet(
+                        batch,
+                        arena,
+                        w,
+                        r0_w,
+                        in_tok,
+                        NUM_ENTITY_TOKENS as u32,
                         r0_b,
-                        r0_d_u32,
-                    )?;
-                    batch.gemm_f16(
-                        arena.view(r0_pooled),
-                        r0_w.out_matchup_proj_w.view(),
-                        Some(r0_w.out_matchup_proj_b.view()),
-                        None,
+                        d_u32,
+                        vocab_clamped,
+                        r0_in,
+                        r0_h_a,
+                        r0_h_b,
+                        r0_norm,
+                        r0_qkv,
+                        r0_gate,
+                        r0_attn,
+                        r0_ff1,
+                        r0_ff2,
+                        r0_pooled,
+                        zc_out_view,
                         zm_out_view,
-                        GemmConfig {
-                            m: r0_b,
-                            n: d_u32,
-                            k: 2 * r0_d_u32,
-                            has_bias: true,
-                            has_residual: false,
-                            apply_relu_sq: false,
-                        },
                     )?;
                     (Some(zc_out_view), Some(zm_out_view), is_bcast)
                 }

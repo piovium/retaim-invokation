@@ -48,6 +48,14 @@ pub trait SearchEvaluator {
         false
     }
 
+    /// Whether the backend benefits from larger GPU leaf waves (`max_reps = 2/4/8` and
+    /// cache-thinned wave refill after cold-tree warmup), even when batches are unpadded
+    /// (e.g. Native Apple Silicon Metal).
+    #[inline]
+    fn prefers_large_gpu_waves(&self) -> bool {
+        self.uses_gpu_buckets()
+    }
+
     /// Preferred padded batch bucket size for leaf evaluations (defaults to unpadded `bsz.max(1)`).
     /// GPU backends override this with [`eval_batch_bucket_gpu`] to stay on pre-warmed shapes.
     #[inline]

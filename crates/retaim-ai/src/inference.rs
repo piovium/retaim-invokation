@@ -277,6 +277,11 @@ impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
         cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
     }
 
+    #[inline]
+    fn prefers_large_gpu_waves(&self) -> bool {
+        self.uses_gpu_buckets()
+    }
+
     fn eval_root_with_belief(
         &self,
         obs: &[f32],
@@ -491,6 +496,7 @@ pub struct InferenceClient {
     tx: Arc<Mutex<Sender<EvalMsg>>>,
     worker_dead: Arc<AtomicBool>,
     use_gpu_buckets: bool,
+    prefer_large_gpu_waves: bool,
 }
 
 impl InferenceClient {
@@ -539,6 +545,11 @@ impl SearchEvaluator for InferenceClient {
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         self.use_gpu_buckets
+    }
+
+    #[inline]
+    fn prefers_large_gpu_waves(&self) -> bool {
+        self.prefer_large_gpu_waves
     }
 
     fn eval_root_with_belief(
@@ -689,10 +700,12 @@ impl InferenceServer {
             .map_err(|_| "inference worker exited before reporting ready".to_string())??;
 
         let shared_tx = Arc::new(Mutex::new(tx));
+        let use_gpu = cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"));
         let client = InferenceClient {
             tx: Arc::clone(&shared_tx),
             worker_dead,
-            use_gpu_buckets: cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")),
+            use_gpu_buckets: use_gpu,
+            prefer_large_gpu_waves: use_gpu,
         };
         Ok((
             Self {
@@ -748,6 +761,7 @@ impl InferenceServer {
             tx: Arc::clone(&shared_tx),
             worker_dead,
             use_gpu_buckets: false,
+            prefer_large_gpu_waves: true,
         };
         Ok((
             Self {
@@ -1533,6 +1547,7 @@ mod tests {
             tx: Arc::new(Mutex::new(tx)),
             worker_dead: dead,
             use_gpu_buckets: false,
+            prefer_large_gpu_waves: false,
         };
         assert!(!client.is_alive());
         let err = client.reload_checkpoint("x", 32, 2, 1, false, Some("f32"));

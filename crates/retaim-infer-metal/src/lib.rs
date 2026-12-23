@@ -2146,6 +2146,75 @@ mod tests {
             assert!(hom_ref_lp_diff < 2e-2);
             assert!(hom_ref_bel_diff < 2e-2);
 
+            // 2b. Mixed-perspective B=16 parity (even=[A,B,C,X,Y,Z], odd=[X,Y,Z,A,B,C]):
+            //     verifies GatheredCache compiles missing keys once and matches uncached within 1e-3
+            //     with zero R0 GPU dispatches on the warm second call.
+            let mut tok_mixed = tok_hom.clone();
+            for row in (1..bsz).step_by(2) {
+                let base = row * NUM_ENTITY_TOKENS;
+                for c in 0..3 {
+                    tok_mixed.swap(base + c, base + c + 3);
+                }
+            }
+            model.set_r0_cache_enabled(false);
+            let mix_uncached = model
+                .forward_search_with_belief(&obs, &tok_mixed, &eq, &mask, bsz)
+                .expect("mix uncached");
+            model.clear_r0_cache();
+            model.set_r0_cache_enabled(true);
+            let mix_cold = model
+                .forward_search_with_belief(&obs, &tok_mixed, &eq, &mask, bsz)
+                .expect("mix cold gather");
+            let cache_len_after_mix = model.r0_cache_len();
+            let mix_warm = model
+                .forward_search_with_belief(&obs, &tok_mixed, &eq, &mask, bsz)
+                .expect("mix warm gather");
+            let mx_pwin = max_abs_diff_f32(&mix_warm.p_win, &mix_uncached.p_win);
+            let mx_bel = max_abs_diff_f32(
+                mix_warm.belief.as_ref().unwrap(),
+                mix_uncached.belief.as_ref().unwrap(),
+            );
+            let mx_cw = max_abs_diff_f32(&mix_cold.p_win, &mix_warm.p_win);
+            let mut mx_lp = 0.0f32;
+            for b in 0..bsz {
+                let row_off = b * ACTION_SPACE_SIZE;
+                for a in 0..ACTION_SPACE_SIZE {
+                    if mask[row_off + a] > 0.5 {
+                        mx_lp = mx_lp.max(
+                            (mix_warm.log_probs[row_off + a] - mix_uncached.log_probs[row_off + a])
+                                .abs(),
+                        );
+                    }
+                }
+            }
+            println!(
+                "[metal-v7-parity] MIXED-PERSPECTIVE B=16 GatheredCache vs Uncached: cache_len={cache_len_after_mix}, p_win={mx_pwin:.3e}, lp={mx_lp:.3e}, bel={mx_bel:.3e}, cold_vs_warm={mx_cw:.3e} | dispatches: warm={} hom_cached={} uncached={}",
+                mix_warm.timing.dispatches,
+                hom_cached.timing.dispatches,
+                mix_uncached.timing.dispatches
+            );
+            assert!(
+                cache_len_after_mix >= 2,
+                "expected both perspective keys cached, got {cache_len_after_mix}"
+            );
+            assert!(
+                mx_pwin < 1e-3,
+                "mixed gathered vs uncached p_win {mx_pwin} >= 1e-3"
+            );
+            assert!(
+                mx_lp < 1e-3,
+                "mixed gathered vs uncached lp {mx_lp} >= 1e-3"
+            );
+            assert!(
+                mx_bel < 1e-3,
+                "mixed gathered vs uncached belief {mx_bel} >= 1e-3"
+            );
+            assert!(mx_cw < 1e-5, "mixed cold vs warm p_win {mx_cw} >= 1e-5");
+            assert_eq!(
+                mix_warm.timing.dispatches, hom_cached.timing.dispatches,
+                "expected 0 R0 dispatches on warm GatheredCache call"
+            );
+
             // 3. Real Apple M4 Latency Benchmark for B = 1, 8, 16, 32 (cached R0 matchup!)
             let max_b = 32usize;
             let mut env = RustBatchEnv::new(max_b, 202607, 0.01);

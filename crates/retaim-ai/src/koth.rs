@@ -1133,6 +1133,8 @@ struct KothConfig {
     native_metal: bool,
     reveal_deck: bool,
     keep_forfeit: bool,
+    streak_blind_threshold: u32,
+    hide_deck_slots: HashSet<usize>,
     opp_oracle_leaf: bool,
     ood_tail_threshold: f32,
     root_min_keep: usize,
@@ -1174,7 +1176,9 @@ Options:
   --precision <f16|bf16|f32>   Optional inference precision override
   --native-metal               Use native Apple Silicon Metal engine (zero Burn dispatch overhead)
   --hide-deck                  Omit deck character names from public room title
+  --hide-deck-slots <spec>     Slot spec permanently run as blind-box (hidden deck + keep_forfeit)
   --reveal-deck                Include deck character names in public room title (default)
+  --streak-blind-threshold <N> Turn rooms blind-box & keep_forfeit at win streak >= N (default: 6; 0 disables)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
 {}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
@@ -1212,6 +1216,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         native_metal: false,
         reveal_deck: true,
         keep_forfeit: false,
+        streak_blind_threshold: 6,
+        hide_deck_slots: HashSet::new(),
         opp_oracle_leaf: false,
         ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
         root_min_keep: BeliefSearchConfig::default().root_min_keep,
@@ -1312,7 +1318,17 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
             }
             "--native-metal" => cfg.native_metal = true,
             "--hide-deck" => cfg.reveal_deck = false,
+            "--hide-deck-slots" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.hide_deck_slots = parse_slots_spec(&raw)?.into_iter().collect();
+            }
             "--reveal-deck" => cfg.reveal_deck = true,
+            "--streak-blind-threshold" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.streak_blind_threshold = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --streak-blind-threshold: `{raw}`"))?;
+            }
             "--keep-forfeit" => cfg.keep_forfeit = true,
             "--names-json" => {
                 cfg.names_json = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
@@ -1431,10 +1447,13 @@ fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<Resol
     let ckpt_path = tmpl.replace("{upd}", upd);
     let upd_num = upd.parse::<u64>().ok();
     let prefix = default_tag_prefix(Path::new(&ckpt_path));
-    let tag = cfg
-        .tag
-        .clone()
-        .unwrap_or_else(|| format!("{prefix}-u{upd}"));
+    let tag = cfg.tag.clone().unwrap_or_else(|| {
+        if upd_num.is_some() {
+            format!("{prefix}-u{upd}")
+        } else {
+            format!("{prefix}-{upd}")
+        }
+    });
     Ok(ResolvedModel {
         ckpt_path,
         tag,
@@ -1918,13 +1937,18 @@ fn run_slot_loop(
         let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
         let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
         let streak = deck_cfg.win_streak;
+        let is_blind_box = !cfg.reveal_deck
+            || cfg.hide_deck_slots.contains(&slot)
+            || (cfg.streak_blind_threshold > 0 && streak >= cfg.streak_blind_threshold);
+        let effective_reveal = !is_blind_box;
+        let effective_keep_forfeit = cfg.keep_forfeit || is_blind_box;
         let room_name = format_room_title_for_chars(
             slot,
             &chars,
             base_label,
             streak,
             &model.tag,
-            cfg.reveal_deck,
+            effective_reveal,
             names_map,
         );
         let ckpt_name = Path::new(&model.ckpt_path)
@@ -1932,8 +1956,8 @@ fn run_slot_loop(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| model.ckpt_path.clone());
         logger.log(&format!(
-            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={}, deck={})",
-            cfg.reveal_deck, deck_cfg.share_code
+            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={effective_reveal}, blind_box={is_blind_box}, keep_forfeit={effective_keep_forfeit}, deck={})",
+            deck_cfg.share_code
         ));
 
         match_no += 1;
@@ -2024,7 +2048,7 @@ fn run_slot_loop(
                         base_label,
                         &extracted,
                         room_id,
-                        cfg.keep_forfeit,
+                        effective_keep_forfeit,
                         &now_iso,
                     );
                     let mut persist_ok = true;
@@ -2551,6 +2575,67 @@ mod tests {
 
         let hidden_streak = format_room_title(3, "菲林斯/法尔伽/哥伦比娅", 5, "v5-u5725", false);
         assert_eq!(hidden_streak, "#3🔥5v5u5725");
+
+        // Blind-box boss at streak >= 6 hides deck characters while preserving slot number.
+        let blind_boss = format_room_title(7, "莉奈娅/芙宁娜/叶洛亚", 6, "v7-final", false);
+        assert_eq!(blind_boss, "#7🔥6v7final");
+    }
+
+    #[test]
+    fn blind_box_policy_and_tag_resolution() {
+        let eval_slot = |reveal_deck: bool,
+                         hide_slots: &[usize],
+                         threshold: u32,
+                         keep_forfeit: bool,
+                         slot: usize,
+                         streak: u32| {
+            let hide_set: HashSet<usize> = hide_slots.iter().copied().collect();
+            let is_blind =
+                !reveal_deck || hide_set.contains(&slot) || (threshold > 0 && streak >= threshold);
+            (is_blind, !is_blind, keep_forfeit || is_blind)
+        };
+        // Normal revealed room at streak 5: still revealed, swap_forfeit allowed.
+        assert_eq!(eval_slot(true, &[], 6, false, 7, 5), (false, true, false));
+        // Streak 6 transitions into blind-box: hidden title + keep_forfeit protection.
+        assert_eq!(eval_slot(true, &[], 6, false, 7, 6), (true, false, true));
+        // Explicit --hide-deck-slots overrides streak < 6.
+        assert_eq!(
+            eval_slot(true, &[9, 10], 6, false, 9, 0),
+            (true, false, true)
+        );
+        assert_eq!(
+            eval_slot(true, &[9, 10], 6, false, 8, 0),
+            (false, true, false)
+        );
+        // Threshold 0 disables automatic streak blind-box.
+        assert_eq!(eval_slot(true, &[], 0, false, 7, 12), (false, true, false));
+
+        // resolve_checkpoint_and_tag handles numeric vs non-numeric upd values.
+        let tmp_dir = std::env::temp_dir().join(format!("retaim_koth_tag_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let upd_path = tmp_dir.join("current_deployed_upd.txt");
+        let args = vec![
+            "--checkpoint-template".to_string(),
+            "checkpoints/pt_bw_d384_l6_v7_{upd}.ema.safetensors".to_string(),
+        ];
+        let cfg = parse_koth_args(&args).unwrap().unwrap();
+        assert_eq!(cfg.streak_blind_threshold, 6);
+        fs::write(&upd_path, "3750\n").unwrap();
+        assert_eq!(
+            resolve_checkpoint_and_tag(&cfg, &upd_path).unwrap().tag,
+            "v6-u3750"
+        );
+        fs::write(&upd_path, "final\n").unwrap();
+        assert_eq!(
+            resolve_checkpoint_and_tag(&cfg, &upd_path).unwrap().tag,
+            "v6-final"
+        );
+        fs::write(&upd_path, "u3750\n").unwrap();
+        assert_eq!(
+            resolve_checkpoint_and_tag(&cfg, &upd_path).unwrap().tag,
+            "v6-u3750"
+        );
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
