@@ -15,6 +15,7 @@ from typing import Any
 import torch
 
 from .model import RetaimNet, RetaimNetConfig, export_safetensors, load_and_verify_safetensors
+from .model_v7 import RetaimNetV7Config, load_and_verify_safetensors_v7
 
 MAX_ACTIVE_PFSP_OPPS = 1
 PFSP_ANCHOR_SLOTS = 4
@@ -331,13 +332,21 @@ class StratifiedPfspPool:
             fpath = pdir / f"{eid}.safetensors"
             if not fpath.exists():
                 continue
-            raw = load_and_verify_safetensors(
-                fpath,
-                cfg,
-                device="cpu",
-                dtype=self.snap_dtype,
-                allow_legacy_arch=allow_legacy_arch,
-            )
+            if isinstance(cfg, RetaimNetV7Config):
+                raw = load_and_verify_safetensors_v7(
+                    fpath,
+                    cfg,
+                    device="cpu",
+                    dtype=self.snap_dtype,
+                )
+            else:
+                raw = load_and_verify_safetensors(
+                    fpath,
+                    cfg,
+                    device="cpu",
+                    dtype=self.snap_dtype,
+                    allow_legacy_arch=allow_legacy_arch,
+                )
             cpu_state = raw
             entry = PfspEntry(
                 entry_id=eid,

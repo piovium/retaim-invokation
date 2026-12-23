@@ -461,7 +461,7 @@ impl PyBatchEnv {
         Ok(())
     }
 
-    #[pyo3(signature = (num_roots, k, actions_ptr, out_ptrs))]
+    #[pyo3(signature = (num_roots, k, actions_ptr, out_ptrs, determinize_seed = 0))]
     fn expand_topk_into_ptrs(
         &self,
         py: Python<'_>,
@@ -469,6 +469,7 @@ impl PyBatchEnv {
         k: usize,
         actions_ptr: usize,
         out_ptrs: &StepBufPtrs,
+        determinize_seed: u64,
     ) -> PyResult<()> {
         if !(1..=16).contains(&k) {
             return Err(PyValueError::new_err(format!(
@@ -495,12 +496,18 @@ impl PyBatchEnv {
         let mut slices = unsafe { sp.as_slices()? };
         let inner = &self.inner;
         py.detach(move || {
-            inner.expand_topk_into_ptrs(num_roots, k, actions, &mut slices);
+            inner.expand_topk_determinized_into_slices(
+                num_roots,
+                k,
+                actions,
+                determinize_seed,
+                &mut slices,
+            );
         });
         Ok(())
     }
 
-    #[pyo3(signature = (num_roots, k, actions1_ptr, actions2_ptr, out_ptrs))]
+    #[pyo3(signature = (num_roots, k, actions1_ptr, actions2_ptr, out_ptrs, determinize_seed = 0))]
     fn expand_topk_2ply_into_ptrs(
         &self,
         py: Python<'_>,
@@ -509,6 +516,7 @@ impl PyBatchEnv {
         actions1_ptr: usize,
         actions2_ptr: usize,
         out_ptrs: &StepBufPtrs,
+        determinize_seed: u64,
     ) -> PyResult<()> {
         if !(1..=16).contains(&k) {
             return Err(PyValueError::new_err(format!(
@@ -536,7 +544,14 @@ impl PyBatchEnv {
         let mut slices = unsafe { sp.as_slices()? };
         let inner = &self.inner;
         py.detach(move || {
-            inner.expand_topk_2ply_into_slices(num_roots, k, actions1, actions2, &mut slices);
+            inner.expand_topk_2ply_determinized_into_slices(
+                num_roots,
+                k,
+                actions1,
+                actions2,
+                determinize_seed,
+                &mut slices,
+            );
         });
         Ok(())
     }

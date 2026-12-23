@@ -60,7 +60,7 @@ class TestDrExitEngine(unittest.TestCase):
         self.assertTrue(bool(torch.isfinite(child1_buf["obs"]).all()))
         self.assertTrue(bool(torch.isfinite(child1_buf["priv"]).all()))
 
-        # 2-ply expansion: pick first legal action on every live child1
+        # 2-ply expansion with determinize_seed: pick first legal action on every live child1
         actions2 = torch.full((n_roots, k), -1, dtype=torch.int64)
         mask1 = child1_buf["mask"].view(n_roots, k, ACTION_SPACE_SIZE)
         for r in range(n_roots):
@@ -71,10 +71,20 @@ class TestDrExitEngine(unittest.TestCase):
                         actions2[r, j] = int(legal2[0].item())
 
         child2_buf, child2_ptrs = alloc_step_host_buf(n_roots * k, is_bf16=False, pin=False)
-        env.expand_topk_2ply_into_ptrs(n_roots, k, actions1.data_ptr(), actions2.data_ptr(), child2_ptrs)
+        env.expand_topk_2ply_into_ptrs(
+            n_roots, k, actions1.data_ptr(), actions2.data_ptr(), child2_ptrs, 123456
+        )
         dones2 = child2_buf["dones"].view(n_roots, k)
         self.assertTrue(bool((dones2[:, -1] == 2).all()))
         self.assertTrue(bool(torch.isfinite(child2_buf["obs"]).all()))
+
+        # Determinized 1-ply must be repeatable for same seed and preserve roots
+        det_a, det_a_ptrs = alloc_step_host_buf(n_roots * k, is_bf16=False, pin=False)
+        det_b, det_b_ptrs = alloc_step_host_buf(n_roots * k, is_bf16=False, pin=False)
+        env.expand_topk_into_ptrs(n_roots, k, actions1.data_ptr(), det_a_ptrs, 99999)
+        env.expand_topk_into_ptrs(n_roots, k, actions1.data_ptr(), det_b_ptrs, 99999)
+        self.assertTrue(torch.equal(det_a["obs"], det_b["obs"]))
+        self.assertTrue(torch.equal(det_a["dones"], det_b["dones"]))
 
         # Re-encode roots and confirm bit-identical immutability
         root_after, root_after_ptrs = alloc_step_host_buf(n_roots, is_bf16=False, pin=False)
@@ -111,49 +121,52 @@ class TestDrExitEngine(unittest.TestCase):
         self.assertGreater(float(pi_exit[0, 0].item()), 0.90)
         self.assertLess(float(pi_exit[0, 1].item()), 0.002)
         self.assertAlmostEqual(float(pi_exit[0, 2].item()), float(pi_exit[0, 3].item()), places=6)
-        self.assertAlmostEqual(float(v_search[0].item()), 1.0, places=5)
+        # Unbiased value target (P0-1): v_search == v_mix (NOT max_a Q == 1.0)
+        self.assertAlmostEqual(float(v_search[0].item()), 0.0, places=5)
         self.assertAlmostEqual(float(v_mix[0].item()), 0.0, places=5)
+        self.assertAlmostEqual(float(v_search[0].item()), float(v_mix[0].item()), places=6)
         # Forced row 1
         self.assertAlmostEqual(float(pi_exit[1, 5].item()), 1.0, places=6)
         self.assertAlmostEqual(float(v_search[1].item()), 0.25, places=6)
 
     def test_doubly_robust_mc_targets(self) -> None:
-        # T=4, N=2:
+        # T=4, N=3:
         # Env 0: actors [0, 1, 0, 1], done at t=2 with winner=0 (then t=3 is a truncated new ep)
         # Env 1: actors [0, 0, 1, 1], never finishes (truncated)
+        # Env 2: actors [0, 1, 0, 1], done at t=1 with winner=255 (finished DRAW!)
         v_search = torch.tensor(
             [
-                [0.2, 0.4],
-                [-0.3, 0.5],
-                [0.6, -0.2],
-                [0.1, -0.1],
+                [0.2, 0.4, 0.5],
+                [-0.3, 0.5, -0.4],
+                [0.6, -0.2, 0.1],
+                [0.1, -0.1, 0.2],
             ],
             dtype=torch.float32,
         )
         actor = torch.tensor(
             [
-                [0, 0],
-                [1, 0],
-                [0, 1],
-                [1, 1],
+                [0, 0, 0],
+                [1, 0, 1],
+                [0, 1, 0],
+                [1, 1, 1],
             ],
             dtype=torch.uint8,
         )
         done = torch.tensor(
             [
-                [0, 0],
-                [0, 0],
-                [1, 0],
-                [0, 0],
+                [0, 0, 0],
+                [0, 0, 1],
+                [1, 0, 0],
+                [0, 0, 0],
             ],
             dtype=torch.uint8,
         )
         winner = torch.tensor(
             [
-                [255, 255],
-                [255, 255],
-                [0, 255],
-                [255, 255],
+                [255, 255, 255],
+                [255, 255, 255],
+                [0, 255, 255],
+                [255, 255, 255],
             ],
             dtype=torch.uint8,
         )
@@ -164,12 +177,19 @@ class TestDrExitEngine(unittest.TestCase):
         self.assertTrue(bool(mc_valid[:3, 0].all()))
         self.assertFalse(bool(mc_valid[3, 0].item()))
         self.assertFalse(bool(mc_valid[:, 1].any()))
+        # Env 2 steps 0..1 are finished DRAW (done=1, winner=255 -> mc_valid=True, z_mc=0, z_prob=0.5)
+        self.assertTrue(bool(mc_valid[:2, 2].all()))
+        self.assertFalse(bool(mc_valid[2:, 2].any()))
 
         self.assertAlmostEqual(float(v_dr[0, 0].item()), 0.6 * 0.2 + 0.4 * 1.0, places=5)
         self.assertAlmostEqual(float(v_dr[1, 0].item()), 0.6 * (-0.3) + 0.4 * (-1.0), places=5)
         self.assertAlmostEqual(float(v_dr[2, 0].item()), 0.6 * 0.6 + 0.4 * 1.0, places=5)
         self.assertAlmostEqual(float(z_prob[0, 0].item()), 1.0, places=5)
         self.assertAlmostEqual(float(z_prob[1, 0].item()), 0.0, places=5)
+        self.assertAlmostEqual(float(v_dr[0, 2].item()), 0.6 * 0.5, places=5)
+        self.assertAlmostEqual(float(v_dr[1, 2].item()), 0.6 * (-0.4), places=5)
+        self.assertAlmostEqual(float(z_prob[0, 2].item()), 0.5, places=5)
+        self.assertAlmostEqual(float(z_prob[1, 2].item()), 0.5, places=5)
         # Truncated env 1 equals pure v_search
         self.assertTrue(torch.allclose(v_dr[:, 1], v_search[:, 1], atol=1e-6))
 

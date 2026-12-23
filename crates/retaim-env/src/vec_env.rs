@@ -1459,7 +1459,7 @@ impl RustBatchEnv {
         actions_i64: &[i64],
         out: &mut EnvStepSlices<'_>,
     ) {
-        self.expand_topk_impl(num_roots, k, actions_i64, None, out);
+        self.expand_topk_impl(num_roots, k, actions_i64, None, 0, out);
     }
 
     /// Alias for [`Self::expand_topk_into_slices`] matching the `PyBatchEnv` entrypoint name.
@@ -1471,7 +1471,7 @@ impl RustBatchEnv {
         actions_i64: &[i64],
         out: &mut EnvStepSlices<'_>,
     ) {
-        self.expand_topk_impl(num_roots, k, actions_i64, None, out);
+        self.expand_topk_impl(num_roots, k, actions_i64, None, 0, out);
     }
 
     /// Pure non-mutating Rayon batched 2-ply lookahead probe: steps `actions1_i64[idx]` then
@@ -1484,7 +1484,53 @@ impl RustBatchEnv {
         actions2_i64: &[i64],
         out: &mut EnvStepSlices<'_>,
     ) {
-        self.expand_topk_impl(num_roots, k, actions1_i64, Some(actions2_i64), out);
+        self.expand_topk_impl(num_roots, k, actions1_i64, Some(actions2_i64), 0, out);
+    }
+
+    /// Observer-safe determinized 1-ply Rayon batched lookahead probe.
+    ///
+    /// When `determinize_seed != 0`, each scratch clone calls
+    /// [`GameV2::determinize_for_observer`] seeded from `(determinize_seed, root_idx)` before
+    /// stepping so all `k` siblings of a root share Common Random Numbers (CRN) within the world
+    /// while removing opponent hand/pile and own pile/RNG clairvoyance.
+    pub fn expand_topk_determinized_into_slices(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions_i64: &[i64],
+        determinize_seed: u64,
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        self.expand_topk_impl(num_roots, k, actions_i64, None, determinize_seed, out);
+    }
+
+    /// Observer-safe determinized 2-ply Rayon batched lookahead probe (see
+    /// [`Self::expand_topk_determinized_into_slices`]).
+    pub fn expand_topk_2ply_determinized_into_slices(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions1_i64: &[i64],
+        actions2_i64: &[i64],
+        determinize_seed: u64,
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        self.expand_topk_impl(
+            num_roots,
+            k,
+            actions1_i64,
+            Some(actions2_i64),
+            determinize_seed,
+            out,
+        );
+    }
+
+    #[inline]
+    fn splitmix64(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
     }
 
     fn expand_topk_impl(
@@ -1493,6 +1539,7 @@ impl RustBatchEnv {
         k: usize,
         actions1_i64: &[i64],
         actions2_i64: Option<&[i64]>,
+        determinize_seed: u64,
         out: &mut EnvStepSlices<'_>,
     ) {
         assert!((1..=16).contains(&k), "k must be in 1..=16, got {k}");
@@ -1702,6 +1749,15 @@ impl RustBatchEnv {
                                     }
                                     None => guard.insert(Box::new(slot.game)),
                                 };
+                                if determinize_seed != 0 {
+                                    let root_idx = (idx / k) as u64;
+                                    let mixed = Self::splitmix64(determinize_seed.wrapping_add(
+                                        root_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                                    ));
+                                    let det_u32 = ((mixed as u32) ^ ((mixed >> 32) as u32)).max(1);
+                                    let mut det_rng = MinStdRng::new(det_u32);
+                                    scratch.determinize_for_observer(root_actor, &mut det_rng);
+                                }
                                 let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
                                 if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
                                     (&res, actions2_i64)
@@ -1840,6 +1896,15 @@ impl RustBatchEnv {
                                     }
                                     None => guard.insert(Box::new(slot.game)),
                                 };
+                                if determinize_seed != 0 {
+                                    let root_idx = (idx / k) as u64;
+                                    let mixed = Self::splitmix64(determinize_seed.wrapping_add(
+                                        root_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                                    ));
+                                    let det_u32 = ((mixed as u32) ^ ((mixed >> 32) as u32)).max(1);
+                                    let mut det_rng = MinStdRng::new(det_u32);
+                                    scratch.determinize_for_observer(root_actor, &mut det_rng);
+                                }
                                 let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
                                 if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
                                     (&res, actions2_i64)
@@ -2225,5 +2290,98 @@ mod tests {
             saw_terminal_probe,
             "expected to encounter at least one terminal probe during greedy game"
         );
+    }
+
+    #[test]
+    fn expand_topk_determinized_is_crn_repeatable_and_non_mutating() {
+        let num_roots = 8usize;
+        let k = 4usize;
+        let mut env = RustBatchEnv::new(num_roots, 7777, 0.0);
+        let mut step_out = StepBatchOut::new(num_roots);
+        env.encode_all_into(&mut step_out);
+        for _ in 0..4 {
+            let acts: Vec<usize> = env
+                .envs
+                .iter()
+                .map(|s| s.legal_bits.trailing_zeros() as usize)
+                .collect();
+            env.step_batch_into(&acts, &mut step_out);
+        }
+
+        let snapshots: Vec<(GameV2, u128)> =
+            env.envs.iter().map(|s| (s.game, s.legal_bits)).collect();
+        let mut actions_i64 = vec![-1i64; num_roots * k];
+        for (r, slot) in env.envs.iter().enumerate() {
+            let mut bits = slot.legal_bits;
+            let mut j = 0usize;
+            while bits != 0 && j < k {
+                actions_i64[r * k + j] = bits.trailing_zeros() as i64;
+                bits &= bits - 1;
+                j += 1;
+            }
+        }
+
+        let run_once = |seed: u64| {
+            let total = num_roots * k;
+            let mut actor_obs = vec![0.0f32; total * ACTOR_OBS_DIM];
+            let mut critic_priv = vec![0.0f32; total * PRIVILEGED_DIM];
+            let mut token_ids = vec![0i32; total * NUM_ENTITY_TOKENS];
+            let mut char_equip_ids = vec![0i32; total * CHAR_EQUIP_SLOTS];
+            let mut action_mask_f32 = vec![0.0f32; total * ACTION_SPACE_SIZE];
+            let mut next_actors = vec![0u8; total];
+            let mut rewards = vec![0.0f32; total];
+            let mut dones = vec![0u8; total];
+            let mut winners = vec![0u8; total];
+            let mut finished_rounds = vec![0u16; total];
+            let mut finished_focus_seat = vec![0u8; total];
+            let mut cur_rounds = vec![0u16; total];
+            let mut cur_hp_diff_p0 = vec![0i16; total];
+            let mut cur_char_alive_bits = vec![0u8; total];
+            let mut finished_hp_diff_p0 = vec![0i16; total];
+            let mut finished_char_alive_bits = vec![0u8; total];
+            let mut slices = EnvStepSlices {
+                obs: ObsOutSlices::F32 {
+                    actor_obs: &mut actor_obs,
+                    critic_priv: &mut critic_priv,
+                },
+                token_ids: &mut token_ids,
+                char_equip_ids: &mut char_equip_ids,
+                action_mask_f32: &mut action_mask_f32,
+                next_actors: &mut next_actors,
+                rewards: &mut rewards,
+                dones: &mut dones,
+                winners: &mut winners,
+                finished_rounds: &mut finished_rounds,
+                finished_focus_seat: &mut finished_focus_seat,
+                cur_rounds: &mut cur_rounds,
+                cur_hp_diff_p0: &mut cur_hp_diff_p0,
+                cur_char_alive_bits: &mut cur_char_alive_bits,
+                finished_hp_diff_p0: &mut finished_hp_diff_p0,
+                finished_char_alive_bits: &mut finished_char_alive_bits,
+            };
+            env.expand_topk_determinized_into_slices(num_roots, k, &actions_i64, seed, &mut slices);
+            (actor_obs, critic_priv, token_ids, dones, next_actors)
+        };
+
+        let out_a = run_once(123_456_789);
+        let out_b = run_once(123_456_789);
+        let out_c = run_once(987_654_321);
+
+        // Roots must remain bit-identical.
+        for (r, (snap_game, snap_bits)) in snapshots.iter().enumerate() {
+            assert_eq!(env.envs[r].game, *snap_game, "root {r} GameV2 mutated");
+            assert_eq!(env.envs[r].legal_bits, *snap_bits, "root {r} mask mutated");
+        }
+        // Same determinize_seed must produce identical outputs.
+        assert_eq!(out_a.0, out_b.0);
+        assert_eq!(out_a.1, out_b.1);
+        assert_eq!(out_a.2, out_b.2);
+        assert_eq!(out_a.3, out_b.3);
+        assert_eq!(out_a.4, out_b.4);
+        // Distinct seeds must produce finite observations with no NaNs.
+        assert!(out_a.0.iter().all(|v| v.is_finite()));
+        assert!(out_c.0.iter().all(|v| v.is_finite()));
+        assert!(out_a.1.iter().all(|v| v.is_finite()));
+        assert!(out_c.1.iter().all(|v| v.is_finite()));
     }
 }

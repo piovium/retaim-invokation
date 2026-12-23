@@ -2922,20 +2922,26 @@ def run_training(cfg: TrainConfig) -> None:
                 ppg_perm = torch.randperm(train_n, device=device)
                 if compact_idx is not None:
                     ppg_perm = compact_idx.index_select(0, ppg_perm)
-                # Freeze post-PPO policy anchor log-probs in 1 no_grad pass
+                # Freeze post-PPO policy anchor log-probs in `.eval()` so `id_dropout` noise
+                # never pollutes `bc_kl`.
                 anchor_lp_buf = torch.empty((train_n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
-                with torch.no_grad():
-                    for p0 in range(0, train_n, mb):
-                        p_idx = ppg_perm[p0 : p0 + mb]
-                        m_p = all_mask.index_select(0, p_idx)
-                        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                            alp, _ = raw_model.forward_policy(
-                                all_obs.index_select(0, p_idx),
-                                all_tok.index_select(0, p_idx),
-                                all_eq.index_select(0, p_idx),
-                                m_p,
-                            )
-                        anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
+                prev_training = raw_model.training
+                raw_model.eval()
+                try:
+                    with torch.no_grad():
+                        for p0 in range(0, train_n, mb):
+                            p_idx = ppg_perm[p0 : p0 + mb]
+                            m_p = all_mask.index_select(0, p_idx)
+                            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+                                alp, _ = raw_model.forward_policy(
+                                    all_obs.index_select(0, p_idx),
+                                    all_tok.index_select(0, p_idx),
+                                    all_eq.index_select(0, p_idx),
+                                    m_p,
+                                )
+                            anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
+                finally:
+                    raw_model.train(prev_training)
                 assert ppg_aux_step is not None
                 for p0 in range(0, train_n, mb):
                     p_idx = ppg_perm[p0 : p0 + mb]
