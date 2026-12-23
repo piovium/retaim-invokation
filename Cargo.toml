@@ -4,6 +4,7 @@ members = [
   "crates/retaim-build-info",
   "crates/retaim-core",
   "crates/retaim-env",
+  "crates/retaim-infer-metal",
   "crates/retaim-search",
   "crates/retaim-proto",
   "crates/retaim-ai",

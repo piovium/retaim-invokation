@@ -1,0 +1,1822 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Safe Apple Silicon Metal compute engine, zero-allocation Unified Memory SharedArena,
+// and single-command-buffer chained kernel dispatch.
+
+/// Default scratch arena size (32 MiB) in Unified Memory (`StorageModeShared`).
+pub const DEFAULT_ARENA_BYTES: usize = 32 * 1024 * 1024;
+
+/// Metal buffer offset alignment requirement for Apple Silicon compute buffers (256 bytes).
+pub const ARENA_ALIGN_BYTES: usize = 256;
+
+/// Embedded Metal Shading Language (MSL) source compiled once per `MetalEngine`.
+pub const METAL_KERNEL_SOURCE: &str = include_str!("shaders/retaim_kernels.metal");
+
+#[inline]
+const fn align_up(value: usize, align: usize) -> usize {
+    (value + align - 1) & !(align - 1)
+}
+
+/// Configuration for fused `rmsnorm_f16` / `rmsnorm_f32` dispatch.
+#[derive(Clone, Copy, Debug)]
+pub struct RmsNormConfig {
+    pub rows: u32,
+    pub d: u32,
+    pub eps: f32,
+    pub has_residual: bool,
+    pub has_weight: bool,
+    pub write_residual: bool,
+}
+
+impl RmsNormConfig {
+    #[inline]
+    pub const fn new(rows: u32, d: u32) -> Self {
+        Self {
+            rows,
+            d,
+            eps: 1e-5,
+            has_residual: false,
+            has_weight: false,
+            write_residual: false,
+        }
+    }
+}
+
+/// Configuration for tiled `gemm_f16_simdgroup` (`C = [relu^2](A @ B^T + bias + residual)`).
+#[derive(Clone, Copy, Debug)]
+pub struct GemmConfig {
+    pub m: u32,
+    pub n: u32,
+    pub k: u32,
+    pub has_bias: bool,
+    pub has_residual: bool,
+    pub apply_relu_sq: bool,
+}
+
+impl GemmConfig {
+    #[inline]
+    pub const fn new(m: u32, n: u32, k: u32) -> Self {
+        Self {
+            m,
+            n,
+            k,
+            has_bias: false,
+            has_residual: false,
+            apply_relu_sq: false,
+        }
+    }
+}
+
+/// Optional additive attention mask mode for `sdpa_qknorm_f16`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdpaMaskMode {
+    /// No additive attention mask.
+    None,
+    /// Broadcast key mask `[B, S_k]` (e.g. Context 64 padding mask).
+    Mask1D,
+    /// Full pairwise mask `[B, S_q, S_k]`.
+    Mask2D,
+}
+
+/// Configuration for fused single-pass online-softmax `sdpa_qknorm_f16`.
+#[derive(Clone, Copy, Debug)]
+pub struct SdpaConfig {
+    pub batch: u32,
+    pub seq_q: u32,
+    pub seq_k: u32,
+    pub n_heads: u32,
+    pub d_head: u32,
+    pub q_row_stride: u32,
+    pub k_row_stride: u32,
+    pub v_row_stride: u32,
+    pub o_row_stride: u32,
+    pub scale: f32,
+    pub eps: f32,
+    pub apply_qk_norm: bool,
+    pub mask_mode: SdpaMaskMode,
+    pub apply_qwen_gate: bool,
+}
+
+impl SdpaConfig {
+    /// Build a standard contiguous `[B, S, H, Dh]` SDPA configuration with QK-Norm enabled.
+    #[inline]
+    pub fn contiguous(batch: u32, seq_q: u32, seq_k: u32, n_heads: u32, d_head: u32) -> Self {
+        let d_model = n_heads * d_head;
+        Self {
+            batch,
+            seq_q,
+            seq_k,
+            n_heads,
+            d_head,
+            q_row_stride: d_model,
+            k_row_stride: d_model,
+            v_row_stride: d_model,
+            o_row_stride: d_model,
+            scale: (d_head as f32).sqrt().recip(),
+            eps: 1e-5,
+            apply_qk_norm: true,
+            mask_mode: SdpaMaskMode::None,
+            apply_qwen_gate: false,
+        }
+    }
+}
+
+/// Configuration for fused 5-bank hand-card pointer scoring `pointer_5bank_f16`.
+#[derive(Clone, Copy, Debug)]
+pub struct Pointer5BankConfig {
+    pub batch: u32,
+    pub n_cards: u32,
+    pub ptr_dim: u32,
+    pub ptr_scale: f32,
+    pub has_notarget: bool,
+    pub zero_char_slot3: bool,
+}
+
+impl Pointer5BankConfig {
+    #[inline]
+    pub fn new(batch: u32) -> Self {
+        let ptr_dim = 32u32;
+        Self {
+            batch,
+            n_cards: 10,
+            ptr_dim,
+            ptr_scale: (ptr_dim as f32).sqrt().recip(),
+            has_notarget: true,
+            zero_char_slot3: true,
+        }
+    }
+}
+
+/// Hardware & wall-clock timing for a single committed Metal command buffer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BatchTiming {
+    /// On-GPU execution duration `(GPUEndTime - GPUStartTime)` in milliseconds.
+    pub gpu_ms: f64,
+    /// Host wall-clock submit-to-completion duration in milliseconds.
+    pub wall_ms: f64,
+    /// Total compute dispatches encoded in the command buffer.
+    pub dispatches: usize,
+}
+
+/// Lightweight offset handle allocated from a [`SharedArena`] with zero heap/Metal allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaSlice {
+    pub offset_bytes: usize,
+    pub len_bytes: usize,
+}
+
+/// Borrowed view into a [`SharedBuffer`] at a byte offset.
+#[derive(Clone, Copy)]
+pub struct BufferView<'a> {
+    pub buffer: &'a SharedBuffer,
+    pub offset_bytes: usize,
+    pub len_bytes: usize,
+}
+
+// ============================================================================
+// macOS Metal Implementation (`objc2-metal` 0.3.2)
+// ============================================================================
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    use half::f16;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::ProtocolObject;
+    use objc2_foundation::NSString;
+    use objc2_metal::{
+        MTLBarrierScope, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+        MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState,
+        MTLCreateSystemDefaultDevice, MTLDevice, MTLDispatchType, MTLLibrary, MTLResourceOptions,
+        MTLSize,
+    };
+
+    use super::{
+        ARENA_ALIGN_BYTES, ArenaSlice, BatchTiming, BufferView, DEFAULT_ARENA_BYTES, GemmConfig,
+        METAL_KERNEL_SOURCE, Pointer5BankConfig, RmsNormConfig, SdpaConfig, SdpaMaskMode, align_up,
+    };
+    use crate::error::MetalError;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RmsNormParamsRaw {
+        rows: u32,
+        d: u32,
+        eps: f32,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct GemmParamsRaw {
+        m: u32,
+        n: u32,
+        k: u32,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FfnGateParamsRaw {
+        rows: u32,
+        d_ff: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SdpaParamsRaw {
+        batch: u32,
+        seq_q: u32,
+        seq_k: u32,
+        n_heads: u32,
+        d_head: u32,
+        q_row_stride: u32,
+        k_row_stride: u32,
+        v_row_stride: u32,
+        o_row_stride: u32,
+        scale: f32,
+        eps: f32,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Pointer5BankParamsRaw {
+        batch: u32,
+        n_cards: u32,
+        ptr_dim: u32,
+        ptr_scale: f32,
+        flags: u32,
+    }
+
+    /// Unified Memory (`MTLResourceStorageModeShared`) Metal buffer.
+    pub struct SharedBuffer {
+        raw: Retained<ProtocolObject<dyn MTLBuffer>>,
+        len_bytes: usize,
+    }
+
+    impl SharedBuffer {
+        #[inline]
+        pub fn len_bytes(&self) -> usize {
+            self.len_bytes
+        }
+
+        #[inline]
+        pub fn is_empty(&self) -> bool {
+            self.len_bytes == 0
+        }
+
+        #[inline]
+        pub fn view(&self) -> BufferView<'_> {
+            BufferView {
+                buffer: self,
+                offset_bytes: 0,
+                len_bytes: self.len_bytes,
+            }
+        }
+
+        #[inline]
+        pub fn subview(
+            &self,
+            offset_bytes: usize,
+            len_bytes: usize,
+        ) -> Result<BufferView<'_>, MetalError> {
+            let end = offset_bytes.checked_add(len_bytes).ok_or_else(|| {
+                MetalError::InvalidDimensions("buffer subview offset overflow".into())
+            })?;
+            if end > self.len_bytes {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "buffer subview [{offset_bytes}..{end}) exceeds buffer len {}",
+                    self.len_bytes
+                )));
+            }
+            Ok(BufferView {
+                buffer: self,
+                offset_bytes,
+                len_bytes,
+            })
+        }
+
+        #[inline]
+        pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLBuffer> {
+            &self.raw
+        }
+
+        /// Direct zero-copy CPU read-only byte view of Unified Memory contents.
+        ///
+        /// Caller must ensure no GPU command buffer is concurrently writing to this buffer.
+        #[allow(unsafe_code)]
+        #[inline]
+        pub fn as_bytes(&self) -> &[u8] {
+            if self.len_bytes == 0 {
+                return &[];
+            }
+            let ptr = self.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: `MTLBuffer` was allocated with `StorageModeShared` and `len_bytes` bytes.
+            unsafe { std::slice::from_raw_parts(ptr, self.len_bytes) }
+        }
+
+        /// Direct zero-copy CPU mutable byte view of Unified Memory contents.
+        #[allow(unsafe_code)]
+        #[inline]
+        pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+            if self.len_bytes == 0 {
+                return &mut [];
+            }
+            let ptr = self.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: `&mut self` guarantees exclusive CPU access; buffer has `len_bytes` shared bytes.
+            unsafe { std::slice::from_raw_parts_mut(ptr, self.len_bytes) }
+        }
+
+        /// Copy `f16` elements directly into this shared buffer starting at `offset_bytes`.
+        #[allow(unsafe_code)]
+        pub fn write_f16_at(
+            &mut self,
+            offset_bytes: usize,
+            data: &[f16],
+        ) -> Result<(), MetalError> {
+            let byte_len = std::mem::size_of_val(data);
+            let dst = self.as_bytes_mut();
+            let end = offset_bytes.checked_add(byte_len).ok_or_else(|| {
+                MetalError::InvalidDimensions("write_f16_at offset overflow".into())
+            })?;
+            if end > dst.len() {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "write_f16_at [{offset_bytes}..{end}) exceeds buffer len {}",
+                    dst.len()
+                )));
+            }
+            // SAFETY: `f16` is a plain 2-byte POD value (`repr(transparent)` over `u16`).
+            let src = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), byte_len) };
+            dst[offset_bytes..end].copy_from_slice(src);
+            Ok(())
+        }
+
+        /// Read `elems` `f16` values from Unified Memory starting at `offset_bytes`.
+        #[allow(unsafe_code)]
+        pub fn read_f16_at(
+            &self,
+            offset_bytes: usize,
+            elems: usize,
+        ) -> Result<Vec<f16>, MetalError> {
+            let byte_len = elems
+                .checked_mul(std::mem::size_of::<f16>())
+                .ok_or_else(|| MetalError::InvalidDimensions("read_f16_at size overflow".into()))?;
+            let src = self.as_bytes();
+            let end = offset_bytes.checked_add(byte_len).ok_or_else(|| {
+                MetalError::InvalidDimensions("read_f16_at offset overflow".into())
+            })?;
+            if end > src.len() {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "read_f16_at [{offset_bytes}..{end}) exceeds buffer len {}",
+                    src.len()
+                )));
+            }
+            let mut out = vec![f16::ZERO; elems];
+            // SAFETY: `f16` is 2-byte POD; `out` has `byte_len` bytes.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), byte_len) };
+            dst.copy_from_slice(&src[offset_bytes..end]);
+            Ok(out)
+        }
+
+        /// Copy `f32` elements directly into this shared buffer starting at `offset_bytes`.
+        #[allow(unsafe_code)]
+        pub fn write_f32_at(
+            &mut self,
+            offset_bytes: usize,
+            data: &[f32],
+        ) -> Result<(), MetalError> {
+            let byte_len = std::mem::size_of_val(data);
+            let dst = self.as_bytes_mut();
+            let end = offset_bytes.checked_add(byte_len).ok_or_else(|| {
+                MetalError::InvalidDimensions("write_f32_at offset overflow".into())
+            })?;
+            if end > dst.len() {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "write_f32_at [{offset_bytes}..{end}) exceeds buffer len {}",
+                    dst.len()
+                )));
+            }
+            // SAFETY: `f32` is 4-byte POD.
+            let src = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), byte_len) };
+            dst[offset_bytes..end].copy_from_slice(src);
+            Ok(())
+        }
+
+        /// Read `elems` `f32` values from Unified Memory starting at `offset_bytes`.
+        #[allow(unsafe_code)]
+        pub fn read_f32_at(
+            &self,
+            offset_bytes: usize,
+            elems: usize,
+        ) -> Result<Vec<f32>, MetalError> {
+            let byte_len = elems
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or_else(|| MetalError::InvalidDimensions("read_f32_at size overflow".into()))?;
+            let src = self.as_bytes();
+            let end = offset_bytes.checked_add(byte_len).ok_or_else(|| {
+                MetalError::InvalidDimensions("read_f32_at offset overflow".into())
+            })?;
+            if end > src.len() {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "read_f32_at [{offset_bytes}..{end}) exceeds buffer len {}",
+                    src.len()
+                )));
+            }
+            let mut out = vec![0.0f32; elems];
+            // SAFETY: `f32` is 4-byte POD; `out` has `byte_len` bytes.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), byte_len) };
+            dst.copy_from_slice(&src[offset_bytes..end]);
+            Ok(out)
+        }
+    }
+
+    /// Persistent bump-allocated Unified Memory scratch buffer pool.
+    ///
+    /// Eliminates all per-inference `newBufferWithLength` allocations by handing out
+    /// 256-byte-aligned [`ArenaSlice`] offsets within a single `StorageModeShared` buffer.
+    pub struct SharedArena {
+        buffer: SharedBuffer,
+        cursor: usize,
+    }
+
+    impl SharedArena {
+        pub fn new(buffer: SharedBuffer) -> Self {
+            Self { buffer, cursor: 0 }
+        }
+
+        #[inline]
+        pub fn capacity_bytes(&self) -> usize {
+            self.buffer.len_bytes()
+        }
+
+        #[inline]
+        pub fn used_bytes(&self) -> usize {
+            self.cursor
+        }
+
+        #[inline]
+        pub fn reset(&mut self) {
+            self.cursor = 0;
+        }
+
+        /// Allocate `bytes` rounded up to 256-byte alignment from the persistent scratch buffer.
+        #[inline]
+        pub fn alloc_bytes(&mut self, bytes: usize) -> Result<ArenaSlice, MetalError> {
+            let aligned_len = align_up(bytes.max(1), ARENA_ALIGN_BYTES);
+            let next = self
+                .cursor
+                .checked_add(aligned_len)
+                .ok_or(MetalError::ArenaOverflow {
+                    requested: usize::MAX,
+                    capacity: self.buffer.len_bytes(),
+                })?;
+            if next > self.buffer.len_bytes() {
+                return Err(MetalError::ArenaOverflow {
+                    requested: next,
+                    capacity: self.buffer.len_bytes(),
+                });
+            }
+            let slice = ArenaSlice {
+                offset_bytes: self.cursor,
+                len_bytes: bytes,
+            };
+            self.cursor = next;
+            Ok(slice)
+        }
+
+        #[inline]
+        pub fn alloc_f16(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            let bytes = elems
+                .checked_mul(std::mem::size_of::<f16>())
+                .ok_or_else(|| MetalError::InvalidDimensions("alloc_f16 size overflow".into()))?;
+            self.alloc_bytes(bytes)
+        }
+
+        #[inline]
+        pub fn alloc_f32(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            let bytes = elems
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or_else(|| MetalError::InvalidDimensions("alloc_f32 size overflow".into()))?;
+            self.alloc_bytes(bytes)
+        }
+
+        #[inline]
+        pub fn view(&self, slice: ArenaSlice) -> BufferView<'_> {
+            BufferView {
+                buffer: &self.buffer,
+                offset_bytes: slice.offset_bytes,
+                len_bytes: slice.len_bytes,
+            }
+        }
+
+        #[inline]
+        pub fn subview(&self, slice: ArenaSlice, extra_offset_bytes: usize) -> BufferView<'_> {
+            debug_assert!(extra_offset_bytes <= slice.len_bytes);
+            BufferView {
+                buffer: &self.buffer,
+                offset_bytes: slice.offset_bytes + extra_offset_bytes,
+                len_bytes: slice.len_bytes.saturating_sub(extra_offset_bytes),
+            }
+        }
+
+        #[inline]
+        pub fn buffer(&self) -> &SharedBuffer {
+            &self.buffer
+        }
+
+        #[inline]
+        pub fn buffer_mut(&mut self) -> &mut SharedBuffer {
+            &mut self.buffer
+        }
+
+        pub fn write_f16(&mut self, slice: ArenaSlice, data: &[f16]) -> Result<(), MetalError> {
+            self.buffer.write_f16_at(slice.offset_bytes, data)
+        }
+
+        pub fn read_f16(&self, slice: ArenaSlice, elems: usize) -> Result<Vec<f16>, MetalError> {
+            self.buffer.read_f16_at(slice.offset_bytes, elems)
+        }
+
+        pub fn write_f32(&mut self, slice: ArenaSlice, data: &[f32]) -> Result<(), MetalError> {
+            self.buffer.write_f32_at(slice.offset_bytes, data)
+        }
+
+        pub fn read_f32(&self, slice: ArenaSlice, elems: usize) -> Result<Vec<f32>, MetalError> {
+            self.buffer.read_f32_at(slice.offset_bytes, elems)
+        }
+    }
+
+    struct Pipelines {
+        rmsnorm_f16_fast: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        rmsnorm_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        rmsnorm_f32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        gemm_f16_32x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        gemm_f16_64x64: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        gemm_f16_64x64_fast: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        gemm_f16_skinny: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        relu_sq_gate_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        relu_sq_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        relu_sq_f16_vec4: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        swiglu_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        sdpa_qknorm_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        sdpa_qknorm_f16_mma: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pointer_5bank_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    }
+
+    /// Native Apple Silicon Metal inference engine with cached compute pipelines and a
+    /// persistent zero-allocation Unified Memory [`SharedArena`].
+    pub struct MetalEngine {
+        device: Retained<ProtocolObject<dyn MTLDevice>>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        pipelines: Pipelines,
+        arena: SharedArena,
+    }
+
+    impl MetalEngine {
+        /// Create a new Metal engine on the system default Apple Silicon GPU with a 32 MiB arena.
+        pub fn new() -> Result<Self, MetalError> {
+            Self::with_arena_bytes(DEFAULT_ARENA_BYTES)
+        }
+
+        /// Create a new Metal engine with a custom scratch arena capacity in bytes.
+        pub fn with_arena_bytes(arena_bytes: usize) -> Result<Self, MetalError> {
+            let device = MTLCreateSystemDefaultDevice().ok_or(MetalError::DeviceUnavailable)?;
+            let queue = device
+                .newCommandQueue()
+                .ok_or(MetalError::QueueCreationFailed)?;
+
+            let source = NSString::from_str(METAL_KERNEL_SOURCE);
+            let library = device
+                .newLibraryWithSource_options_error(&source, None)
+                .map_err(|err| MetalError::ShaderCompile(err.localizedDescription().to_string()))?;
+
+            let make_pso = |name: &str| -> Result<
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                MetalError,
+            > {
+                let fn_name = NSString::from_str(name);
+                let func = library
+                    .newFunctionWithName(&fn_name)
+                    .ok_or_else(|| MetalError::FunctionNotFound(name.to_string()))?;
+                device
+                    .newComputePipelineStateWithFunction_error(&func)
+                    .map_err(|err| {
+                        MetalError::PipelineCreation(format!(
+                            "{name}: {}",
+                            err.localizedDescription()
+                        ))
+                    })
+            };
+
+            let pipelines = Pipelines {
+                rmsnorm_f16_fast: make_pso("rmsnorm_f16_fast")?,
+                rmsnorm_f16: make_pso("rmsnorm_f16")?,
+                rmsnorm_f32: make_pso("rmsnorm_f32")?,
+                gemm_f16_32x32: make_pso("gemm_f16_simdgroup_32x32")?,
+                gemm_f16_64x64: make_pso("gemm_f16_simdgroup_64x64")?,
+                gemm_f16_64x64_fast: make_pso("gemm_f16_simdgroup_64x64_fast")?,
+                gemm_f16_skinny: make_pso("gemm_f16_skinny")?,
+                relu_sq_gate_f16: make_pso("relu_sq_gate_f16")?,
+                relu_sq_f16: make_pso("relu_sq_f16")?,
+                relu_sq_f16_vec4: make_pso("relu_sq_f16_vec4")?,
+                swiglu_f16: make_pso("swiglu_f16")?,
+                sdpa_qknorm_f16: make_pso("sdpa_qknorm_f16")?,
+                sdpa_qknorm_f16_mma: make_pso("sdpa_qknorm_f16_mma")?,
+                pointer_5bank_f16: make_pso("pointer_5bank_f16")?,
+            };
+
+            let arena_buf = Self::alloc_shared_on(&device, arena_bytes.max(ARENA_ALIGN_BYTES))?;
+            Ok(Self {
+                device,
+                queue,
+                pipelines,
+                arena: SharedArena::new(arena_buf),
+            })
+        }
+
+        fn alloc_shared_on(
+            device: &ProtocolObject<dyn MTLDevice>,
+            bytes: usize,
+        ) -> Result<SharedBuffer, MetalError> {
+            let alloc_len = bytes.max(1);
+            let opts = MTLResourceOptions::StorageModeShared
+                | MTLResourceOptions::HazardTrackingModeUntracked;
+            let raw = device
+                .newBufferWithLength_options(alloc_len, opts)
+                .ok_or(MetalError::BufferAllocation { bytes: alloc_len })?;
+            Ok(SharedBuffer {
+                raw,
+                len_bytes: bytes,
+            })
+        }
+
+        /// Human-readable Metal GPU name (e.g. `"Apple M4"`).
+        pub fn device_name(&self) -> String {
+            self.device.name().to_string()
+        }
+
+        #[inline]
+        pub fn arena(&self) -> &SharedArena {
+            &self.arena
+        }
+
+        #[inline]
+        pub fn arena_mut(&mut self) -> &mut SharedArena {
+            &mut self.arena
+        }
+
+        /// Allocate a new Unified Memory (`StorageModeShared`) buffer on this device.
+        pub fn alloc_shared(&self, bytes: usize) -> Result<SharedBuffer, MetalError> {
+            Self::alloc_shared_on(&self.device, bytes)
+        }
+
+        /// Upload raw bytes into a new `StorageModeShared` buffer.
+        pub fn upload_bytes(&self, data: &[u8]) -> Result<SharedBuffer, MetalError> {
+            let mut buf = self.alloc_shared(data.len())?;
+            buf.as_bytes_mut().copy_from_slice(data);
+            Ok(buf)
+        }
+
+        /// Upload an `f16` slice into a new `StorageModeShared` buffer.
+        pub fn upload_f16(&self, data: &[f16]) -> Result<SharedBuffer, MetalError> {
+            let mut buf = self.alloc_shared(std::mem::size_of_val(data))?;
+            buf.write_f16_at(0, data)?;
+            Ok(buf)
+        }
+
+        /// Upload an `f32` slice into a new `StorageModeShared` buffer.
+        pub fn upload_f32(&self, data: &[f32]) -> Result<SharedBuffer, MetalError> {
+            let mut buf = self.alloc_shared(std::mem::size_of_val(data))?;
+            buf.write_f32_at(0, data)?;
+            Ok(buf)
+        }
+
+        /// Encode an arbitrary chain of compute kernels into a SINGLE `MTLCommandBuffer` and
+        /// serial `MTLComputeCommandEncoder`, then commit and wait until completion.
+        pub fn encode_batch<F>(&self, f: F) -> Result<(), MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            self.encode_batch_timed(f).map(|_| ())
+        }
+
+        /// Same as [`Self::encode_batch`], returning exact Metal hardware GPU and wall-clock timings.
+        pub fn encode_batch_timed<F>(&self, f: F) -> Result<BatchTiming, MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            self.encode_batch_with_type(MTLDispatchType::Serial, f)
+        }
+
+        /// Encode compute kernels into a SINGLE `MTLCommandBuffer` using a **concurrent**
+        /// `MTLComputeCommandEncoder` (`MTLDispatchType::Concurrent`). Call [`ComputeBatch::barrier`]
+        /// between producer and consumer dispatches; independent dispatches execute in parallel!
+        pub fn encode_concurrent_batch<F>(&self, f: F) -> Result<(), MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            self.encode_concurrent_batch_timed(f).map(|_| ())
+        }
+
+        /// Same as [`Self::encode_concurrent_batch`], returning hardware GPU and wall-clock timings.
+        pub fn encode_concurrent_batch_timed<F>(&self, f: F) -> Result<BatchTiming, MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            self.encode_batch_with_type(MTLDispatchType::Concurrent, f)
+        }
+
+        fn encode_batch_with_type<F>(
+            &self,
+            dispatch_type: MTLDispatchType,
+            f: F,
+        ) -> Result<BatchTiming, MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            autoreleasepool(|_| {
+                let t0 = std::time::Instant::now();
+                let cmd_buf = self.queue.commandBuffer().ok_or_else(|| {
+                    MetalError::CommandBufferError("failed to create command buffer".into())
+                })?;
+                let encoder = cmd_buf
+                    .computeCommandEncoderWithDispatchType(dispatch_type)
+                    .ok_or_else(|| {
+                        MetalError::CommandBufferError("failed to create compute encoder".into())
+                    })?;
+
+                let mut batch = ComputeBatch {
+                    pipelines: &self.pipelines,
+                    encoder: &encoder,
+                    dispatches: 0,
+                    is_concurrent: dispatch_type == MTLDispatchType::Concurrent,
+                };
+                let res = f(&mut batch);
+                let dispatches = batch.dispatches;
+                encoder.endEncoding();
+                res?;
+
+                cmd_buf.commit();
+                cmd_buf.waitUntilCompleted();
+                let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+                if cmd_buf.status() != MTLCommandBufferStatus::Completed {
+                    let detail = cmd_buf
+                        .error()
+                        .map(|e| e.localizedDescription().to_string())
+                        .unwrap_or_else(|| format!("status={:?}", cmd_buf.status()));
+                    return Err(MetalError::CommandBufferError(detail));
+                }
+                let gpu_start = cmd_buf.GPUStartTime();
+                let gpu_end = cmd_buf.GPUEndTime();
+                let gpu_ms = if gpu_end > gpu_start && gpu_start > 0.0 {
+                    (gpu_end - gpu_start) * 1000.0
+                } else {
+                    wall_ms
+                };
+                Ok(BatchTiming {
+                    gpu_ms,
+                    wall_ms,
+                    dispatches,
+                })
+            })
+        }
+    }
+
+    /// Active single-command-buffer compute encoder handle.
+    pub struct ComputeBatch<'a> {
+        pipelines: &'a Pipelines,
+        encoder: &'a ProtocolObject<dyn MTLComputeCommandEncoder>,
+        dispatches: usize,
+        is_concurrent: bool,
+    }
+
+    impl<'a> ComputeBatch<'a> {
+        #[inline]
+        pub fn dispatch_count(&self) -> usize {
+            self.dispatches
+        }
+
+        /// Insert a Metal buffer memory barrier (`MTLBarrierScope::Buffers`).
+        ///
+        /// Required between dependent dispatches inside [`MetalEngine::encode_concurrent_batch`]
+        /// (and automatically emitted by serial dispatch when using `Untracked` buffers).
+        #[inline]
+        pub fn barrier(&mut self) {
+            self.encoder
+                .memoryBarrierWithScope(MTLBarrierScope::Buffers);
+        }
+
+        #[inline]
+        fn maybe_serial_barrier(&self) {
+            // Because `SharedBuffer` uses `HazardTrackingModeUntracked` to avoid unnecessary
+            // driver-side L2 stalls across independent concurrent dispatches, emit an explicit
+            // lightweight buffer barrier before each subsequent dispatch in Serial mode.
+            if !self.is_concurrent && self.dispatches > 0 {
+                self.encoder
+                    .memoryBarrierWithScope(MTLBarrierScope::Buffers);
+            }
+        }
+
+        #[allow(unsafe_code)]
+        #[inline]
+        fn bind_buffer(&self, view: BufferView<'_>, index: usize) {
+            // SAFETY: Caller retains the underlying `SharedBuffer` for the lifetime of `encode_batch`
+            // (which commits & waits synchronously before returning).
+            unsafe {
+                self.encoder.setBuffer_offset_atIndex(
+                    Some(view.buffer.raw()),
+                    view.offset_bytes,
+                    index,
+                );
+            }
+        }
+
+        #[allow(unsafe_code)]
+        #[inline]
+        fn bind_bytes<T: Copy>(&self, value: &T, index: usize) {
+            let ptr = NonNull::from(value).cast::<c_void>();
+            // SAFETY: `setBytes` copies `size_of::<T>()` bytes immediately into the command stream.
+            unsafe {
+                self.encoder
+                    .setBytes_length_atIndex(ptr, std::mem::size_of::<T>(), index);
+            }
+        }
+
+        /// Encode fused `rmsnorm_f16` (`out = rmsnorm(x [+ residual]) [* weight]`).
+        pub fn rmsnorm_f16(
+            &mut self,
+            x: BufferView<'_>,
+            residual: Option<BufferView<'_>>,
+            weight: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            resid_out: Option<BufferView<'_>>,
+            cfg: RmsNormConfig,
+        ) -> Result<(), MetalError> {
+            if cfg.rows == 0 || cfg.d == 0 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "rmsnorm requires rows > 0 and d > 0 (got rows={}, d={})",
+                    cfg.rows, cfg.d
+                )));
+            }
+            if cfg.d.is_multiple_of(4) && cfg.d <= 512 {
+                let has_res = cfg.has_residual && residual.is_some();
+                let has_w = cfg.has_weight && weight.is_some();
+                let write_res = has_res && cfg.write_residual && resid_out.is_some();
+                let flags =
+                    u32::from(has_res) | (u32::from(has_w) << 1) | (u32::from(write_res) << 2);
+                let params = RmsNormParamsRaw {
+                    rows: cfg.rows,
+                    d: cfg.d,
+                    eps: cfg.eps,
+                    flags,
+                };
+                self.encoder
+                    .setComputePipelineState(&self.pipelines.rmsnorm_f16_fast);
+                self.bind_buffer(x, 0);
+                self.bind_buffer(residual.unwrap_or(x), 1);
+                self.bind_buffer(weight.unwrap_or(x), 2);
+                self.bind_buffer(out, 3);
+                self.bind_buffer(resid_out.unwrap_or(out), 4);
+                self.bind_bytes(&params, 5);
+
+                let grid = MTLSize {
+                    width: (cfg.rows as usize).div_ceil(4),
+                    height: 1,
+                    depth: 1,
+                };
+                let tpg = MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                };
+                self.maybe_serial_barrier();
+                self.encoder
+                    .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+                self.dispatches += 1;
+                return Ok(());
+            }
+            self.rmsnorm_common(
+                &self.pipelines.rmsnorm_f16,
+                x,
+                residual,
+                weight,
+                out,
+                resid_out,
+                cfg,
+            )
+        }
+
+        /// Encode fused `rmsnorm_f32` (`out = rmsnorm(x [+ residual]) [* weight]`).
+        pub fn rmsnorm_f32(
+            &mut self,
+            x: BufferView<'_>,
+            residual: Option<BufferView<'_>>,
+            weight: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            resid_out: Option<BufferView<'_>>,
+            cfg: RmsNormConfig,
+        ) -> Result<(), MetalError> {
+            self.rmsnorm_common(
+                &self.pipelines.rmsnorm_f32,
+                x,
+                residual,
+                weight,
+                out,
+                resid_out,
+                cfg,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn rmsnorm_common(
+            &mut self,
+            pso: &ProtocolObject<dyn MTLComputePipelineState>,
+            x: BufferView<'_>,
+            residual: Option<BufferView<'_>>,
+            weight: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            resid_out: Option<BufferView<'_>>,
+            cfg: RmsNormConfig,
+        ) -> Result<(), MetalError> {
+            if cfg.rows == 0 || cfg.d == 0 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "rmsnorm requires rows > 0 and d > 0 (got rows={}, d={})",
+                    cfg.rows, cfg.d
+                )));
+            }
+            let has_res = cfg.has_residual && residual.is_some();
+            let has_w = cfg.has_weight && weight.is_some();
+            let write_res = has_res && cfg.write_residual && resid_out.is_some();
+            let flags = u32::from(has_res) | (u32::from(has_w) << 1) | (u32::from(write_res) << 2);
+            let params = RmsNormParamsRaw {
+                rows: cfg.rows,
+                d: cfg.d,
+                eps: cfg.eps,
+                flags,
+            };
+
+            self.encoder.setComputePipelineState(pso);
+            self.bind_buffer(x, 0);
+            self.bind_buffer(residual.unwrap_or(x), 1);
+            self.bind_buffer(weight.unwrap_or(x), 2);
+            self.bind_buffer(out, 3);
+            self.bind_buffer(resid_out.unwrap_or(out), 4);
+            self.bind_bytes(&params, 5);
+
+            let tg_threads = 128usize;
+            let grid = MTLSize {
+                width: cfg.rows as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: tg_threads,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode tiled `simdgroup_half8x8` -> `simdgroup_float8x8` GEMM:
+        /// `C [M, N] = [relu^2](A [M, K] @ B [N, K]^T [+ bias [N]] [+ residual [M, N]])`.
+        ///
+        /// Automatically selects:
+        /// - `gemm_f16_skinny` for narrow `N <= 16 && K % 4 == 0` (e.g. Qwen per-head gates),
+        /// - `gemm_f16_simdgroup_64x64_fast` (direct-L1 zero-barrier) for aligned `M >= 64, N >= 64, M%8==0, N%8==0, K%32==0`,
+        /// - `gemm_f16_simdgroup_64x64` for large unaligned shapes,
+        /// - `gemm_f16_simdgroup_32x32` for small-M or narrow shapes.
+        pub fn gemm_f16(
+            &mut self,
+            a: BufferView<'_>,
+            b: BufferView<'_>,
+            bias: Option<BufferView<'_>>,
+            residual: Option<BufferView<'_>>,
+            c: BufferView<'_>,
+            cfg: GemmConfig,
+        ) -> Result<(), MetalError> {
+            if cfg.m == 0 || cfg.n == 0 || cfg.k == 0 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "gemm requires non-zero dims (got M={}, N={}, K={})",
+                    cfg.m, cfg.n, cfg.k
+                )));
+            }
+            if cfg.n <= 16 && cfg.k.is_multiple_of(4) {
+                let has_bias = cfg.has_bias && bias.is_some();
+                let has_res = cfg.has_residual && residual.is_some();
+                let flags = u32::from(has_bias)
+                    | (u32::from(has_res) << 1)
+                    | (u32::from(cfg.apply_relu_sq) << 2);
+                let params = GemmParamsRaw {
+                    m: cfg.m,
+                    n: cfg.n,
+                    k: cfg.k,
+                    flags,
+                };
+                self.encoder
+                    .setComputePipelineState(&self.pipelines.gemm_f16_skinny);
+                self.bind_buffer(a, 0);
+                self.bind_buffer(b, 1);
+                self.bind_buffer(bias.unwrap_or(a), 2);
+                self.bind_buffer(residual.unwrap_or(c), 3);
+                self.bind_buffer(c, 4);
+                self.bind_bytes(&params, 5);
+                let grid = MTLSize {
+                    width: cfg.n as usize,
+                    height: (cfg.m as usize).div_ceil(4),
+                    depth: 1,
+                };
+                let tpg = MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                };
+                self.maybe_serial_barrier();
+                self.encoder
+                    .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+                self.dispatches += 1;
+                return Ok(());
+            }
+            if cfg.m >= 32
+                && cfg.n >= 32
+                && cfg.m.is_multiple_of(8)
+                && cfg.n.is_multiple_of(8)
+                && cfg.k.is_multiple_of(16)
+            {
+                let has_bias = cfg.has_bias && bias.is_some();
+                let has_res = cfg.has_residual && residual.is_some();
+                let flags = u32::from(has_bias)
+                    | (u32::from(has_res) << 1)
+                    | (u32::from(cfg.apply_relu_sq) << 2);
+                let params = GemmParamsRaw {
+                    m: cfg.m,
+                    n: cfg.n,
+                    k: cfg.k,
+                    flags,
+                };
+                self.encoder
+                    .setComputePipelineState(&self.pipelines.gemm_f16_64x64_fast);
+                self.bind_buffer(a, 0);
+                self.bind_buffer(b, 1);
+                self.bind_buffer(bias.unwrap_or(a), 2);
+                self.bind_buffer(residual.unwrap_or(c), 3);
+                self.bind_buffer(c, 4);
+                self.bind_bytes(&params, 5);
+                let grid = MTLSize {
+                    width: (cfg.n as usize).div_ceil(64),
+                    height: (cfg.m as usize).div_ceil(64),
+                    depth: 1,
+                };
+                let tpg = MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                };
+                self.maybe_serial_barrier();
+                self.encoder
+                    .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+                self.dispatches += 1;
+                return Ok(());
+            }
+            let use_64 = cfg.m >= 64 && cfg.n >= 64;
+            self.gemm_f16_tiled(a, b, bias, residual, c, cfg, use_64)
+        }
+
+        /// Explicitly choose `64x64x32` (`use_64 = true`) or `32x32x32` (`use_64 = false`) GEMM tile.
+        #[allow(clippy::too_many_arguments)]
+        pub fn gemm_f16_tiled(
+            &mut self,
+            a: BufferView<'_>,
+            b: BufferView<'_>,
+            bias: Option<BufferView<'_>>,
+            residual: Option<BufferView<'_>>,
+            c: BufferView<'_>,
+            cfg: GemmConfig,
+            use_64: bool,
+        ) -> Result<(), MetalError> {
+            if cfg.m == 0 || cfg.n == 0 || cfg.k == 0 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "gemm requires non-zero dims (got M={}, N={}, K={})",
+                    cfg.m, cfg.n, cfg.k
+                )));
+            }
+            let has_bias = cfg.has_bias && bias.is_some();
+            let has_res = cfg.has_residual && residual.is_some();
+            let flags = u32::from(has_bias)
+                | (u32::from(has_res) << 1)
+                | (u32::from(cfg.apply_relu_sq) << 2);
+            let params = GemmParamsRaw {
+                m: cfg.m,
+                n: cfg.n,
+                k: cfg.k,
+                flags,
+            };
+
+            let (pso, tile) = if use_64 {
+                (&self.pipelines.gemm_f16_64x64, 64usize)
+            } else {
+                (&self.pipelines.gemm_f16_32x32, 32usize)
+            };
+
+            self.encoder.setComputePipelineState(pso);
+            self.bind_buffer(a, 0);
+            self.bind_buffer(b, 1);
+            self.bind_buffer(bias.unwrap_or(a), 2);
+            self.bind_buffer(residual.unwrap_or(c), 3);
+            self.bind_buffer(c, 4);
+            self.bind_bytes(&params, 5);
+
+            let grid = MTLSize {
+                width: (cfg.n as usize).div_ceil(tile),
+                height: (cfg.m as usize).div_ceil(tile),
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode fused `relu_sq_gate_f16`: input `[rows, 2 * d_ff]` (`[u | v]`) -> `relu(u)^2 * v`.
+        pub fn relu_sq_gate_f16(
+            &mut self,
+            input: BufferView<'_>,
+            out: BufferView<'_>,
+            rows: u32,
+            d_ff: u32,
+        ) -> Result<(), MetalError> {
+            self.ffn_gate_common(&self.pipelines.relu_sq_gate_f16, input, out, rows, d_ff)
+        }
+
+        /// Encode fused `swiglu_f16`: input `[rows, 2 * d_ff]` (`[u | v]`) -> `silu(u) * v`.
+        pub fn swiglu_f16(
+            &mut self,
+            input: BufferView<'_>,
+            out: BufferView<'_>,
+            rows: u32,
+            d_ff: u32,
+        ) -> Result<(), MetalError> {
+            self.ffn_gate_common(&self.pipelines.swiglu_f16, input, out, rows, d_ff)
+        }
+
+        fn ffn_gate_common(
+            &mut self,
+            pso: &ProtocolObject<dyn MTLComputePipelineState>,
+            input: BufferView<'_>,
+            out: BufferView<'_>,
+            rows: u32,
+            d_ff: u32,
+        ) -> Result<(), MetalError> {
+            if rows == 0 || d_ff == 0 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "ffn gate requires rows > 0 and d_ff > 0 (got rows={rows}, d_ff={d_ff})"
+                )));
+            }
+            let params = FfnGateParamsRaw { rows, d_ff };
+            self.encoder.setComputePipelineState(pso);
+            self.bind_buffer(input, 0);
+            self.bind_buffer(out, 1);
+            self.bind_bytes(&params, 2);
+
+            let grid = MTLSize {
+                width: d_ff as usize,
+                height: rows as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: (d_ff as usize).min(64),
+                height: (rows as usize).min(4),
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreads_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode ungated `relu_sq_f16`: `out[i] = max(0, input[i])^2` over `n_elems` elements.
+        pub fn relu_sq_f16(
+            &mut self,
+            input: BufferView<'_>,
+            out: BufferView<'_>,
+            n_elems: u32,
+        ) -> Result<(), MetalError> {
+            if n_elems == 0 {
+                return Err(MetalError::InvalidDimensions(
+                    "relu_sq_f16 requires n_elems > 0".into(),
+                ));
+            }
+            if n_elems.is_multiple_of(4) {
+                let n_vec4 = n_elems / 4;
+                self.encoder
+                    .setComputePipelineState(&self.pipelines.relu_sq_f16_vec4);
+                self.bind_buffer(input, 0);
+                self.bind_buffer(out, 1);
+                self.bind_bytes(&n_vec4, 2);
+                let grid = MTLSize {
+                    width: n_vec4 as usize,
+                    height: 1,
+                    depth: 1,
+                };
+                let tpg = MTLSize {
+                    width: (n_vec4 as usize).min(256),
+                    height: 1,
+                    depth: 1,
+                };
+                self.maybe_serial_barrier();
+                self.encoder
+                    .dispatchThreads_threadsPerThreadgroup(grid, tpg);
+                self.dispatches += 1;
+                return Ok(());
+            }
+            self.encoder
+                .setComputePipelineState(&self.pipelines.relu_sq_f16);
+            self.bind_buffer(input, 0);
+            self.bind_buffer(out, 1);
+            self.bind_bytes(&n_elems, 2);
+
+            let grid = MTLSize {
+                width: n_elems as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: (n_elems as usize).min(256),
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreads_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode fused single-pass online-softmax `sdpa_qknorm_f16`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn sdpa_qknorm_f16(
+            &mut self,
+            q: BufferView<'_>,
+            k: BufferView<'_>,
+            v: BufferView<'_>,
+            mask: Option<BufferView<'_>>,
+            qwen_gate: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            cfg: SdpaConfig,
+        ) -> Result<(), MetalError> {
+            if cfg.batch == 0
+                || cfg.seq_q == 0
+                || cfg.seq_k == 0
+                || cfg.n_heads == 0
+                || cfg.d_head == 0
+                || cfg.d_head > 64
+            {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "sdpa_qknorm_f16 invalid dims: B={}, Sq={}, Sk={}, H={}, Dh={} (requires 1 <= Dh <= 64)",
+                    cfg.batch, cfg.seq_q, cfg.seq_k, cfg.n_heads, cfg.d_head
+                )));
+            }
+            let mask_flag = match (cfg.mask_mode, mask.is_some()) {
+                (SdpaMaskMode::Mask1D, true) => 2u32,
+                (SdpaMaskMode::Mask2D, true) => 4u32,
+                _ => 0u32,
+            };
+            let gate_flag = if cfg.apply_qwen_gate && qwen_gate.is_some() {
+                8u32
+            } else {
+                0u32
+            };
+            let flags = u32::from(cfg.apply_qk_norm) | mask_flag | gate_flag;
+            let params = SdpaParamsRaw {
+                batch: cfg.batch,
+                seq_q: cfg.seq_q,
+                seq_k: cfg.seq_k,
+                n_heads: cfg.n_heads,
+                d_head: cfg.d_head,
+                q_row_stride: cfg.q_row_stride,
+                k_row_stride: cfg.k_row_stride,
+                v_row_stride: cfg.v_row_stride,
+                o_row_stride: cfg.o_row_stride,
+                scale: cfg.scale,
+                eps: cfg.eps,
+                flags,
+            };
+
+            if cfg.d_head == 64 {
+                self.encoder
+                    .setComputePipelineState(&self.pipelines.sdpa_qknorm_f16_mma);
+                self.bind_buffer(q, 0);
+                self.bind_buffer(k, 1);
+                self.bind_buffer(v, 2);
+                self.bind_buffer(mask.unwrap_or(q), 3);
+                self.bind_buffer(qwen_gate.unwrap_or(q), 4);
+                self.bind_buffer(out, 5);
+                self.bind_bytes(&params, 6);
+
+                let grid = MTLSize {
+                    width: (cfg.seq_q as usize).div_ceil(32),
+                    height: cfg.n_heads as usize,
+                    depth: cfg.batch as usize,
+                };
+                let tpg = MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                };
+                self.maybe_serial_barrier();
+                self.encoder
+                    .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+                self.dispatches += 1;
+                return Ok(());
+            }
+
+            self.encoder
+                .setComputePipelineState(&self.pipelines.sdpa_qknorm_f16);
+            self.bind_buffer(q, 0);
+            self.bind_buffer(k, 1);
+            self.bind_buffer(v, 2);
+            self.bind_buffer(mask.unwrap_or(q), 3);
+            self.bind_buffer(qwen_gate.unwrap_or(q), 4);
+            self.bind_buffer(out, 5);
+            self.bind_bytes(&params, 6);
+
+            let grid = MTLSize {
+                width: (cfg.seq_q as usize).div_ceil(4),
+                height: cfg.n_heads as usize,
+                depth: cfg.batch as usize,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode fused 5-bank hand-card pointer scoring `pointer_5bank_f16` (`[B, 10, 5]`).
+        pub fn pointer_5bank_f16(
+            &mut self,
+            q_card: BufferView<'_>,
+            k_banks: BufferView<'_>,
+            hand_bank_oh: BufferView<'_>,
+            play_notarget: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            cfg: Pointer5BankConfig,
+        ) -> Result<(), MetalError> {
+            if cfg.batch == 0 || cfg.n_cards == 0 || cfg.ptr_dim == 0 || cfg.ptr_dim > 32 {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "pointer_5bank_f16 invalid dims: B={}, cards={}, ptr_dim={} (requires 1 <= ptr_dim <= 32)",
+                    cfg.batch, cfg.n_cards, cfg.ptr_dim
+                )));
+            }
+            let has_notarget = cfg.has_notarget && play_notarget.is_some();
+            let flags = u32::from(has_notarget) | (u32::from(cfg.zero_char_slot3) << 1);
+            let params = Pointer5BankParamsRaw {
+                batch: cfg.batch,
+                n_cards: cfg.n_cards,
+                ptr_dim: cfg.ptr_dim,
+                ptr_scale: cfg.ptr_scale,
+                flags,
+            };
+
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pointer_5bank_f16);
+            self.bind_buffer(q_card, 0);
+            self.bind_buffer(k_banks, 1);
+            self.bind_buffer(hand_bank_oh, 2);
+            self.bind_buffer(play_notarget.unwrap_or(q_card), 3);
+            self.bind_buffer(out, 4);
+            self.bind_bytes(&params, 5);
+
+            let grid = MTLSize {
+                width: (cfg.batch as usize) * (cfg.n_cards as usize),
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 32,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+    }
+}
+
+// ============================================================================
+// Non-macOS CI Stub Implementation
+// ============================================================================
+
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use half::f16;
+
+    use super::{
+        ARENA_ALIGN_BYTES, ArenaSlice, BatchTiming, BufferView, DEFAULT_ARENA_BYTES, GemmConfig,
+        Pointer5BankConfig, RmsNormConfig, SdpaConfig, align_up,
+    };
+    use crate::error::MetalError;
+
+    /// Non-macOS stub for [`SharedBuffer`] so workspace compilation & CI stay cross-platform.
+    pub struct SharedBuffer {
+        data: Vec<u8>,
+    }
+
+    impl SharedBuffer {
+        #[inline]
+        pub fn len_bytes(&self) -> usize {
+            self.data.len()
+        }
+
+        #[inline]
+        pub fn is_empty(&self) -> bool {
+            self.data.is_empty()
+        }
+
+        #[inline]
+        pub fn view(&self) -> BufferView<'_> {
+            BufferView {
+                buffer: self,
+                offset_bytes: 0,
+                len_bytes: self.data.len(),
+            }
+        }
+
+        #[inline]
+        pub fn subview(
+            &self,
+            offset_bytes: usize,
+            len_bytes: usize,
+        ) -> Result<BufferView<'_>, MetalError> {
+            let end = offset_bytes.checked_add(len_bytes).ok_or_else(|| {
+                MetalError::InvalidDimensions("buffer subview offset overflow".into())
+            })?;
+            if end > self.data.len() {
+                return Err(MetalError::InvalidDimensions(
+                    "buffer subview out of bounds".into(),
+                ));
+            }
+            Ok(BufferView {
+                buffer: self,
+                offset_bytes,
+                len_bytes,
+            })
+        }
+
+        #[inline]
+        pub fn as_bytes(&self) -> &[u8] {
+            &self.data
+        }
+
+        #[inline]
+        pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+            &mut self.data
+        }
+
+        pub fn write_f16_at(
+            &mut self,
+            _offset_bytes: usize,
+            _data: &[f16],
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn read_f16_at(
+            &self,
+            _offset_bytes: usize,
+            _elems: usize,
+        ) -> Result<Vec<f16>, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn write_f32_at(
+            &mut self,
+            _offset_bytes: usize,
+            _data: &[f32],
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn read_f32_at(
+            &self,
+            _offset_bytes: usize,
+            _elems: usize,
+        ) -> Result<Vec<f32>, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+    }
+
+    /// Non-macOS stub for [`SharedArena`].
+    pub struct SharedArena {
+        buffer: SharedBuffer,
+        cursor: usize,
+    }
+
+    impl SharedArena {
+        pub fn new(buffer: SharedBuffer) -> Self {
+            Self { buffer, cursor: 0 }
+        }
+
+        #[inline]
+        pub fn capacity_bytes(&self) -> usize {
+            self.buffer.len_bytes()
+        }
+
+        #[inline]
+        pub fn used_bytes(&self) -> usize {
+            self.cursor
+        }
+
+        #[inline]
+        pub fn reset(&mut self) {
+            self.cursor = 0;
+        }
+
+        pub fn alloc_bytes(&mut self, bytes: usize) -> Result<ArenaSlice, MetalError> {
+            let aligned_len = align_up(bytes.max(1), ARENA_ALIGN_BYTES);
+            let next = self
+                .cursor
+                .checked_add(aligned_len)
+                .ok_or(MetalError::ArenaOverflow {
+                    requested: usize::MAX,
+                    capacity: self.buffer.len_bytes(),
+                })?;
+            if next > self.buffer.len_bytes() {
+                return Err(MetalError::ArenaOverflow {
+                    requested: next,
+                    capacity: self.buffer.len_bytes(),
+                });
+            }
+            let slice = ArenaSlice {
+                offset_bytes: self.cursor,
+                len_bytes: bytes,
+            };
+            self.cursor = next;
+            Ok(slice)
+        }
+
+        pub fn alloc_f16(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            self.alloc_bytes(elems * std::mem::size_of::<f16>())
+        }
+
+        pub fn alloc_f32(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            self.alloc_bytes(elems * std::mem::size_of::<f32>())
+        }
+
+        pub fn view(&self, slice: ArenaSlice) -> BufferView<'_> {
+            BufferView {
+                buffer: &self.buffer,
+                offset_bytes: slice.offset_bytes,
+                len_bytes: slice.len_bytes,
+            }
+        }
+
+        pub fn subview(&self, slice: ArenaSlice, extra_offset_bytes: usize) -> BufferView<'_> {
+            BufferView {
+                buffer: &self.buffer,
+                offset_bytes: slice.offset_bytes + extra_offset_bytes,
+                len_bytes: slice.len_bytes.saturating_sub(extra_offset_bytes),
+            }
+        }
+
+        pub fn buffer(&self) -> &SharedBuffer {
+            &self.buffer
+        }
+
+        pub fn buffer_mut(&mut self) -> &mut SharedBuffer {
+            &mut self.buffer
+        }
+
+        pub fn write_f16(&mut self, _slice: ArenaSlice, _data: &[f16]) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn read_f16(&self, _slice: ArenaSlice, _elems: usize) -> Result<Vec<f16>, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn write_f32(&mut self, _slice: ArenaSlice, _data: &[f32]) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn read_f32(&self, _slice: ArenaSlice, _elems: usize) -> Result<Vec<f32>, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+    }
+
+    /// Non-macOS stub for [`MetalEngine`]: always returns [`MetalError::UnsupportedPlatform`].
+    pub struct MetalEngine {
+        arena: SharedArena,
+    }
+
+    impl MetalEngine {
+        pub fn new() -> Result<Self, MetalError> {
+            Self::with_arena_bytes(DEFAULT_ARENA_BYTES)
+        }
+
+        pub fn with_arena_bytes(_arena_bytes: usize) -> Result<Self, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn device_name(&self) -> String {
+            "unsupported".to_string()
+        }
+
+        pub fn arena(&self) -> &SharedArena {
+            &self.arena
+        }
+
+        pub fn arena_mut(&mut self) -> &mut SharedArena {
+            &mut self.arena
+        }
+
+        pub fn alloc_shared(&self, _bytes: usize) -> Result<SharedBuffer, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn upload_bytes(&self, _data: &[u8]) -> Result<SharedBuffer, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn upload_f16(&self, _data: &[f16]) -> Result<SharedBuffer, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn upload_f32(&self, _data: &[f32]) -> Result<SharedBuffer, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn encode_batch<F>(&self, _f: F) -> Result<(), MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn encode_batch_timed<F>(&self, _f: F) -> Result<BatchTiming, MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn encode_concurrent_batch<F>(&self, _f: F) -> Result<(), MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn encode_concurrent_batch_timed<F>(&self, _f: F) -> Result<BatchTiming, MetalError>
+        where
+            F: FnOnce(&mut ComputeBatch<'_>) -> Result<(), MetalError>,
+        {
+            Err(MetalError::UnsupportedPlatform)
+        }
+    }
+
+    /// Non-macOS stub for [`ComputeBatch`].
+    pub struct ComputeBatch<'a> {
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+
+    impl<'a> ComputeBatch<'a> {
+        pub fn dispatch_count(&self) -> usize {
+            0
+        }
+
+        pub fn barrier(&mut self) {}
+
+        pub fn rmsnorm_f16(
+            &mut self,
+            _x: BufferView<'_>,
+            _residual: Option<BufferView<'_>>,
+            _weight: Option<BufferView<'_>>,
+            _out: BufferView<'_>,
+            _resid_out: Option<BufferView<'_>>,
+            _cfg: RmsNormConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn rmsnorm_f32(
+            &mut self,
+            _x: BufferView<'_>,
+            _residual: Option<BufferView<'_>>,
+            _weight: Option<BufferView<'_>>,
+            _out: BufferView<'_>,
+            _resid_out: Option<BufferView<'_>>,
+            _cfg: RmsNormConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn gemm_f16(
+            &mut self,
+            _a: BufferView<'_>,
+            _b: BufferView<'_>,
+            _bias: Option<BufferView<'_>>,
+            _residual: Option<BufferView<'_>>,
+            _c: BufferView<'_>,
+            _cfg: GemmConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn gemm_f16_tiled(
+            &mut self,
+            _a: BufferView<'_>,
+            _b: BufferView<'_>,
+            _bias: Option<BufferView<'_>>,
+            _residual: Option<BufferView<'_>>,
+            _c: BufferView<'_>,
+            _cfg: GemmConfig,
+            _use_64: bool,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn relu_sq_gate_f16(
+            &mut self,
+            _input: BufferView<'_>,
+            _out: BufferView<'_>,
+            _rows: u32,
+            _d_ff: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn swiglu_f16(
+            &mut self,
+            _input: BufferView<'_>,
+            _out: BufferView<'_>,
+            _rows: u32,
+            _d_ff: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn relu_sq_f16(
+            &mut self,
+            _input: BufferView<'_>,
+            _out: BufferView<'_>,
+            _n_elems: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn sdpa_qknorm_f16(
+            &mut self,
+            _q: BufferView<'_>,
+            _k: BufferView<'_>,
+            _v: BufferView<'_>,
+            _mask: Option<BufferView<'_>>,
+            _qwen_gate: Option<BufferView<'_>>,
+            _out: BufferView<'_>,
+            _cfg: SdpaConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn pointer_5bank_f16(
+            &mut self,
+            _q_card: BufferView<'_>,
+            _k_banks: BufferView<'_>,
+            _hand_bank_oh: BufferView<'_>,
+            _play_notarget: Option<BufferView<'_>>,
+            _out: BufferView<'_>,
+            _cfg: Pointer5BankConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+    }
+}
+
+pub use imp::{ComputeBatch, MetalEngine, SharedArena, SharedBuffer};

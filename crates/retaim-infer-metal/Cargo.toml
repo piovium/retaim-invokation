@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "retaim-infer-metal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+half = "2.7.1"
+memmap2 = "0.9.12"
+retaim-core = { workspace = true }
+retaim-env = { workspace = true }
+safetensors = "0.8.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSString",
+    "NSError",
+] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "MTLAllocation",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLDevice",
+    "MTLLibrary",
+    "MTLResource",
+    "MTLTypes",
+    "objc2-core-foundation",
+] }

@@ -5526,6 +5526,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "retaim-infer-metal"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "memmap2",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "retaim-core",
+ "retaim-env",
+ "safetensors 0.8.0",
+]
+
+[[package]]
 name = "retaim-proto"
 version = "0.1.0"
 dependencies = [
