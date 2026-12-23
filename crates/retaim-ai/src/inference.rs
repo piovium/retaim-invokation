@@ -37,7 +37,7 @@ pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
 /// Maximum combined batch size for cross-room `Leaves` coalescing.
 pub const MAX_COALESCE_BATCH: usize = 64;
 
-use retaim_infer_metal::{MetalBatchEvaluator, MetalRetaimV6};
+use retaim_infer_metal::MetalBatchEvaluator;
 #[cfg(test)]
 pub use retaim_search::evaluator::ROOT_BELIEF_STRIDE;
 pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEvaluator};
@@ -703,8 +703,9 @@ impl InferenceServer {
         ))
     }
 
-    /// Spawn a native Apple Silicon Metal (`MetalRetaimV6`) inference worker thread with
-    /// cross-room `Leaves` coalescing (unpadded `B = 1..=64`) and fail-closed hot-reload.
+    /// Spawn a native Apple Silicon Metal (`MetalRetaimV6` / `MetalRetaimV7` auto-dispatched)
+    /// inference worker thread with cross-room `Leaves` coalescing (unpadded `B = 1..=64`) and
+    /// fail-closed hot-reload.
     pub fn spawn_native_metal(
         ckpt_path: String,
         warm_oracle: bool,
@@ -717,7 +718,7 @@ impl InferenceServer {
         let worker = thread::Builder::new()
             .name("retaim-native-metal".to_string())
             .spawn(move || {
-                let mut model = match MetalRetaimV6::load(&ckpt_path) {
+                let eval = match MetalBatchEvaluator::from_file(&ckpt_path) {
                     Ok(m) => m,
                     Err(e) => {
                         let _ = ready_tx.send(Err(format!(
@@ -731,9 +732,9 @@ impl InferenceServer {
                     on_fatal,
                     clean_shutdown: false,
                 };
-                warmup_native_metal(&mut model, warm_oracle);
+                warmup_native_metal(&eval, warm_oracle);
                 let _ = ready_tx.send(Ok(()));
-                let clean = worker_loop_native_metal(model, rx, warm_oracle);
+                let clean = worker_loop_native_metal(eval, rx, warm_oracle);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
@@ -1042,20 +1043,21 @@ fn worker_loop(
     }
 }
 
-pub(crate) fn warmup_native_metal(model: &mut MetalRetaimV6, warm_oracle: bool) {
+pub(crate) fn warmup_native_metal(eval: &MetalBatchEvaluator, warm_oracle: bool) {
     let t0 = Instant::now();
     let obs = vec![0.0f32; ACTOR_OBS_DIM];
     let tok = vec![0i32; NUM_ENTITY_TOKENS];
     let eq = vec![0i32; CHAR_EQUIP_SLOTS];
     let mask = vec![1.0f32; ACTION_SPACE_SIZE];
-    let _ = model.forward_search_with_belief(&obs, &tok, &eq, &mask, 1);
+    let _ = eval.eval_root_with_belief(&obs, &tok, &eq, &mask);
     if warm_oracle {
         let priv_v = vec![0.0f32; PRIVILEGED_DIM];
-        let _ = model.forward_search_with_oracle(&obs, &tok, &eq, &priv_v, &mask, 1);
+        let _ = eval.eval_leaves_with_oracle(&obs, &tok, &eq, &priv_v, &mask, 1);
     }
     println!(
-        "[RetaimAI] Native Metal ({}) warmup complete (oracle={warm_oracle}) in {}ms.",
-        model.device_name(),
+        "[RetaimAI] Native Metal ({}, arch={}) warmup complete (oracle={warm_oracle}) in {}ms.",
+        eval.device_name(),
+        eval.metadata().arch,
         t0.elapsed().as_millis()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -1122,11 +1124,10 @@ fn process_leaves_batch_native_metal(
 }
 
 fn worker_loop_native_metal(
-    model: MetalRetaimV6,
+    mut eval: MetalBatchEvaluator,
     rx: Receiver<EvalMsg>,
     warm_oracle: bool,
 ) -> bool {
-    let mut eval = MetalBatchEvaluator::from_model(model);
     let mut pending: VecDeque<EvalMsg> = VecDeque::new();
     let mut staging = WorkerStagingBuf::with_capacity();
     loop {
@@ -1205,10 +1206,10 @@ fn worker_loop_native_metal(
             }
             EvalMsg::Reload {
                 ckpt_path, reply, ..
-            } => match MetalRetaimV6::load(&ckpt_path) {
-                Ok(mut new_model) => {
-                    warmup_native_metal(&mut new_model, warm_oracle);
-                    eval = MetalBatchEvaluator::from_model(new_model);
+            } => match MetalBatchEvaluator::from_file(&ckpt_path) {
+                Ok(new_eval) => {
+                    warmup_native_metal(&new_eval, warm_oracle);
+                    eval = new_eval;
                     let _ = reply.send(Ok(()));
                 }
                 Err(e) => {

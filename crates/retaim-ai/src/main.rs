@@ -62,7 +62,7 @@ use crate::search_nn::{
     belief_puct_search_blind_detailed_with_eval,
     belief_puct_search_detailed_masked_with_evidence_eval,
 };
-use retaim_infer_metal::{MetalBatchEvaluator, MetalRetaimV6};
+use retaim_infer_metal::MetalBatchEvaluator;
 use retaim_search::generated_cli;
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
@@ -2448,11 +2448,10 @@ fn main() {
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
             let (gen_rep, wr_d2, wr_so_opt) = if native_metal {
-                let mut model = MetalRetaimV6::load(&ckpt).unwrap_or_else(|e| {
+                let eval = MetalBatchEvaluator::from_file(&ckpt).unwrap_or_else(|e| {
                     panic!("failed to load native Metal checkpoint {ckpt}: {e}")
                 });
-                warmup_native_metal(&mut model, search_cfg_eval.use_opp_oracle_leaf);
-                let eval = MetalBatchEvaluator::from_model(model);
+                warmup_native_metal(&eval, search_cfg_eval.use_opp_oracle_leaf);
                 let gen_rep =
                     evaluate_generalization_suite_eval(&eval, &deck_pool, games, false, 0);
                 let wr_d2 = evaluate_net_with_pool_eval(&eval, true, games.min(24), 2, &deck_pool);
@@ -2688,14 +2687,13 @@ fn main() {
                     let ckpt = ckpt_arg
                         .as_deref()
                         .expect("bot --native-metal requires --checkpoint <model.safetensors>");
-                    let mut model = MetalRetaimV6::load(ckpt).unwrap_or_else(|e| {
+                    let eval = MetalBatchEvaluator::from_file(ckpt).unwrap_or_else(|e| {
                         panic!("failed to load native Metal checkpoint {ckpt}: {e}")
                     });
                     warmup_native_metal(
-                        &mut model,
+                        &eval,
                         search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
                     );
-                    let eval = MetalBatchEvaluator::from_model(model);
                     run_neural_server_bot_with_eval(
                         &eval,
                         &server,
@@ -2895,11 +2893,10 @@ fn main() {
                 native_metal,
             };
             if native_metal {
-                let mut model_a = MetalRetaimV6::load(&ckpt_a).unwrap_or_else(|e| {
+                let eval_a = MetalBatchEvaluator::from_file(&ckpt_a).unwrap_or_else(|e| {
                     panic!("failed to load native Metal --ckpt-a {ckpt_a}: {e}")
                 });
-                warmup_native_metal(&mut model_a, arena_cfg.side_a.use_opp_oracle_leaf);
-                let eval_a = MetalBatchEvaluator::from_model(model_a);
+                warmup_native_metal(&eval_a, arena_cfg.side_a.use_opp_oracle_leaf);
                 if ckpt_a == ckpt_b {
                     run_arena_with_eval(
                         &arena_cfg,
@@ -2910,11 +2907,10 @@ fn main() {
                         deck_pool_b.as_ref(),
                     );
                 } else {
-                    let mut model_b = MetalRetaimV6::load(&ckpt_b).unwrap_or_else(|e| {
+                    let eval_b = MetalBatchEvaluator::from_file(&ckpt_b).unwrap_or_else(|e| {
                         panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
                     });
-                    warmup_native_metal(&mut model_b, arena_cfg.side_b.use_opp_oracle_leaf);
-                    let eval_b = MetalBatchEvaluator::from_model(model_b);
+                    warmup_native_metal(&eval_b, arena_cfg.side_b.use_opp_oracle_leaf);
                     run_arena_with_eval(
                         &arena_cfg,
                         &eval_a,
