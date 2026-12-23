@@ -1123,6 +1123,9 @@ struct KothConfig {
     meucci_ep: bool,
     rpo_mcts: bool,
     dro_beta: f32,
+    mg_round_cutoff: bool,
+    na_st_mpc_rho: f32,
+    quantal_eps_pool: f32,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -1195,6 +1198,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         meucci_ep: BeliefSearchConfig::default().meucci_ep,
         rpo_mcts: BeliefSearchConfig::default().rpo_mcts,
         dro_beta: BeliefSearchConfig::default().dro_beta,
+        mg_round_cutoff: BeliefSearchConfig::default().mg_round_cutoff,
+        na_st_mpc_rho: BeliefSearchConfig::default().na_st_mpc_rho,
+        quantal_eps_pool: BeliefSearchConfig::default().quantal_eps_pool,
         names_json: None,
         share_id_json: None,
     };
@@ -1302,6 +1308,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     meucci_ep: cfg.meucci_ep,
                     rpo_mcts: cfg.rpo_mcts,
                     dro_beta: cfg.dro_beta,
+                    mg_round_cutoff: cfg.mg_round_cutoff,
+                    na_st_mpc_rho: cfg.na_st_mpc_rho,
+                    quantal_eps_pool: cfg.quantal_eps_pool,
                     ..BeliefSearchConfig::default()
                 };
                 let val_opt = if retaim_search::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
@@ -1328,6 +1337,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     cfg.meucci_ep = tmp_scfg.meucci_ep;
                     cfg.rpo_mcts = tmp_scfg.rpo_mcts;
                     cfg.dro_beta = tmp_scfg.dro_beta;
+                    cfg.mg_round_cutoff = tmp_scfg.mg_round_cutoff;
+                    cfg.na_st_mpc_rho = tmp_scfg.na_st_mpc_rho;
+                    cfg.quantal_eps_pool = tmp_scfg.quantal_eps_pool;
                 } else {
                     return Err(format!("unknown option `{other}`"));
                 }
@@ -1787,6 +1799,9 @@ fn run_slot_loop(
         meucci_ep: cfg.meucci_ep,
         rpo_mcts: cfg.rpo_mcts,
         dro_beta: cfg.dro_beta,
+        mg_round_cutoff: cfg.mg_round_cutoff,
+        na_st_mpc_rho: cfg.na_st_mpc_rho,
+        quantal_eps_pool: cfg.quantal_eps_pool,
         ..BeliefSearchConfig::default()
     });
 

@@ -519,7 +519,10 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                  assert!(cfg.belief_hand_order);\n        \
                  assert!(cfg.weight_opp_templates);\n        \
                  assert!(cfg.meucci_ep);\n        \
-                 assert!(cfg.rpo_mcts);\n    \
+                 assert!(cfg.rpo_mcts);\n        \
+                 assert!(cfg.mg_round_cutoff);\n        \
+                 assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);\n        \
+                 assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);\n    \
              }\n\
          }\n",
     );

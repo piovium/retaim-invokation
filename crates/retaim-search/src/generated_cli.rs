@@ -14,6 +14,8 @@ pub const SEARCH_VALUE_FLAGS: &[&str] = &[
     "--root-min-keep",
     "--opp-burst-tilt",
     "--dro-beta",
+    "--na-st-mpc-rho",
+    "--quantal-eps-pool",
 ];
 
 pub const SEARCH_BOOL_FLAGS: &[&str] = &[
@@ -23,6 +25,7 @@ pub const SEARCH_BOOL_FLAGS: &[&str] = &[
     "--weight-opp-templates",
     "--meucci-ep",
     "--rpo-mcts",
+    "--mg-round-cutoff",
 ];
 
 pub const SEARCH_VALUE_FLAGS_A: &[&str] = &[
@@ -33,6 +36,8 @@ pub const SEARCH_VALUE_FLAGS_A: &[&str] = &[
     "--root-min-keep-a",
     "--opp-burst-tilt-a",
     "--dro-beta-a",
+    "--na-st-mpc-rho-a",
+    "--quantal-eps-pool-a",
 ];
 
 pub const SEARCH_VALUE_FLAGS_B: &[&str] = &[
@@ -43,6 +48,8 @@ pub const SEARCH_VALUE_FLAGS_B: &[&str] = &[
     "--root-min-keep-b",
     "--opp-burst-tilt-b",
     "--dro-beta-b",
+    "--na-st-mpc-rho-b",
+    "--quantal-eps-pool-b",
 ];
 
 pub const SEARCH_BOOL_FLAGS_A: &[&str] = &[
@@ -52,6 +59,7 @@ pub const SEARCH_BOOL_FLAGS_A: &[&str] = &[
     "--weight-opp-templates-a",
     "--meucci-ep-a",
     "--rpo-mcts-a",
+    "--mg-round-cutoff-a",
 ];
 
 pub const SEARCH_BOOL_FLAGS_B: &[&str] = &[
@@ -61,6 +69,7 @@ pub const SEARCH_BOOL_FLAGS_B: &[&str] = &[
     "--weight-opp-templates-b",
     "--meucci-ep-b",
     "--rpo-mcts-b",
+    "--mg-round-cutoff-b",
 ];
 
 pub const SEARCH_USAGE_LINES: &str = "\
@@ -71,12 +80,15 @@ pub const SEARCH_USAGE_LINES: &str = "\
   --root-min-keep <n>          Min top-prior candidates kept by nucleus pruning (default: 2)\n\
   --opp-burst-tilt <f32>       Posterior tilt for unseen burst-staple cards (default: 0.0)\n\
   --dro-beta <f32>             Finalist SDE-ERM beta (default: 0.0)\n\
+  --na-st-mpc-rho <f32>        NA-ST-MPC Progressive Hedging non-anticipativity penalty weight (default: 0.0)\n\
+  --quantal-eps-pool <f32>     Root Quantal eps-Pooling EV tolerance for finalist sampling (default: 0.0)\n\
   --opp-oracle-leaf            Enable oracle leaf value on opponent search nodes\n\
   --adaptive-budget            Enable variance-aware adaptive early stopping\n\
   --belief-hand-order          Enable tempered Belief Head hand-vs-pile ordering\n\
   --weight-opp-templates       Weight opponent deck templates by deck.weight\n\
   --meucci-ep                  Enable ESS-floored Meucci Entropy Pooling over Belief Head\n\
   --rpo-mcts                   Enable chi^2-regularized RPO-MCTS selection at interior nodes\n\
+  --mg-round-cutoff            Treat round-crossing nodes (round > root_round) as leaves during descent\n\
 ";
 
 /// Apply a single CLI flag (with optional suffix such as `"-a"` or `"-b"`) to `BeliefSearchConfig`.
@@ -152,6 +164,20 @@ pub fn apply_search_flag(
                 .map_err(|_| format!("invalid {flag}: `{raw}`"))?;
             Ok(true)
         }
+        "--na-st-mpc-rho" => {
+            let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+            cfg.na_st_mpc_rho = raw
+                .parse::<f32>()
+                .map_err(|_| format!("invalid {flag}: `{raw}`"))?;
+            Ok(true)
+        }
+        "--quantal-eps-pool" => {
+            let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+            cfg.quantal_eps_pool = raw
+                .parse::<f32>()
+                .map_err(|_| format!("invalid {flag}: `{raw}`"))?;
+            Ok(true)
+        }
         "--opp-oracle-leaf" => {
             cfg.use_opp_oracle_leaf = true;
             Ok(true)
@@ -174,6 +200,10 @@ pub fn apply_search_flag(
         }
         "--rpo-mcts" => {
             cfg.rpo_mcts = true;
+            Ok(true)
+        }
+        "--mg-round-cutoff" => {
+            cfg.mg_round_cutoff = true;
             Ok(true)
         }
         _ => Ok(false),
@@ -216,5 +246,8 @@ mod tests {
         assert!(cfg.weight_opp_templates);
         assert!(cfg.meucci_ep);
         assert!(cfg.rpo_mcts);
+        assert!(cfg.mg_round_cutoff);
+        assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);
+        assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);
     }
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // SOTA v5.2 Gumbel Sequential Halving (`g = 0` at test time) + Coherent-Particle SO-ISMCTS:
-// - Iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, 512 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
+// - Iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, 1024 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
 // - Shared observer prefix + `particle_id`-partitioned opponent nodes over a flat `Vec<SoChild>` arena
 // - Persistent `K = num_worlds.clamp(1, 32)` coherent particles sampled from `OppDeckPosterior` (whole-deck Bayesian template posterior)
 // - 1-edge opponent tuning collapse (`SemanticMoveKey::pack(4, 0, 0, 0)`) keeping observer tuning uncollapsed
@@ -31,7 +31,7 @@ use retaim_core::encoder::{
     encode_actor_f32_mask, encode_critic_priv, threat_bucket_for_def,
 };
 use retaim_core::rng::MinStdRng;
-use retaim_core::v2::defs::RegistryV2;
+use retaim_core::v2::defs::{EntityDefV2, RegistryV2, SkillDefV2};
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::generated::registry::REGISTRY_V2;
 use retaim_core::v2::rl::{history_kind, reroll_keep_mask_to_pool, reroll_preset_to_keep_mask_v2};
@@ -40,7 +40,8 @@ use retaim_core::v2::state::{
     WaitingV2,
 };
 use retaim_core::v2::types::{
-    DefIdx, DiceKind, INVALID_DEF, INVALID_SKILL, OppLegendHint, PhaseKind, TriggerOn, Uid, tag_bit,
+    DefIdx, DetailedEvent, DiceKind, INVALID_DEF, INVALID_SKILL, MODIFY_ACTION_BITS, OppLegendHint,
+    PhaseKind, TriggerOn, Uid, tag_bit,
 };
 
 use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator};
@@ -48,8 +49,8 @@ use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
 const MAX_WAVE_LEAVES: usize = 32;
-const LETHAL_DFS_MAX_DEPTH: usize = 6;
-const LETHAL_DFS_MAX_NODES: usize = 512;
+const LETHAL_DFS_MAX_DEPTH: usize = 9;
+const LETHAL_DFS_MAX_NODES: usize = 1024;
 const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
 const DEFENSIVE_LETHAL_MAX_DEPTH: usize = 3;
 const DEFENSIVE_LETHAL_MAX_NODES: usize = 160;
@@ -103,6 +104,15 @@ pub struct BeliefSearchConfig {
     pub rpo_mcts: bool,
     /// Opt-in finalist-only (`m=2`, `min_cnt>=8`) pooled-DOF cumulant-debiased SDE-ERM beta.
     pub dro_beta: f32,
+    /// Opt-in MG-Round Cutoff: treat depth >= 1 round-crossing states (`round > root_round`)
+    /// as round-boundary leaves immediately instead of expanding future-round dice trees.
+    pub mg_round_cutoff: bool,
+    /// Opt-in Rescued NA-ST-MPC Dual Progressive Hedging weight (`0.0` = disabled).
+    /// Penalizes strategy-fused divergence across observer nodes sharing a public infoset.
+    pub na_st_mpc_rho: f32,
+    /// Opt-in Root Quantal `ε`-Pooling EV tolerance (`0.0` = disabled).
+    /// Samples deterministically among visited finalists within `best_q - ε`.
+    pub quantal_eps_pool: f32,
 }
 
 impl Default for BeliefSearchConfig {
@@ -124,6 +134,9 @@ impl Default for BeliefSearchConfig {
             meucci_ep: false,
             rpo_mcts: false,
             dro_beta: 0.0,
+            mg_round_cutoff: false,
+            na_st_mpc_rho: 0.0,
+            quantal_eps_pool: 0.0,
         }
     }
 }
@@ -384,6 +397,8 @@ struct SoNode {
     in_flight_expand: bool,
     eval_value: f32,
     first_edge: i32,
+    /// Strictly public infoset hash (`0` = unset; populated only when `na_st_mpc_rho > 0.0`).
+    pub_infoset_hash: u64,
 }
 
 impl SoNode {
@@ -399,6 +414,7 @@ impl SoNode {
             in_flight_expand: false,
             eval_value: 0.0,
             first_edge: -1,
+            pub_infoset_hash: 0,
         }
     }
 }
@@ -407,6 +423,9 @@ struct SoTree {
     nodes: Vec<SoNode>,
     edges: Vec<SoEdge>,
     children: Vec<SoChild>,
+    /// Public infoset index grouping particle-partitioned observer nodes for NA-ST-MPC
+    /// (remains empty with zero allocation when `na_st_mpc_rho == 0.0`).
+    infoset_nodes: HashMap<u64, Vec<usize>>,
 }
 
 /// Group all legal bits in `bits` by semantic key, summing softmax probabilities across
@@ -506,7 +525,119 @@ impl SoTree {
             nodes,
             edges: Vec::with_capacity(capacity * 10),
             children: Vec::with_capacity(capacity),
+            infoset_nodes: HashMap::new(),
         }
+    }
+
+    #[inline]
+    fn register_observer_infoset(&mut self, node_idx: usize, infoset_hash: u64) {
+        if self.nodes[node_idx].pub_infoset_hash == 0 {
+            let h = infoset_hash.max(1);
+            self.nodes[node_idx].pub_infoset_hash = h;
+            self.infoset_nodes.entry(h).or_default().push(node_idx);
+        }
+    }
+
+    /// Compute Rescued NA-ST-MPC Dual Progressive Hedging selection deltas
+    /// `-rho * (pi_tilde^(p)(a) - pi_bar(a))` across particle-partitioned observer nodes
+    /// sharing `node_idx`'s strictly public `pub_infoset_hash`.
+    /// Activates only when `>= 4` particles sharing the infoset have `visits >= 3`.
+    fn compute_na_st_mpc_deltas(
+        &self,
+        node_idx: usize,
+        legal_reps: &[(SemanticMoveKey, u8)],
+        rho: f32,
+        out_deltas: &mut [f32; ACTION_SPACE_SIZE],
+    ) -> bool {
+        let n_reps = legal_reps.len();
+        if !rho.is_finite() || rho <= 0.0 || n_reps < 2 {
+            return false;
+        }
+        let ih = self.nodes[node_idx].pub_infoset_hash;
+        if ih == 0 {
+            return false;
+        }
+        let Some(group) = self.infoset_nodes.get(&ih) else {
+            return false;
+        };
+        if group.len() < 4 {
+            return false;
+        }
+        let cur_pid = self.nodes[node_idx].particle_id as usize;
+        if cur_pid >= MAX_PARTICLES {
+            return false;
+        }
+        let mut pid_visits = [0u32; MAX_PARTICLES];
+        for &ni in group {
+            let nd = &self.nodes[ni];
+            if !nd.expanded || (nd.particle_id as usize) >= MAX_PARTICLES {
+                continue;
+            }
+            let pid = nd.particle_id as usize;
+            let mut ei = nd.first_edge;
+            while ei >= 0 {
+                let e = &self.edges[ei as usize];
+                pid_visits[pid] = pid_visits[pid].saturating_add(e.visits);
+                ei = e.next_edge;
+            }
+        }
+        let q_count = pid_visits.iter().filter(|&&v| v >= 3).count();
+        if q_count < 4 {
+            return false;
+        }
+
+        let mut pi_bar = [0.0f32; ACTION_SPACE_SIZE];
+        let mut pi_cur = [0.0f32; ACTION_SPACE_SIZE];
+        let inv_n_reps = 1.0 / (n_reps as f32);
+        for (pid, &tot_v) in pid_visits.iter().enumerate() {
+            if tot_v < 3 && pid != cur_pid {
+                continue;
+            }
+            let mut n_a = [0u32; ACTION_SPACE_SIZE];
+            let mut p_a = [0.0f32; ACTION_SPACE_SIZE];
+            let mut n_tot = 0u32;
+            let mut p_tot = 0.0f32;
+            for &ni in group {
+                let nd = &self.nodes[ni];
+                if !nd.expanded || nd.particle_id as usize != pid {
+                    continue;
+                }
+                let mut ei = nd.first_edge;
+                while ei >= 0 {
+                    let e = &self.edges[ei as usize];
+                    if let Some(r) = legal_reps.iter().position(|&(k, _)| k == e.key) {
+                        n_a[r] = n_a[r].saturating_add(e.visits);
+                        n_tot = n_tot.saturating_add(e.visits);
+                        if e.prior.is_finite() && e.prior > 0.0 {
+                            p_a[r] += e.prior;
+                            p_tot += e.prior;
+                        }
+                    }
+                    ei = e.next_edge;
+                }
+            }
+            let denom = (n_tot as f32) + 4.0;
+            for r in 0..n_reps {
+                let prior_r = if p_tot > 0.0 {
+                    p_a[r] / p_tot
+                } else {
+                    inv_n_reps
+                };
+                let pi_r = ((n_a[r] as f32) + 4.0 * prior_r) / denom;
+                if tot_v >= 3 {
+                    pi_bar[r] += pi_r;
+                }
+                if pid == cur_pid {
+                    pi_cur[r] = pi_r;
+                }
+            }
+        }
+        let inv_q = 1.0 / (q_count as f32);
+        for r in 0..n_reps {
+            let consensus = pi_bar[r] * inv_q;
+            out_deltas[r] = -rho * (pi_cur[r] - consensus);
+        }
+        true
     }
 
     #[inline]
@@ -679,6 +810,7 @@ impl SoTree {
         path: &mut Vec<(usize, usize)>,
     ) -> (Option<usize>, GameV2, u8, Option<f32>) {
         let mut dummy_stats = SearchStats::default();
+        let root_round = det_game.state.round;
         let (leaf_node, actor, term_opt) = self
             .descend_from_root_edge_inner(
                 reg,
@@ -690,6 +822,9 @@ impl SoTree {
                 false,
                 false,
                 false,
+                root_round,
+                false,
+                0.0,
                 &mut dummy_stats,
             )
             .expect("skip_in_flight_expand=false never skips");
@@ -708,6 +843,9 @@ impl SoTree {
         skip_in_flight_expand: bool,
         resample_rng_per_wave: bool,
         rpo_mcts: bool,
+        root_round: u16,
+        mg_round_cutoff: bool,
+        na_st_mpc_rho: f32,
         stats: &mut SearchStats,
     ) -> Option<(Option<usize>, u8, Option<f32>)> {
         path.clear();
@@ -732,8 +870,12 @@ impl SoTree {
             return Some((None, root_actor, Some(tv)));
         }
 
-        let okey = outcome_bucket_key(&det_game.state);
         let next_actor = det_game.state.current_actor().unwrap_or(0);
+        if mg_round_cutoff && det_game.state.round > root_round {
+            return Some((None, next_actor, None));
+        }
+
+        let okey = outcome_bucket_key(&det_game.state);
         let (rkey, child_pid) = child_route_key_stoch(
             okey,
             next_actor,
@@ -748,6 +890,8 @@ impl SoTree {
             return Some((Some(cur), next_actor, None));
         }
 
+        let na_active = na_st_mpc_rho.is_finite() && na_st_mpc_rho > 0.0;
+        let mut na_deltas = [0.0f32; ACTION_SPACE_SIZE];
         let mut legal_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
         // Depth >= 1: SO-ISMCTS availability-weighted PUCT over semantic edges legal in THIS world
         for _ in 0..48 {
@@ -872,6 +1016,20 @@ impl SoTree {
             if appended {
                 self.nodes[cur].first_edge = head;
             }
+            let na_used = if na_active && !is_opp_node && cur_pid != SHARED_PARTICLE {
+                if self.nodes[cur].pub_infoset_hash == 0 {
+                    let ih = pub_infoset_hash(reg, &det_game.state, root_actor);
+                    self.register_observer_infoset(cur, ih);
+                }
+                self.compute_na_st_mpc_deltas(
+                    cur,
+                    &legal_reps[..n_reps],
+                    na_st_mpc_rho,
+                    &mut na_deltas,
+                )
+            } else {
+                false
+            };
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
             let sqrt_n = ((legal_avail_total + 1) as f32).sqrt();
 
@@ -895,6 +1053,9 @@ impl SoTree {
                     } else {
                         fpu
                     };
+                    if na_used {
+                        q_arr[r] += na_deltas[r];
+                    }
                     p_arr[r] = if legal_prior_sum > 0.0 {
                         if edge.prior.is_finite() && edge.prior > 0.0 {
                             edge.prior / legal_prior_sum
@@ -960,7 +1121,7 @@ impl SoTree {
                     // from receiving full global `sqrt_n` exploration blowup).
                     let avail_scale = ((edge.avail_count.max(1) as f32).sqrt()).min(sqrt_n);
                     let u = c_puct * norm_prior * avail_scale / (1.0 + eff_visits as f32);
-                    let score = q + u;
+                    let score = q + u + if na_used { na_deltas[r] } else { 0.0 };
                     if score > best_score {
                         best_score = score;
                         // For collapsed opp tuning, play the highest-prior legal tuning action if still legal.
@@ -1001,8 +1162,12 @@ impl SoTree {
                 return Some((None, cur_actor, Some(tv)));
             }
 
-            let okey = outcome_bucket_key(&det_game.state);
             let next_actor = det_game.state.current_actor().unwrap_or(0);
+            if mg_round_cutoff && det_game.state.round > root_round {
+                return Some((None, next_actor, None));
+            }
+
+            let okey = outcome_bucket_key(&det_game.state);
             let (rkey, child_pid) = child_route_key_stoch(
                 okey,
                 next_actor,
@@ -2189,6 +2354,73 @@ pub(crate) fn compute_sde_erm_finalist_penalties(
     pens
 }
 
+/// Root Quantal `ε`-Pooling: among visited finalists (`visits > 0`) within `best_q - eps`,
+/// deterministically sample one action using quantal weights `exp((q - best_q) / (eps * 0.5))`
+/// keyed by `(seed, root_state_hash)`. Returns `None` when disabled or `< 2` finalists qualify.
+pub(crate) fn select_quantal_eps_pool_action(
+    finalists: &[(usize, f32, u32)],
+    quantal_eps_pool: f32,
+    seed: u32,
+    root_state_hash: u64,
+) -> Option<(usize, f32)> {
+    if !quantal_eps_pool.is_finite() || quantal_eps_pool <= 0.0 || finalists.len() < 2 {
+        return None;
+    }
+    let mut visited: [(usize, f32); ACTION_SPACE_SIZE] = [(0, 0.0); ACTION_SPACE_SIZE];
+    let mut n_vis = 0usize;
+    let mut best_q = f32::NEG_INFINITY;
+    for &(a, q, v) in finalists {
+        if v > 0 && q.is_finite() && n_vis < ACTION_SPACE_SIZE {
+            visited[n_vis] = (a, q);
+            n_vis += 1;
+            if q > best_q {
+                best_q = q;
+            }
+        }
+    }
+    if n_vis < 2 || !best_q.is_finite() {
+        return None;
+    }
+    let threshold = best_q - quantal_eps_pool;
+    let mut pool: [(usize, f32); ACTION_SPACE_SIZE] = [(0, 0.0); ACTION_SPACE_SIZE];
+    let mut n_pool = 0usize;
+    for &(a, q) in &visited[..n_vis] {
+        if q >= threshold {
+            pool[n_pool] = (a, q);
+            n_pool += 1;
+        }
+    }
+    if n_pool < 2 {
+        return None;
+    }
+    pool[..n_pool].sort_unstable_by_key(|&(a, _)| a);
+    let temp = (quantal_eps_pool * 0.5).max(1e-6);
+    let mut weights = [0.0f64; ACTION_SPACE_SIZE];
+    let mut w_sum = 0.0f64;
+    for i in 0..n_pool {
+        let w = f64::from(((pool[i].1 - best_q) / temp).exp());
+        weights[i] = w;
+        w_sum += w;
+    }
+    if !w_sum.is_finite() || w_sum <= 0.0 {
+        return None;
+    }
+    // SplitMix64 deterministic hash of `(root_state_hash, seed)`.
+    let mut z = root_state_hash ^ (u64::from(seed).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+    let mut target = u * w_sum;
+    for i in 0..n_pool {
+        if target < weights[i] || i + 1 == n_pool {
+            return Some(pool[i]);
+        }
+        target -= weights[i];
+    }
+    Some(pool[n_pool - 1])
+}
+
 fn paired_crn_diff_std(
     pq_sum: &[f64],
     pq_cnt: &[u32],
@@ -2512,12 +2744,162 @@ fn dedup_mulligan_candidates(
 }
 
 #[inline]
+fn visible_var_value(ed: &EntityDefV2, vars: &[i32]) -> i32 {
+    if ed.visible_var == u8::MAX {
+        return 0;
+    }
+    for (slot, vc) in ed.var_configs.iter().enumerate() {
+        if vc.var_id == ed.visible_var && slot < vars.len() {
+            return vars[slot];
+        }
+    }
+    0
+}
+
+/// Strictly public observer information-set hash for NA-ST-MPC Progressive Hedging.
+/// ZERO hidden-info leak: NEVER mixes opponent unrevealed hand cards, opponent draw pile,
+/// opponent `initial_pile_defs`, opponent dice faces (only `dice.total()`), opponent
+/// `non_initial_played`, or observer's own draw pile order.
+pub(crate) fn pub_infoset_hash(reg: &RegistryV2, state: &GameStateV2, observer: u8) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let me = (observer & 1) as usize;
+    mix(&mut h, state.phase as u64);
+    mix(&mut h, u64::from(state.round));
+    mix(&mut h, u64::from(state.current_turn));
+    mix(&mut h, u64::from(state.first_end_player));
+    mix(&mut h, outcome_bucket_key(state) as u64);
+    let ext = &state.extensions;
+    for pi in 0..2usize {
+        mix(
+            &mut h,
+            u64::from(ext.lyresong_is_first[pi])
+                | (u64::from(ext.frostflake_used[pi]) << 1)
+                | (u64::from(ext.lunar_reaction_count[pi]) << 2)
+                | (u64::from(ext.rite_of_resurrection_count[pi]) << 18),
+        );
+        mix(
+            &mut h,
+            u64::from(ext.radiance_in_flux_count[pi])
+                | (u64::from(ext.techniques_played_count[pi]) << 16)
+                | (u64::from(ext.disposed_support_count[pi]) << 32),
+        );
+        let dss = ext.disposed_support_and_summons[pi];
+        mix(&mut h, u64::from(dss.0) | (u64::from(dss.1) << 16));
+        mix(&mut h, ext.absorbed[pi].len() as u64);
+        for &el in ext.absorbed[pi].as_slice() {
+            mix(&mut h, u64::from(el));
+        }
+        mix(&mut h, ext.damage_types[pi].len() as u64);
+        for &dt in ext.damage_types[pi].as_slice() {
+            mix(&mut h, u64::from(dt));
+        }
+        if pi == me {
+            mix(&mut h, ext.non_initial_played[pi].len() as u64);
+            for &d in ext.non_initial_played[pi].as_slice() {
+                mix(&mut h, u64::from(d));
+            }
+        }
+        mix(&mut h, ext.card_played[pi].len() as u64);
+        for &d in ext.card_played[pi].as_slice() {
+            mix(&mut h, u64::from(d));
+        }
+    }
+    for (pi, p) in state.players.iter().enumerate() {
+        mix(&mut h, p.round_skill_log.len() as u64);
+        for rs in p.round_skill_log.as_slice() {
+            mix(
+                &mut h,
+                u64::from(rs.char_def_idx) | (u64::from(rs.skill_idx) << 16),
+            );
+        }
+        mix(&mut h, p.active_slot().unwrap_or(255) as u64);
+        mix(&mut h, u64::from(p.dice.total()));
+        // Strictly own dice lanes only; NEVER hash opponent hidden dice faces!
+        if pi == me {
+            for lane in 0..8 {
+                mix(&mut h, u64::from(p.dice.count_lane(lane)));
+            }
+        }
+        mix(
+            &mut h,
+            u64::from(p.declared_end)
+                | (u64::from(p.legend_used) << 1)
+                | (u64::from(p.can_charged) << 2)
+                | (u64::from(p.has_defeated) << 3)
+                | (u64::from(p.skip_next_turn) << 4)
+                | ((p.plunging as u64) << 5)
+                | (u64::from(p.defeated_switching) << 7),
+        );
+        for ch in &p.characters {
+            mix(&mut h, u64::from(ch.def_idx));
+            mix(&mut h, (ch.hp as u64) ^ ((ch.max_hp as u64) << 16));
+            mix(
+                &mut h,
+                (ch.energy as u64)
+                    ^ ((ch.max_energy as u64) << 8)
+                    ^ (u64::from(ch.alive) << 16)
+                    ^ ((ch.aura as u64) << 24),
+            );
+            for &v in &ch.extra_vars {
+                mix(&mut h, v as u64);
+            }
+            mix(&mut h, ch.entities.len() as u64);
+            for ent in ch.entities.as_slice() {
+                mix(&mut h, u64::from(ent.def_idx));
+                let vis = visible_var_value(&reg.entities[usize::from(ent.def_idx)], &ent.vars);
+                mix(&mut h, vis as u64);
+            }
+        }
+        mix(&mut h, p.combat_statuses.len() as u64);
+        for cs in p.combat_statuses.as_slice() {
+            mix(&mut h, u64::from(cs.def_idx));
+            let vis = visible_var_value(&reg.entities[usize::from(cs.def_idx)], &cs.vars);
+            mix(&mut h, vis as u64);
+        }
+        mix(&mut h, p.summons.len() as u64);
+        for sm in p.summons.as_slice() {
+            mix(&mut h, u64::from(sm.def_idx));
+            let vis = visible_var_value(&reg.entities[usize::from(sm.def_idx)], &sm.vars);
+            mix(&mut h, vis as u64);
+        }
+        mix(&mut h, p.supports.len() as u64);
+        for sp in p.supports.as_slice() {
+            mix(&mut h, u64::from(sp.def_idx));
+            let vis = visible_var_value(&reg.entities[usize::from(sp.def_idx)], &sp.vars);
+            mix(&mut h, vis as u64);
+        }
+        mix(&mut h, p.hands.len() as u64);
+        mix(&mut h, p.pile.len() as u64);
+        if pi == me {
+            for hc in p.hands.as_slice() {
+                mix(&mut h, u64::from(hc.def_idx));
+                mix(&mut h, SemanticMoveKey::hand_card_att_sig(p, hc.uid) as u64);
+                mix(&mut h, u64::from(hc.not_initial));
+            }
+        } else {
+            for (slot, hc) in p.hands.as_slice().iter().enumerate() {
+                if hc.is_revealed {
+                    mix(&mut h, slot as u64);
+                    mix(&mut h, u64::from(hc.def_idx));
+                    mix(&mut h, u64::from(hc.not_initial));
+                }
+            }
+        }
+    }
+    h.max(1)
+}
+
+#[inline]
 fn lethal_dfs_priority(action_idx: usize) -> u8 {
     match action_idx {
         IDX_SKILL_BASE..IDX_PLAY_BASE | IDX_TECHNIQUE => 0,
         IDX_PLAY_BASE..IDX_TUNE_BASE => 1,
-        IDX_TUNE_BASE..IDX_DECLARE_END => 2,
-        IDX_SWITCH_BASE..IDX_SKILL_BASE => 3,
+        IDX_SWITCH_BASE..IDX_SKILL_BASE => 2,
+        IDX_TUNE_BASE..IDX_DECLARE_END => 3,
         IDX_DECLARE_END => 4,
         _ => 5,
     }
@@ -2562,14 +2944,22 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
         }
         if pi == (observer & 1) as usize {
             mix(&mut h, ext.non_initial_played[pi].len() as u64);
+            let mut nip_acc = 0u64;
             for &d in ext.non_initial_played[pi].as_slice() {
-                mix(&mut h, u64::from(d));
+                let mut dh = 0xcbf2_9ce4_8422_2325u64;
+                mix(&mut dh, u64::from(d));
+                nip_acc = nip_acc.wrapping_add(dh);
             }
+            mix(&mut h, nip_acc);
         }
         mix(&mut h, ext.card_played[pi].len() as u64);
+        let mut cp_acc = 0u64;
         for &d in ext.card_played[pi].as_slice() {
-            mix(&mut h, u64::from(d));
+            let mut dh = 0xcbf2_9ce4_8422_2325u64;
+            mix(&mut dh, u64::from(d));
+            cp_acc = cp_acc.wrapping_add(dh);
         }
+        mix(&mut h, cp_acc);
     }
     for (pi, p) in state.players.iter().enumerate() {
         mix(&mut h, p.round_skill_log.len() as u64);
@@ -2619,17 +3009,23 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
             mix(&mut h, u64::from(r.caller_def_id));
         }
         mix(&mut h, p.removed_entities.len() as u64);
+        // Order-independent commutative hash of same-turn `removed_entities` (all v2 queries
+        // look up by `uid`, never by order), so commuting PlayCard/Tune paths share TT hits.
+        let mut rm_acc = 0u64;
         for rm in p.removed_entities.as_slice() {
+            let mut rh = 0xcbf2_9ce4_8422_2325u64;
             mix(
-                &mut h,
+                &mut rh,
                 u64::from(rm.def_idx)
                     | (u64::from(rm.not_initial) << 16)
                     | (u64::from(rm.snapshot_dice_cost) << 24),
             );
             for &v in &rm.vars {
-                mix(&mut h, v as u64);
+                mix(&mut rh, v as u64);
             }
+            rm_acc = rm_acc.wrapping_add(rh);
         }
+        mix(&mut h, rm_acc);
         for ch in &p.characters {
             mix(&mut h, u64::from(ch.def_idx));
             mix(&mut h, (ch.hp as u64) ^ ((ch.max_hp as u64) << 16));
@@ -2688,6 +3084,255 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
     h
 }
 
+const TUNE_TRIGGER_MASK: u64 =
+    TriggerOn::OnDispose.bit() | TriggerOn::OnAction.bit() | MODIFY_ACTION_BITS;
+
+#[inline]
+fn skill_may_react_to_tune(sdef: &SkillDefV2) -> bool {
+    match sdef.trigger_on {
+        TriggerOn::OnDispose => matches!(
+            sdef.detailed_event,
+            DetailedEvent::Raw | DetailedEvent::DiscardOrTuneCard | DetailedEvent::SelfDispose
+        ),
+        TriggerOn::OnAction => matches!(
+            sdef.detailed_event,
+            DetailedEvent::Raw | DetailedEvent::Action
+        ),
+        t if (t.bit() & MODIFY_ACTION_BITS) != 0 => matches!(
+            sdef.detailed_event,
+            DetailedEvent::Raw
+                | DetailedEvent::AddDice
+                | DetailedEvent::DeductElementDice
+                | DetailedEvent::DeductOmniDice
+        ),
+        _ => false,
+    }
+}
+
+/// Strictly public / observer-visible check for any live skill on board (or observer's hand)
+/// that could react to or modify an `ElementalTuning` action. Zero per-card hacks, zero hidden-info leak.
+fn has_tune_side_effect_listener(reg: &RegistryV2, state: &GameStateV2, observer: u8) -> bool {
+    let me = (observer & 1) as usize;
+    for (pi, p) in state.players.iter().enumerate() {
+        if !p.listen_dirty && (p.listen_mask & TUNE_TRIGGER_MASK) == 0 {
+            continue;
+        }
+        for ch in &p.characters {
+            if !ch.alive {
+                continue;
+            }
+            let cdef = &reg.characters[usize::from(ch.def_idx)];
+            if (cdef.listen_mask & TUNE_TRIGGER_MASK) != 0
+                && cdef
+                    .all_skills
+                    .iter()
+                    .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+            {
+                return true;
+            }
+            for ent in ch.entities.as_slice() {
+                let ed = &reg.entities[usize::from(ent.def_idx)];
+                if (ed.listen_mask & TUNE_TRIGGER_MASK) != 0
+                    && ed
+                        .skills
+                        .iter()
+                        .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+                {
+                    return true;
+                }
+            }
+        }
+        for ent in p.combat_statuses.as_slice() {
+            let ed = &reg.entities[usize::from(ent.def_idx)];
+            if (ed.listen_mask & TUNE_TRIGGER_MASK) != 0
+                && ed
+                    .skills
+                    .iter()
+                    .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+            {
+                return true;
+            }
+        }
+        for ent in p.summons.as_slice() {
+            let ed = &reg.entities[usize::from(ent.def_idx)];
+            if (ed.listen_mask & TUNE_TRIGGER_MASK) != 0
+                && ed
+                    .skills
+                    .iter()
+                    .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+            {
+                return true;
+            }
+        }
+        for ent in p.supports.as_slice() {
+            let ed = &reg.entities[usize::from(ent.def_idx)];
+            if (ed.listen_mask & TUNE_TRIGGER_MASK) != 0
+                && ed
+                    .skills
+                    .iter()
+                    .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+            {
+                return true;
+            }
+        }
+        if pi == me && (p.listen_dirty || (p.hand_pile_listen_mask & TUNE_TRIGGER_MASK) != 0) {
+            for hc in p.hands.as_slice() {
+                let ed = &reg.entities[usize::from(hc.def_idx)];
+                if (ed.hand_listen_mask & TUNE_TRIGGER_MASK) != 0
+                    && ed
+                        .skills
+                        .iter()
+                        .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True iff tuning `hc` from hand cannot itself fire a hand-enabled dispose/action/modify trigger
+/// or attachment tuning override.
+#[inline]
+fn is_pure_tune_card(reg: &RegistryV2, p: &PlayerStateV2, hc: &CardInst) -> bool {
+    if SemanticMoveKey::hand_card_att_sig(p, hc.uid) != 0 {
+        return false;
+    }
+    let ed = &reg.entities[usize::from(hc.def_idx)];
+    if (ed.hand_listen_mask & TUNE_TRIGGER_MASK) == 0 {
+        return true;
+    }
+    !ed.skills
+        .iter()
+        .any(|&si| skill_may_react_to_tune(&reg.skills[usize::from(si)]))
+}
+
+/// True iff `hc` can NEVER be played as a `PlayCard` by `p`'s team (wrong weapon type for all 3
+/// characters, talent for a character not on the team, or `INVALID_SKILL`) AND has no hand
+/// listeners or attachments. Two such cards with identical `(kind, non-weapon tags, base_cost, not_initial)`
+/// are 100% functionally indistinguishable as pure elemental-tuning fodder.
+#[inline]
+fn perm_fodder_fudge_key(
+    reg: &RegistryV2,
+    p: &PlayerStateV2,
+    hc: &CardInst,
+) -> Option<(u8, u64, u8, bool)> {
+    if SemanticMoveKey::hand_card_att_sig(p, hc.uid) != 0 {
+        return None;
+    }
+    let ed = &reg.entities[usize::from(hc.def_idx)];
+    if ed.hand_listen_mask != 0 {
+        return None;
+    }
+    let unplayable = if ed.play_skill == INVALID_SKILL {
+        true
+    } else if (ed.tags & tag_bit::WEAPON) != 0 {
+        let card_w = ed.tags & tag_bit::WEAPON_MASK;
+        !p.characters.iter().any(|ch| {
+            reg.characters
+                .get(usize::from(ch.def_idx))
+                .is_some_and(|cd| (cd.tags & card_w) != 0)
+        })
+    } else if let Some(req_cid) = talent_required_char_id(ed) {
+        !p.characters.iter().any(|ch| {
+            reg.characters
+                .get(usize::from(ch.def_idx))
+                .is_some_and(|cd| cd.official_id == req_cid)
+        })
+    } else {
+        false
+    };
+    if !unplayable {
+        return None;
+    }
+    let base_cost = reg
+        .skills
+        .get(usize::from(ed.play_skill))
+        .and_then(|s| s.init_cfg)
+        .map_or(0u8, |ic| ic.required_cost.dice_total());
+    // Weapon sub-tags (Polearm/Sword/etc.) are never inspected by hand queries on unplayable cards;
+    // keep the generic `WEAPON` bit and all non-weapon tags plus `base_cost` and `not_initial`.
+    Some((
+        ed.kind as u8,
+        ed.tags & !tag_bit::WEAPON_MASK,
+        base_cost,
+        hc.not_initial,
+    ))
+}
+
+/// Dynamic post-step verification that an `ElementalTuning` step strictly swapped 1 hand card +
+/// 1 burned die for 1 gained die without altering any board entity, HP, energy, or trigger counters.
+fn is_pure_tune_transition(before: &GameStateV2, after: &GameStateV2, observer: u8) -> bool {
+    if !matches!(after.waiting, WaitingV2::Action { who } if who == observer) {
+        return false;
+    }
+    let me = (observer & 1) as usize;
+    let p_b = &before.players[me];
+    let p_a = &after.players[me];
+    if p_a.hands.len() + 1 != p_b.hands.len() || p_a.dice.total() != p_b.dice.total() {
+        return false;
+    }
+    for pi in 0..2usize {
+        let pb = &before.players[pi];
+        let pa = &after.players[pi];
+        if pa.active_char_uid != pb.active_char_uid
+            || pa.supports.len() != pb.supports.len()
+            || pa.summons.len() != pb.summons.len()
+            || pa.combat_statuses.len() != pb.combat_statuses.len()
+            || pa.phase_damage_log.len() != pb.phase_damage_log.len()
+            || pa.phase_reaction_log.len() != pb.phase_reaction_log.len()
+        {
+            return false;
+        }
+        for ci in 0..3 {
+            let cb = &pb.characters[ci];
+            let ca = &pa.characters[ci];
+            if ca.hp != cb.hp
+                || ca.energy != cb.energy
+                || ca.alive != cb.alive
+                || ca.aura != cb.aura
+                || ca.extra_vars != cb.extra_vars
+                || ca.entities.len() != cb.entities.len()
+            {
+                return false;
+            }
+            for (eb, ea) in cb.entities.as_slice().iter().zip(ca.entities.as_slice()) {
+                if eb.def_idx != ea.def_idx || eb.vars != ea.vars {
+                    return false;
+                }
+            }
+        }
+        for (eb, ea) in pb.supports.as_slice().iter().zip(pa.supports.as_slice()) {
+            if eb.def_idx != ea.def_idx || eb.vars != ea.vars {
+                return false;
+            }
+        }
+        for (eb, ea) in pb.summons.as_slice().iter().zip(pa.summons.as_slice()) {
+            if eb.def_idx != ea.def_idx || eb.vars != ea.vars {
+                return false;
+            }
+        }
+        for (eb, ea) in pb
+            .combat_statuses
+            .as_slice()
+            .iter()
+            .zip(pa.combat_statuses.as_slice())
+        {
+            if eb.def_idx != ea.def_idx || eb.vars != ea.vars {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+const fn mix_por_tt_key(state_hash: u64, prev_def: DefIdx, prev_uid: u16) -> u64 {
+    let k = (prev_def as u64) | ((prev_uid as u64) << 16) | (1u64 << 63);
+    (state_hash ^ k).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
 struct LethalSolverCtx<'a> {
     reg: &'a RegistryV2,
     root_game: &'a GameV2,
@@ -2696,6 +3341,7 @@ struct LethalSolverCtx<'a> {
     nodes_left: usize,
     time_cap: Instant,
     aborted: bool,
+    hit_depth_limit: bool,
     failed_depth: HashMap<u64, u8>,
     scratch: Vec<GameV2>,
 }
@@ -2782,6 +3428,7 @@ impl<'a> LethalSolverCtx<'a> {
             return false;
         }
         let is_opp = chooser != self.observer;
+        let mut local_hit_depth = false;
         let mut scan = cb;
         while scan != 0 {
             let c_idx = scan.trailing_zeros() as usize;
@@ -2792,6 +3439,7 @@ impl<'a> LethalSolverCtx<'a> {
             }
             let Some(ca) = Action::from_index(c_idx, true) else {
                 if is_opp {
+                    self.hit_depth_limit |= local_hit_depth;
                     return false;
                 }
                 continue;
@@ -2812,6 +3460,7 @@ impl<'a> LethalSolverCtx<'a> {
             };
             if np0 != p0_pile || np1 != p1_pile {
                 if is_opp {
+                    self.hit_depth_limit |= local_hit_depth;
                     return false;
                 }
                 continue;
@@ -2829,6 +3478,7 @@ impl<'a> LethalSolverCtx<'a> {
                             rng_before,
                         ));
                 if is_opp && !win_ok {
+                    self.hit_depth_limit |= local_hit_depth;
                     return false;
                 }
                 if !is_opp && win_ok {
@@ -2838,31 +3488,47 @@ impl<'a> LethalSolverCtx<'a> {
             }
             if nrng != rng_before {
                 if is_opp {
+                    self.hit_depth_limit |= local_hit_depth;
                     return false;
                 }
                 continue;
             }
             let wins = if let WaitingV2::ChooseActive { who, .. } = waiting {
-                self.solve_choose_active(
+                self.hit_depth_limit = false;
+                let w = self.solve_choose_active(
                     Some(next_sp),
                     who,
                     rem_depth,
                     p0_pile,
                     p1_pile,
                     rng_before,
-                )
+                );
+                local_hit_depth |= self.hit_depth_limit;
+                w
             } else if matches!(waiting, WaitingV2::Action { who } if who == self.observer) {
-                rem_depth > 0 && self.solve_action(Some(next_sp), rem_depth, false).is_some()
+                if rem_depth == 0 {
+                    local_hit_depth = true;
+                    false
+                } else {
+                    self.hit_depth_limit = false;
+                    let w = self
+                        .solve_action(Some(next_sp), rem_depth, false, None)
+                        .is_some();
+                    local_hit_depth |= self.hit_depth_limit;
+                    w
+                }
             } else {
                 false
             };
             if is_opp && !wins {
+                self.hit_depth_limit |= local_hit_depth;
                 return false;
             }
             if !is_opp && wins {
                 return true;
             }
         }
+        self.hit_depth_limit |= local_hit_depth;
         is_opp
     }
 
@@ -2871,11 +3537,14 @@ impl<'a> LethalSolverCtx<'a> {
         cur_sp: Option<usize>,
         rem_depth: usize,
         is_root: bool,
+        prev_pure_tune: Option<(DefIdx, u16)>,
     ) -> Option<usize> {
-        if rem_depth == 0 || self.nodes_left == 0 || Instant::now() >= self.time_cap {
-            if rem_depth > 0 {
-                self.aborted = true;
-            }
+        if rem_depth == 0 {
+            self.hit_depth_limit = true;
+            return None;
+        }
+        if self.nodes_left == 0 || Instant::now() >= self.time_cap {
+            self.aborted = true;
             return None;
         }
         let state_hash = if !is_root {
@@ -2883,15 +3552,38 @@ impl<'a> LethalSolverCtx<'a> {
             if let Some(&failed_d) = self.failed_depth.get(&h)
                 && (rem_depth as u8) <= failed_d
             {
+                if failed_d < u8::MAX {
+                    self.hit_depth_limit = true;
+                }
                 return None;
+            }
+            if let Some((pd, pu)) = prev_pure_tune {
+                let ph = mix_por_tt_key(h, pd, pu);
+                if let Some(&failed_d) = self.failed_depth.get(&ph)
+                    && (rem_depth as u8) <= failed_d
+                {
+                    if failed_d < u8::MAX {
+                        self.hit_depth_limit = true;
+                    }
+                    return None;
+                }
             }
             h
         } else {
             0
         };
 
-        let opp = ((self.observer & 1) ^ 1) as usize;
-        let (opp_declared_end, bits, p0_pile, p1_pile, rng_before, is_choose) = {
+        let me = (self.observer & 1) as usize;
+        let opp = me ^ 1;
+        let (
+            opp_declared_end,
+            bits,
+            p0_pile,
+            p1_pile,
+            rng_before,
+            is_choose,
+            board_has_tune_listener,
+        ) = {
             let cur = self.get_game(cur_sp);
             (
                 cur.state.players[opp].declared_end,
@@ -2904,27 +3596,148 @@ impl<'a> LethalSolverCtx<'a> {
                 cur.state.players[1].pile.len(),
                 cur.state.rng,
                 cur.state.waiting.is_choose_active(),
+                has_tune_side_effect_listener(self.reg, &cur.state, self.observer),
             )
         };
-        let mut acts = [0usize; ACTION_SPACE_SIZE];
+
+        // Per-action tuple: (action_idx, sort_key, pure_tune_card_opt)
+        type LethalActEntry = (usize, (u8, u16, u16), Option<(DefIdx, u16)>);
+        let mut acts: [LethalActEntry; ACTION_SPACE_SIZE] =
+            [(0, (0, 0, 0), None); ACTION_SPACE_SIZE];
         let mut n_acts = 0usize;
-        let mut scan = bits;
-        while scan != 0 {
-            let idx = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            // Only consider DeclareEnd when opponent already declared end (deterministic end-phase summon kills).
-            if idx == IDX_DECLARE_END && !opp_declared_end {
-                continue;
+        // Deduplicate identical unattached hand-card defs at the same node (same kind, target_slot, def, not_initial, vars).
+        let mut seen_unatt: [(u8, u8, DefIdx, bool, [i32; 4]); ACTION_SPACE_SIZE] =
+            [(0, 0, 0, false, [0; 4]); ACTION_SPACE_SIZE];
+        let mut n_seen_unatt = 0usize;
+        // Collect tune candidates sorted by `(def_idx, uid)` BEFORE `seen_fodder` deduplication so
+        // every fodder class always selects its minimum `(def_idx, uid)` representative, keeping
+        // consecutive pure-tune POR (`>= prev`) 100% monotone and sound.
+        let mut tune_cands: [(usize, DefIdx, u16, usize); MAX_HANDS] = [(0, 0, 0, 0); MAX_HANDS];
+        let mut n_tune_cands = 0usize;
+        let mut seen_fodder: [(u8, u64, u8, bool); MAX_HANDS] = [(0, 0, 0, false); MAX_HANDS];
+        let mut n_seen_fodder = 0usize;
+        let mut por_pruned = false;
+        let mut local_hit_depth_limit = false;
+
+        {
+            let p_me = &self.get_game(cur_sp).state.players[me];
+            let mut scan = bits;
+            while scan != 0 {
+                let idx = scan.trailing_zeros() as usize;
+                scan &= scan - 1;
+                // Only consider DeclareEnd when opponent already declared end (deterministic end-phase summon kills).
+                if idx == IDX_DECLARE_END && !opp_declared_end {
+                    continue;
+                }
+                if (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&idx) {
+                    let hi = idx - IDX_TUNE_BASE;
+                    if let Some(hc) = p_me.hands.as_slice().get(hi)
+                        && n_tune_cands < MAX_HANDS
+                    {
+                        tune_cands[n_tune_cands] = (idx, hc.def_idx, hc.uid.0, hi);
+                        n_tune_cands += 1;
+                    }
+                    continue;
+                }
+                let prio = lethal_dfs_priority(idx);
+                let mut sort_key = (prio, 0u16, idx as u16);
+
+                if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&idx) {
+                    let rel = idx - IDX_PLAY_BASE;
+                    let hi = rel / PLAY_TARGETS_PER_CARD;
+                    let tslot = (rel % PLAY_TARGETS_PER_CARD) as u8;
+                    if let Some(hc) = p_me.hands.as_slice().get(hi) {
+                        if SemanticMoveKey::hand_card_att_sig(p_me, hc.uid) == 0 {
+                            let sig = (0u8, tslot, hc.def_idx, hc.not_initial, hc.vars);
+                            if seen_unatt[..n_seen_unatt].contains(&sig) {
+                                continue;
+                            }
+                            if n_seen_unatt < ACTION_SPACE_SIZE {
+                                seen_unatt[n_seen_unatt] = sig;
+                                n_seen_unatt += 1;
+                            }
+                        }
+                        let ed = &self.reg.entities[usize::from(hc.def_idx)];
+                        // Order targeted friendly buffs toward full-energy / active characters first
+                        // (`MY_CHARS` play targets use 1-based `tslot = 1..=3` for `characters[0..3]`;
+                        // pure move-ordering heuristic with 0% effect on soundness).
+                        let t_prio = if ed.target_bank
+                            == retaim_core::v2::defs::target_bank::MY_CHARS
+                            && let Some(char_slot) = tslot.checked_sub(1)
+                            && let Some(ch) = p_me.characters.get(usize::from(char_slot))
+                        {
+                            let not_full = u16::from(ch.energy < ch.max_energy);
+                            let not_active = u16::from(ch.uid != p_me.active_char_uid);
+                            let inv_e = 15u16.saturating_sub(ch.energy.clamp(0, 15) as u16);
+                            (not_full << 5) | (not_active << 4) | inv_e
+                        } else {
+                            0u16
+                        };
+                        sort_key = (prio, t_prio, idx as u16);
+                    }
+                }
+
+                acts[n_acts] = (idx, sort_key, None);
+                n_acts += 1;
             }
-            acts[n_acts] = idx;
-            n_acts += 1;
+
+            tune_cands[..n_tune_cands].sort_unstable_by_key(|&(_, d, u, _)| (d, u));
+            for &(idx, def_idx, uid_raw, hi) in &tune_cands[..n_tune_cands] {
+                let hc = &p_me.hands.as_slice()[hi];
+                if SemanticMoveKey::hand_card_att_sig(p_me, hc.uid) == 0 {
+                    let sig = (1u8, 0u8, hc.def_idx, hc.not_initial, hc.vars);
+                    if seen_unatt[..n_seen_unatt].contains(&sig) {
+                        continue;
+                    }
+                    if n_seen_unatt < ACTION_SPACE_SIZE {
+                        seen_unatt[n_seen_unatt] = sig;
+                        n_seen_unatt += 1;
+                    }
+                }
+                let prio = lethal_dfs_priority(idx);
+                let mut sort_key = (prio, def_idx, uid_raw);
+                let mut pure_tune_meta: Option<(DefIdx, u16)> = None;
+                if !board_has_tune_listener && is_pure_tune_card(self.reg, p_me, hc) {
+                    // Pure elemental tuning cannot win in 1 ply (no damage or triggers).
+                    if rem_depth == 1 {
+                        local_hit_depth_limit = true;
+                        continue;
+                    }
+                    // Dynamic POR: canonical non-decreasing `(def_idx, uid)` across
+                    // consecutive pure tuning steps eliminates k! tune permutations.
+                    if let Some((prev_def, prev_uid)) = prev_pure_tune
+                        && (def_idx, uid_raw) < (prev_def, prev_uid)
+                    {
+                        por_pruned = true;
+                        continue;
+                    }
+                    // Permanently unplayable pure-tune fodder of identical `(kind, non-weapon tags, cost, not_initial)`
+                    // is 100% interchangeable; since `tune_cands` is sorted by `(def_idx, uid)`,
+                    // the first seen card in each class is always the minimum `(def_idx, uid)`.
+                    if let Some(fkey) = perm_fodder_fudge_key(self.reg, p_me, hc) {
+                        if seen_fodder[..n_seen_fodder].contains(&fkey) {
+                            continue;
+                        }
+                        if n_seen_fodder < MAX_HANDS {
+                            seen_fodder[n_seen_fodder] = fkey;
+                            n_seen_fodder += 1;
+                        }
+                    }
+                    sort_key = (prio, def_idx, uid_raw);
+                    pure_tune_meta = Some((def_idx, uid_raw));
+                }
+                acts[n_acts] = (idx, sort_key, pure_tune_meta);
+                n_acts += 1;
+            }
         }
-        acts[..n_acts].sort_unstable_by_key(|&a| lethal_dfs_priority(a));
+        acts[..n_acts].sort_unstable_by_key(|&(_, sk, _)| sk);
 
         let aborted_before = self.aborted;
-        self.aborted = false;
+        let depth_hit_before = self.hit_depth_limit;
+        let mut sub_aborted = false;
+        let mut sub_hit_depth_limit = local_hit_depth_limit;
 
-        for &idx in &acts[..n_acts] {
+        for &(idx, _, pure_tune_meta) in &acts[..n_acts] {
             if self.nodes_left == 0 || Instant::now() >= self.time_cap {
                 self.aborted = true;
                 return None;
@@ -2963,6 +3776,7 @@ impl<'a> LethalSolverCtx<'a> {
                         ))
                 {
                     self.aborted = aborted_before;
+                    self.hit_depth_limit = depth_hit_before;
                     return Some(idx);
                 }
                 continue;
@@ -2970,31 +3784,77 @@ impl<'a> LethalSolverCtx<'a> {
             if nrng != rng_before {
                 continue;
             }
+            let next_pure_tune = if let Some(pt) = pure_tune_meta
+                && is_pure_tune_transition(
+                    &self.get_game(cur_sp).state,
+                    &self.scratch[next_sp].state,
+                    self.observer,
+                ) {
+                Some(pt)
+            } else {
+                None
+            };
             let wins = match waiting {
-                WaitingV2::ChooseActive { who, .. } => self.solve_choose_active(
-                    Some(next_sp),
-                    who,
-                    rem_depth - 1,
-                    p0_pile,
-                    p1_pile,
-                    rng_before,
-                ),
-                WaitingV2::Action { who } if who == self.observer && rem_depth > 1 => self
-                    .solve_action(Some(next_sp), rem_depth - 1, false)
-                    .is_some(),
+                WaitingV2::ChooseActive { who, .. } => {
+                    self.aborted = false;
+                    self.hit_depth_limit = false;
+                    let w = self.solve_choose_active(
+                        Some(next_sp),
+                        who,
+                        rem_depth - 1,
+                        p0_pile,
+                        p1_pile,
+                        rng_before,
+                    );
+                    sub_aborted |= self.aborted;
+                    sub_hit_depth_limit |= self.hit_depth_limit;
+                    w
+                }
+                WaitingV2::Action { who } if who == self.observer => {
+                    if rem_depth > 1 {
+                        self.aborted = false;
+                        self.hit_depth_limit = false;
+                        let w = self
+                            .solve_action(Some(next_sp), rem_depth - 1, false, next_pure_tune)
+                            .is_some();
+                        sub_aborted |= self.aborted;
+                        sub_hit_depth_limit |= self.hit_depth_limit;
+                        w
+                    } else {
+                        sub_hit_depth_limit = true;
+                        false
+                    }
+                }
                 _ => false,
             };
             if wins {
                 self.aborted = aborted_before;
+                self.hit_depth_limit = depth_hit_before;
                 return Some(idx);
             }
         }
 
-        let sub_aborted = self.aborted;
         self.aborted = aborted_before || sub_aborted;
+        self.hit_depth_limit = depth_hit_before || sub_hit_depth_limit;
         if !is_root && !sub_aborted {
-            let entry = self.failed_depth.entry(state_hash).or_insert(0);
-            *entry = (*entry).max(rem_depth as u8);
+            // Conflict-driven proof-depth memoization: if no branch hit the depth cap,
+            // this state is proven dead at ALL depths (`u8::MAX`).
+            let proven_depth = if !sub_hit_depth_limit {
+                u8::MAX
+            } else {
+                rem_depth.min(u8::MAX as usize) as u8
+            };
+            let store_key = if por_pruned {
+                if let Some((pd, pu)) = prev_pure_tune {
+                    mix_por_tt_key(state_hash, pd, pu)
+                } else {
+                    state_hash
+                }
+            } else {
+                state_hash
+            };
+            let entry = self.failed_depth.entry(store_key).or_insert(0);
+            *entry = (*entry).max(proven_depth);
         }
         None
     }
@@ -3123,7 +3983,7 @@ pub fn choose_raw_tactical_action(
     (top_idx, false)
 }
 
-/// Bounded iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, max 512 nodes, hard 10 ms cap).
+/// Bounded iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, max 1024 nodes, hard 10 ms cap).
 /// Supports `ElementalTuning`/`Switch` reachability, `DeclareEnd` end-phase summon kills when
 /// `opp.declared_end == true`, and universal quantification (`∀` alive opponent standbys) on
 /// `WaitingV2::ChooseActive`. Zero RNG/draw/hidden-info peeking.
@@ -3178,17 +4038,34 @@ fn iterative_deepening_lethal_dfs_bounded(
         nodes_left: max_nodes,
         time_cap,
         aborted: false,
-        failed_depth: HashMap::with_capacity(max_nodes.min(256)),
-        scratch: Vec::with_capacity((max_depth * 2 + 2).min(14)),
+        hit_depth_limit: false,
+        failed_depth: HashMap::with_capacity(max_nodes.min(512)),
+        scratch: Vec::with_capacity((max_depth * 2 + 2).min(24)),
     };
-    for depth in 1..=max_depth {
+    // Keep shortest-first 1, 2, 3 plies, then stride by 3 (`6, 9`) for deep searches so
+    // low-branching POR subtrees reach depth 7..9 cleanly within the 1024-node / 10 ms budget.
+    let mut depth = 1usize;
+    while depth <= max_depth {
         ctx.aborted = false;
-        if let Some(action_idx) = ctx.solve_action(None, depth, true) {
+        ctx.hit_depth_limit = false;
+        if let Some(action_idx) = ctx.solve_action(None, depth, true, None) {
             return Some(action_idx);
         }
-        if ctx.aborted || ctx.nodes_left == 0 || Instant::now() >= ctx.time_cap {
+        if !ctx.hit_depth_limit
+            || ctx.aborted
+            || ctx.nodes_left == 0
+            || Instant::now() >= ctx.time_cap
+        {
             break;
         }
+        if depth == max_depth {
+            break;
+        }
+        depth = if depth < 3 {
+            depth + 1
+        } else {
+            (depth + 3).min(max_depth)
+        };
     }
     None
 }
@@ -3670,7 +4547,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     }
 
     let observer = game.state.current_actor().unwrap_or(0);
-    // 1. Bounded iterative-deepening lethal DFS (`depth 1..=6`, FNV-1a TT, max 512 nodes, hard 10 ms cap)
+    // 1. Bounded iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, max 1024 nodes, hard 10 ms cap)
     //    covering Tune/Switch reachability, DeclareEnd summon kills (when opp declared end), and ∀ ChooseActive.
     if let Some(lethal_idx) =
         iterative_deepening_lethal_dfs(reg, game, observer, root_bits, deadline)
@@ -3753,6 +4630,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
     let mut root_belief = [0.0f32; PRIVILEGED_DIM];
     let root_v_pub: f32;
+    let root_obs_hash: u64;
     {
         let r_bits = encode_actor_f32_mask(
             reg,
@@ -3763,6 +4641,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             &mut tmp_mask,
         );
         let r_hash = hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, r_bits);
+        root_obs_hash = r_hash;
         let t_gpu0 = Instant::now();
         let pvec = eval.eval_root_with_belief(&tmp_obs, &tmp_tok, &tmp_eq, &tmp_mask);
         stats.gpu_ms = stats
@@ -4214,10 +5093,12 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             &mut rng,
         ));
     }
+    let root_round = game.state.round;
     let resample_rng_per_wave = is_stochastic_root || is_init_active;
     let mut particle_cursor = 0usize;
     let mut det_scratch: Vec<GameV2> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut last_finalist_pair: Option<(usize, usize)> = None;
+    let mut final_phase_candidates: Vec<(usize, usize)> = Vec::new();
 
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     'phase_loop: for phase in 0..num_phases {
@@ -4334,6 +5215,9 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                             true,
                             resample_rng_per_wave,
                             cfg.rpo_mcts,
+                            root_round,
+                            cfg.mg_round_cutoff,
+                            cfg.na_st_mpc_rho,
                             &mut stats,
                         )
                     else {
@@ -4709,6 +5593,10 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         });
         if candidates.len() >= 2 {
             last_finalist_pair = Some((candidates[0].1, candidates[1].1));
+            if cfg.quantal_eps_pool.is_finite() && cfg.quantal_eps_pool > 0.0 {
+                final_phase_candidates.clear();
+                final_phase_candidates.extend_from_slice(&candidates);
+            }
         }
         // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
         if (deadline.is_some() || cfg.adaptive_budget)
@@ -4810,9 +5698,42 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 best_finalist = Some((a, q, score));
             }
         }
-        best_finalist
+        let det_choice = best_finalist
             .map(|(a, q, _)| (a, q))
-            .unwrap_or((first_legal, root_v_pub))
+            .unwrap_or((first_legal, root_v_pub));
+        if cfg.quantal_eps_pool.is_finite() && cfg.quantal_eps_pool > 0.0 {
+            let pool_src = if candidates.len() >= 2 {
+                &candidates
+            } else {
+                &final_phase_candidates
+            };
+            let any_non_def_pen = pool_src
+                .iter()
+                .any(|&(_, ei)| !(ei < def_penalized_edges.len() && def_penalized_edges[ei]));
+            let mut pool_entries: [(usize, f32, u32); ACTION_SPACE_SIZE] =
+                [(0, 0.0, 0); ACTION_SPACE_SIZE];
+            let mut n_pool_entries = 0usize;
+            for &(a, ei) in pool_src {
+                if any_non_def_pen && ei < def_penalized_edges.len() && def_penalized_edges[ei] {
+                    continue;
+                }
+                let e = &tree.edges[ei];
+                if e.visits > 0 && n_pool_entries < ACTION_SPACE_SIZE {
+                    let q = (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0);
+                    pool_entries[n_pool_entries] = (a, q, e.visits);
+                    n_pool_entries += 1;
+                }
+            }
+            select_quantal_eps_pool_action(
+                &pool_entries[..n_pool_entries],
+                cfg.quantal_eps_pool,
+                seed,
+                root_obs_hash,
+            )
+            .unwrap_or(det_choice)
+        } else {
+            det_choice
+        }
     };
     let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(legal_count);
     let mut ei = tree.nodes[0].first_edge;
@@ -5317,6 +6238,7 @@ mod tests {
             in_flight_expand: false,
             eval_value: 0.0,
             first_edge: existing_ei,
+            pub_infoset_hash: 0,
         });
         let ci = tree.children.len() as i32;
         tree.children.push(SoChild {
@@ -6117,7 +7039,8 @@ mod tests {
         let mut stats = SearchStats::default();
         let first = tree
             .descend_from_root_edge_inner(
-                reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, false, &mut stats,
+                reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0,
+                &mut stats,
             )
             .expect("first descent creates child and succeeds");
         let child_idx = first.0.expect("must return unexpanded child node");
@@ -6138,6 +7061,9 @@ mod tests {
             true,
             false,
             false,
+            0,
+            false,
+            0.0,
             &mut stats,
         );
         assert!(
@@ -6162,6 +7088,9 @@ mod tests {
                 true,
                 false,
                 false,
+                0,
+                false,
+                0.0,
                 &mut stats,
             )
             .expect("descent after expand must succeed");
@@ -6244,6 +7173,7 @@ mod tests {
             in_flight_expand: false,
             eval_value: 0.0,
             first_edge: existing_ei,
+            pub_infoset_hash: 0,
         });
         let ci = tree.children.len() as i32;
         tree.children.push(SoChild {
@@ -6590,6 +7520,9 @@ mod tests {
                 true,
                 false,
                 false,
+                0,
+                false,
+                0.0,
                 &mut stats,
             )
             .expect("p0 first descend");
@@ -6619,6 +7552,9 @@ mod tests {
                 true,
                 false,
                 false,
+                0,
+                false,
+                0.0,
                 &mut stats,
             )
             .expect("p1 first descend");
@@ -6677,6 +7613,9 @@ mod tests {
             true,
             false,
             false,
+            0,
+            false,
+            0.0,
             &mut stats,
         );
         let _ = tree.descend_from_root_edge_inner(
@@ -6689,6 +7628,9 @@ mod tests {
             true,
             false,
             false,
+            0,
+            false,
+            0.0,
             &mut stats,
         );
         assert_eq!(stats.opp_unseen_appended, 0);
@@ -6732,7 +7674,8 @@ mod tests {
         let mut g0 = game;
         let r0 = tree
             .descend_from_root_edge_inner(
-                reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, false, &mut stats,
+                reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0,
+                &mut stats,
             )
             .expect("p0 creates shared observer node");
         let obs_child = r0.0.expect("shared observer child");
@@ -6752,7 +7695,8 @@ mod tests {
         let mut g1 = game;
         let r1 = tree
             .descend_from_root_edge_inner(
-                reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, false, &mut stats,
+                reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, false, 0, false, 0.0,
+                &mut stats,
             )
             .expect("p1 reuses shared observer node");
         assert_eq!(path[0].1, root_ei);
@@ -7754,5 +8698,944 @@ mod tests {
             compute_sde_erm_finalist_penalties(&pq_sum, &pq_sum2, &pq_cnt, k, n_edges, 0, 1, 1.0),
             [0.0, 0.0]
         );
+    }
+
+    /// Completely unpruned, no-POR, no-TT, unbounded-nodes exhaustive reference DFS
+    /// used strictly to differentially verify 0 false negatives & 0 false positives of A5.
+    fn exhaustive_ref_choose_active(
+        reg: &RegistryV2,
+        game: &GameV2,
+        observer: u8,
+        chooser: u8,
+        rem_depth: usize,
+        p0_pile: usize,
+        p1_pile: usize,
+        rng_before: RngV2,
+    ) -> bool {
+        let cb = game.legal_action_bits(reg);
+        if cb == 0 {
+            return false;
+        }
+        let is_opp = chooser != observer;
+        let mut scan = cb;
+        while scan != 0 {
+            let c_idx = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let Some(ca) = Action::from_index(c_idx, true) else {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            };
+            let mut next = *game;
+            next.step_rl(reg, ca);
+            if next.state.players[0].pile.len() != p0_pile
+                || next.state.players[1].pile.len() != p1_pile
+            {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            }
+            if next.state.is_terminal() {
+                let win_ok = next.state.winner == observer
+                    && (next.state.rng == rng_before
+                        || verify_rng_invariant_1ply_win(
+                            reg, game, ca, observer, p0_pile, p1_pile, rng_before,
+                        ));
+                if is_opp && !win_ok {
+                    return false;
+                }
+                if !is_opp && win_ok {
+                    return true;
+                }
+                continue;
+            }
+            if next.state.rng != rng_before {
+                if is_opp {
+                    return false;
+                }
+                continue;
+            }
+            let wins = match next.state.waiting {
+                WaitingV2::ChooseActive { who, .. } => exhaustive_ref_choose_active(
+                    reg, &next, observer, who, rem_depth, p0_pile, p1_pile, rng_before,
+                ),
+                WaitingV2::Action { who } if who == observer && rem_depth > 0 => {
+                    exhaustive_ref_lethal_dfs(reg, &next, observer, rem_depth).is_some()
+                }
+                _ => false,
+            };
+            if is_opp && !wins {
+                return false;
+            }
+            if !is_opp && wins {
+                return true;
+            }
+        }
+        is_opp
+    }
+
+    fn exhaustive_ref_lethal_dfs(
+        reg: &RegistryV2,
+        game: &GameV2,
+        observer: u8,
+        rem_depth: usize,
+    ) -> Option<usize> {
+        if rem_depth == 0
+            || !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer)
+        {
+            return None;
+        }
+        let opp = ((observer & 1) ^ 1) as usize;
+        let opp_declared_end = game.state.players[opp].declared_end;
+        let bits = game.legal_action_bits(reg);
+        let p0_pile = game.state.players[0].pile.len();
+        let p1_pile = game.state.players[1].pile.len();
+        let rng_before = game.state.rng;
+        let mut scan = bits;
+        while scan != 0 {
+            let idx = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            if idx == IDX_DECLARE_END && !opp_declared_end {
+                continue;
+            }
+            let Some(act) = Action::from_index(idx, false) else {
+                continue;
+            };
+            let mut next = *game;
+            next.step_rl(reg, act);
+            if next.state.players[0].pile.len() != p0_pile
+                || next.state.players[1].pile.len() != p1_pile
+            {
+                continue;
+            }
+            if next.state.is_terminal() {
+                if next.state.winner == observer
+                    && (next.state.rng == rng_before
+                        || verify_rng_invariant_1ply_win(
+                            reg, game, act, observer, p0_pile, p1_pile, rng_before,
+                        ))
+                {
+                    return Some(idx);
+                }
+                continue;
+            }
+            if next.state.rng != rng_before {
+                continue;
+            }
+            let wins = match next.state.waiting {
+                WaitingV2::ChooseActive { who, .. } => exhaustive_ref_choose_active(
+                    reg,
+                    &next,
+                    observer,
+                    who,
+                    rem_depth - 1,
+                    p0_pile,
+                    p1_pile,
+                    rng_before,
+                ),
+                WaitingV2::Action { who } if who == observer && rem_depth > 1 => {
+                    exhaustive_ref_lethal_dfs(reg, &next, observer, rem_depth - 1).is_some()
+                }
+                _ => false,
+            };
+            if wins {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn make_hand_card(reg: &RegistryV2, game: &mut GameV2, oid: u32) -> CardInst {
+        let didx = reg
+            .find_entity(oid)
+            .unwrap_or_else(|| panic!("missing entity {oid}"));
+        let uid = game.state.alloc_uid();
+        CardInst {
+            uid,
+            def_idx: didx,
+            uninit_vars: false,
+            vars: retaim_core::v2::primitives::compute_inserted_vars(
+                reg.entities[usize::from(didx)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CardInst::default()
+        }
+    }
+
+    #[test]
+    fn lethal_dfs_por_cdcl_matches_exhaustive_reference_with_zero_false_negatives() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+
+        // Build a diverse suite of synthetic combat puzzles (lethal & near-lethal)
+        // at depth 4 where unbounded exhaustive DFS finishes instantaneously.
+        let mut cases: Vec<(&str, GameV2, usize)> = Vec::new();
+
+        // 1. 3-ply: Tune 2 distinct cards -> Diluc Searing Onslaught (3 Pyro) kills 3-HP opp.
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1301, 1101, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                101,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[1].characters[0].hp = 3;
+            g.state.players[1].characters[1].alive = false;
+            g.state.players[1].characters[1].hp = 0;
+            g.state.players[1].characters[2].alive = false;
+            g.state.players[1].characters[2].hp = 0;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].dice.add(DiceKind::Pyro, 1);
+            g.state.players[0].dice.add(DiceKind::Cryo, 1);
+            g.state.players[0].dice.add(DiceKind::Hydro, 1);
+            g.state.players[0].hands.clear();
+            for oid in [332004u32, 332004, 333008, 332006] {
+                let c = make_hand_card(reg, &mut g, oid);
+                g.state.players[0].hands.push(c);
+            }
+            g.state.players[0].invalidate_listen();
+            cases.push(("2_tune_dup_and_distinct_lethal", g, 3));
+
+            // 2. Near-lethal (4 HP vs 3 DMG skill): must return None in both!
+            let mut g_miss = g;
+            g_miss.state.players[1].characters[0].hp = 4;
+            cases.push(("2_tune_near_lethal_miss", g_miss, 3));
+        }
+
+        // 3. 4-ply: Leave it to Me! -> Switch to Diluc -> Tune 1 -> Searing Onslaught lethal.
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1101, 1301, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                102,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[1].characters[0].hp = 3;
+            g.state.players[1].characters[1].alive = false;
+            g.state.players[1].characters[1].hp = 0;
+            g.state.players[1].characters[2].alive = false;
+            g.state.players[1].characters[2].hp = 0;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].dice.add(DiceKind::Pyro, 2);
+            g.state.players[0].dice.add(DiceKind::Hydro, 1);
+            g.state.players[0].dice.add(DiceKind::Geo, 1);
+            g.state.players[0].hands.clear();
+            for oid in [332005u32, 333008, 332006] {
+                let c = make_hand_card(reg, &mut g, oid);
+                g.state.players[0].hands.push(c);
+            }
+            g.state.players[0].invalidate_listen();
+            cases.push(("fast_switch_tune_skill_4ply", g, 4));
+        }
+
+        // 4. Board with DiscardOrTuneCard listener support (322026) — verifies POR auto-disables cleanly.
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1301, 1101, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                103,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[1].characters[0].hp = 3;
+            g.state.players[1].characters[1].alive = false;
+            g.state.players[1].characters[1].hp = 0;
+            g.state.players[1].characters[2].alive = false;
+            g.state.players[1].characters[2].hp = 0;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].dice.add(DiceKind::Pyro, 1);
+            g.state.players[0].dice.add(DiceKind::Cryo, 2);
+            g.state.players[0].hands.clear();
+            for oid in [332004u32, 333008, 332006] {
+                let c = make_hand_card(reg, &mut g, oid);
+                g.state.players[0].hands.push(c);
+            }
+            if let Some(sup_def) = reg.find_entity(322026) {
+                let uid = g.state.alloc_uid();
+                g.state.players[0]
+                    .supports
+                    .push(retaim_core::v2::state::SupportInst {
+                        uid,
+                        def_idx: sup_def,
+                        vars: retaim_core::v2::primitives::compute_inserted_vars(
+                            reg.entities[usize::from(sup_def)].var_configs,
+                            None,
+                            &[],
+                            false,
+                        ),
+                        ..retaim_core::v2::state::SupportInst::default()
+                    });
+            }
+            g.state.players[0].invalidate_listen();
+            assert!(
+                has_tune_side_effect_listener(reg, &g.state, 0),
+                "support 322026 must be detected as a tune side-effect listener"
+            );
+            cases.push(("discard_or_tune_listener_board", g, 3));
+        }
+
+        // 5. 0-dice dead-end (no 0-cost lethal): must prove dead immediately and match ref.
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1301, 1101, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                104,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].hands.clear();
+            g.state.players[0].invalidate_listen();
+            cases.push(("zero_dice_dead_end", g, 4));
+        }
+
+        // 6. ∀ ChooseActive forced lethal (2 alive 1-HP opp chars, opp declared end, Diluc 6 Pyro dice).
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1301, 1101, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                105,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[1].declared_end = true;
+            g.state.players[1].characters[0].hp = 2;
+            g.state.players[1].characters[1].hp = 2;
+            g.state.players[1].characters[2].alive = false;
+            g.state.players[1].characters[2].hp = 0;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].dice.add(DiceKind::Pyro, 5);
+            g.state.players[0].dice.add(DiceKind::Cryo, 1);
+            g.state.players[0].hands.clear();
+            let c = make_hand_card(reg, &mut g, 333008);
+            g.state.players[0].hands.push(c);
+            g.state.players[0].invalidate_listen();
+            cases.push(("choose_active_tune_kill_3ply", g, 3));
+        }
+
+        // 7. Reverse-order unequippable weapon fodder (`311503` before `311403`) to verify monotone
+        //    fodder dedup + POR has zero false negatives regardless of hand ordering.
+        {
+            let mut g = GameV2::new_game(
+                reg,
+                [1301, 1101, 1201],
+                &deck,
+                [1401, 1501, 1601],
+                &deck,
+                GameConfigV2::default(),
+                106,
+            )
+            .unwrap();
+            g.state.phase = PhaseKind::Action;
+            g.state.waiting = WaitingV2::Action { who: 0 };
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+            g.state.players[1].characters[0].hp = 3;
+            g.state.players[1].characters[1].alive = false;
+            g.state.players[1].characters[1].hp = 0;
+            g.state.players[1].characters[2].alive = false;
+            g.state.players[1].characters[2].hp = 0;
+            g.state.players[0].dice = DicePoolV2::EMPTY;
+            g.state.players[0].dice.add(DiceKind::Pyro, 1);
+            g.state.players[0].dice.add(DiceKind::Hydro, 2);
+            g.state.players[0].hands.clear();
+            for oid in [311503u32, 311403] {
+                let c = make_hand_card(reg, &mut g, oid);
+                g.state.players[0].hands.push(c);
+            }
+            g.state.players[0].invalidate_listen();
+            cases.push(("reverse_order_fodder_2tune_lethal", g, 3));
+        }
+
+        for (name, g, max_d) in cases {
+            let bits = g.legal_action_bits(reg);
+            let ref_res = exhaustive_ref_lethal_dfs(reg, &g, 0, max_d);
+            let por_res =
+                iterative_deepening_lethal_dfs_bounded(reg, &g, 0, bits, None, max_d, 1024, 500);
+            assert_eq!(
+                por_res.is_some(),
+                ref_res.is_some(),
+                "case `{name}`: POR+CDCL ({por_res:?}) disagreed with exhaustive reference ({ref_res:?})"
+            );
+            if let Some(a) = por_res {
+                assert_ne!(
+                    (bits >> a) & 1,
+                    0,
+                    "case `{name}` returned illegal action {a}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lethal_dfs_finds_7_and_8_ply_lethals_that_depth6_misses() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+
+        // Construct an exact 8-ply lethal line:
+        // Active Ganyu (slot 0), standby Diluc (slot 1, 3/3 Energy, Dawn costs 4 Pyro = 8 DMG).
+        // Opponent has 1 alive char at 10 HP (so Dawn alone = 8 DMG is NOT lethal; must also
+        // play Adeptus' Temptation (+3 Burst DMG = 11 DMG)!).
+        // Hand: Leave it to Me! (332005, 0 dice), Adeptus' Temptation (333002, 2 dice),
+        //       plus 4 distinct non-playable/tunable cards (4 tunes needed to build 4 Pyro dice!).
+        // Starting dice: 7 non-Pyro dice (3 Hydro, 2 Electro, 2 Geo) -> 0 Pyro!
+        // Exact 8-ply line:
+        //   1. Leave it to Me! (0 dice -> next Switch is fast)
+        //   2. Switch to Diluc (1 die -> 6 non-Pyro left)
+        //   3..6. Tune 4 cards (4 non-Pyro -> 4 Pyro; 2 non-Pyro remain)
+        //   7. Adeptus' Temptation on Diluc (2 non-Pyro -> +3 Burst DMG)
+        //   8. Diluc Burst Dawn (4 Pyro -> 11 DMG kills 10 HP opp!)
+        let mut g8 = GameV2::new_game(
+            reg,
+            [1101, 1301, 1201],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            2026,
+        )
+        .unwrap();
+        g8.state.phase = PhaseKind::Action;
+        g8.state.waiting = WaitingV2::Action { who: 0 };
+        g8.state.players[0].active_char_uid = g8.state.players[0].characters[0].uid;
+        g8.state.players[0].characters[1].energy = 3; // Diluc full energy for Dawn (4 Pyro, 8 DMG)
+        g8.state.players[1].active_char_uid = g8.state.players[1].characters[0].uid;
+        g8.state.players[1].characters[0].hp = 10;
+        g8.state.players[1].characters[1].alive = false;
+        g8.state.players[1].characters[1].hp = 0;
+        g8.state.players[1].characters[2].alive = false;
+        g8.state.players[1].characters[2].hp = 0;
+        g8.state.players[0].dice = DicePoolV2::EMPTY;
+        g8.state.players[0].dice.add(DiceKind::Hydro, 3);
+        g8.state.players[0].dice.add(DiceKind::Electro, 2);
+        g8.state.players[0].dice.add(DiceKind::Geo, 2);
+        g8.state.players[0].hands.clear();
+        // 2x2 realistic deck copies of unequippable Polearm/Sword weapons +
+        // Leave it to Me! (332006) + Adeptus' Temptation (333002).
+        for oid in [332006u32, 333002, 311403, 311403, 311503, 311503] {
+            let c = make_hand_card(reg, &mut g8, oid);
+            g8.state.players[0].hands.push(c);
+        }
+        g8.state.players[0].invalidate_listen();
+        let bits8 = g8.legal_action_bits(reg);
+
+        // Legacy depth=6 MUST miss this 8-ply lethal!
+        assert_eq!(
+            iterative_deepening_lethal_dfs_bounded(reg, &g8, 0, bits8, None, 6, 512, 100),
+            None,
+            "legacy depth=6 must NOT find an exact 8-ply lethal"
+        );
+
+        // 7-ply variant with ALL 4 DISTINCT unequippable cards (opp HP = 8, no Adeptus' Temptation):
+        //   Leave it to Me! (332006) + Switch + 4 Tunes + Dawn = 7 plies!
+        let mut g7 = g8;
+        g7.state.players[1].characters[0].hp = 8;
+        g7.state.players[0].dice = DicePoolV2::EMPTY;
+        g7.state.players[0].dice.add(DiceKind::Hydro, 2);
+        g7.state.players[0].dice.add(DiceKind::Electro, 2);
+        g7.state.players[0].dice.add(DiceKind::Geo, 1);
+        g7.state.players[0].hands.clear();
+        for oid in [332006u32, 311402, 311403, 311502, 311503] {
+            let c = make_hand_card(reg, &mut g7, oid);
+            g7.state.players[0].hands.push(c);
+        }
+        g7.state.players[0].invalidate_listen();
+        let bits7 = g7.legal_action_bits(reg);
+        assert_eq!(
+            iterative_deepening_lethal_dfs_bounded(reg, &g7, 0, bits7, None, 6, 512, 100),
+            None,
+            "legacy depth=6 must NOT find an exact 7-ply lethal"
+        );
+
+        let t0 = Instant::now();
+        let kill7 = iterative_deepening_lethal_dfs(reg, &g7, 0, bits7, None);
+        let dt7 = t0.elapsed();
+        assert!(
+            kill7.is_some(),
+            "A5 POR+CDCL lethal DFS must find the 7-ply lethal (elapsed={dt7:?})"
+        );
+
+        let t1 = Instant::now();
+        let kill8 = iterative_deepening_lethal_dfs(reg, &g8, 0, bits8, None);
+        let dt8 = t1.elapsed();
+        assert!(
+            kill8.is_some(),
+            "A5 POR+CDCL lethal DFS must find the 8-ply lethal (elapsed={dt8:?})"
+        );
+        // Verify strict <= 10 ms wall-clock budget in release builds (debug builds are ~10x slower).
+        if !cfg!(debug_assertions) {
+            assert!(
+                dt7 <= Duration::from_millis(LETHAL_DFS_TIME_CAP_MS),
+                "7-ply lethal exceeded 10ms cap: {dt7:?}"
+            );
+            assert!(
+                dt8 <= Duration::from_millis(LETHAL_DFS_TIME_CAP_MS),
+                "8-ply lethal exceeded 10ms cap: {dt8:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mg_round_cutoff_treats_next_round_as_leaf_without_expanding() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            77,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.round = 1;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[1].declared_end = true; // DeclareEnd by P0 ends Round 1 -> Round 2!
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 4);
+
+        let root_bits = game.legal_action_bits(reg);
+        let lp = [0.0f32; ACTION_SPACE_SIZE];
+
+        // Baseline (`mg_round_cutoff = false`): creates a Round-2 child node in SoTree.
+        let mut tree_off = SoTree::new(0, 16);
+        tree_off.expand_node(0, 0, reg, &game.state, &lp, root_bits, 0.0);
+        let root_ei_off = tree_off
+            .find_root_edge(IDX_DECLARE_END)
+            .expect("DeclareEnd edge");
+        let mut g_off = game;
+        let mut path = Vec::new();
+        let mut stats = SearchStats::default();
+        let (ln_off, _, term_off) = tree_off
+            .descend_from_root_edge_inner(
+                reg,
+                &mut g_off,
+                root_ei_off,
+                0,
+                1.5,
+                &mut path,
+                true,
+                false,
+                false,
+                1,
+                false,
+                0.0,
+                &mut stats,
+            )
+            .expect("baseline descent");
+        assert!(term_off.is_none());
+        assert!(
+            g_off.state.round > 1,
+            "DeclareEnd when opp declared_end must advance to round 2"
+        );
+        assert!(
+            ln_off.is_some(),
+            "mg_round_cutoff=false must create a child node for Round 2"
+        );
+        assert_eq!(tree_off.nodes.len(), 2);
+
+        // Enabled (`mg_round_cutoff = true`): stops immediately as a round-boundary leaf (`None`)!
+        let mut tree_on = SoTree::new(0, 16);
+        tree_on.expand_node(0, 0, reg, &game.state, &lp, root_bits, 0.0);
+        let root_ei_on = tree_on
+            .find_root_edge(IDX_DECLARE_END)
+            .expect("DeclareEnd edge");
+        let mut g_on = game;
+        let (ln_on, _, term_on) = tree_on
+            .descend_from_root_edge_inner(
+                reg, &mut g_on, root_ei_on, 0, 1.5, &mut path, true, false, false, 1, true, 0.0,
+                &mut stats,
+            )
+            .expect("mg_round_cutoff descent");
+        assert!(term_on.is_none());
+        assert!(g_on.state.round > 1);
+        assert!(
+            ln_on.is_none(),
+            "mg_round_cutoff=true must return leaf_node=None on round crossing"
+        );
+        assert_eq!(
+            tree_on.nodes.len(),
+            1,
+            "mg_round_cutoff=true must NOT allocate a Round-2 SoNode"
+        );
+    }
+
+    #[test]
+    fn pub_infoset_hash_has_zero_hidden_info_leak() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut g = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        g.state.phase = PhaseKind::Action;
+        g.state.round = 2;
+        g.state.waiting = WaitingV2::Action { who: 0 };
+        g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+        g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+        g.state.players[1].dice = DicePoolV2::EMPTY;
+        g.state.players[1].dice.add(DiceKind::Cryo, 4);
+        g.state.players[1].dice.add(DiceKind::Hydro, 2);
+
+        let h_base = pub_infoset_hash(reg, &g.state, 0);
+
+        // Mutate ALL hidden opponent info + observer own draw pile order: hash MUST stay identical!
+        let mut g_mut = g;
+        let alt_card = reg.find_entity(332005).unwrap();
+        let alt_card2 = reg.find_entity(333008).unwrap();
+        for hc in g_mut.state.players[1].hands.as_mut_slice() {
+            hc.def_idx = alt_card;
+            hc.is_revealed = false;
+            hc.not_initial = true;
+            hc.vars = [9, 8, 7, 6];
+        }
+        for pc in g_mut.state.players[1].pile.as_mut_slice() {
+            pc.def_idx = alt_card2;
+        }
+        g_mut.state.players[1].initial_pile_defs.clear();
+        // Change opponent hidden dice faces while preserving `total() == 6`:
+        g_mut.state.players[1].dice = DicePoolV2::EMPTY;
+        g_mut.state.players[1].dice.add(DiceKind::Pyro, 5);
+        g_mut.state.players[1].dice.add(DiceKind::OmniOrAligned, 1);
+        // Mutate opponent `non_initial_played` (hidden):
+        g_mut.state.extensions.non_initial_played[1].push(alt_card);
+        // Reverse observer's own hidden draw pile:
+        g_mut.state.players[0].pile.as_mut_slice().reverse();
+
+        let h_mut = pub_infoset_hash(reg, &g_mut.state, 0);
+        assert_eq!(
+            h_base, h_mut,
+            "pub_infoset_hash leaked hidden opponent cards/dice/pile or own pile order!"
+        );
+
+        // Mutating a PUBLIC field (opp dice total or opp HP) MUST change the hash!
+        let mut g_pub = g;
+        g_pub.state.players[1].dice.add(DiceKind::Pyro, 1);
+        assert_ne!(
+            h_base,
+            pub_infoset_hash(reg, &g_pub.state, 0),
+            "pub_infoset_hash must reflect public opponent dice total"
+        );
+    }
+
+    #[test]
+    fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
+        let mut tree = SoTree::new(0, 16);
+        let k_a = SemanticMoveKey::pack(1, 10, 0, 0);
+        let k_b = SemanticMoveKey::pack(1, 11, 1, 0);
+        let legal_reps = [(k_a, 3u8), (k_b, 4u8)];
+        let ih = 0x1234_5678_9abc_def0u64;
+
+        // Create 5 particle-partitioned observer nodes (`pid = 0..5`) sharing public infoset `ih`.
+        // Particles 0..3 strongly prefer `k_a` (visits = [10, 0]); particle 4 prefers `k_b` (visits = [0, 10]).
+        let mut node_ids = [0usize; 5];
+        for (pid, slot) in node_ids.iter_mut().enumerate() {
+            let e0 = tree.edges.len() as i32;
+            let (va, vb) = if pid < 4 {
+                (10u32, 0u32)
+            } else {
+                (0u32, 10u32)
+            };
+            tree.edges.push(SoEdge {
+                key: k_a,
+                action_idx: 3,
+                prior: 0.5,
+                prior_count: 1,
+                visits: if pid < 3 { va } else { 2 }, // Start with only 3 qualifying particles!
+                in_flight: 0,
+                avail_count: 10,
+                value_sum: 0.0,
+                first_child: -1,
+                next_edge: -1,
+            });
+            let e1 = tree.edges.len() as i32;
+            tree.edges.push(SoEdge {
+                key: k_b,
+                action_idx: 4,
+                prior: 0.5,
+                prior_count: 1,
+                visits: if pid < 4 { vb } else { 10 },
+                in_flight: 0,
+                avail_count: 10,
+                value_sum: 0.0,
+                first_child: -1,
+                next_edge: e0,
+            });
+            let ni = tree.nodes.len();
+            tree.nodes.push(SoNode {
+                actor: 0,
+                particle_id: pid as u8,
+                expanded: true,
+                in_flight_expand: false,
+                eval_value: 0.0,
+                first_edge: e1,
+                pub_infoset_hash: 0,
+            });
+            tree.register_observer_infoset(ni, ih);
+            *slot = ni;
+        }
+
+        // Only 3 particles (0, 1, 2) have >= 3 visits when pid 3 has 2 and pid 4 has (0, 2) -> must gate OFF!
+        let p4_e1 = tree.nodes[node_ids[4]].first_edge as usize;
+        let p4_e0 = tree.edges[p4_e1].next_edge as usize;
+        tree.edges[p4_e0].visits = 0;
+        tree.edges[p4_e1].visits = 2;
+        let mut deltas = [0.0f32; ACTION_SPACE_SIZE];
+        assert!(
+            !tree.compute_na_st_mpc_deltas(node_ids[4], &legal_reps, 0.5, &mut deltas),
+            "NA-ST-MPC must gate OFF when fewer than 4 particles have visits >= 3"
+        );
+
+        // Now bump pid 3 to 10 visits and pid 4 to 10 visits -> 5 qualifying particles!
+        let p3_e0 = tree.edges[tree.nodes[node_ids[3]].first_edge as usize].next_edge as usize;
+        tree.edges[p3_e0].visits = 10;
+        tree.edges[p4_e1].visits = 10;
+
+        assert!(
+            tree.compute_na_st_mpc_deltas(node_ids[4], &legal_reps, 0.5, &mut deltas),
+            "NA-ST-MPC must activate when >= 4 particles have visits >= 3"
+        );
+        // Particle 4 over-visited `k_b` and under-visited `k_a` relative to consensus:
+        // must get positive bonus for `k_a` and equal negative penalty for `k_b`!
+        assert!(
+            deltas[0] > 0.2,
+            "expected positive consensus pull on k_a, got {}",
+            deltas[0]
+        );
+        assert!(
+            deltas[1] < -0.2,
+            "expected negative divergence penalty on k_b, got {}",
+            deltas[1]
+        );
+        assert!(
+            (deltas[0] + deltas[1]).abs() < 1e-5,
+            "NA-ST-MPC deltas must sum to 0 on simplex: {} + {}",
+            deltas[0],
+            deltas[1]
+        );
+    }
+
+    #[test]
+    fn quantal_eps_pool_bounds_ev_loss_and_is_deterministic() {
+        // Disabled (`eps == 0.0`) is a strict no-op.
+        let finalists = [
+            (3usize, 0.50f32, 32u32),
+            (4usize, 0.48f32, 32u32),
+            (67usize, 0.10f32, 16u32),
+        ];
+        assert_eq!(
+            select_quantal_eps_pool_action(&finalists, 0.0, 42, 999),
+            None
+        );
+
+        // Single visited finalist returns None.
+        let one_vis = [(3usize, 0.50f32, 32u32), (4usize, 0.48f32, 0u32)];
+        assert_eq!(
+            select_quantal_eps_pool_action(&one_vis, 0.05, 42, 999),
+            None
+        );
+
+        // Tight eps (0.01) excludes action 4 (gap = 0.02 > 0.01) -> only 1 eligible -> None.
+        assert_eq!(
+            select_quantal_eps_pool_action(&finalists, 0.01, 42, 999),
+            None
+        );
+
+        // With eps = 0.05: actions 3 (0.50) and 4 (0.48) qualify; action 67 (0.10) is NEVER sampled!
+        let mut c3 = 0usize;
+        let mut c4 = 0usize;
+        for s in 1u32..=2000 {
+            let pick = select_quantal_eps_pool_action(&finalists, 0.05, s, 0xdead_beef)
+                .expect("2 finalists within eps");
+            // Determinism check for same `(seed, state_hash)`:
+            assert_eq!(
+                Some(pick),
+                select_quantal_eps_pool_action(&finalists, 0.05, s, 0xdead_beef)
+            );
+            assert_ne!(
+                pick.0, 67,
+                "out-of-band low-EV action must NEVER be sampled"
+            );
+            if pick.0 == 3 {
+                c3 += 1;
+            } else if pick.0 == 4 {
+                c4 += 1;
+            }
+        }
+        // Theoretical weight ratio: w3 / w4 = 1 / exp(-0.02 / 0.025) = exp(0.8) ≈ 2.2255 -> p3 ≈ 69.0%.
+        let p3 = (c3 as f64) / ((c3 + c4) as f64);
+        assert!(
+            (0.64..=0.74).contains(&p3),
+            "expected quantal frequency p3 ≈ 0.690, got {p3:.3} (c3={c3}, c4={c4})"
+        );
+    }
+
+    #[test]
+    fn default_belief_search_config_disables_all_a3_knobs_and_is_deterministic() {
+        struct FlatEval;
+        impl SearchEvaluator for FlatEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                out[ACTION_SPACE_SIZE] = 0.05;
+                out
+            }
+
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                for b in 0..bsz {
+                    let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                            -1.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    row[ACTION_SPACE_SIZE] = 0.05;
+                }
+                out
+            }
+
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_vec: &[f32],
+                _mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+            }
+        }
+
+        let cfg = BeliefSearchConfig::default();
+        assert!(!cfg.mg_round_cutoff);
+        assert_eq!(cfg.na_st_mpc_rho, 0.0);
+        assert_eq!(cfg.quantal_eps_pool, 0.0);
+
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.round = 1;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 6);
+
+        let base_cfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 4,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+        let d1 = belief_puct_search_blind_detailed_with_eval(
+            reg, &game, &FlatEval, base_cfg, 123, None, None, None,
+        );
+        let d2 = belief_puct_search_blind_detailed_with_eval(
+            reg, &game, &FlatEval, base_cfg, 123, None, None, None,
+        );
+        assert_eq!(d1.action_idx, d2.action_idx);
+        assert_eq!(d1.best_q.to_bits(), d2.best_q.to_bits());
+        assert_eq!(d1.sims_used, d2.sims_used);
+        assert_eq!(d1.unique_evals, d2.unique_evals);
+
+        // End-to-end smoke with all three A3 knobs enabled simultaneously.
+        let a3_cfg = BeliefSearchConfig {
+            mg_round_cutoff: true,
+            na_st_mpc_rho: 0.25,
+            quantal_eps_pool: 0.05,
+            ..base_cfg
+        };
+        let d_a3 = belief_puct_search_blind_detailed_with_eval(
+            reg, &game, &FlatEval, a3_cfg, 123, None, None, None,
+        );
+        let bits = game.legal_action_bits(reg);
+        assert_ne!((bits >> d_a3.action_idx) & 1, 0);
+        assert!(d_a3.sims_used > 0);
     }
 }

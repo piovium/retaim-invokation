@@ -64,6 +64,12 @@ pub struct ArenaSideConfig {
     pub rpo_mcts: bool,
     /// Opt-in finalist-only (`m=2`, `min_cnt>=8`) pooled-DOF cumulant-debiased SDE-ERM beta.
     pub dro_beta: f32,
+    /// Opt-in MG-Round Cutoff: treat round-crossing nodes (`round > root_round`) as leaves.
+    pub mg_round_cutoff: bool,
+    /// Opt-in Rescued NA-ST-MPC Dual Progressive Hedging weight (`0.0` = disabled).
+    pub na_st_mpc_rho: f32,
+    /// Opt-in Root Quantal `ε`-Pooling EV tolerance (`0.0` = disabled).
+    pub quantal_eps_pool: f32,
 }
 
 impl ArenaSideConfig {
@@ -85,6 +91,9 @@ impl ArenaSideConfig {
             meucci_ep: self.meucci_ep,
             rpo_mcts: self.rpo_mcts,
             dro_beta: self.dro_beta,
+            mg_round_cutoff: self.mg_round_cutoff,
+            na_st_mpc_rho: self.na_st_mpc_rho,
+            quantal_eps_pool: self.quantal_eps_pool,
         })
     }
 
@@ -134,8 +143,19 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let mg_tag = if self.mg_round_cutoff { ", mg" } else { "" };
+            let na_tag = if self.na_st_mpc_rho.is_finite() && self.na_st_mpc_rho > 0.0 {
+                format!(", na={:.2}", self.na_st_mpc_rho)
+            } else {
+                String::new()
+            };
+            let qep_tag = if self.quantal_eps_pool.is_finite() && self.quantal_eps_pool > 0.0 {
+                format!(", qep={:.3}", self.quantal_eps_pool)
+            } else {
+                String::new()
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -882,6 +902,9 @@ pub fn run_arena(
                     "meucci_ep": cfg.side_a.meucci_ep,
                     "rpo_mcts": cfg.side_a.rpo_mcts,
                     "dro_beta": cfg.side_a.dro_beta,
+                    "mg_round_cutoff": cfg.side_a.mg_round_cutoff,
+                    "na_st_mpc_rho": cfg.side_a.na_st_mpc_rho,
+                    "quantal_eps_pool": cfg.side_a.quantal_eps_pool,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -901,6 +924,9 @@ pub fn run_arena(
                     "meucci_ep": cfg.side_b.meucci_ep,
                     "rpo_mcts": cfg.side_b.rpo_mcts,
                     "dro_beta": cfg.side_b.dro_beta,
+                    "mg_round_cutoff": cfg.side_b.mg_round_cutoff,
+                    "na_st_mpc_rho": cfg.side_b.na_st_mpc_rho,
+                    "quantal_eps_pool": cfg.side_b.quantal_eps_pool,
                 },
             },
             "results": {

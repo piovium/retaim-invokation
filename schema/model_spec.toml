@@ -154,6 +154,18 @@ ty = "f32"
 help = "Finalist SDE-ERM beta (default: 0.0)"
 
 [[search_flags]]
+flag = "--na-st-mpc-rho"
+field = "na_st_mpc_rho"
+ty = "f32"
+help = "NA-ST-MPC Progressive Hedging non-anticipativity penalty weight (default: 0.0)"
+
+[[search_flags]]
+flag = "--quantal-eps-pool"
+field = "quantal_eps_pool"
+ty = "f32"
+help = "Root Quantal eps-Pooling EV tolerance for finalist sampling (default: 0.0)"
+
+[[search_flags]]
 flag = "--opp-oracle-leaf"
 field = "use_opp_oracle_leaf"
 ty = "bool"
@@ -188,3 +200,9 @@ flag = "--rpo-mcts"
 field = "rpo_mcts"
 ty = "bool"
 help = "Enable chi^2-regularized RPO-MCTS selection at interior nodes"
+
+[[search_flags]]
+flag = "--mg-round-cutoff"
+field = "mg_round_cutoff"
+ty = "bool"
+help = "Treat round-crossing nodes (round > root_round) as leaves during descent"

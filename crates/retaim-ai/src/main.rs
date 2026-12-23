@@ -2557,6 +2557,8 @@ fn main() {
             let default_min_keep = BeliefSearchConfig::default().root_min_keep;
             let default_burst_tilt = BeliefSearchConfig::default().opp_burst_tilt;
             let default_dro_beta = BeliefSearchConfig::default().dro_beta;
+            let default_na_st_mpc_rho = BeliefSearchConfig::default().na_st_mpc_rho;
+            let default_quantal_eps_pool = BeliefSearchConfig::default().quantal_eps_pool;
             let search_worlds_a: usize = parse_arg(&args, "--search-worlds-a").unwrap_or(16);
             validate_search_worlds(search_worlds_a, "--search-worlds-a");
             let side_a = ArenaSideConfig {
@@ -2580,6 +2582,11 @@ fn main() {
                 meucci_ep: args.iter().any(|a| a == "--meucci-ep-a"),
                 rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-a"),
                 dro_beta: parse_arg(&args, "--dro-beta-a").unwrap_or(default_dro_beta),
+                mg_round_cutoff: args.iter().any(|a| a == "--mg-round-cutoff-a"),
+                na_st_mpc_rho: parse_arg(&args, "--na-st-mpc-rho-a")
+                    .unwrap_or(default_na_st_mpc_rho),
+                quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-a")
+                    .unwrap_or(default_quantal_eps_pool),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2604,6 +2611,11 @@ fn main() {
                 meucci_ep: args.iter().any(|a| a == "--meucci-ep-b"),
                 rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-b"),
                 dro_beta: parse_arg(&args, "--dro-beta-b").unwrap_or(default_dro_beta),
+                mg_round_cutoff: args.iter().any(|a| a == "--mg-round-cutoff-b"),
+                na_st_mpc_rho: parse_arg(&args, "--na-st-mpc-rho-b")
+                    .unwrap_or(default_na_st_mpc_rho),
+                quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-b")
+                    .unwrap_or(default_quantal_eps_pool),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,
