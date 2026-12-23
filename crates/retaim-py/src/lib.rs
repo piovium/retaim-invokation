@@ -758,6 +758,86 @@ fn decode_share_code_chars(share_code: &str) -> PyResult<[u32; 3]> {
     Ok(chars)
 }
 
+#[pyfunction]
+fn decode_share_code_full(share_code: &str) -> PyResult<([u32; 3], [u32; 30])> {
+    retaim_core::share_code::decode_share_code(
+        &retaim_core::v2::generated::registry::REGISTRY_V2,
+        share_code,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn encode_share_code_strict(characters: [u32; 3], cards: [u32; 30]) -> PyResult<String> {
+    retaim_core::deck_pool::verify_deck_strict(
+        &retaim_core::v2::generated::registry::REGISTRY_V2,
+        &characters,
+        &cards,
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    retaim_core::share_code::encode_share_code(&characters, &cards).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn legal_cards_for_team(characters: [u32; 3]) -> PyResult<Vec<u32>> {
+    use retaim_core::deck_pool::{
+        card_required_char_tag, card_required_element, is_obtainable_action_card,
+        talent_required_char_id,
+    };
+    use retaim_core::types::DiceType;
+    use retaim_core::v2::types::tag_bit;
+
+    let reg = &retaim_core::v2::generated::registry::REGISTRY_V2;
+    let mut team_elems = [DiceType::Unspecified; 3];
+    let mut team_tags = [0u64; 3];
+    for (slot, &cid) in characters.iter().enumerate() {
+        if characters[..slot].contains(&cid) {
+            return Err(PyValueError::new_err(format!(
+                "duplicate character {cid} in team"
+            )));
+        }
+        let Some(idx) = reg.find_char(cid) else {
+            return Err(PyValueError::new_err(format!(
+                "unknown character official_id {cid}"
+            )));
+        };
+        if retaim_core::generated_share_ids::official_to_share_id(cid).is_none() {
+            return Err(PyValueError::new_err(format!(
+                "unobtainable character official_id {cid}"
+            )));
+        }
+        let ch = &reg.characters[idx as usize];
+        team_elems[slot] = DiceType::from_u8(tag_bit::element_from_tags(ch.tags) as u8);
+        team_tags[slot] = ch.tags;
+    }
+
+    let mut out = Vec::new();
+    for ed in reg.entities {
+        if !is_obtainable_action_card(ed) {
+            continue;
+        }
+        if let Some(req_char) = talent_required_char_id(ed)
+            && !characters.contains(&req_char)
+        {
+            continue;
+        }
+        if let Some(req_elem) = card_required_element(ed.official_id)
+            && team_elems.iter().filter(|&&e| e == req_elem).count() < 2
+        {
+            continue;
+        }
+        if let Some((tbit, _)) = card_required_char_tag(ed.official_id)
+            && team_tags.iter().filter(|&&t| (t & tbit) != 0).count() < 2
+        {
+            continue;
+        }
+        out.push(ed.official_id);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
 #[pymodule]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
@@ -816,5 +896,8 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
     m.add_function(wrap_pyfunction!(decode_share_code_chars, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_share_code_full, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_share_code_strict, m)?)?;
+    m.add_function(wrap_pyfunction!(legal_cards_for_team, m)?)?;
     Ok(())
 }
