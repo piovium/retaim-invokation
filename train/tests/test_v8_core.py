@@ -15,6 +15,7 @@ from retaim_train.model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
     CHAR_EQUIP_SLOTS,
+    HL_NUM_BINS,
     NUM_ENTITY_TOKENS,
     OPP_HAND_SLOTS,
     PRIVILEGED_DIM,
@@ -23,7 +24,7 @@ from retaim_train.model import (
     export_safetensors,
     load_and_verify_safetensors,
 )
-from retaim_train.train import TrainConfig, preset_config, run_training
+from retaim_train.train import TrainConfig, _compute_ppo_loss, preset_config, run_training
 
 
 class TestV8Core(unittest.TestCase):
@@ -308,6 +309,43 @@ class TestV8Core(unittest.TestCase):
                 "MF-2 regression: --frozen-opp + deferred_mc_value must supervise non-zero grounded steps!",
             )
             self.assertEqual(t_rows[-1]["val_mask_scope"], "lm")
+
+    def test_ppo_loss_reports_mean_abs_log_ratio_metric(self) -> None:
+        torch.manual_seed(7)
+        cfg = RetaimNetConfig(d_model=64, n_heads=4, n_layers=2, ffn_mult=2)
+        net = RetaimNet(cfg)
+        b = 8
+        obs = torch.randn(b, ACTOR_OBS_DIM)
+        tok = torch.zeros(b, NUM_ENTITY_TOKENS, dtype=torch.int32)
+        eq = torch.zeros(b, CHAR_EQUIP_SLOTS, dtype=torch.int32)
+        priv = torch.randn(b, PRIVILEGED_DIM)
+        mask = torch.zeros(b, ACTION_SPACE_SIZE)
+        mask[:, :4] = 1.0
+        act = torch.tensor([0, 1, 2, 3, 0, 1, 2, 3], dtype=torch.int32)
+        with torch.no_grad():
+            lp, _ = net.forward_policy(obs, tok, eq, mask)
+            true_old = lp.gather(1, act.long().unsqueeze(1)).squeeze(1)
+        deltas = torch.tensor([0.05, -0.03, 0.01, -0.07, 0.99, 0.88, 0.02, -0.04])
+        old_lp = true_old - deltas
+        lm = torch.tensor([1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0])
+        tgt = torch.zeros(b, 9)
+        tgt[:, 0] = old_lp
+        tgt[:, 5] = lm
+        tgt[:, 6] = 1.0
+        hl = torch.full((b, HL_NUM_BINS), 1.0 / HL_NUM_BINS)
+        ko = torch.zeros(b, 2)
+        surv = torch.zeros(b, 6)
+        col_w = torch.full((1, 32), 1.0 / 32.0)
+        centers = torch.linspace(-1.0, 1.0, HL_NUM_BINS).view(1, HL_NUM_BINS)
+        _, metrics = _compute_ppo_loss(
+            net, obs, tok, eq, priv, mask, act, tgt, hl, ko, surv,
+            None, col_w, centers,
+            clip_coef=0.2, vf_coef=0.5, belief_coef=0.1,
+            cur_ent_coef=0.01, lambda_kl=0.0, amp_dtype=None,
+        )
+        self.assertEqual(tuple(metrics.shape), (14,))
+        expected = float(deltas[lm > 0.5].abs().mean().item())
+        self.assertAlmostEqual(float(metrics[13].item()), expected, places=5)
 
 
 if __name__ == "__main__":

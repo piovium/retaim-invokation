@@ -1570,13 +1570,14 @@ def _compute_ppo_loss(
         else:
             rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
 
-    # Detached metrics vector (13 scalars, zero mid-loop sync)
+    # Detached metrics vector (14 scalars, zero mid-loop sync)
     with torch.no_grad():
         dec_mask = lm * ((mask > 0.5).sum(dim=1) >= 6).float()
         dec_denom = dec_mask.sum().clamp_min(1.0)
         ent_dec = (ent_per_state * dec_mask).sum() / dec_denom
 
         akl = (((ratio - 1.0) - log_ratio) * lm).sum() / lm_denom
+        mean_abs_lr = (log_ratio.abs() * lm).sum() / lm_denom
         clipped = ((ratio - 1.0).abs() > clip_coef).float()
         clip_frac = (clipped * lm).sum() / lm_denom
 
@@ -1606,6 +1607,7 @@ def _compute_ppo_loss(
                 vo_ev,
                 vp_ev,
                 ent_dec,
+                mean_abs_lr,
             )
         )
     return total_loss, metrics
@@ -1873,14 +1875,10 @@ def run_training(cfg: TrainConfig) -> None:
     for p in opp_net.parameters():
         p.requires_grad_(False)
 
-    if amp_dtype is not None:
-        infer_net.to(dtype=amp_dtype)
-        reg_net.to(dtype=amp_dtype)
-        opp_net.to(dtype=amp_dtype)
-        # Keep HL-Gauss bin centers in exact FP32 to avoid BF16 quantization drift on bootstrap.
-        infer_net.hl_bin_centers = infer_net.hl_bin_centers.float()
-        reg_net.hl_bin_centers = reg_net.hl_bin_centers.float()
-        opp_net.hl_bin_centers = opp_net.hl_bin_centers.float()
+    # Keep shadow nets (`infer_net`, `reg_net`, `opp_net`) in FP32 and run them under `autocast(amp_dtype)`
+    # so `rms_norm`, biases, and residual streams match `model` (FP32 master + AMP) bit-for-bit.
+    # Pure BF16 shadow weights caused `mean=0.032, max=0.298` rollout-vs-train PPO IS drift!
+    use_infer_amp = use_cuda and amp_dtype is not None
 
     maybe_enable_fp8_(model, cfg, device)
     optimizers, trunk_2d = build_optimizers(model, cfg, device)
@@ -1890,11 +1888,8 @@ def run_training(cfg: TrainConfig) -> None:
         if cfg.ema_decay > 0.0
         else None
     )
-    reg_ema_params: list[torch.Tensor] | None = (
-        [p.detach().float().clone() for p in reg_net.parameters()]
-        if (use_rnad and cfg.reg_ema_tau > 0.0 and amp_dtype is not None)
-        else None
-    )
+    # FP32 `reg_net` updates in-place via `lerp_` without a separate EMA shadow copy.
+    reg_ema_params: list[torch.Tensor] | None = None
 
     pfsp_pool = StratifiedPfspPool(
         max_total=cfg.pfsp_pool_size,
@@ -2232,13 +2227,13 @@ def run_training(cfg: TrainConfig) -> None:
 
     # Compiled step closures
     def _rollout_infer_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             acts, clp = _sample_gumbel_argmax(lp)
             return acts, clp, v, pw
 
     def _rollout_infer_pfsp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lim = opp_mask.shape[0]
             lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             lp_o, _ = opp_net.forward_policy(
@@ -2256,23 +2251,23 @@ def run_training(cfg: TrainConfig) -> None:
             return acts, clp, v, pw
 
     def _rnad_chunk_raw(obs_c, tok_c, eq_c, msk_c):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lp, _ = reg_net.forward_policy(obs_c, tok_c, eq_c, msk_c)
             return lp.to(reg_gpu_dtype)
 
     def _boot_raw(obs_h, tok_h, eq_h, priv_h, oh_h=None):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             return infer_net.forward_bootstrap(obs_h, tok_h, eq_h, priv_h, opp_hand_ids=oh_h)
 
     def _rollout_infer_save_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             acts, clp = _sample_gumbel_argmax(lp)
             safe_old = torch.where(msk_h > 0.5, lp, 0.0).to(reg_gpu_dtype)
             return acts, clp, v, pw, safe_old
 
     def _rollout_infer_with_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None):
-        with torch.no_grad():
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lim = opp_mask.shape[0]
             lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             lp_o, _ = opp_net.forward_policy(
@@ -2958,7 +2953,7 @@ def run_training(cfg: TrainConfig) -> None:
                                 reg_lp_c = rnad_chunk(obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c)
                             else:
                                 # Tail chunk (e.g. 75% self-play not multiple of mb): eager avoids recompile
-                                with torch.no_grad():
+                                with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
                                     reg_lp_c, _ = reg_net.forward_policy(
                                         obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c
                                     )
@@ -3068,7 +3063,7 @@ def run_training(cfg: TrainConfig) -> None:
             t_opt0 = time.perf_counter()
             ent_c_t.fill_(cur_ent_coef)
             lam_kl_t.fill_(lambda_kl)
-            metrics_acc = torch.zeros((13,), device=device, dtype=torch.float32)
+            metrics_acc = torch.zeros((14,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
             upd_nan_skips = 0
@@ -3187,38 +3182,7 @@ def run_training(cfg: TrainConfig) -> None:
                         and epoch == 0
                         and mb_count == 0
                     ):
-                        with torch.no_grad():
-                            _idx_chk = idx
-                            _m_chk = all_mask.index_select(0, _idx_chk)
-                            with torch.amp.autocast(
-                                "cuda",
-                                dtype=amp_dtype,
-                                enabled=use_cuda and amp_dtype is not None,
-                            ):
-                                _nlp_chk, _ = model.forward_policy(
-                                    all_obs.index_select(0, _idx_chk),
-                                    all_tok.index_select(0, _idx_chk),
-                                    all_eq.index_select(0, _idx_chk),
-                                    _m_chk,
-                                )
-                            if all_old_lp is not None:
-                                _diff = (_nlp_chk.float() - all_old_lp.index_select(0, _idx_chk).float()).abs()
-                                _valid_m = _m_chk > 0.5
-                                _mean_abs_lp = (
-                                    float(_diff[_valid_m].mean().item()) if bool(_valid_m.any().item()) else 0.0
-                                )
-                            else:
-                                # Fallback when `--rnad-eta 0`: compare chosen-action log-prob against `tgt[:, 0]`.
-                                _act_chk = all_act.index_select(0, _idx_chk).to(torch.int64)
-                                _old_sel = all_tgt.index_select(0, _idx_chk)[:, 0].float()
-                                _new_sel = _nlp_chk.float().gather(1, _act_chk.unsqueeze(1)).squeeze(1)
-                                _lm_chk = all_tgt.index_select(0, _idx_chk)[:, 5] > 0.5
-                                _mean_abs_lp = (
-                                    float((_new_sel[_lm_chk] - _old_sel[_lm_chk]).abs().mean().item())
-                                    if bool(_lm_chk.any().item())
-                                    else 0.0
-                                )
-                        _ok_lp, _msg_lp = health_gate.check_lp_consistency(_mean_abs_lp)
+                        _ok_lp, _msg_lp = health_gate.check_lp_consistency(float(m_vec[13].item()))
                         if not _ok_lp:
                             raise RuntimeError(f"[health_gate] {_msg_lp}")
                     if zero_sync_scaler is not None:

@@ -621,7 +621,7 @@ class TestSchedulesAndPresets(unittest.TestCase):
             sp_only_value_loss=True,
             pwin_z_weight=0.5,
         )
-        self.assertEqual(metrics.numel(), 13)
+        self.assertEqual(metrics.numel(), 14)
         # With `sp_denom=2` (NOT `lm_denom=4`), rnad_kl must equal 1.0 (not 0.5).
         self.assertAlmostEqual(metrics[9].item(), 1.0, places=5)
         # ent_dec covers only rows 0, 1 (8 uniform actions -> log(8)).
