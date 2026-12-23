@@ -77,7 +77,7 @@ jobs:
             --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple \
             "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff>=0.11" "maturin>=1.7,<2.0"
-          .venv/bin/maturin develop --manifest-path ../crates/retaim-py/Cargo.toml --release
+          VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release
       - name: Lint and run Python unit tests
         working-directory: train
         run: |

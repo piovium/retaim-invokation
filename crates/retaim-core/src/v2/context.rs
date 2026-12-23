@@ -3069,7 +3069,7 @@ impl<'a> EngineCtx<'a> {
             entry_status: EntryStatusKind::Settled,
             layer: vars[0],
         });
-        p.add_on_stage_listen(ed.listen_mask);
+        p.add_hand_pile_listen(ed.listen_mask);
         self.batch
             .pending_events
             .push_checked(QueuedEventV2::Enter {

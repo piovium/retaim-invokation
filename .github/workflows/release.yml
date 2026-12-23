@@ -38,12 +38,16 @@ jobs:
             artifact: retaim-ai-macos-arm64-amx
             features: "--no-default-features --features amx"
             rustflags: "-C target-cpu=apple-m1"
+            lto: "thin"
+            codegen_units: "4"
             archive: tar.gz
             bin: retaim-ai
           - os: macos-latest
             artifact: retaim-ai-macos-arm64-metal
             features: "--no-default-features --features metal"
             rustflags: "-C target-cpu=apple-m1"
+            lto: "thin"
+            codegen_units: "4"
             archive: tar.gz
             bin: retaim-ai
           - os: ubuntu-latest
@@ -90,6 +94,8 @@ jobs:
       - name: Build retaim-ai (release)
         env:
           CARGO_BUILD_RUSTFLAGS: ${{ matrix.rustflags }}
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.codegen_units || '1' }}
         run: cargo build --release -p retaim-ai ${{ matrix.features }}
 
       - name: Package archive (Unix)

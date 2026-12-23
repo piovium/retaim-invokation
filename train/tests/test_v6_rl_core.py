@@ -37,8 +37,11 @@ def _ensure_native_stub_if_missing() -> None:
     """Allow importing `pfsp`, `eval`, and `train` on CPU dev hosts without `_retaim_native`."""
     if "retaim_train" in sys.modules:
         return
-    if importlib.util.find_spec("retaim_train._retaim_native") is not None:
-        return
+    try:
+        if importlib.util.find_spec("retaim_train._retaim_native") is not None:
+            return
+    except ImportError:
+        sys.modules.pop("retaim_train", None)
 
     pkg = types.ModuleType("retaim_train")
     pkg.__path__ = [str(_TRAIN_ROOT / "retaim_train")]
