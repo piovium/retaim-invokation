@@ -215,8 +215,11 @@ def _cross_attention(
 
         with sdpa_kernel(SDPBackend.MATH):
             return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
-    if backend == "efficient" and q.is_cuda:
-        return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
+    if backend in ("efficient", "hybrid") and q.is_cuda:
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+            return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
     return F.scaled_dot_product_attention(q, k, v, attn_mask=ctx_bias)
 
 
@@ -226,7 +229,7 @@ def _self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, backend: 
 
         with sdpa_kernel(SDPBackend.MATH):
             return F.scaled_dot_product_attention(q, k, v)
-    if backend == "sdpa" and q.is_cuda:
+    if backend in ("sdpa", "hybrid") and q.is_cuda:
         # Measured on Blackwell sm_120 (B=16384, h=6, hd=64, BF16): cuDNN SDPA beats Flash/auto
         # by 14% on unmasked 32x32 (8.96 vs 10.41 ms) and 19% on 9x32 (6.54 vs 8.08 ms).
         from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -234,7 +237,10 @@ def _self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, backend: 
         with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
             return F.scaled_dot_product_attention(q, k, v)
     if backend == "efficient" and q.is_cuda:
-        return F.scaled_dot_product_attention(q, k, v)
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+            return F.scaled_dot_product_attention(q, k, v)
     return F.scaled_dot_product_attention(q, k, v)
 
 
@@ -643,21 +649,13 @@ class RetaimNet(nn.Module):
         k_my_summ = self.ptr_my_summ_k(my_summons)
         k_opp_summ = self.ptr_opp_summ_k(opp_summons)
 
-        # Stack 5 banks -> compute routed target scores
-        s_my_char = torch.bmm(q_card, k_my_char.transpose(1, 2)) * self.ptr_scale
-        s_opp_char = torch.bmm(q_card, k_opp_char.transpose(1, 2)) * self.ptr_scale
-        s_my_supp = torch.bmm(q_card, k_my_supp.transpose(1, 2)) * self.ptr_scale
-        s_my_summ = torch.bmm(q_card, k_my_summ.transpose(1, 2)) * self.ptr_scale
-        s_opp_summ = torch.bmm(q_card, k_opp_summ.transpose(1, 2)) * self.ptr_scale
-
-        hb = hand_bank_oh.to(w_dtype) if hand_bank_oh.dtype != w_dtype else hand_bank_oh
-        target_scores = (
-            s_my_char * hb[:, :, 0:1]
-            + s_opp_char * hb[:, :, 1:2]
-            + s_my_supp * hb[:, :, 2:3]
-            + s_my_summ * hb[:, :, 3:4]
-            + s_opp_summ * hb[:, :, 4:5]
+        # Fused 1-BMM 5-bank target pointer ([B, 10, 32] x [B, 32, 20] -> [B, 10, 5, 4])
+        k_all = torch.cat((k_my_char, k_opp_char, k_my_supp, k_my_summ, k_opp_summ), dim=1)
+        s_all = (torch.bmm(q_card, k_all.transpose(1, 2)) * self.ptr_scale).view(
+            bsz, MY_HANDS_LEN, 5, 4
         )
+        hb = hand_bank_oh.to(w_dtype) if hand_bank_oh.dtype != w_dtype else hand_bank_oh
+        target_scores = (s_all * hb.unsqueeze(-1)).sum(dim=2)
         play_logits = torch.cat((play_notarget, target_scores), dim=2).reshape(
             bsz, MY_HANDS_LEN * PLAY_TARGETS_PER_CARD
         )

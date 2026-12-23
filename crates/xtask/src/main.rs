@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod codegen;
+mod ladder;
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::deck_pool::{DeckPool, verify_deck, verify_deck_parts};
@@ -35,6 +36,7 @@ fn print_usage() {
          Commands:\n  \
            check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}}.toml via verify_deck\n  \
            codegen [--check]        Generate Rust/Python/TS schema & CLI tables from schema/model_spec.toml\n  \
+           ladder [--ledger P]      Compute multi-anchor MLE Bradley-Terry Elo ladder + 95% CIs from runs/ledger.jsonl\n  \
            import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
     let res = match cmd {
         "check-decks" => check_decks(&root),
         "codegen" => codegen::run_codegen(&root, &args[1..]),
+        "ladder" => ladder::run_ladder(&root, &args[1..]),
         "import-manifest" => import_manifest(&root, &args[1..]),
         "check-upstream" => check_upstream(&root),
         "regen-share-ids" => regen_share_ids(&root),

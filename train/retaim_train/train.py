@@ -24,7 +24,6 @@ import json
 import math
 import os
 import random
-import signal
 import subprocess
 import tempfile
 import time
@@ -69,6 +68,11 @@ from .sliced_muon import (
     build_sliced_muon_param_groups,
     classify_param_for_muon,
     sliced_muon_coverage,
+)
+from .spot_ops import (
+    SpotPreemptionWatcher,
+    load_optimizer_safetensors,
+    save_optimizer_safetensors,
 )
 
 PPO_TARGET_KL = 0.025
@@ -1072,6 +1076,32 @@ def _maybe_compile(fn, compile_mode: str, device: torch.device):
     return torch.compile(fn, mode=compile_mode, fullgraph=False)
 
 
+def compact_lm_indices(lm_col: torch.Tensor, mb: int) -> torch.Tensor | None:
+    """Return static-shape `[K * mb]` index tensor covering all `lm > 0.5` rows (padded with `lm == 0`).
+
+    Returns `None` if compaction saves fewer than one full minibatch (e.g. pure self-play).
+    Because padded tail rows have `lm == 0.0`, PPO/value/belief/aux losses and gradients are
+    100% mathematically identical to full-batch iteration while skipping wasted opponent FLOPs.
+    """
+    total = int(lm_col.numel())
+    if mb <= 0 or total <= mb:
+        return None
+    valid = torch.nonzero(lm_col > 0.5, as_tuple=False).squeeze(-1)
+    n_valid = int(valid.numel())
+    if n_valid == 0:
+        return None
+    n_padded = ((n_valid + mb - 1) // mb) * mb
+    if n_padded >= total:
+        return None
+    pad_needed = n_padded - n_valid
+    if pad_needed == 0:
+        return valid
+    dead = torch.nonzero(lm_col <= 0.5, as_tuple=False).squeeze(-1)
+    if int(dead.numel()) < pad_needed:
+        return None
+    return torch.cat((valid, dead[:pad_needed]), dim=0)
+
+
 def _save_full_checkpoint(
     model: RetaimNet,
     ema_params: list[torch.Tensor] | None,
@@ -1106,6 +1136,16 @@ def _save_full_checkpoint(
 
     pfsp_state = pfsp_pool.save_to_dir(stem, net_cfg)
     raw_reg = reg_net._orig_mod if hasattr(reg_net, "_orig_mod") else reg_net
+    extra_opt_tensors: dict[str, torch.Tensor] = {
+        f"reg.{k}": v.detach().cpu() for k, v in raw_reg.state_dict().items()
+    }
+    if reg_ema_params is not None:
+        for pi, p in enumerate(reg_ema_params):
+            extra_opt_tensors[f"reg_ema.{pi}"] = p.detach().cpu()
+    if ema_params is not None:
+        for pi, p in enumerate(ema_params):
+            extra_opt_tensors[f"ema.{pi}"] = p.detach().cpu()
+    save_optimizer_safetensors(Path(f"{stem}.opt.safetensors"), optimizers, extra_tensors=extra_opt_tensors)
     train_pt_path = Path(f"{stem}.train.pt")
     train_tmp = Path(f"{stem}.train.pt.tmp")
     torch.save(
@@ -1220,10 +1260,6 @@ def run_training(cfg: TrainConfig) -> None:
         attn_backend=cfg.attn_backend,
     )
     if use_cuda:
-        if cfg.attn_backend == "efficient":
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.backends.cuda.enable_cudnn_sdp(False)
-            torch.backends.cuda.enable_mem_efficient_sdp(True)
         verify_attention_backward(net_cfg, device, amp_dtype)
 
     model = RetaimNet(net_cfg).to(device)
@@ -1321,10 +1357,52 @@ def run_training(cfg: TrainConfig) -> None:
             ema_adv_std = float(st.get("ema_adv_std", 0.5))
             if "pfsp_pool" in st:
                 pfsp_pool.load_from_state(stem, st["pfsp_pool"], net_cfg)
+        opt_st_path = Path(f"{stem}.opt.safetensors")
         train_pt = Path(f"{stem}.train.pt")
         ema_restored = False
         reg_ema_restored = False
-        if train_pt.exists():
+        if opt_st_path.exists():
+            orig_opt_meta = [
+                (
+                    [pg.get("weight_decay", 0.0) != 0.0 for pg in opt.param_groups],
+                    ["momentum" in pg for pg in opt.param_groups],
+                )
+                for opt in optimizers
+            ]
+            extras = load_optimizer_safetensors(opt_st_path, optimizers)
+            for opt, (orig_has_wd, orig_has_mom) in zip(optimizers, orig_opt_meta):
+                for pg, has_wd, has_mom in zip(opt.param_groups, orig_has_wd, orig_has_mom):
+                    if cfg.explicit_weight_decay and has_wd:
+                        loaded_wd = float(pg.get("weight_decay", 0.0))
+                        if not math.isclose(loaded_wd, cfg.weight_decay, rel_tol=1e-6, abs_tol=1e-12):
+                            if not cfg.allow_resume_override:
+                                raise ValueError(
+                                    f"Refusing to silently override {type(opt).__name__} weight_decay on --resume "
+                                    f"(loaded={loaded_wd}, cli={cfg.weight_decay}). Pass --allow-resume-override."
+                                )
+                            pg["weight_decay"] = cfg.weight_decay
+                    if cfg.explicit_muon_momentum and has_mom:
+                        loaded_mom = float(pg["momentum"])
+                        if not math.isclose(loaded_mom, cfg.muon_momentum, rel_tol=1e-6, abs_tol=1e-12):
+                            if not cfg.allow_resume_override:
+                                raise ValueError(
+                                    f"Refusing to silently override {type(opt).__name__} momentum on --resume "
+                                    f"(loaded={loaded_mom}, cli={cfg.muon_momentum}). Pass --allow-resume-override."
+                                )
+                            pg["momentum"] = cfg.muon_momentum
+            reg_sd = {k[4:]: v.to(device=device) for k, v in extras.items() if k.startswith("reg.")}
+            if reg_sd:
+                reg_net.load_state_dict(reg_sd, strict=True)
+            if reg_ema_params is not None and "reg_ema.0" in extras:
+                for pi, dst in enumerate(reg_ema_params):
+                    dst.copy_(extras[f"reg_ema.{pi}"].to(device=device, dtype=torch.float32))
+                reg_ema_restored = True
+            if ema_params is not None and "ema.0" in extras:
+                for pi, dst in enumerate(ema_params):
+                    dst.copy_(extras[f"ema.{pi}"].to(device=device, dtype=torch.float32))
+                ema_restored = True
+            print(f"[Retaim-PT] Restored zero-pickle optimizer state from {opt_st_path}")
+        elif train_pt.exists():
             ck = torch.load(train_pt, map_location=device, weights_only=False)
             pt_opt_classes = ck.get("optimizer_classes")
             if pt_opt_classes is None:
@@ -1595,14 +1673,21 @@ def run_training(cfg: TrainConfig) -> None:
     copy_stream = torch.cuda.Stream(device=device) if use_cuda else None
     executor = ThreadPoolExecutor(max_workers=1) if use_ping_pong else None
 
-    stop_requested = False
-
-    def _handle_sig(_sig, _frame):
-        nonlocal stop_requested
-        stop_requested = True
-
-    signal.signal(signal.SIGTERM, _handle_sig)
-    signal.signal(signal.SIGINT, _handle_sig)
+    spot_watcher = SpotPreemptionWatcher(poll_interval_s=1.0, enable_gcp_poll=use_cuda)
+    spot_watcher.start()
+    use_zero_sync_scaler = use_cuda and cfg.optimizer == "adamw"
+    zero_sync_scaler = (
+        torch.amp.GradScaler(
+            "cuda",
+            init_scale=1.0,
+            growth_factor=1.0,
+            backoff_factor=1.0,
+            growth_interval=10**9,
+            enabled=True,
+        )
+        if use_zero_sync_scaler
+        else None
+    )
 
     save_stem = ckpt_stem(cfg.save_path)
     metrics_path = Path(f"{save_stem}.metrics.jsonl")
@@ -1801,8 +1886,10 @@ def run_training(cfg: TrainConfig) -> None:
     active_opp_id: int | None = None
     try:
         for upd in range(start_update, total_target_updates):
-            if stop_requested:
-                print(f"[Retaim-PT] Stop signal observed at upd={upd}; saving checkpoint...")
+            if spot_watcher.should_stop():
+                print(
+                    f"[Retaim-PT] Stop/preemption ({spot_watcher.reason}) observed at upd={upd}; saving checkpoint..."
+                )
                 break
             t_upd0 = time.perf_counter()
             update = upd + 1
@@ -2194,12 +2281,17 @@ def run_training(cfg: TrainConfig) -> None:
             epochs_run = 0
             early_stopped = False
             mb = cfg.minibatch_size
+            compact_idx = compact_lm_indices(all_tgt[:, 5], mb) if pfsp_envs_total > 0 else None
+            train_n = int(compact_idx.numel()) if compact_idx is not None else batch_total
+            nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
             for epoch in range(cfg.ppo_epochs):
                 epochs_run = epoch + 1
-                perm = torch.randperm(batch_total, device=device)
+                perm = torch.randperm(train_n, device=device)
+                if compact_idx is not None:
+                    perm = compact_idx.index_select(0, perm)
                 ep_akl = torch.zeros((), device=device, dtype=torch.float32)
                 ep_mbs = 0
-                for start in range(0, batch_total, mb):
+                for start in range(0, train_n, mb):
                     idx = perm[start : start + mb]
                     for opt in optimizers:
                         opt.zero_grad(set_to_none=True)
@@ -2221,6 +2313,21 @@ def run_training(cfg: TrainConfig) -> None:
                         lam_kl_t,
                     )
                     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    if zero_sync_scaler is not None:
+                        # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
+                        is_fin = torch.isfinite(gn)
+                        nan_count_gpu.add_((~is_fin).to(torch.int32))
+                        for opt in optimizers:
+                            zero_sync_scaler.step(opt)
+                        zero_sync_scaler.update()
+                        if cfg.simba_proj:
+                            apply_simba_projection_(trunk_2d)
+                        metrics_acc.add_(m_vec)
+                        gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
+                        ep_akl.add_(m_vec[7])
+                        mb_count += 1
+                        ep_mbs += 1
+                        continue
                     if not bool(torch.isfinite(gn).item()):
                         upd_nan_skips += 1
                         for opt in optimizers:
@@ -2246,6 +2353,12 @@ def run_training(cfg: TrainConfig) -> None:
                 if epoch + 1 < cfg.ppo_epochs and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
                     early_stopped = True
                     break
+            if zero_sync_scaler is not None:
+                upd_nan_skips = int(nan_count_gpu.item())
+                if upd_nan_skips >= 5:
+                    raise RuntimeError(
+                        f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                    )
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
@@ -2401,7 +2514,7 @@ def run_training(cfg: TrainConfig) -> None:
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(row) + "\n")
 
-            if cfg.eval_every > 0 and (done_upd % cfg.eval_every == 0):
+            if cfg.eval_every > 0 and (done_upd % cfg.eval_every == 0) and not spot_watcher.should_stop():
                 eval_net = RetaimNet(net_cfg).to(device).eval()
                 if ema_params is not None:
                     sd_eval = {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)}
@@ -2472,9 +2585,11 @@ def run_training(cfg: TrainConfig) -> None:
                 )
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,train.pt,state.json,meta.json}}")
     finally:
+        preempted = spot_watcher.should_stop()
+        spot_watcher.close()
         if executor is not None:
             executor.shutdown(wait=True)
-        if stop_requested and cfg.save_every > 0:
+        if preempted and cfg.save_every > 0:
             _save_full_checkpoint(
                 model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                 last_done_upd, global_steps, ema_adv_std,
@@ -2527,7 +2642,7 @@ def main() -> None:
     parser.add_argument("--actor-h3-blocks", type=int, choices=[0, 1, 2, 3])
     parser.add_argument("--critic-h3-blocks", type=int, choices=[0, 1, 2, 3])
     parser.add_argument("--id-dropout", type=float)
-    parser.add_argument("--attn", choices=["efficient", "sdpa", "flex", "math"])
+    parser.add_argument("--attn", choices=["hybrid", "efficient", "sdpa", "flex", "math"])
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
     parser.add_argument("--optimizer", choices=["adamw", "muon", "sliced-muon"])

@@ -4,6 +4,8 @@
 // Shared HL-Gauss 31-bin distributional targets, alternating-turn zero-sum GAE,
 // gamma=1.0 z_targets, KataGo End-of-Round (EOR) auxiliary targets, and EMA advantage scaling.
 
+use rayon::prelude::*;
+
 pub const HL_NUM_BINS: usize = 31;
 pub const HL_VMIN: f32 = -1.5;
 pub const HL_VMAX: f32 = 1.5;
@@ -64,13 +66,12 @@ pub fn hl_gauss_targets_into(values: &[f32], out: &mut [f32]) {
         *slot = left_edge0 + (k as f64) * delta;
     }
 
-    for (i, &raw_v) in values.iter().enumerate() {
+    let fill_row = |raw_v: f32, row: &mut [f32]| {
         let v = if raw_v.is_finite() {
             f64::from(raw_v.clamp(HL_VMIN, HL_VMAX))
         } else {
             0.0
         };
-        let row = &mut out[i * HL_NUM_BINS..(i + 1) * HL_NUM_BINS];
         let mut total = 0.0f64;
         let mut raw_probs = [0.0f64; HL_NUM_BINS];
         for k in 0..HL_NUM_BINS {
@@ -83,6 +84,26 @@ pub fn hl_gauss_targets_into(values: &[f32], out: &mut [f32]) {
         let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
         for (dst, &p) in row.iter_mut().zip(raw_probs.iter()) {
             *dst = (p * inv_total) as f32;
+        }
+    };
+
+    if values.len() >= 1024 {
+        const CHUNK_ROWS: usize = 256;
+        out.par_chunks_mut(CHUNK_ROWS * HL_NUM_BINS)
+            .enumerate()
+            .for_each(|(ci, out_chunk)| {
+                let start = ci * CHUNK_ROWS;
+                let count = out_chunk.len() / HL_NUM_BINS;
+                for j in 0..count {
+                    fill_row(
+                        values[start + j],
+                        &mut out_chunk[j * HL_NUM_BINS..(j + 1) * HL_NUM_BINS],
+                    );
+                }
+            });
+    } else {
+        for (i, &raw_v) in values.iter().enumerate() {
+            fill_row(raw_v, &mut out[i * HL_NUM_BINS..(i + 1) * HL_NUM_BINS]);
         }
     }
 }
@@ -448,23 +469,39 @@ pub fn compute_gae_eor_hl_targets(
     };
 
     hl_gauss_targets_into(&returns, out.hl_targets);
-    for i in 0..batch_total {
+    let pack_row = |i: usize, dst: &mut [f32]| {
         let lm = inp.learner_mask_buf[i];
         let norm_adv = if lm > 0.5 {
             (advantages[i] - adv_mean) / adv_scale
         } else {
             0.0
         };
-        let off = i * 9;
-        out.packed_targets[off] = inp.logp_buf[i];
-        out.packed_targets[off + 1] = inp.val_buf[i];
-        out.packed_targets[off + 2] = norm_adv;
-        out.packed_targets[off + 3] = returns[i];
-        out.packed_targets[off + 4] = z_targets[i];
-        out.packed_targets[off + 5] = lm;
-        out.packed_targets[off + 6] = inp.sp_mask_buf[i];
-        out.packed_targets[off + 7] = aux_valid_buf[i];
-        out.packed_targets[off + 8] = aux_eor_hp_buf[i];
+        dst[0] = inp.logp_buf[i];
+        dst[1] = inp.val_buf[i];
+        dst[2] = norm_adv;
+        dst[3] = returns[i];
+        dst[4] = z_targets[i];
+        dst[5] = lm;
+        dst[6] = inp.sp_mask_buf[i];
+        dst[7] = aux_valid_buf[i];
+        dst[8] = aux_eor_hp_buf[i];
+    };
+    if batch_total >= 4096 {
+        const CHUNK_ROWS: usize = 512;
+        out.packed_targets
+            .par_chunks_mut(CHUNK_ROWS * 9)
+            .enumerate()
+            .for_each(|(ci, chunk)| {
+                let start = ci * CHUNK_ROWS;
+                let count = chunk.len() / 9;
+                for j in 0..count {
+                    pack_row(start + j, &mut chunk[j * 9..(j + 1) * 9]);
+                }
+            });
+    } else {
+        for i in 0..batch_total {
+            pack_row(i, &mut out.packed_targets[i * 9..(i + 1) * 9]);
+        }
     }
 
     GaeTargetsSummary {
