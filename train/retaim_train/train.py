@@ -1844,8 +1844,8 @@ def run_training(cfg: TrainConfig) -> None:
         torch.amp.GradScaler(
             "cuda",
             init_scale=1.0,
-            growth_factor=1.0,
-            backoff_factor=1.0,
+            growth_factor=2.0,
+            backoff_factor=0.5,
             growth_interval=10**9,
             enabled=True,
         )
@@ -2541,6 +2541,8 @@ def run_training(cfg: TrainConfig) -> None:
                     break
             if zero_sync_scaler is not None:
                 upd_nan_skips = int(nan_count_gpu.item())
+                if upd_nan_skips > 0 and zero_sync_scaler._scale is not None:
+                    zero_sync_scaler._scale.fill_(1.0)
                 if upd_nan_skips >= 5:
                     raise RuntimeError(
                         f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
