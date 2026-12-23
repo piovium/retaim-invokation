@@ -1822,6 +1822,32 @@ def run_training(cfg: TrainConfig) -> None:
         return metrics.clone()
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
+
+    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m):
+        aux_loss = _compute_ppg_aux_loss(
+            model,
+            obs_m,
+            tok_m,
+            eq_m,
+            priv_m,
+            msk_m,
+            tgt_m,
+            hl_m,
+            ko_m,
+            surv_m,
+            anc_m,
+            belief_col_w,
+            cfg.vf_coef,
+            cfg.belief_coef,
+            cfg.ppg_beta_kl,
+            amp_dtype,
+            sp_only_value_loss=cfg.sp_only_value_loss,
+            pwin_z_weight=cfg.pwin_z_weight,
+        )
+        aux_loss.backward()
+        return aux_loss.detach()
+
+    ppg_aux_step = _maybe_compile(_ppg_aux_raw, cfg.compile_mode, device) if cfg.ppg_every > 0 else None
     # Static 0-D GPU tensors prevent Dynamo recompiles/guards as schedules vary `ent_coef`/`lambda_kl`.
     ent_c_t = torch.zeros((), device=device, dtype=torch.float32)
     lam_kl_t = torch.zeros((), device=device, dtype=torch.float32)
@@ -2568,12 +2594,13 @@ def run_training(cfg: TrainConfig) -> None:
                                 m_p,
                             )
                         anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
+                assert ppg_aux_step is not None
                 for p0 in range(0, train_n, mb):
                     p_idx = ppg_perm[p0 : p0 + mb]
                     for opt in optimizers:
                         opt.zero_grad(set_to_none=True)
-                    aux_loss = _compute_ppg_aux_loss(
-                        model,
+                    mark_step()
+                    ppg_aux_step(
                         all_obs.index_select(0, p_idx),
                         all_tok.index_select(0, p_idx),
                         all_eq.index_select(0, p_idx),
@@ -2584,15 +2611,7 @@ def run_training(cfg: TrainConfig) -> None:
                         all_ko.index_select(0, p_idx),
                         all_surv.index_select(0, p_idx),
                         anchor_lp_buf[p0 : p0 + mb],
-                        belief_col_w,
-                        cfg.vf_coef,
-                        cfg.belief_coef,
-                        cfg.ppg_beta_kl,
-                        amp_dtype,
-                        sp_only_value_loss=cfg.sp_only_value_loss,
-                        pwin_z_weight=cfg.pwin_z_weight,
                     )
-                    aux_loss.backward()
                     gn_p = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                     if zero_sync_scaler is not None:
                         for opt in optimizers:
