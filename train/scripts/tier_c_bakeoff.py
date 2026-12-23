@@ -551,9 +551,11 @@ def _build_arm_configs(d_model: int, n_heads: int, n_layers: int, id_dropout: fl
     return {
         "C0_v6_L4": RetaimNetV7Config.v6_baseline(**common),
         "C0_v6_iso": RetaimNetV7Config.v6_baseline(**{**common, "n_layers": n_layers + 1}),
+        "C1_bus_only": RetaimNetV7Config.v6_baseline(**{**common, "use_sheaf_bus": True}),
         "C1_sheaf_r0": RetaimNetV7Config.c1_sheaf_r0(**common),
         "C2_sheaf_sdpa": RetaimNetV7Config.c2_sheaf_sdpa(**common),
         "C3_evoformer": RetaimNetV7Config.c3_evoformer(**common),
+        "C4_no_evo": RetaimNetV7Config.c4_full(**{**common, "use_mini_evoformer": False}),
         "C4_full": RetaimNetV7Config.c4_full(**common),
     }
 
