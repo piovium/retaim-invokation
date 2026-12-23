@@ -55,29 +55,29 @@ use retaim_core::v2::generated::vocab::VOCAB_HASH;
 pub use retaim_env::rl_targets::HL_NUM_BINS;
 use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 
-const MY_CHARS_LEN: usize = 3;
-const OPP_CHARS_LEN: usize = 3;
-const TOTAL_CHARS_LEN: usize = MY_CHARS_LEN + OPP_CHARS_LEN;
-const MY_HANDS_LEN: usize = 10;
-const MULLIGAN_HAND_LEN: usize = 5;
-const MULLIGAN_MASKS_LEN: usize = 32;
-const INNATE_SKILLS_LEN: usize = 4;
-const ACTIVE_SKILLS_ALL_LEN: usize = 5;
-const MY_SUPPORTS_LEN: usize = 4;
-const MY_SUMMONS_LEN: usize = 4;
-const OPP_SUMMONS_LEN: usize = 4;
-const SELECT_CANDS_LEN: usize = 5;
-const EMB_DIM: usize = 32;
-const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM;
-const CHAR_EQUIP_IN_DIM: usize = EMB_DIM + STATIC_SEM_DIM;
-const PTR_DIM: usize = 32;
-const PTR_CTX_LEN: usize = SELECT_CANDS_LEN + MY_SUMMONS_LEN; // 9
-const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START;
-const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1;
-const HEAD_META_DIM: usize = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CANDS_LEN; // 23
+pub(crate) const MY_CHARS_LEN: usize = 3;
+pub(crate) const OPP_CHARS_LEN: usize = 3;
+pub(crate) const TOTAL_CHARS_LEN: usize = MY_CHARS_LEN + OPP_CHARS_LEN;
+pub(crate) const MY_HANDS_LEN: usize = 10;
+pub(crate) const MULLIGAN_HAND_LEN: usize = 5;
+pub(crate) const MULLIGAN_MASKS_LEN: usize = 32;
+pub(crate) const INNATE_SKILLS_LEN: usize = 4;
+pub(crate) const ACTIVE_SKILLS_ALL_LEN: usize = 5;
+pub(crate) const MY_SUPPORTS_LEN: usize = 4;
+pub(crate) const MY_SUMMONS_LEN: usize = 4;
+pub(crate) const OPP_SUMMONS_LEN: usize = 4;
+pub(crate) const SELECT_CANDS_LEN: usize = 5;
+pub(crate) const EMB_DIM: usize = 32;
+pub(crate) const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM;
+pub(crate) const CHAR_EQUIP_IN_DIM: usize = EMB_DIM + STATIC_SEM_DIM;
+pub(crate) const PTR_DIM: usize = 32;
+pub(crate) const PTR_CTX_LEN: usize = SELECT_CANDS_LEN + MY_SUMMONS_LEN; // 9
+pub(crate) const PTR_BANKS: usize = HAND_BANK_FEAT_END - HAND_BANK_FEAT_START;
+pub(crate) const PTR_TARGET_SLOTS: usize = PLAY_TARGETS_PER_CARD - 1;
+pub(crate) const HEAD_META_DIM: usize = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CANDS_LEN; // 23
 
-const MY_SUMMONS_CTX_START: usize = MY_SUMMONS_TOK_START - CORE_TOKENS;
-const SELECT_CANDS_CTX_START: usize = SELECT_CANDS_TOK_START - CORE_TOKENS;
+pub(crate) const MY_SUMMONS_CTX_START: usize = MY_SUMMONS_TOK_START - CORE_TOKENS;
+pub(crate) const SELECT_CANDS_CTX_START: usize = SELECT_CANDS_TOK_START - CORE_TOKENS;
 
 const _: () = assert!(GLOBAL_FEAT_DIM == 132);
 const _: () = assert!(ACTOR_OBS_DIM == 2436);
@@ -114,7 +114,7 @@ const _: () = assert!(
 /// Masked mean over Core tokens `[0..REGISTER_TOK_IDX]`, excluding empty pad tokens
 /// (`t_feat[:, :31, 0] < 0.5`) AND `REGISTER_TOK_IDX` (`31`), guarding the divisor with `clamp_min(1.0)`.
 #[inline]
-fn masked_live_core_mean(core: Tensor<3>, core_live: Tensor<3>) -> Tensor<2> {
+pub(crate) fn masked_live_core_mean(core: Tensor<3>, core_live: Tensor<3>) -> Tensor<2> {
     let [bsz, _, d] = core.dims();
     let core_live_sum = (core.slice([0..bsz, 0..REGISTER_TOK_IDX, 0..d]) * core_live.clone())
         .sum_dim(1)
@@ -336,7 +336,7 @@ pub fn read_safetensors_tensor_i32(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SplitKMode {
+pub(crate) enum SplitKMode {
     Off,
     Infer,
 }
@@ -378,7 +378,7 @@ fn cuda_target_m() -> usize {
 }
 
 #[inline]
-fn split_k_mode(pure_lowp_infer: bool) -> SplitKMode {
+pub(crate) fn split_k_mode(pure_lowp_infer: bool) -> SplitKMode {
     if cfg!(feature = "cuda") && pure_lowp_infer && cuda_infer_split_k_groups() > 1 {
         SplitKMode::Infer
     } else {
@@ -414,7 +414,7 @@ fn pick_split_k(rows: usize, mode: SplitKMode) -> usize {
 }
 
 #[inline]
-fn cast_f32<const D: usize>(t: Tensor<D>) -> Tensor<D> {
+pub(crate) fn cast_f32<const D: usize>(t: Tensor<D>) -> Tensor<D> {
     if t.dtype() != DType::F32 {
         t.cast(FloatDType::F32)
     } else {
@@ -430,7 +430,7 @@ fn split_k_matmul(x: Tensor<2>, w: Tensor<2>, g: usize, d_in: usize) -> Tensor<3
 }
 
 #[inline]
-fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
+pub(crate) fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
     if mode != SplitKMode::Off {
         let [b, d_in] = x.dims();
         let d_out = lin.weight.dims()[1];
@@ -447,7 +447,7 @@ fn linear_2d(lin: &Linear, x: Tensor<2>, mode: SplitKMode) -> Tensor<2> {
 }
 
 #[inline]
-fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
+pub(crate) fn linear_3d(lin: &Linear, x: Tensor<3>, mode: SplitKMode) -> Tensor<3> {
     let [b, s, d_in] = x.dims();
     let n = b * s;
     let d_out = lin.weight.dims()[1];
@@ -492,7 +492,7 @@ fn fast_rms_inv<const D: usize>(x: &Tensor<D>, pure_f16_infer: bool) -> Tensor<D
 }
 
 #[inline]
-fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
+pub(crate) fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D> {
     let inv_rms = fast_rms_inv(&x, pure_f16_infer);
     x * inv_rms
 }
@@ -501,7 +501,7 @@ fn fast_rms_norm<const D: usize>(x: Tensor<D>, pure_f16_infer: bool) -> Tensor<D
 /// then apply the multiply after `.swap_dims(1, 2)` so CubeCL fusion emits a contiguous
 /// `[B, H, S, Dh]` tensor directly with zero extra copy kernel.
 #[inline]
-fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
+pub(crate) fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
     let inv_rms = fast_rms_inv(&x, pure_f16_infer);
     x.swap_dims(1, 2) * inv_rms.swap_dims(1, 2)
 }
@@ -511,7 +511,7 @@ fn fast_rms_norm_swap12(x: Tensor<4>, pure_f16_infer: bool) -> Tensor<4> {
 /// directly into `[B, 20, PTR_DIM]`, executes a single BMM `[B, 10, 32] @ [B, 32, 20]`,
 /// then selects each card's active bank via `hand_bank_oh [B, 10, 5]`.
 #[inline]
-fn fused_5bank_pointer_scores(
+pub(crate) fn fused_5bank_pointer_scores(
     q_card: Tensor<3>,
     k_banks: [Tensor<3>; PTR_BANKS],
     hand_bank_oh: Tensor<3>,
@@ -582,13 +582,13 @@ pub struct ForwardAllOut {
 
 /// Pre-RMSNorm residual `ReLU²` MLP block (`x + fc2(relu(fc1(rms_norm(x)))**2)`).
 #[derive(Module, Debug)]
-struct ResReLuSqBlock {
+pub(crate) struct ResReLuSqBlock {
     fc1: Linear,
     fc2: Linear,
 }
 
 impl ResReLuSqBlock {
-    fn new(dim: usize, hidden: usize, device: &Device) -> Self {
+    pub(crate) fn new(dim: usize, hidden: usize, device: &Device) -> Self {
         Self {
             fc1: LinearConfig::new(dim, hidden).with_bias(false).init(device),
             fc2: LinearConfig::new(hidden, dim).with_bias(false).init(device),
@@ -596,7 +596,12 @@ impl ResReLuSqBlock {
     }
 
     #[inline]
-    fn forward(&self, x: Tensor<2>, split_k: SplitKMode, pure_f16_infer: bool) -> Tensor<2> {
+    pub(crate) fn forward(
+        &self,
+        x: Tensor<2>,
+        split_k: SplitKMode,
+        pure_f16_infer: bool,
+    ) -> Tensor<2> {
         let h = fast_rms_norm(x.clone(), pure_f16_infer);
         let r = relu(linear_2d(&self.fc1, h, split_k));
         x + linear_2d(&self.fc2, r.clone() * r, split_k)

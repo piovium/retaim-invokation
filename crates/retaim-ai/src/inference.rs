@@ -30,6 +30,7 @@ use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, P
 
 use crate::checkpoint::{ckpt_stem, load_checkpoint_for_inference, parse_precision_dtype};
 use crate::model::{RetaimNet, RetaimNetConfig};
+use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
 
 /// Pre-warmed batch buckets used for GPU kernel compilation and padded leaf inference.
 pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
@@ -41,9 +42,10 @@ use retaim_infer_metal::{MetalBatchEvaluator, MetalRetaimV6};
 pub use retaim_search::evaluator::ROOT_BELIEF_STRIDE;
 pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEvaluator};
 
-/// Direct single-device Burn evaluator wrapping `(&RetaimNet, &Device)`.
+/// Direct single-device Burn evaluator wrapping `(&M, &Device)` for `RetaimNet`, `RetaimNetV7`,
+/// or [`LoadedModel`].
 #[derive(Clone, Copy)]
-pub struct DirectEvaluator<'a>(pub &'a RetaimNet, pub &'a Device);
+pub struct DirectEvaluator<'a, M: BurnSearchModel + ?Sized = RetaimNet>(pub &'a M, pub &'a Device);
 
 /// Smallest pre-warmed bucket >= `bsz` (on GPU backends); unpadded `bsz` on CPU backends.
 #[inline]
@@ -59,12 +61,16 @@ pub const fn eval_batch_bucket(bsz: usize) -> usize {
 
 /// Pre-warm all inference batch buckets so lazy GPU/CubeCL kernels compile before RPC #1.
 #[cfg(test)]
-pub(crate) fn warmup_net(net: &RetaimNet, device: &Device) {
+pub(crate) fn warmup_net<M: BurnSearchModel + ?Sized>(net: &M, device: &Device) {
     warmup_net_opts(net, device, false);
 }
 
 /// Pre-warm inference batch buckets for belief-root, leaf, and optionally oracle-leaf paths.
-pub(crate) fn warmup_net_opts(net: &RetaimNet, device: &Device, warm_oracle: bool) {
+pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
+    net: &M,
+    device: &Device,
+    warm_oracle: bool,
+) {
     let t0 = Instant::now();
     for bsz in WARMUP_BUCKETS {
         let obs = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
@@ -117,8 +123,8 @@ pub(crate) fn warmup_net_opts(net: &RetaimNet, device: &Device, warm_oracle: boo
 }
 
 #[inline]
-fn run_root_with_belief(
-    net: &RetaimNet,
+fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
+    net: &M,
     device: &Device,
     obs: &[f32],
     tok: &[i32],
@@ -152,8 +158,8 @@ fn pad_rows_copy<T: Copy>(src: &[T], bsz: usize, padded_bsz: usize, row_len: usi
     out
 }
 
-fn run_leaves(
-    net: &RetaimNet,
+fn run_leaves<M: BurnSearchModel + ?Sized>(
+    net: &M,
     device: &Device,
     obs: &[f32],
     tok: &[i32],
@@ -202,8 +208,9 @@ fn run_leaves(
     out
 }
 
-fn run_leaves_with_oracle(
-    net: &RetaimNet,
+#[allow(clippy::too_many_arguments)]
+fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
+    net: &M,
     device: &Device,
     obs: &[f32],
     tok: &[i32],
@@ -264,7 +271,7 @@ fn run_leaves_with_oracle(
     out
 }
 
-impl SearchEvaluator for DirectEvaluator<'_> {
+impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
@@ -304,7 +311,7 @@ impl SearchEvaluator for DirectEvaluator<'_> {
     }
 }
 
-/// Fallible checkpoint loader for fail-closed startup & hot-reload.
+/// Fallible checkpoint loader for fail-closed startup & hot-reload (auto-dispatches `v6` vs `v7`).
 /// Never panics on missing files, metadata mismatches, or corrupt legacy checkpoints.
 pub(crate) fn try_load_checkpoint_on_device(
     ckpt_path: &str,
@@ -314,7 +321,7 @@ pub(crate) fn try_load_checkpoint_on_device(
     use_relu_sq: bool,
     precision: Option<&str>,
     device: &Device,
-) -> Result<RetaimNet, String> {
+) -> Result<LoadedModel, String> {
     if d_model == 0 || n_heads == 0 || n_layers == 0 || !d_model.is_multiple_of(n_heads) {
         return Err(format!(
             "invalid model dimensions d_model={d_model} n_heads={n_heads} n_layers={n_layers}"
@@ -324,14 +331,6 @@ pub(crate) fn try_load_checkpoint_on_device(
     let (ffn_mult, actor_h3_blocks, critic_h3_blocks) = saved_meta
         .map(|a| (a.ffn_mult, a.actor_h3_blocks, a.critic_h3_blocks))
         .unwrap_or((2, 0, 1));
-    let cfg = RetaimNetConfig::new()
-        .with_d_model(d_model)
-        .with_n_heads(n_heads)
-        .with_n_layers(n_layers)
-        .with_use_relu_sq(use_relu_sq)
-        .with_ffn_mult(ffn_mult)
-        .with_actor_h3_blocks(actor_h3_blocks)
-        .with_critic_h3_blocks(critic_h3_blocks);
 
     let target_dtype = match precision {
         Some(spec) => parse_precision_dtype(spec)?,
@@ -346,11 +345,55 @@ pub(crate) fn try_load_checkpoint_on_device(
         let candidate = format!("{}.safetensors", ckpt_stem(ckpt_path));
         Path::new(&candidate).exists().then_some(candidate)
     };
+
+    if let Some(v7_meta) = saved_meta.and_then(|a| a.v7) {
+        let sp =
+            st_path.ok_or_else(|| format!("v7 checkpoint requires .safetensors: {ckpt_path}"))?;
+        if !Path::new(&sp).exists() {
+            return Err(format!("checkpoint file not found: {sp}"));
+        }
+        let cfg_v7 = RetaimNetV7Config::new()
+            .with_d_model(d_model)
+            .with_n_heads(n_heads)
+            .with_n_layers(n_layers)
+            .with_use_relu_sq(use_relu_sq)
+            .with_ffn_mult(ffn_mult)
+            .with_actor_h3_blocks(actor_h3_blocks)
+            .with_critic_h3_blocks(critic_h3_blocks)
+            .with_use_sheaf_bus(v7_meta.use_sheaf_bus)
+            .with_use_r0_hypernet(v7_meta.use_r0_hypernet)
+            .with_use_sheaf_sdpa(v7_meta.use_sheaf_sdpa)
+            .with_use_mini_evoformer(v7_meta.use_mini_evoformer)
+            .with_use_adt_modes(v7_meta.use_adt_modes)
+            .with_use_structured_heads(v7_meta.use_structured_heads)
+            .with_bus_channels(v7_meta.bus_channels)
+            .with_r0_d_model(v7_meta.r0_d_model)
+            .with_r0_n_heads(v7_meta.r0_n_heads)
+            .with_r0_n_layers(v7_meta.r0_n_layers)
+            .with_adt_num_modes(v7_meta.adt_num_modes);
+        return cfg_v7
+            .init(device)
+            .load_safetensors(&sp, target_dtype)
+            .map(LoadedModel::v7);
+    }
+
+    let cfg = RetaimNetConfig::new()
+        .with_d_model(d_model)
+        .with_n_heads(n_heads)
+        .with_n_layers(n_layers)
+        .with_use_relu_sq(use_relu_sq)
+        .with_ffn_mult(ffn_mult)
+        .with_actor_h3_blocks(actor_h3_blocks)
+        .with_critic_h3_blocks(critic_h3_blocks);
+
     if let Some(sp) = st_path {
         if !Path::new(&sp).exists() {
             return Err(format!("checkpoint file not found: {sp}"));
         }
-        return cfg.init(device).load_safetensors(&sp, target_dtype);
+        return cfg
+            .init(device)
+            .load_safetensors(&sp, target_dtype)
+            .map(LoadedModel::v6);
     }
 
     if !Path::new(ckpt_path).exists() {
@@ -361,6 +404,7 @@ pub(crate) fn try_load_checkpoint_on_device(
     catch_unwind(AssertUnwindSafe(|| {
         load_checkpoint_for_inference(&cfg, &ckpt_owned, device, precision_owned.as_deref())
     }))
+    .map(LoadedModel::v6)
     .map_err(|_| format!("failed to load legacy checkpoint {ckpt_path}"))
 }
 
@@ -576,7 +620,7 @@ impl SearchEvaluator for InferenceClient {
     }
 }
 
-/// Dedicated single-thread GPU/CPU inference server owning the sole `Device` and `RetaimNet`.
+/// Dedicated single-thread GPU/CPU inference server owning the sole `Device` and [`LoadedModel`].
 pub struct InferenceServer {
     tx: Arc<Mutex<Sender<EvalMsg>>>,
     worker: Option<JoinHandle<()>>,
@@ -588,7 +632,7 @@ impl InferenceServer {
     #[cfg(test)]
     pub fn spawn_with_init<F>(init_fn: F) -> Result<(Self, InferenceClient), String>
     where
-        F: FnOnce() -> Result<(Device, RetaimNet), String> + Send + 'static,
+        F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
     {
         Self::spawn_with_init_opts(false, init_fn)
     }
@@ -600,7 +644,7 @@ impl InferenceServer {
         init_fn: F,
     ) -> Result<(Self, InferenceClient), String>
     where
-        F: FnOnce() -> Result<(Device, RetaimNet), String> + Send + 'static,
+        F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
     {
         Self::spawn_with_init_opts_and_fatal(warm_oracle, None, init_fn)
     }
@@ -612,7 +656,7 @@ impl InferenceServer {
         init_fn: F,
     ) -> Result<(Self, InferenceClient), String>
     where
-        F: FnOnce() -> Result<(Device, RetaimNet), String> + Send + 'static,
+        F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -778,8 +822,8 @@ fn pad_in_place<T: Copy + Default>(buf: &mut Vec<T>, bsz: usize, padded_bsz: usi
     }
 }
 
-fn process_leaves_batch(
-    net: &RetaimNet,
+fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
+    net: &M,
     device: &Device,
     first: LeavesReq,
     rx: &Receiver<EvalMsg>,
@@ -869,7 +913,7 @@ fn process_leaves_batch(
 
 fn worker_loop(
     device: Device,
-    mut net: RetaimNet,
+    mut net: LoadedModel,
     rx: Receiver<EvalMsg>,
     warm_oracle: bool,
 ) -> bool {

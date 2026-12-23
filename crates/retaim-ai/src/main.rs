@@ -16,6 +16,7 @@ mod checkpoint;
 mod inference;
 mod koth;
 mod model;
+mod model_v7;
 mod search_nn;
 
 use std::env;
@@ -44,17 +45,18 @@ use serde_json::json;
 
 use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena, run_arena_with_eval};
 use crate::checkpoint::{
-    PresetConfig, SavedArchCfg, evaluate_generalization_suite, evaluate_generalization_suite_eval,
-    evaluate_net_with_pool, evaluate_net_with_pool_eval, load_checkpoint_for_inference,
-    load_meta_net_cfg, resolve_deck_pool,
+    PresetConfig, ResolvedModelConfig, SavedArchCfg, evaluate_generalization_suite,
+    evaluate_generalization_suite_eval, evaluate_net_with_pool, evaluate_net_with_pool_eval,
+    load_meta_net_cfg, load_model_for_inference, resolve_deck_pool,
 };
 #[cfg(test)]
 use crate::inference::warmup_net;
-use crate::inference::{SearchEvaluator, warmup_native_metal};
+use crate::inference::{DirectEvaluator, SearchEvaluator, warmup_native_metal};
 use crate::model::{
-    RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
+    RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
 };
+use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::search_nn::{
     BeliefSearchConfig, MAX_PARTICLES, OppDeckEvidence, belief_puct_search,
     belief_puct_search_blind_detailed_with_eval,
@@ -908,7 +910,7 @@ fn compute_adaptive_move_cap(
 }
 
 #[cfg(test)]
-fn warmup_inference_net(net: &RetaimNet, device: &Device) {
+fn warmup_inference_net<M: BurnSearchModel>(net: &M, device: &Device) {
     warmup_net(net, device);
 }
 
@@ -1630,8 +1632,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_neural_server_bot(
-    net: &RetaimNet,
+fn run_neural_server_bot<M: BurnSearchModel>(
+    net: &M,
     device: &Device,
     server_url: &str,
     room_id: Option<i64>,
@@ -1649,7 +1651,7 @@ fn run_neural_server_bot(
         device,
         search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
     );
-    let eval = crate::inference::DirectEvaluator(net, device);
+    let eval = DirectEvaluator(net, device);
     run_neural_server_bot_with_eval(
         &eval,
         server_url,
@@ -1805,13 +1807,25 @@ fn run_neural_server_bot_with_eval<E: SearchEvaluator>(
 }
 
 fn evaluate_belief_puct_vs_search(
-    net: &RetaimNet,
+    net: &LoadedModel,
     device: &Device,
     scfg: BeliefSearchConfig,
     num_games: usize,
     opp_depth: u8,
     deck_pool: &DeckPool,
 ) -> f32 {
+    let v6 = match net {
+        LoadedModel::V6(v6) => v6.as_ref(),
+        LoadedModel::V7(v7) => {
+            return evaluate_belief_puct_vs_search_eval(
+                &DirectEvaluator(v7.as_ref(), device),
+                scfg,
+                num_games,
+                opp_depth,
+                deck_pool,
+            );
+        }
+    };
     let mut wins = 0usize;
     let mut mask = [false; ACTION_SPACE_SIZE];
     for g in 0..num_games {
@@ -1836,7 +1850,7 @@ fn evaluate_belief_puct_vs_search(
                 let idx = belief_puct_search(
                     &REGISTRY_V2,
                     &game,
-                    net,
+                    v6,
                     device,
                     scfg.clone(),
                     (g as u32)
@@ -1994,52 +2008,95 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
     let golden_p = Path::new(golden_path);
     let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
     let meta = safetensors_metadata(&ckpt_hdr);
-    let d_model: usize = meta
-        .get("d_model")
-        .expect("checkpoint metadata missing d_model")
-        .parse()
-        .expect("invalid d_model");
-    let n_heads: usize = meta
-        .get("n_heads")
-        .expect("checkpoint metadata missing n_heads")
-        .parse()
-        .expect("invalid n_heads");
-    let n_layers: usize = meta
-        .get("n_layers")
-        .expect("checkpoint metadata missing n_layers")
-        .parse()
-        .expect("invalid n_layers");
-    let use_relu_sq = meta
-        .get("use_relu_sq")
-        .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
-    let ffn_mult: usize = meta
-        .get("ffn_mult")
-        .expect("checkpoint metadata missing ffn_mult")
-        .parse()
-        .expect("invalid ffn_mult");
-    let actor_h3_blocks: usize = meta
-        .get("actor_h3_blocks")
-        .expect("checkpoint metadata missing actor_h3_blocks")
-        .parse()
-        .expect("invalid actor_h3_blocks");
-    let critic_h3_blocks: usize = meta
-        .get("critic_h3_blocks")
-        .expect("checkpoint metadata missing critic_h3_blocks")
-        .parse()
-        .expect("invalid critic_h3_blocks");
+    let is_v7 = meta.get("arch").is_some_and(|a| a == ARCH_V7_NAME);
 
-    let net_cfg = RetaimNetConfig::new()
-        .with_d_model(d_model)
-        .with_n_heads(n_heads)
-        .with_n_layers(n_layers)
-        .with_use_relu_sq(use_relu_sq)
-        .with_ffn_mult(ffn_mult)
-        .with_actor_h3_blocks(actor_h3_blocks)
-        .with_critic_h3_blocks(critic_h3_blocks);
-    let net = net_cfg
-        .init(&cpu_device)
-        .load_safetensors(ckpt_path, target_dtype)
-        .unwrap_or_else(|e| panic!("failed to load safetensors {ckpt_path}: {e}"));
+    let (
+        net,
+        arch_tag,
+        d_model,
+        n_heads,
+        n_layers,
+        use_relu_sq,
+        ffn_mult,
+        actor_h3_blocks,
+        critic_h3_blocks,
+    ) = if is_v7 {
+        let cfg_v7 = RetaimNetV7Config::from_safetensors_meta(&meta, ckpt_path)
+            .unwrap_or_else(|e| panic!("failed to parse v7 safetensors metadata {ckpt_path}: {e}"));
+        let net_v7 = cfg_v7
+            .init(&cpu_device)
+            .load_safetensors(ckpt_path, target_dtype)
+            .unwrap_or_else(|e| panic!("failed to load v7 safetensors {ckpt_path}: {e}"));
+        (
+            LoadedModel::v7(net_v7),
+            ARCH_V7_NAME,
+            cfg_v7.d_model,
+            cfg_v7.n_heads,
+            cfg_v7.n_layers,
+            cfg_v7.use_relu_sq,
+            cfg_v7.ffn_mult,
+            cfg_v7.actor_h3_blocks,
+            cfg_v7.critic_h3_blocks,
+        )
+    } else {
+        let d_model: usize = meta
+            .get("d_model")
+            .expect("checkpoint metadata missing d_model")
+            .parse()
+            .expect("invalid d_model");
+        let n_heads: usize = meta
+            .get("n_heads")
+            .expect("checkpoint metadata missing n_heads")
+            .parse()
+            .expect("invalid n_heads");
+        let n_layers: usize = meta
+            .get("n_layers")
+            .expect("checkpoint metadata missing n_layers")
+            .parse()
+            .expect("invalid n_layers");
+        let use_relu_sq = meta
+            .get("use_relu_sq")
+            .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
+        let ffn_mult: usize = meta
+            .get("ffn_mult")
+            .expect("checkpoint metadata missing ffn_mult")
+            .parse()
+            .expect("invalid ffn_mult");
+        let actor_h3_blocks: usize = meta
+            .get("actor_h3_blocks")
+            .expect("checkpoint metadata missing actor_h3_blocks")
+            .parse()
+            .expect("invalid actor_h3_blocks");
+        let critic_h3_blocks: usize = meta
+            .get("critic_h3_blocks")
+            .expect("checkpoint metadata missing critic_h3_blocks")
+            .parse()
+            .expect("invalid critic_h3_blocks");
+
+        let net_cfg = RetaimNetConfig::new()
+            .with_d_model(d_model)
+            .with_n_heads(n_heads)
+            .with_n_layers(n_layers)
+            .with_use_relu_sq(use_relu_sq)
+            .with_ffn_mult(ffn_mult)
+            .with_actor_h3_blocks(actor_h3_blocks)
+            .with_critic_h3_blocks(critic_h3_blocks);
+        let net_v6 = net_cfg
+            .init(&cpu_device)
+            .load_safetensors(ckpt_path, target_dtype)
+            .unwrap_or_else(|e| panic!("failed to load safetensors {ckpt_path}: {e}"));
+        (
+            LoadedModel::v6(net_v6),
+            retaim_env::ARCH_NAME,
+            d_model,
+            n_heads,
+            n_layers,
+            use_relu_sq,
+            ffn_mult,
+            actor_h3_blocks,
+            critic_h3_blocks,
+        )
+    };
 
     let g_hdr = read_safetensors_header(golden_p).expect("read golden safetensors header");
     let (obs_shape, obs_v) = read_safetensors_tensor_f32(golden_p, &g_hdr, "actor_obs").unwrap();
@@ -2147,7 +2204,8 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
                 extra_msg.push_str(&format!(" owin_val={d:.2e}"));
             }
         }
-        let out_all = net.forward_all(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let (out_all, mode_probs_opt) =
+            net.forward_all_with_modes(obs_t, tok_t, eq_t, priv_t, msk_t);
         if g_hdr.json.get("v_oracle_logits").is_some() {
             let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "v_oracle_logits").unwrap();
             let g: Vec<f32> = out_all.v_oracle_logits.into_data().try_to_vec().unwrap();
@@ -2184,15 +2242,23 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
             let d = check_tensor_close("aux_char_surv", &g, &r, tol);
             extra_msg.push_str(&format!(" char_surv={d:.2e}"));
         }
+        if g_hdr.json.get("mode_probs").is_some()
+            && let Some(mp_t) = mode_probs_opt
+        {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "mode_probs").unwrap();
+            let g: Vec<f32> = mp_t.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("mode_probs", &g, &r, tol);
+            extra_msg.push_str(&format!(" mode_probs={d:.2e}"));
+        }
     }
 
     println!(
-        "[verify-parity] PASS ckpt={ckpt_path} d={d_model} h={n_heads} L={n_layers} relu_sq={use_relu_sq} ffn_mult={ffn_mult} a_h3={actor_h3_blocks} c_h3={critic_h3_blocks} B={bsz} tol={tol:.1e} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax=100%"
+        "[verify-parity] PASS arch={arch_tag} ckpt={ckpt_path} d={d_model} h={n_heads} L={n_layers} relu_sq={use_relu_sq} ffn_mult={ffn_mult} a_h3={actor_h3_blocks} c_h3={critic_h3_blocks} B={bsz} tol={tol:.1e} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax=100%"
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_net_config(
+fn resolve_model_config(
     ckpt: &str,
     d_model_arg: Option<usize>,
     n_heads_arg: Option<usize>,
@@ -2202,7 +2268,7 @@ fn resolve_net_config(
     actor_h3_arg: Option<usize>,
     critic_h3_arg: Option<usize>,
     preset_cfg: &PresetConfig,
-) -> RetaimNetConfig {
+) -> ResolvedModelConfig {
     let saved_arch: Option<SavedArchCfg> = load_meta_net_cfg(ckpt);
     let d_model = d_model_arg
         .or(saved_arch.map(|a| a.d_model))
@@ -2278,14 +2344,39 @@ fn resolve_net_config(
     }
     validate_model_dims(d_model, n_heads, n_layers);
     assert!(ffn_mult >= 1, "--ffn-mult must be >= 1, got {ffn_mult}");
-    RetaimNetConfig::new()
-        .with_d_model(d_model)
-        .with_n_heads(n_heads)
-        .with_n_layers(n_layers)
-        .with_use_relu_sq(use_relu_sq)
-        .with_ffn_mult(ffn_mult)
-        .with_actor_h3_blocks(actor_h3_blocks)
-        .with_critic_h3_blocks(critic_h3_blocks)
+    if let Some(v7_meta) = saved_arch.and_then(|a| a.v7) {
+        return ResolvedModelConfig::V7(
+            RetaimNetV7Config::new()
+                .with_d_model(d_model)
+                .with_n_heads(n_heads)
+                .with_n_layers(n_layers)
+                .with_use_relu_sq(use_relu_sq)
+                .with_ffn_mult(ffn_mult)
+                .with_actor_h3_blocks(actor_h3_blocks)
+                .with_critic_h3_blocks(critic_h3_blocks)
+                .with_use_sheaf_bus(v7_meta.use_sheaf_bus)
+                .with_use_r0_hypernet(v7_meta.use_r0_hypernet)
+                .with_use_sheaf_sdpa(v7_meta.use_sheaf_sdpa)
+                .with_use_mini_evoformer(v7_meta.use_mini_evoformer)
+                .with_use_adt_modes(v7_meta.use_adt_modes)
+                .with_use_structured_heads(v7_meta.use_structured_heads)
+                .with_bus_channels(v7_meta.bus_channels)
+                .with_r0_d_model(v7_meta.r0_d_model)
+                .with_r0_n_heads(v7_meta.r0_n_heads)
+                .with_r0_n_layers(v7_meta.r0_n_layers)
+                .with_adt_num_modes(v7_meta.adt_num_modes),
+        );
+    }
+    ResolvedModelConfig::V6(
+        RetaimNetConfig::new()
+            .with_d_model(d_model)
+            .with_n_heads(n_heads)
+            .with_n_layers(n_layers)
+            .with_use_relu_sq(use_relu_sq)
+            .with_ffn_mult(ffn_mult)
+            .with_actor_h3_blocks(actor_h3_blocks)
+            .with_critic_h3_blocks(critic_h3_blocks),
+    )
 }
 
 fn main() {
@@ -2377,7 +2468,7 @@ fn main() {
                 (gen_rep, wr_d2, wr_so_opt)
             } else {
                 let device = init_optimal_device();
-                let net_cfg = resolve_net_config(
+                let net_cfg = resolve_model_config(
                     &ckpt,
                     d_model_arg,
                     n_heads_arg,
@@ -2389,12 +2480,8 @@ fn main() {
                     &preset_cfg,
                 );
                 let precision_arg = arg_val(&args, "--precision");
-                let net = load_checkpoint_for_inference(
-                    &net_cfg,
-                    &ckpt,
-                    &device,
-                    precision_arg.as_deref(),
-                );
+                let net =
+                    load_model_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
                 let gen_rep =
                     evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
                 let wr_d2 =
@@ -2470,7 +2557,7 @@ fn main() {
             };
             let ckpt_arg = arg_val(&args, "--checkpoint");
             let bot_net_cfg = match ckpt_arg.as_deref() {
-                Some(ckpt) => resolve_net_config(
+                Some(ckpt) => resolve_model_config(
                     ckpt,
                     d_model_arg,
                     n_heads_arg,
@@ -2495,14 +2582,16 @@ fn main() {
                     let critic_h3_blocks = critic_h3_arg.unwrap_or(preset_cfg.critic_h3_blocks);
                     validate_model_dims(d_model, n_heads, n_layers);
                     assert!(ffn_mult >= 1, "--ffn-mult must be >= 1, got {ffn_mult}");
-                    RetaimNetConfig::new()
-                        .with_d_model(d_model)
-                        .with_n_heads(n_heads)
-                        .with_n_layers(n_layers)
-                        .with_use_relu_sq(use_relu_sq)
-                        .with_ffn_mult(ffn_mult)
-                        .with_actor_h3_blocks(actor_h3_blocks)
-                        .with_critic_h3_blocks(critic_h3_blocks)
+                    ResolvedModelConfig::V6(
+                        RetaimNetConfig::new()
+                            .with_d_model(d_model)
+                            .with_n_heads(n_heads)
+                            .with_n_layers(n_layers)
+                            .with_use_relu_sq(use_relu_sq)
+                            .with_ffn_mult(ffn_mult)
+                            .with_actor_h3_blocks(actor_h3_blocks)
+                            .with_critic_h3_blocks(critic_h3_blocks),
+                    )
                 }
             };
             let server =
@@ -2625,13 +2714,16 @@ fn main() {
                     let net_cfg = bot_net_cfg;
                     let precision_arg = arg_val(&args, "--precision");
                     let net = match ckpt_arg.as_deref() {
-                        Some(ckpt) => load_checkpoint_for_inference(
+                        Some(ckpt) => load_model_for_inference(
                             &net_cfg,
                             ckpt,
                             &device,
                             precision_arg.as_deref(),
                         ),
-                        None => net_cfg.init(&device),
+                        None => match net_cfg {
+                            ResolvedModelConfig::V6(c) => LoadedModel::v6(c.init(&device)),
+                            ResolvedModelConfig::V7(c) => LoadedModel::v7(c.init(&device)),
+                        },
                     };
                     run_neural_server_bot(
                         &net,
@@ -2834,7 +2926,7 @@ fn main() {
                 }
             } else {
                 let device = init_optimal_device();
-                let net_cfg_a = resolve_net_config(
+                let net_cfg_a = resolve_model_config(
                     &ckpt_a,
                     parse_arg(&args, "--d-model-a"),
                     parse_arg(&args, "--heads-a"),
@@ -2845,7 +2937,7 @@ fn main() {
                     parse_arg(&args, "--critic-h3-blocks-a"),
                     &preset_cfg,
                 );
-                let net_cfg_b = resolve_net_config(
+                let net_cfg_b = resolve_model_config(
                     &ckpt_b,
                     parse_arg(&args, "--d-model-b"),
                     parse_arg(&args, "--heads-b"),
@@ -2856,13 +2948,13 @@ fn main() {
                     parse_arg(&args, "--critic-h3-blocks-b"),
                     &preset_cfg,
                 );
-                let net_a = load_checkpoint_for_inference(
+                let net_a = load_model_for_inference(
                     &net_cfg_a,
                     &ckpt_a,
                     &device,
                     precision_arg.as_deref(),
                 );
-                let net_b = load_checkpoint_for_inference(
+                let net_b = load_model_for_inference(
                     &net_cfg_b,
                     &ckpt_b,
                     &device,

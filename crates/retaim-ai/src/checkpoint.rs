@@ -22,6 +22,7 @@ use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 
 use crate::inference::DirectEvaluator;
 use crate::model::{RetaimNet, RetaimNetConfig, read_safetensors_header, safetensors_metadata};
+use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 
 /// Architecture and default checkpoint stem presets shared across `eval`, `bot`, `arena`, and `koth`.
 #[derive(Clone, Debug)]
@@ -172,11 +173,11 @@ pub struct GeneralizationReport {
     pub unseen_synergy_wr: f32,
 }
 
-/// Evaluate an inference `RetaimNet` on a specific `DeckPool` using paired-seat duplicate matches
-/// (games `2*k` and `2*k+1` play identical matchups & RNG seeds from opposite seats),
-/// compacting GPU batches strictly to active model-turn games.
-pub fn evaluate_net_with_pool(
-    net: &RetaimNet,
+/// Evaluate an inference model (`RetaimNet`, `RetaimNetV7`, or `LoadedModel`) on a specific `DeckPool`
+/// using paired-seat duplicate matches (games `2*k` and `2*k+1` play identical matchups & RNG seeds
+/// from opposite seats), compacting GPU batches strictly to active model-turn games.
+pub fn evaluate_net_with_pool<M: BurnSearchModel>(
+    net: &M,
     infer_device: &Device,
     vs_search: bool,
     num_games: usize,
@@ -348,8 +349,8 @@ fn evaluate_net_with_env<E: SearchEvaluator>(
 
 /// Run the 3-split held-out generalization eval (`meta`, `mutated-meta`, `unseen-synergy`)
 /// using paired-seat duplicate matches.
-pub fn evaluate_generalization_suite(
-    net: &RetaimNet,
+pub fn evaluate_generalization_suite<M: BurnSearchModel>(
+    net: &M,
     infer_device: &Device,
     deck_pool: &DeckPool,
     games_per_split: usize,
@@ -432,6 +433,21 @@ pub fn save_checkpoint(net: &RetaimNet, path: &str) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedV7Meta {
+    pub use_sheaf_bus: bool,
+    pub use_r0_hypernet: bool,
+    pub use_sheaf_sdpa: bool,
+    pub use_mini_evoformer: bool,
+    pub use_adt_modes: bool,
+    pub use_structured_heads: bool,
+    pub bus_channels: usize,
+    pub r0_d_model: usize,
+    pub r0_n_heads: usize,
+    pub r0_n_layers: usize,
+    pub adt_num_modes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SavedArchCfg {
     pub d_model: usize,
     pub n_heads: usize,
@@ -440,11 +456,11 @@ pub struct SavedArchCfg {
     pub ffn_mult: usize,
     pub actor_h3_blocks: usize,
     pub critic_h3_blocks: usize,
+    pub v7: Option<SavedV7Meta>,
 }
 
 /// Fallible loader returning the full [`SavedArchCfg`] with fail-closed `vocab_hash` and
-/// v6.0-final `ffn_mult` / `actor_h3_blocks` / `critic_h3_blocks` metadata validation for
-/// `.safetensors` checkpoints.
+/// v6.0-final / v7.0 metadata validation for `.safetensors` checkpoints.
 pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, String> {
     let expected_hash = format!("{VOCAB_HASH:#018x}");
     let raw_stem = ckpt_stem(ckpt_path);
@@ -459,6 +475,32 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
     if let Some(st_path) = st_candidate {
         let hdr = read_safetensors_header(&st_path)?;
         let meta = safetensors_metadata(&hdr);
+        if meta.get("arch").is_some_and(|a| a == ARCH_V7_NAME) {
+            let v7_cfg =
+                RetaimNetV7Config::from_safetensors_meta(&meta, &st_path.to_string_lossy())?;
+            return Ok(Some(SavedArchCfg {
+                d_model: v7_cfg.d_model,
+                n_heads: v7_cfg.n_heads,
+                n_layers: v7_cfg.n_layers,
+                use_relu_sq: v7_cfg.use_relu_sq,
+                ffn_mult: v7_cfg.ffn_mult,
+                actor_h3_blocks: v7_cfg.actor_h3_blocks,
+                critic_h3_blocks: v7_cfg.critic_h3_blocks,
+                v7: Some(SavedV7Meta {
+                    use_sheaf_bus: v7_cfg.use_sheaf_bus,
+                    use_r0_hypernet: v7_cfg.use_r0_hypernet,
+                    use_sheaf_sdpa: v7_cfg.use_sheaf_sdpa,
+                    use_mini_evoformer: v7_cfg.use_mini_evoformer,
+                    use_adt_modes: v7_cfg.use_adt_modes,
+                    use_structured_heads: v7_cfg.use_structured_heads,
+                    bus_channels: v7_cfg.bus_channels,
+                    r0_d_model: v7_cfg.r0_d_model,
+                    r0_n_heads: v7_cfg.r0_n_heads,
+                    r0_n_layers: v7_cfg.r0_n_layers,
+                    adt_num_modes: v7_cfg.adt_num_modes,
+                }),
+            }));
+        }
         if let Some(sh) = meta.get("vocab_hash")
             && sh != &expected_hash
         {
@@ -508,6 +550,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                 ffn_mult,
                 actor_h3_blocks,
                 critic_h3_blocks,
+                v7: None,
             }));
         }
     }
@@ -549,6 +592,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                 ffn_mult,
                 actor_h3_blocks,
                 critic_h3_blocks,
+                v7: None,
             }));
         }
     }
@@ -586,6 +630,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
             ffn_mult,
             actor_h3_blocks,
             critic_h3_blocks,
+            v7: None,
         }));
     }
     Ok(None)
@@ -649,6 +694,47 @@ pub fn load_checkpoint_for_inference(
     }
     let net = load_checkpoint(cfg, path, device);
     net.cast_float_dtype(target_dtype)
+}
+
+/// Auto-dispatched model configuration resolved from checkpoint metadata + CLI flags.
+#[derive(Clone, Debug)]
+pub enum ResolvedModelConfig {
+    V6(RetaimNetConfig),
+    V7(RetaimNetV7Config),
+}
+
+/// Load a `v6` or `v7` checkpoint for live inference (`eval` / `bot` / `arena` / `koth`),
+/// auto-dispatching based on [`ResolvedModelConfig`].
+pub fn load_model_for_inference(
+    cfg: &ResolvedModelConfig,
+    path: &str,
+    device: &Device,
+    precision_override: Option<&str>,
+) -> LoadedModel {
+    match cfg {
+        ResolvedModelConfig::V6(v6_cfg) => LoadedModel::v6(load_checkpoint_for_inference(
+            v6_cfg,
+            path,
+            device,
+            precision_override,
+        )),
+        ResolvedModelConfig::V7(v7_cfg) => {
+            let target_dtype = match precision_override {
+                Some(spec) => parse_precision_dtype(spec).unwrap_or_else(|e| panic!("{e}")),
+                None => default_infer_dtype(),
+            };
+            let sp = if path.ends_with(".safetensors") {
+                path.to_string()
+            } else {
+                format!("{}.safetensors", ckpt_stem(path))
+            };
+            let net = v7_cfg
+                .init(device)
+                .load_safetensors(&sp, target_dtype)
+                .unwrap_or_else(|e| panic!("failed to load v7 safetensors checkpoint {sp}: {e}"));
+            LoadedModel::v7(net)
+        }
+    }
 }
 
 #[cfg(test)]

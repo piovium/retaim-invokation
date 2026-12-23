@@ -1380,13 +1380,22 @@ fn parse_upd_from_filename(path: &Path) -> Option<u64> {
     rest[..digits_len].parse::<u64>().ok()
 }
 
+fn default_tag_prefix(ckpt_path: &Path) -> &'static str {
+    let is_v7 = ckpt_path.exists()
+        && crate::model::read_safetensors_header(ckpt_path)
+            .ok()
+            .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
+            .is_some_and(|a| a == crate::model_v7::ARCH_V7_NAME);
+    if is_v7 { "v7" } else { "v6" }
+}
+
 fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<ResolvedModel, String> {
     if let Some(ref direct) = cfg.checkpoint {
         let upd_num = parse_upd_from_filename(direct);
-        let tag = cfg
-            .tag
-            .clone()
-            .unwrap_or_else(|| upd_num.map_or_else(|| "v6".to_string(), |u| format!("v6-u{u}")));
+        let prefix = default_tag_prefix(direct);
+        let tag = cfg.tag.clone().unwrap_or_else(|| {
+            upd_num.map_or_else(|| prefix.to_string(), |u| format!("{prefix}-u{u}"))
+        });
         return Ok(ResolvedModel {
             ckpt_path: direct.to_string_lossy().to_string(),
             tag,
@@ -1402,7 +1411,11 @@ fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<Resol
     let tmpl = cfg.checkpoint_template.to_string_lossy();
     let ckpt_path = tmpl.replace("{upd}", upd);
     let upd_num = upd.parse::<u64>().ok();
-    let tag = cfg.tag.clone().unwrap_or_else(|| format!("v6-u{upd}"));
+    let prefix = default_tag_prefix(Path::new(&ckpt_path));
+    let tag = cfg
+        .tag
+        .clone()
+        .unwrap_or_else(|| format!("{prefix}-u{upd}"));
     Ok(ResolvedModel {
         ckpt_path,
         tag,

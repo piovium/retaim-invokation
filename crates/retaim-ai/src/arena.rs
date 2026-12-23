@@ -26,7 +26,7 @@ use serde_json::json;
 
 use crate::checkpoint::argmax_masked;
 use crate::inference::{DirectEvaluator, SearchEvaluator};
-use crate::model::RetaimNet;
+use crate::model_v7::BurnSearchModel;
 use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence_eval};
 
 const MAX_STEPS_PER_GAME: u32 = 1200;
@@ -601,12 +601,12 @@ fn format_opt_f64(val: Option<f64>) -> String {
     }
 }
 
-/// Run a paired-mirror arena evaluation between `net_a` and `net_b`, print a summary table,
-/// and optionally write a structured JSON report to `cfg.out_path`.
-pub fn run_arena(
+/// Run a paired-mirror arena evaluation between `net_a` and `net_b` (`v6` or `v7`), print a
+/// summary table, and optionally write a structured JSON report to `cfg.out_path`.
+pub fn run_arena<MA: BurnSearchModel, MB: BurnSearchModel>(
     cfg: &ArenaConfig,
-    net_a: &RetaimNet,
-    net_b: &RetaimNet,
+    net_a: &MA,
+    net_b: &MB,
     device: &Device,
     deck_pool: &DeckPool,
     deck_pool_a: Option<&DeckPool>,
