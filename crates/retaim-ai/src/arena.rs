@@ -103,6 +103,7 @@ impl ArenaSideConfig {
             quantal_eps_pool: self.quantal_eps_pool,
             mps_prior_weight: self.mps_prior_weight,
             mps_prior_path: self.mps_prior_path.clone(),
+            ..BeliefSearchConfig::default()
         })
     }
 

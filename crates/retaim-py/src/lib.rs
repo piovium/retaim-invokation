@@ -6,6 +6,8 @@
 // plus `retaim-core` static LUTs/vocab tables directly to PyTorch.
 // Every Rayon/CPU-heavy entrypoint releases the GIL via `py.detach(...)`.
 
+mod blind_search;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use retaim_core::action::{ACTION_SPACE_SIZE, NUM_REROLL_PRESETS, PLAY_TARGETS_PER_CARD};
@@ -36,7 +38,7 @@ use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
 /// The caller must guarantee `ptr` points to a contiguous, writable allocation of at least `len`
 /// elements of type `T` that remains exclusively borrowed for the duration of this call (e.g. a
 /// pinned host PyTorch tensor not concurrently read/written by CUDA DMA).
-unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a mut [T]> {
+pub(crate) unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a mut [T]> {
     if len == 0 {
         return Ok(&mut []);
     }
@@ -57,7 +59,7 @@ unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyRes
 /// # Safety
 /// The caller must guarantee `ptr` points to a contiguous, readable allocation of at least `len`
 /// elements of type `T` that remains valid and unmutated for the duration of this call.
-unsafe fn slice_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a [T]> {
+pub(crate) unsafe fn slice_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a [T]> {
     if len == 0 {
         return Ok(&[]);
     }
@@ -790,8 +792,13 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ADV_SCALE_MIN", ADV_SCALE_MIN)?;
     m.add("ADV_SCALE_MAX", ADV_SCALE_MAX)?;
 
+    m.add("ROOT_BELIEF_STRIDE", retaim_search::ROOT_BELIEF_STRIDE)?;
+    m.add("LEAVES_STRIDE", retaim_search::LEAVES_STRIDE)?;
     m.add_class::<StepBufPtrs>()?;
     m.add_class::<PyBatchEnv>()?;
+    m.add_class::<blind_search::SearchIoPtrs>()?;
+    m.add_class::<blind_search::SearchStepOutPtrs>()?;
+    m.add_class::<blind_search::PyBatchBlindSearch>()?;
     m.add_function(wrap_pyfunction!(compute_gae_eor_hl_targets_ptrs, m)?)?;
     m.add_function(wrap_pyfunction!(dense_to_vocab_lut, m)?)?;
     m.add_function(wrap_pyfunction!(static_sem_table, m)?)?;

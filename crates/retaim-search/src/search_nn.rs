@@ -163,6 +163,10 @@ pub struct BeliefSearchConfig {
     /// Optional explicit path to an RMPS v1 binary; when `None` and `mps_prior_weight > 0.0`,
     /// auto-resolves `runs/mps_prior_chi8.bin`.
     pub mps_prior_path: Option<String>,
+    /// Disable the defensive 3-ply opponent-lethal guard (for unbiased ExIt training targets).
+    pub disable_def_guard: bool,
+    /// Maximum depth for bounded lethal DFS (`0` disables; defaults to `LETHAL_DFS_MAX_DEPTH = 9`).
+    pub max_lethal_depth: usize,
 }
 
 impl Default for BeliefSearchConfig {
@@ -189,6 +193,8 @@ impl Default for BeliefSearchConfig {
             quantal_eps_pool: 0.0,
             mps_prior_weight: 0.0,
             mps_prior_path: None,
+            disable_def_guard: false,
+            max_lethal_depth: LETHAL_DFS_MAX_DEPTH,
         }
     }
 }
@@ -4697,6 +4703,130 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     )
 }
 
+/// Training target bundle emitted by blind `SoTree` Expert Iteration search.
+#[derive(Clone, Debug)]
+pub struct SearchExitTarget {
+    pub decision: SearchDecision,
+    pub pi_exit: [f32; ACTION_SPACE_SIZE],
+    pub v_mix: f32,
+    pub policy_valid: bool,
+}
+
+fn masked_softmax_bits(
+    logits: &[f32; ACTION_SPACE_SIZE],
+    mask_bits: u128,
+) -> [f32; ACTION_SPACE_SIZE] {
+    let mut out = [0.0f32; ACTION_SPACE_SIZE];
+    let mut max_l = f32::NEG_INFINITY;
+    let mut scan = mask_bits;
+    let mut legal_cnt = 0usize;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        legal_cnt += 1;
+        if logits[a].is_finite() && logits[a] > max_l {
+            max_l = logits[a];
+        }
+    }
+    if legal_cnt == 0 {
+        return out;
+    }
+    if !max_l.is_finite() {
+        let u = 1.0 / (legal_cnt as f32);
+        let mut s = mask_bits;
+        while s != 0 {
+            let a = s.trailing_zeros() as usize;
+            s &= s - 1;
+            out[a] = u;
+        }
+        return out;
+    }
+    let mut sum_e = 0.0f32;
+    let mut s = mask_bits;
+    while s != 0 {
+        let a = s.trailing_zeros() as usize;
+        s &= s - 1;
+        if logits[a].is_finite() {
+            let e = (logits[a] - max_l).exp();
+            out[a] = e;
+            sum_e += e;
+        }
+    }
+    if sum_e > 0.0 && sum_e.is_finite() {
+        let inv = 1.0 / sum_e;
+        let mut s2 = mask_bits;
+        while s2 != 0 {
+            let a = s2.trailing_zeros() as usize;
+            s2 &= s2 - 1;
+            out[a] *= inv;
+        }
+    } else {
+        let u = 1.0 / (legal_cnt as f32);
+        let mut s2 = mask_bits;
+        while s2 != 0 {
+            let a = s2.trailing_zeros() as usize;
+            s2 &= s2 - 1;
+            out[a] = u;
+        }
+    }
+    out
+}
+
+fn forced_lethal_pi_exit(
+    lethal_idx: usize,
+    root_bits: u128,
+    legal_count: usize,
+) -> [f32; ACTION_SPACE_SIZE] {
+    let mut out = [0.0f32; ACTION_SPACE_SIZE];
+    if legal_count <= 1 {
+        out[lethal_idx] = 1.0;
+        return out;
+    }
+    out[lethal_idx] = 0.95;
+    let rem = 0.05 / ((legal_count - 1) as f32);
+    let mut s = root_bits;
+    while s != 0 {
+        let a = s.trailing_zeros() as usize;
+        s &= s - 1;
+        if a != lethal_idx {
+            out[a] = rem;
+        }
+    }
+    out
+}
+
+/// Blind ExIt search helper: forces `blind_opp_deck = true` and `evidence = None`
+/// (strictly public board/history extraction, zero hidden-info peeking).
+pub fn belief_puct_search_blind_exit_with_eval_cache<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    mut cfg: BeliefSearchConfig,
+    seed: u32,
+    c_scale: f32,
+    external_cache: Option<&mut MatchEvalCache>,
+) -> SearchExitTarget {
+    cfg.blind_opp_deck = true;
+    let (decision, target_opt) = belief_puct_search_core(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        None,
+        None,
+        None,
+        external_cache,
+        Some(c_scale),
+    );
+    target_opt.unwrap_or(SearchExitTarget {
+        v_mix: decision.root_v_pub,
+        pi_exit: [0.0; ACTION_SPACE_SIZE],
+        policy_valid: false,
+        decision,
+    })
+}
+
 /// Generic core of Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS accepting an optional
 /// match-scoped bounded [`MatchEvalCache`].
 #[allow(clippy::too_many_arguments)]
@@ -4711,11 +4841,39 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
     evidence: Option<&OppDeckEvidence>,
     external_cache: Option<&mut MatchEvalCache>,
 ) -> SearchDecision {
+    belief_puct_search_core(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+        external_cache,
+        None,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+    external_cache: Option<&mut MatchEvalCache>,
+    exit_c_scale: Option<f32>,
+) -> (SearchDecision, Option<SearchExitTarget>) {
     let mut root_bits = game.legal_action_bits(reg);
     if let Some(mb) = root_mask_bits {
         let inter = root_bits & mb;
         if inter == 0 {
-            return SearchDecision {
+            let decision = SearchDecision {
                 action_idx: IDX_DECLARE_END,
                 root_v_pub: 0.0,
                 best_q: 0.0,
@@ -4729,12 +4887,19 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                     ..SearchStats::default()
                 },
             };
+            let exit = exit_c_scale.map(|_| SearchExitTarget {
+                decision,
+                pi_exit: [0.0; ACTION_SPACE_SIZE],
+                v_mix: 0.0,
+                policy_valid: false,
+            });
+            return (decision, exit);
         }
         root_bits = inter;
     }
     let legal_count = root_bits.count_ones() as usize;
     if legal_count == 0 {
-        return SearchDecision {
+        let decision = SearchDecision {
             action_idx: IDX_DECLARE_END,
             root_v_pub: 0.0,
             best_q: 0.0,
@@ -4748,6 +4913,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                 ..SearchStats::default()
             },
         };
+        let exit = exit_c_scale.map(|_| SearchExitTarget {
+            decision,
+            pi_exit: [0.0; ACTION_SPACE_SIZE],
+            v_mix: 0.0,
+            policy_valid: false,
+        });
+        return (decision, exit);
     }
     let first_legal = root_bits.trailing_zeros() as usize;
     if legal_count == 1 {
@@ -4759,7 +4931,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
             prior: 1.0,
             ..SearchCandidate::default()
         };
-        return SearchDecision {
+        let decision = SearchDecision {
             action_idx: first_legal,
             root_v_pub: 0.0,
             best_q: 0.0,
@@ -4773,13 +4945,34 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                 ..SearchStats::default()
             },
         };
+        let exit = exit_c_scale.map(|_| {
+            let mut pi_exit = [0.0f32; ACTION_SPACE_SIZE];
+            pi_exit[first_legal] = 1.0;
+            SearchExitTarget {
+                decision,
+                pi_exit,
+                v_mix: 0.0,
+                policy_valid: false,
+            }
+        });
+        return (decision, exit);
     }
 
     let observer = game.state.current_actor().unwrap_or(0);
     // 1. Bounded iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, max 1024 nodes, hard 10 ms cap)
     //    covering Tune/Switch reachability, DeclareEnd summon kills (when opp declared end), and ∀ ChooseActive.
-    if let Some(lethal_idx) =
-        iterative_deepening_lethal_dfs(reg, game, observer, root_bits, deadline)
+    let lethal_depth = cfg.max_lethal_depth.min(LETHAL_DFS_MAX_DEPTH);
+    if lethal_depth > 0
+        && let Some(lethal_idx) = iterative_deepening_lethal_dfs_bounded(
+            reg,
+            game,
+            observer,
+            root_bits,
+            deadline,
+            lethal_depth,
+            LETHAL_DFS_MAX_NODES,
+            LETHAL_DFS_TIME_CAP_MS,
+        )
     {
         let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
         top_candidates[0] = SearchCandidate {
@@ -4789,7 +4982,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
             prior: 1.0,
             ..SearchCandidate::default()
         };
-        return SearchDecision {
+        let decision = SearchDecision {
             action_idx: lethal_idx,
             root_v_pub: 1.0,
             best_q: 1.0,
@@ -4803,6 +4996,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                 ..SearchStats::default()
             },
         };
+        let exit = exit_c_scale.map(|_| SearchExitTarget {
+            decision,
+            pi_exit: forced_lethal_pi_exit(lethal_idx, root_bits, legal_count),
+            v_mix: 1.0,
+            policy_valid: legal_count >= 2,
+        });
+        return (decision, exit);
     }
 
     // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
@@ -4865,6 +5065,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
     };
     let mut rpc_unique_evals: usize = 0;
     let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+    let raw_root_lp: [f32; ACTION_SPACE_SIZE];
     let mut root_belief = [0.0f32; PRIVILEGED_DIM];
     let root_v_pub: f32;
     let root_obs_hash: u64;
@@ -4886,6 +5087,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
             .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
         stats.gpu_evals = stats.gpu_evals.saturating_add(1);
         root_lp.copy_from_slice(&pvec[..ACTION_SPACE_SIZE]);
+        raw_root_lp = root_lp;
         root_v_pub = if pvec[ACTION_SPACE_SIZE].is_finite() {
             pvec[ACTION_SPACE_SIZE].clamp(-1.0, 1.0)
         } else {
@@ -5002,7 +5204,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
         };
         stats.stop_reason = "single_cand";
         stats.root_top1_p = 1.0;
-        return SearchDecision {
+        let decision = SearchDecision {
             action_idx: only_a,
             root_v_pub,
             best_q: root_v_pub,
@@ -5013,6 +5215,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
             top_len: 1,
             stats,
         };
+        let exit = exit_c_scale.map(|_| SearchExitTarget {
+            decision,
+            pi_exit: masked_softmax_bits(&raw_root_lp, root_bits),
+            v_mix: root_v_pub,
+            policy_valid: false,
+        });
+        return (decision, exit);
     }
     candidates.sort_by(|&(a1, _), &(a2, _)| {
         let l1 = if root_lp[a1].is_finite() {
@@ -5083,7 +5292,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
             };
             stats.stop_reason = "single_cand";
             stats.root_top1_p = 1.0;
-            return SearchDecision {
+            let decision = SearchDecision {
                 action_idx: only_a,
                 root_v_pub,
                 best_q: root_v_pub,
@@ -5094,6 +5303,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                 top_len: 1,
                 stats,
             };
+            let exit = exit_c_scale.map(|_| SearchExitTarget {
+                decision,
+                pi_exit: masked_softmax_bits(&raw_root_lp, root_bits),
+                v_mix: root_v_pub,
+                policy_valid: false,
+            });
+            return (decision, exit);
         }
     } else if !is_init_active {
         // Action-root nucleus pruning: keep top-k covering 99% cumulative prob or p >= 0.005,
@@ -5115,7 +5331,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
     // short-circuits to a 0-sim `def_guard_only` return when the sole survivor is a fast action.
     let n_root_edges = tree.edges.len();
     let mut def_penalized_edges: Vec<bool> = vec![false; n_root_edges];
-    if !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
+    if !cfg.disable_def_guard && !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
         let (verdicts, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
             reg,
             game,
@@ -5169,7 +5385,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                     ..SearchCandidate::default()
                 };
                 stats.stop_reason = "def_guard_only";
-                return SearchDecision {
+                let decision = SearchDecision {
                     action_idx: only_a,
                     root_v_pub,
                     best_q: root_v_pub,
@@ -5180,6 +5396,13 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
                     top_len: 1,
                     stats,
                 };
+                let exit = exit_c_scale.map(|_| SearchExitTarget {
+                    decision,
+                    pi_exit: masked_softmax_bits(&raw_root_lp, root_bits),
+                    v_mix: root_v_pub,
+                    policy_valid: false,
+                });
+                return (decision, exit);
             }
         }
     }
@@ -6131,7 +6354,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
         }
     }
 
-    SearchDecision {
+    let decision = SearchDecision {
         action_idx,
         root_v_pub,
         best_q,
@@ -6141,7 +6364,94 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
         top_candidates,
         top_len,
         stats,
-    }
+    };
+    let exit = exit_c_scale.map(|c_scale_raw| {
+        let c_scale = if c_scale_raw.is_finite() {
+            c_scale_raw
+        } else {
+            0.0
+        };
+        let mut total_visits = 0u32;
+        let mut visited_prior_sum = 0.0f32;
+        let mut weighted_q_sum = 0.0f32;
+        let mut re_i = tree.nodes[0].first_edge;
+        while re_i >= 0 {
+            let e = &tree.edges[re_i as usize];
+            if e.visits > 0 {
+                let p = if e.prior.is_finite() {
+                    e.prior.max(0.0)
+                } else {
+                    0.0
+                };
+                let q_raw = e.value_sum / (e.visits as f32);
+                let q = if q_raw.is_finite() {
+                    q_raw.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                total_visits = total_visits.saturating_add(e.visits);
+                visited_prior_sum += p;
+                weighted_q_sum += p * q;
+            }
+            re_i = e.next_edge;
+        }
+        if is_stochastic_root || is_init_active || total_visits == 0 {
+            return SearchExitTarget {
+                decision,
+                pi_exit: masked_softmax_bits(&raw_root_lp, root_bits),
+                v_mix: root_v_pub,
+                policy_valid: false,
+            };
+        }
+        let v_mix = if visited_prior_sum > 1e-6 {
+            let vm_raw = (root_v_pub + (total_visits as f32 / visited_prior_sum) * weighted_q_sum)
+                / (1.0 + total_visits as f32);
+            if vm_raw.is_finite() {
+                vm_raw.clamp(-1.0, 1.0)
+            } else {
+                root_v_pub
+            }
+        } else {
+            root_v_pub
+        };
+        let mut logits = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+        let mut scan = root_bits;
+        while scan != 0 {
+            let a = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let key = SemanticMoveKey::from_state_action(reg, &game.state, a);
+            let mut completed_q = v_mix;
+            let mut ei_s = tree.nodes[0].first_edge;
+            while ei_s >= 0 {
+                let e = &tree.edges[ei_s as usize];
+                if e.key == key {
+                    if e.visits > 0 {
+                        let cq_raw = e.value_sum / (e.visits as f32);
+                        completed_q = if cq_raw.is_finite() {
+                            cq_raw.clamp(-1.0, 1.0)
+                        } else {
+                            v_mix
+                        };
+                    }
+                    break;
+                }
+                ei_s = e.next_edge;
+            }
+            let base_lp = if raw_root_lp[a].is_finite() {
+                raw_root_lp[a]
+            } else {
+                -20.0
+            };
+            logits[a] = base_lp + c_scale * (completed_q - v_mix);
+        }
+        SearchExitTarget {
+            decision,
+            pi_exit: masked_softmax_bits(&logits, root_bits),
+            v_mix,
+            policy_valid: true,
+        }
+    });
+    (decision, exit)
 }
 
 #[cfg(test)]
@@ -10301,5 +10611,178 @@ mod tests {
             "second identical RPC hitting MatchEvalCache must report only root eval (1), not cumulative cache len ({})",
             cache.len()
         );
+    }
+
+    #[test]
+    fn blind_exit_target_simplex_symmetry_stochastic_and_zero_leak() {
+        struct BiasEval;
+        impl SearchEvaluator for BiasEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                let mut cnt = 0usize;
+                for (i, &m) in mask.iter().enumerate() {
+                    if m > 0.5 {
+                        out[i] = -((i % 5) as f32) * 0.25;
+                        cnt += 1;
+                    } else {
+                        out[i] = -1e9;
+                    }
+                }
+                let max_l = out[..ACTION_SPACE_SIZE]
+                    .iter()
+                    .copied()
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let sum_e: f32 = mask
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &m)| m > 0.5)
+                    .map(|(i, _)| (out[i] - max_l).exp())
+                    .sum();
+                let lse = max_l + sum_e.max(1e-9).ln();
+                if cnt > 0 {
+                    for (i, &m) in mask.iter().enumerate() {
+                        out[i] = if m > 0.5 { out[i] - lse } else { -1e9 };
+                    }
+                }
+                out[ACTION_SPACE_SIZE] = 0.15;
+                out
+            }
+
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                for r in 0..bsz {
+                    let mrow = &mask[r * ACTION_SPACE_SIZE..(r + 1) * ACTION_SPACE_SIZE];
+                    let orow = &mut out[r * LEAVES_STRIDE..(r + 1) * LEAVES_STRIDE];
+                    let n_leg = mrow.iter().filter(|&&m| m > 0.5).count().max(1);
+                    let lp = -(n_leg as f32).ln();
+                    for (i, &m) in mrow.iter().enumerate() {
+                        orow[i] = if m > 0.5 { lp } else { -1e9 };
+                    }
+                    orow[ACTION_SPACE_SIZE] = ((r as f32) * 0.07).sin() * 0.4;
+                }
+                out
+            }
+
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_v: &[f32],
+                _mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+            }
+        }
+
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            77,
+        )
+        .unwrap();
+        let cfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 4,
+            max_considered_actions: 6,
+            disable_def_guard: true,
+            max_lethal_depth: 5,
+            ..BeliefSearchConfig::default()
+        };
+
+        // 1. Stochastic mulligan root must set policy_valid = false and sum to 1.0 over legal bits.
+        let mull_t = belief_puct_search_blind_exit_with_eval_cache(
+            reg,
+            &game,
+            &BiasEval,
+            cfg.clone(),
+            11,
+            1.25,
+            None,
+        );
+        assert!(!mull_t.policy_valid);
+        let mull_sum: f32 = mull_t.pi_exit.iter().sum();
+        assert!((mull_sum - 1.0).abs() < 1e-4, "mull sum={mull_sum}");
+
+        // Advance to an Action phase decision.
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        let mut guard = 0;
+        while matches!(game.state.waiting, WaitingV2::RerollDice { .. }) && guard < 8 {
+            let bits_r = game.legal_action_bits(reg);
+            let a_r = bits_r.trailing_zeros() as usize;
+            if let Some(act) = Action::from_index(a_r, game.state.waiting.is_choose_active()) {
+                game.step_rl(reg, act);
+            }
+            guard += 1;
+        }
+        let obs_actor = game.state.current_actor().unwrap();
+        let opp = ((obs_actor & 1) ^ 1) as usize;
+        let bits = game.legal_action_bits(reg);
+
+        let t1 = belief_puct_search_blind_exit_with_eval_cache(
+            reg,
+            &game,
+            &BiasEval,
+            cfg.clone(),
+            123,
+            1.25,
+            None,
+        );
+        assert!(t1.policy_valid);
+        assert!((-1.0..=1.0).contains(&t1.v_mix));
+        let sum_pi: f32 = t1.pi_exit.iter().sum();
+        assert!((sum_pi - 1.0).abs() < 1e-4, "pi_exit sum={sum_pi}");
+        for (a, &p) in t1.pi_exit.iter().enumerate() {
+            if ((bits >> a) & 1) == 0 {
+                assert_eq!(p, 0.0, "illegal action {a} got nonzero prob");
+            }
+        }
+
+        // 2. Zero-leak invariance: mutate opponent hidden hand & pile cards completely.
+        let mut g_pert = game;
+        let alt_oid = 332020u32;
+        if let Some(alt_def) = reg.find_entity(alt_oid) {
+            let p_opp = &mut g_pert.state.players[opp];
+            for hi in p_opp.hands.as_mut_slice() {
+                hi.def_idx = alt_def;
+            }
+            for pi in p_opp.pile.as_mut_slice() {
+                pi.def_idx = alt_def;
+            }
+            for ip in p_opp.initial_pile_defs.as_mut_slice() {
+                *ip = alt_def;
+            }
+        }
+        let t2 = belief_puct_search_blind_exit_with_eval_cache(
+            reg, &g_pert, &BiasEval, cfg, 123, 1.25, None,
+        );
+        assert_eq!(t1.decision.action_idx, t2.decision.action_idx);
+        assert_eq!(t1.v_mix.to_bits(), t2.v_mix.to_bits());
+        for a in 0..ACTION_SPACE_SIZE {
+            assert_eq!(t1.pi_exit[a].to_bits(), t2.pi_exit[a].to_bits());
+        }
     }
 }

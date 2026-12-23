@@ -15,6 +15,7 @@ unused_imports = "deny"
 [dependencies]
 retaim-core = { path = "../retaim-core" }
 retaim-env = { path = "../retaim-env" }
+retaim-search = { path = "../retaim-search" }
 pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
 
 [profile.release]
