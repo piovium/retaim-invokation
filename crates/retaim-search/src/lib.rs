@@ -9,6 +9,7 @@
 
 pub mod evaluator;
 pub mod generated_cli;
+pub mod mps_prior;
 pub mod opp_card_prior;
 pub mod search_nn;
 
