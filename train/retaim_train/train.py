@@ -1206,6 +1206,8 @@ def _compute_v7_structured_aux_loss(
     lm: torch.Tensor,
     lm_denom: torch.Tensor,
     downside_tgt: torch.Tensor | None,
+    val_mask: torch.Tensor | None = None,
+    val_denom: torch.Tensor | None = None,
 ) -> torch.Tensor | None:
     """Compute optional `RetaimNetV7` structured auxiliary losses (strict zero-op `None` for v6)."""
     belief_static = getattr(out, "belief_static", None)
@@ -1221,6 +1223,9 @@ def _compute_v7_structured_aux_loss(
         nonlocal loss
         loss = term if loss is None else (loss + term)
 
+    vm = val_mask if val_mask is not None else lm
+    vd = val_denom if val_denom is not None else lm_denom
+
     if belief_static is not None:
         bs_h32 = F.smooth_l1_loss(belief_static[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
         bs_dice_row = (bs_h32 * belief_col_w).sum(dim=1)
@@ -1231,7 +1236,7 @@ def _compute_v7_structured_aux_loss(
 
     if v_jump is not None:
         v_jump_tgt = ret - v_old
-        _add(V7_V_JUMP_COEF * (((v_jump - v_jump_tgt).square() * lm).sum() / lm_denom))
+        _add(V7_V_JUMP_COEF * (((v_jump - v_jump_tgt).square() * vm).sum() / vd))
 
     if hji_cbf is not None:
         ds_tgt = (
@@ -1239,11 +1244,11 @@ def _compute_v7_structured_aux_loss(
             if downside_tgt is not None
             else torch.minimum(v_old, ret).unsqueeze(1).expand_as(hji_cbf)
         )
-        lm_col = lm.unsqueeze(1)
-        hji_scale = float(hji_cbf.shape[0]) / lm_denom
+        vm_col = vm.unsqueeze(1)
+        hji_scale = float(hji_cbf.shape[0]) / vd
         _add(
             V7_HJI_CBF_COEF
-            * expectile_loss(hji_cbf * lm_col, ds_tgt * lm_col, tau=V7_HJI_CBF_TAU)
+            * expectile_loss(hji_cbf * vm_col, ds_tgt * vm_col, tau=V7_HJI_CBF_TAU)
             * hji_scale
         )
 
@@ -1338,7 +1343,8 @@ def _compute_ppg_aux_loss(
         + bc_kl * ppg_beta_kl
     )
     v7_aux_loss = _compute_v7_structured_aux_loss(
-        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt
+        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
+        val_mask=val_mask, val_denom=val_denom,
     )
     if v7_aux_loss is not None:
         ppg_loss = ppg_loss + v7_aux_loss
@@ -1454,7 +1460,8 @@ def _compute_ppo_loss(
         + z_loss * Z_LOSS_COEF
     )
     v7_aux_loss = _compute_v7_structured_aux_loss(
-        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt
+        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
+        val_mask=val_mask, val_denom=val_denom,
     )
     if v7_aux_loss is not None:
         total_loss = total_loss + v7_aux_loss
