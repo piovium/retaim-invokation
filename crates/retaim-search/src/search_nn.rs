@@ -9235,7 +9235,21 @@ mod tests {
         );
 
         let t0 = Instant::now();
-        let kill7 = iterative_deepening_lethal_dfs(reg, &g7, 0, bits7, None);
+        let kill7 = if cfg!(debug_assertions) {
+            // Unoptimized debug CI runners can exceed 10ms wall-clock even with identical depth/nodes.
+            iterative_deepening_lethal_dfs_bounded(
+                reg,
+                &g7,
+                0,
+                bits7,
+                None,
+                LETHAL_DFS_MAX_DEPTH,
+                LETHAL_DFS_MAX_NODES,
+                250,
+            )
+        } else {
+            iterative_deepening_lethal_dfs(reg, &g7, 0, bits7, None)
+        };
         let dt7 = t0.elapsed();
         assert!(
             kill7.is_some(),
@@ -9243,7 +9257,20 @@ mod tests {
         );
 
         let t1 = Instant::now();
-        let kill8 = iterative_deepening_lethal_dfs(reg, &g8, 0, bits8, None);
+        let kill8 = if cfg!(debug_assertions) {
+            iterative_deepening_lethal_dfs_bounded(
+                reg,
+                &g8,
+                0,
+                bits8,
+                None,
+                LETHAL_DFS_MAX_DEPTH,
+                LETHAL_DFS_MAX_NODES,
+                250,
+            )
+        } else {
+            iterative_deepening_lethal_dfs(reg, &g8, 0, bits8, None)
+        };
         let dt8 = t1.elapsed();
         assert!(
             kill8.is_some(),
