@@ -627,7 +627,7 @@ pub fn run_codegen(root: &Path, args: &[String]) -> Result<(), String> {
             render_rust_schema(&spec)?,
         ),
         (
-            "crates/retaim-ai/src/generated_cli.rs",
+            "crates/retaim-search/src/generated_cli.rs",
             render_rust_cli(&spec),
         ),
         ("train/retaim_train/_schema.py", render_py_schema(&spec)?),

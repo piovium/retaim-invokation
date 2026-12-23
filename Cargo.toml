@@ -4,6 +4,7 @@ members = [
   "crates/retaim-build-info",
   "crates/retaim-core",
   "crates/retaim-env",
+  "crates/retaim-search",
   "crates/retaim-proto",
   "crates/retaim-ai",
   "crates/retaim-bench",
@@ -31,6 +32,7 @@ correctness = { level = "deny", priority = -1 }
 retaim-build-info = { path = "crates/retaim-build-info" }
 retaim-core = { path = "crates/retaim-core" }
 retaim-env = { path = "crates/retaim-env" }
+retaim-search = { path = "crates/retaim-search" }
 retaim-proto = { path = "crates/retaim-proto" }
 rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }

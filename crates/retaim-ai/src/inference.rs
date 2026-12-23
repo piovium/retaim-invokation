@@ -36,88 +36,23 @@ pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
 /// Maximum combined batch size for cross-room `Leaves` coalescing.
 pub const MAX_COALESCE_BATCH: usize = 64;
 
-/// Stride of each row returned by [`SearchEvaluator::eval_root_with_belief`].
-pub const ROOT_BELIEF_STRIDE: usize = ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM;
-/// Stride of each row returned by [`SearchEvaluator::eval_leaves`].
-pub const LEAVES_STRIDE: usize = ACTION_SPACE_SIZE + 1;
-/// Stride of each row returned by [`SearchEvaluator::eval_leaves_with_oracle`].
-pub const LEAVES_ORACLE_STRIDE: usize = ACTION_SPACE_SIZE + 2;
+#[cfg(test)]
+pub use retaim_search::evaluator::ROOT_BELIEF_STRIDE;
+pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEvaluator};
+
+/// Direct single-device Burn evaluator wrapping `(&RetaimNet, &Device)`.
+#[derive(Clone, Copy)]
+pub struct DirectEvaluator<'a>(pub &'a RetaimNet, pub &'a Device);
 
 /// Smallest pre-warmed bucket >= `bsz` (on GPU backends); unpadded `bsz` on CPU backends.
 #[inline]
 pub const fn eval_batch_bucket(bsz: usize) -> usize {
     if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
-        if bsz <= 1 {
-            1
-        } else if bsz <= 8 {
-            8
-        } else if bsz <= 16 {
-            16
-        } else if bsz <= 24 {
-            24
-        } else if bsz <= 32 {
-            32
-        } else if bsz <= 48 {
-            48
-        } else if bsz <= 64 {
-            64
-        } else {
-            bsz
-        }
+        retaim_search::evaluator::eval_batch_bucket_gpu(bsz)
     } else if bsz == 0 {
         1
     } else {
         bsz
-    }
-}
-
-/// Abstract neural evaluator consumed by SO-ISMCTS search and live bot fallback policy.
-///
-/// Deliberately does *not* require `Send + Sync` so direct `(&RetaimNet, &Device)` references
-/// continue to work on backends where `Device` or `RetaimNet` is not `Sync`, while
-/// [`InferenceClient`] is `Clone + Send + Sync` for multi-room concurrent serving.
-pub trait SearchEvaluator {
-    /// Evaluate a single root state returning `ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM` floats:
-    /// `[log_probs (122), v_pub (1), belief (64)]`.
-    fn eval_root_with_belief(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32])
-    -> Vec<f32>;
-
-    /// Evaluate `bsz` unpadded leaf states, returning `bsz * (ACTION_SPACE_SIZE + 1)` floats:
-    /// per row `[log_probs (122), v_pub (1)]`.
-    fn eval_leaves(
-        &self,
-        obs: &[f32],
-        tok: &[i32],
-        eq: &[i32],
-        mask: &[f32],
-        bsz: usize,
-    ) -> Vec<f32>;
-
-    /// Evaluate `bsz` unpadded leaf states with privileged oracle features, returning
-    /// `bsz * (ACTION_SPACE_SIZE + 2)` floats: per row `[log_probs (122), p_win (1), o_win (1)]`.
-    fn eval_leaves_with_oracle(
-        &self,
-        obs: &[f32],
-        tok: &[i32],
-        eq: &[i32],
-        priv_v: &[f32],
-        mask: &[f32],
-        bsz: usize,
-    ) -> Vec<f32>;
-
-    /// Evaluate a single state for policy fallback, returning `(log_probs[122], v_pub)`.
-    fn eval_policy_and_value(
-        &self,
-        obs: &[f32],
-        tok: &[i32],
-        eq: &[i32],
-        mask: &[f32],
-    ) -> (Vec<f32>, f32) {
-        let row = self.eval_leaves(obs, tok, eq, mask, 1);
-        let value = row[ACTION_SPACE_SIZE];
-        let mut log_probs = row;
-        log_probs.truncate(ACTION_SPACE_SIZE);
-        (log_probs, value)
     }
 }
 
@@ -328,7 +263,12 @@ fn run_leaves_with_oracle(
     out
 }
 
-impl SearchEvaluator for (&RetaimNet, &Device) {
+impl SearchEvaluator for DirectEvaluator<'_> {
+    #[inline]
+    fn uses_gpu_buckets(&self) -> bool {
+        cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
+    }
+
     fn eval_root_with_belief(
         &self,
         obs: &[f32],
@@ -550,6 +490,11 @@ impl InferenceClient {
 }
 
 impl SearchEvaluator for InferenceClient {
+    #[inline]
+    fn uses_gpu_buckets(&self) -> bool {
+        cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
+    }
+
     fn eval_root_with_belief(
         &self,
         obs: &[f32],
@@ -1082,7 +1027,7 @@ mod tests {
         let ref_net = cfg.init(&ref_device);
         let (server, client, tmp_dir) = spawn_server_from_ref("all_paths", &ref_net, &cfg);
 
-        let direct = (&ref_net, &ref_device);
+        let direct = DirectEvaluator(&ref_net, &ref_device);
 
         // 1. Root with belief
         let (obs1, tok1, eq1, _, msk1) = make_synthetic_inputs(1, 1);
@@ -1135,7 +1080,7 @@ mod tests {
             .with_n_layers(1);
         let ref_device = Device::default();
         let ref_net = cfg.init(&ref_device);
-        let direct = (&ref_net, &ref_device);
+        let direct = DirectEvaluator(&ref_net, &ref_device);
 
         let (server, client, tmp_dir) = spawn_server_from_ref("coalesce", &ref_net, &cfg);
 

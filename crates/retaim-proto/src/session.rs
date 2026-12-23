@@ -43,14 +43,7 @@ use crate::client::DeckPayload;
 use crate::entity_vars::{reconcile_char_extra_vars, reconcile_entity_vars};
 use crate::pb;
 
-/// Wire-derived Arcane Legend location constraint for opponent's hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum OppLegendHint {
-    #[default]
-    Unconstrained,
-    OnlyHandSlot(usize),
-    Impossible,
-}
+pub use retaim_core::v2::types::OppLegendHint;
 
 #[inline]
 fn pb_dice_to_pool_lane(d: i32) -> Option<usize> {

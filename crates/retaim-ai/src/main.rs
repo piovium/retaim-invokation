@@ -13,11 +13,9 @@
 
 mod arena;
 mod checkpoint;
-mod generated_cli;
 mod inference;
 mod koth;
 mod model;
-mod opp_card_prior;
 mod search_nn;
 
 use std::env;
@@ -60,6 +58,7 @@ use crate::search_nn::{
     BeliefSearchConfig, MAX_PARTICLES, OppDeckEvidence, belief_puct_search,
     belief_puct_search_blind_detailed_with_eval,
 };
+use retaim_search::generated_cli;
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -1685,7 +1684,7 @@ fn run_neural_server_bot(
         deadline
     });
 
-    let eval = (net, device);
+    let eval = crate::inference::DirectEvaluator(net, device);
     let mut match_no = 0usize;
     loop {
         if shutdown_requested.load(Ordering::SeqCst) {

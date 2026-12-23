@@ -19,6 +19,7 @@ wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
 retaim-build-info = { workspace = true }
 retaim-core = { workspace = true }
 retaim-env = { workspace = true }
+retaim-search = { workspace = true }
 retaim-proto = { workspace = true }
 rayon = { workspace = true }
 serde_json = { workspace = true }

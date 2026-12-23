@@ -1153,7 +1153,7 @@ Options:
 {}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
   -h, --help                   Show this help message and exit",
-        crate::generated_cli::SEARCH_USAGE_LINES
+        retaim_search::generated_cli::SEARCH_USAGE_LINES
     );
 }
 
@@ -1304,12 +1304,12 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     dro_beta: cfg.dro_beta,
                     ..BeliefSearchConfig::default()
                 };
-                let val_opt = if crate::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
+                let val_opt = if retaim_search::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
                     Some(require_flag_val(args, &mut i, other)?)
                 } else {
                     None
                 };
-                if crate::generated_cli::apply_search_flag(
+                if retaim_search::generated_cli::apply_search_flag(
                     &mut tmp_scfg,
                     other,
                     "",

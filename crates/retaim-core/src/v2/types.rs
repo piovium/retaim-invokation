@@ -1027,3 +1027,12 @@ pub mod common_id {
     pub const LUNAR_SYMPHONY: u32 = 211;
     pub const SATIATED: u32 = 303300;
 }
+
+/// Wire-derived Arcane Legend location constraint for opponent's hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OppLegendHint {
+    #[default]
+    Unconstrained,
+    OnlyHandSlot(usize),
+    Impossible,
+}

@@ -1,0 +1,104 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Backend-agnostic neural evaluator trait consumed by SO-ISMCTS search and live bot policies.
+// Shared across Burn (`retaim-ai`), PyTorch CUDA (`retaim-py`), and native Metal backends.
+
+use retaim_core::action::ACTION_SPACE_SIZE;
+use retaim_core::encoder::PRIVILEGED_DIM;
+
+/// Stride of each row returned by [`SearchEvaluator::eval_root_with_belief`].
+pub const ROOT_BELIEF_STRIDE: usize = ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM;
+/// Stride of each row returned by [`SearchEvaluator::eval_leaves`].
+pub const LEAVES_STRIDE: usize = ACTION_SPACE_SIZE + 1;
+/// Stride of each row returned by [`SearchEvaluator::eval_leaves_with_oracle`].
+pub const LEAVES_ORACLE_STRIDE: usize = ACTION_SPACE_SIZE + 2;
+
+/// Smallest pre-warmed GPU batch bucket >= `bsz` (matches `[1, 8, 16, 24, 32, 48, 64]`).
+#[inline]
+pub const fn eval_batch_bucket_gpu(bsz: usize) -> usize {
+    if bsz <= 1 {
+        1
+    } else if bsz <= 8 {
+        8
+    } else if bsz <= 16 {
+        16
+    } else if bsz <= 24 {
+        24
+    } else if bsz <= 32 {
+        32
+    } else if bsz <= 48 {
+        48
+    } else if bsz <= 64 {
+        64
+    } else {
+        bsz
+    }
+}
+
+/// Abstract neural evaluator consumed by SO-ISMCTS search and live bot fallback policy.
+///
+/// Deliberately does *not* require `Send + Sync` so direct `(&RetaimNet, &Device)` references
+/// continue to work on backends where `Device` or `RetaimNet` is not `Sync`, while centralized
+/// inference clients can implement `Clone + Send + Sync` for multi-room concurrent serving.
+pub trait SearchEvaluator {
+    /// Whether the backend pads leaf batches to GPU buckets (e.g. Metal/CUDA/WGPU).
+    #[inline]
+    fn uses_gpu_buckets(&self) -> bool {
+        false
+    }
+
+    /// Preferred padded batch bucket size for leaf evaluations (defaults to unpadded `bsz.max(1)`).
+    /// GPU backends override this with [`eval_batch_bucket_gpu`] to stay on pre-warmed shapes.
+    #[inline]
+    fn batch_bucket(&self, bsz: usize) -> usize {
+        if self.uses_gpu_buckets() {
+            eval_batch_bucket_gpu(bsz)
+        } else {
+            bsz.max(1)
+        }
+    }
+
+    /// Evaluate a single root state returning `ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM` floats:
+    /// `[log_probs (122), v_pub (1), belief (64)]`.
+    fn eval_root_with_belief(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32])
+    -> Vec<f32>;
+
+    /// Evaluate `bsz` unpadded leaf states, returning `bsz * (ACTION_SPACE_SIZE + 1)` floats:
+    /// per row `[log_probs (122), v_pub (1)]`.
+    fn eval_leaves(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32>;
+
+    /// Evaluate `bsz` unpadded leaf states with privileged oracle features, returning
+    /// `bsz * (ACTION_SPACE_SIZE + 2)` floats: per row `[log_probs (122), p_win (1), o_win (1)]`.
+    fn eval_leaves_with_oracle(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32>;
+
+    /// Evaluate a single state for policy fallback, returning `(log_probs[122], v_pub)`.
+    fn eval_policy_and_value(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+    ) -> (Vec<f32>, f32) {
+        let row = self.eval_leaves(obs, tok, eq, mask, 1);
+        let value = row[ACTION_SPACE_SIZE];
+        let mut log_probs = row;
+        log_probs.truncate(ACTION_SPACE_SIZE);
+        (log_probs, value)
+    }
+}

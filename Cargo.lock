@@ -5489,6 +5489,7 @@ dependencies = [
  "retaim-core",
  "retaim-env",
  "retaim-proto",
+ "retaim-search",
  "serde_json",
 ]
 
@@ -5536,6 +5537,14 @@ dependencies = [
  "retaim-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "retaim-search"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "retaim-core",
 ]
 
 [[package]]
