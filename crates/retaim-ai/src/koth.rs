@@ -17,7 +17,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -93,6 +93,8 @@ const BACKOFF_MAX_MS: u64 = 60_000;
 const BACKOFF_JITTER_MS: u64 = 3_000;
 const SERVER_RETRY_SECS: u64 = 15;
 const HEALTHY_SESSION_SECS: u64 = 60;
+const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const HOT_RELOAD_REOPEN_DELAY: Duration = Duration::from_millis(250);
 const RELOAD_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_DEREF_DEPTH: usize = 64;
 
@@ -1569,6 +1571,10 @@ fn update_slot_blind_box(
     }
 }
 
+fn should_fast_refresh_for_reload(was_in_match: bool, epoch_before: u64, epoch_after: u64) -> bool {
+    !was_in_match && epoch_after != epoch_before
+}
+
 struct SharedState {
     shutdown: AtomicBool,
     shutdown_lock: Mutex<()>,
@@ -1578,6 +1584,7 @@ struct SharedState {
     reclaim_handle: Mutex<Option<thread::JoinHandle<()>>>,
     in_match_flags: HashMap<usize, Arc<AtomicBool>>,
     active_blind_slots: Mutex<HashSet<usize>>,
+    reload_epoch: AtomicU64,
     deployed_model: Mutex<DeployedState>,
     stolen_lock: Mutex<()>,
 }
@@ -1801,31 +1808,37 @@ fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Res
     write_slot_deck_atomic(slot_deck_path, &seed)
 }
 
-fn maybe_hot_reload(
+fn maybe_hot_reload_with_log(
     cfg: &KothConfig,
     upd_path: &Path,
     preset_cfg: &PresetConfig,
     shared: &SharedState,
     client: &InferenceClient,
-    logger: &SlotLogger,
-) -> ResolvedModel {
+    log: impl Fn(&str),
+) -> (ResolvedModel, bool) {
     if cfg.checkpoint.is_some() {
-        return shared
-            .deployed_model
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .model
-            .clone();
-    }
-    let desired = match resolve_checkpoint_and_tag(cfg, upd_path) {
-        Ok(m) => m,
-        Err(_) => {
-            return shared
+        return (
+            shared
                 .deployed_model
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .model
-                .clone();
+                .clone(),
+            false,
+        );
+    }
+    let desired = match resolve_checkpoint_and_tag(cfg, upd_path) {
+        Ok(m) => m,
+        Err(_) => {
+            return (
+                shared
+                    .deployed_model
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .model
+                    .clone(),
+                false,
+            );
         }
     };
     let mut deployed = shared
@@ -1834,7 +1847,7 @@ fn maybe_hot_reload(
         .unwrap_or_else(|e| e.into_inner());
     if deployed.model.ckpt_path == desired.ckpt_path {
         deployed.last_failed = None;
-        return deployed.model.clone();
+        return (deployed.model.clone(), false);
     }
     let desired_path = Path::new(&desired.ckpt_path);
     let (mtime, len) = file_sig(desired_path);
@@ -1842,12 +1855,12 @@ fn maybe_hot_reload(
     if let Some(ref fail) = deployed.last_failed
         && fail.should_skip(desired_path, mtime, len, now)
     {
-        return deployed.model.clone();
+        return (deployed.model.clone(), false);
     }
     let arch = match resolve_arch_for_checkpoint(&desired.ckpt_path, preset_cfg) {
         Ok(a) => a,
         Err(e) => {
-            logger.log(&format!(
+            log(&format!(
                 "Hot-reload rejected for {} ({e}); keeping {} (cooldown {}s)",
                 desired.ckpt_path,
                 deployed.model.ckpt_path,
@@ -1859,10 +1872,10 @@ fn maybe_hot_reload(
                 len,
                 retry_after: now + RELOAD_FAIL_COOLDOWN,
             });
-            return deployed.model.clone();
+            return (deployed.model.clone(), false);
         }
     };
-    logger.log(&format!(
+    log(&format!(
         "Hot-reloading checkpoint {} (tag={})...",
         desired.ckpt_path, desired.tag
     ));
@@ -1875,16 +1888,17 @@ fn maybe_hot_reload(
         cfg.precision.as_deref(),
     ) {
         Ok(()) => {
-            logger.log(&format!(
+            log(&format!(
                 "Hot-reload complete: {} (tag={})",
                 desired.ckpt_path, desired.tag
             ));
             deployed.model = desired.clone();
             deployed.last_failed = None;
-            desired
+            shared.reload_epoch.fetch_add(1, Ordering::SeqCst);
+            (desired, true)
         }
         Err(e) => {
-            logger.log(&format!(
+            log(&format!(
                 "Hot-reload FAILED for {} ({e}); keeping {} (cooldown {}s)",
                 desired.ckpt_path,
                 deployed.model.ckpt_path,
@@ -1896,9 +1910,27 @@ fn maybe_hot_reload(
                 len,
                 retry_after: Instant::now() + RELOAD_FAIL_COOLDOWN,
             });
-            deployed.model.clone()
+            (deployed.model.clone(), false)
         }
     }
+}
+
+fn maybe_hot_reload(
+    cfg: &KothConfig,
+    upd_path: &Path,
+    preset_cfg: &PresetConfig,
+    shared: &SharedState,
+    client: &InferenceClient,
+    logger: &SlotLogger,
+) -> ResolvedModel {
+    let (model, reloaded) =
+        maybe_hot_reload_with_log(cfg, upd_path, preset_cfg, shared, client, |msg| {
+            logger.log(msg);
+        });
+    if reloaded {
+        shared.reclaim_idle_rooms("Hot-reload checkpoint updated");
+    }
+    model
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1967,6 +1999,7 @@ fn run_slot_loop(
             break;
         }
         let model = maybe_hot_reload(cfg, &upd_path, preset_cfg, shared, client, logger);
+        let epoch_before = shared.reload_epoch.load(Ordering::SeqCst);
         if !client.is_alive() {
             logger.log("FATAL: inference worker died; shutting down KOTH and reclaiming rooms.");
             shared.trigger_shutdown();
@@ -2044,6 +2077,7 @@ fn run_slot_loop(
 
         match_no += 1;
         let slot_active_room = Arc::clone(shared);
+        let in_match_for_create = Arc::clone(in_match);
         let room_cfg = LiveRoomConfig {
             server_url: &cfg.server_url,
             room_id: None,
@@ -2067,6 +2101,19 @@ fn run_slot_loop(
             in_match,
             &shared.shutdown,
             |handle, rid| {
+                if !slot_active_room.is_stopping()
+                    && slot_active_room.reload_epoch.load(Ordering::SeqCst) != epoch_before
+                    && !in_match_for_create.load(Ordering::SeqCst)
+                    && matches!(
+                        handle.delete_if_waiting(),
+                        Ok(DeleteRoomOutcome::Deleted | DeleteRoomOutcome::NotFound)
+                    )
+                {
+                    logger.log(&format!(
+                        "Deleted freshly opened stale-title room #{rid} for hot-reload refresh."
+                    ));
+                    return;
+                }
                 let displaced = slot_active_room
                     .active_rooms
                     .lock()
@@ -2100,6 +2147,11 @@ fn run_slot_loop(
             },
         );
         let session_duration = session_started.elapsed();
+        let refreshed_for_reload = should_fast_refresh_for_reload(
+            outcome.was_in_match,
+            epoch_before,
+            shared.reload_epoch.load(Ordering::SeqCst),
+        );
 
         let mut extracted_ok = false;
         if let Some(ref gamelog_json) = outcome.game_log_json
@@ -2272,6 +2324,11 @@ fn run_slot_loop(
                 "fetch_game_log skipped/unavailable for room #{room_id} (outcome={}, exit_ok={}, err={:?})",
                 outcome.outcome, outcome.exit_ok, outcome.error
             ));
+        } else if refreshed_for_reload && !shared.is_stopping() {
+            logger.log(&format!(
+                "Idle room {:?} refreshed for hot-reload; reopening immediately.",
+                outcome.room_id
+            ));
         } else if !outcome.was_in_match
             && !outcome.exit_ok
             && (!is_not_found_404(outcome.error.as_deref())
@@ -2304,7 +2361,12 @@ fn run_slot_loop(
             || (outcome.saw_conflict_409 && !extracted_ok && !outcome.exit_ok)
             || rapid_pre_match_err;
 
-        if healthy {
+        if refreshed_for_reload {
+            no_room_backoff_attempts = 0;
+            if !shared.sleep_interruptible(HOT_RELOAD_REOPEN_DELAY) {
+                break;
+            }
+        } else if healthy {
             no_room_backoff_attempts = 0;
             let delay = if outcome.exit_ok {
                 Duration::from_millis(1500)
@@ -2440,6 +2502,7 @@ pub fn run_koth_server(args: &[String]) {
         reclaim_handle: Mutex::new(None),
         in_match_flags,
         active_blind_slots: Mutex::new(cfg.hide_deck_slots.clone()),
+        reload_epoch: AtomicU64::new(0),
         deployed_model: Mutex::new(DeployedState {
             model: initial_model.clone(),
             last_failed: None,
@@ -2521,6 +2584,51 @@ pub fn run_koth_server(args: &[String]) {
         cfg.max_blind_box_rooms
     );
     let _ = std::io::stdout().flush();
+
+    let reload_watcher: Option<thread::JoinHandle<()>> = if cfg.checkpoint.is_none() {
+        let cfg_w = cfg.clone();
+        let upd_path_w = upd_path.clone();
+        let preset_w = preset_cfg.clone();
+        let shared_w = Arc::clone(&shared);
+        let client_w = infer_client.clone();
+        Some(
+            thread::Builder::new()
+                .name("koth-hot-reload".to_string())
+                .spawn(move || {
+                    while !shared_w.is_stopping() && client_w.is_alive() {
+                        if !shared_w.sleep_interruptible(HOT_RELOAD_POLL_INTERVAL) {
+                            break;
+                        }
+                        if !client_w.is_alive() {
+                            break;
+                        }
+                        let (model, reloaded) = maybe_hot_reload_with_log(
+                            &cfg_w,
+                            &upd_path_w,
+                            &preset_w,
+                            &shared_w,
+                            &client_w,
+                            |msg| {
+                                println!("[{}] [hot-reload] {msg}", iso_timestamp_now());
+                                let _ = std::io::stdout().flush();
+                            },
+                        );
+                        if reloaded {
+                            println!(
+                                "[{}] [hot-reload] Refreshing idle waiting rooms for hot-reload (tag={})...",
+                                iso_timestamp_now(),
+                                model.tag
+                            );
+                            let _ = std::io::stdout().flush();
+                            shared_w.reclaim_idle_rooms("Hot-reload checkpoint updated");
+                        }
+                    }
+                })
+                .expect("failed to spawn KOTH hot-reload watcher thread"),
+        )
+    } else {
+        None
+    };
 
     let mut handles = Vec::with_capacity(cfg.slots.len());
     for &slot in &cfg.slots {
@@ -2605,6 +2713,9 @@ pub fn run_koth_server(args: &[String]) {
 
     for h in handles {
         let _ = h.join();
+    }
+    if let Some(wh) = reload_watcher {
+        let _ = wh.join();
     }
     if let Some(jh) = shared
         .reclaim_handle
@@ -3127,6 +3238,7 @@ mod tests {
             reclaim_handle: Mutex::new(None),
             in_match_flags: HashMap::new(),
             active_blind_slots: Mutex::new(HashSet::new()),
+            reload_epoch: AtomicU64::new(0),
             deployed_model: Mutex::new(DeployedState {
                 model: ResolvedModel {
                     ckpt_path: String::new(),
@@ -3214,6 +3326,29 @@ mod tests {
             "shutdown wakeup must not wait full poll interval"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_reload_fast_refresh_skips_in_match_and_unchanged_epoch() {
+        assert!(!should_fast_refresh_for_reload(false, 0, 0));
+        assert!(!should_fast_refresh_for_reload(true, 0, 0));
+        assert!(!should_fast_refresh_for_reload(true, 0, 1));
+        assert!(should_fast_refresh_for_reload(false, 0, 1));
+        assert!(should_fast_refresh_for_reload(false, 3, 4));
+
+        // Interruptible sleep used by the hot-reload watcher must wake promptly on shutdown.
+        let shared = test_shared_state();
+        let shared_w = Arc::clone(&shared);
+        let started = Instant::now();
+        let waiter = thread::spawn(move || shared_w.sleep_interruptible(HOT_RELOAD_POLL_INTERVAL));
+        thread::sleep(Duration::from_millis(80));
+        shared.trigger_shutdown();
+        let keep_running = waiter.join().expect("waiter join");
+        assert!(!keep_running);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "watcher sleep must abort immediately on shutdown"
+        );
     }
 
     #[test]
