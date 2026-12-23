@@ -1134,6 +1134,7 @@ struct KothConfig {
     reveal_deck: bool,
     keep_forfeit: bool,
     streak_blind_threshold: u32,
+    max_blind_box_rooms: usize,
     hide_deck_slots: HashSet<usize>,
     opp_oracle_leaf: bool,
     ood_tail_threshold: f32,
@@ -1179,6 +1180,7 @@ Options:
   --hide-deck-slots <spec>     Slot spec permanently run as blind-box (hidden deck + keep_forfeit)
   --reveal-deck                Include deck character names in public room title (default)
   --streak-blind-threshold <N> Turn rooms blind-box & keep_forfeit at win streak >= N (default: 6; 0 disables)
+  --max-blind-box-rooms <N>    Cap simultaneous blind-box rooms (default: 4; 0 unlimited)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
 {}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
@@ -1217,6 +1219,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         reveal_deck: true,
         keep_forfeit: false,
         streak_blind_threshold: 6,
+        max_blind_box_rooms: 4,
         hide_deck_slots: HashSet::new(),
         opp_oracle_leaf: false,
         ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
@@ -1328,6 +1331,12 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.streak_blind_threshold = raw
                     .parse()
                     .map_err(|_| format!("invalid --streak-blind-threshold: `{raw}`"))?;
+            }
+            "--max-blind-box-rooms" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                cfg.max_blind_box_rooms = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --max-blind-box-rooms: `{raw}`"))?;
             }
             "--keep-forfeit" => cfg.keep_forfeit = true,
             "--names-json" => {
@@ -1533,6 +1542,33 @@ fn file_sig(path: &Path) -> (Option<SystemTime>, u64) {
     }
 }
 
+fn update_slot_blind_box(
+    active: &mut HashSet<usize>,
+    slot: usize,
+    global_hide: bool,
+    explicit_hide_slot: bool,
+    qualifies_streak: bool,
+    max_blind_box_rooms: usize,
+) -> bool {
+    if global_hide || explicit_hide_slot {
+        active.insert(slot);
+        return true;
+    }
+    if !qualifies_streak {
+        active.remove(&slot);
+        return false;
+    }
+    if active.contains(&slot) {
+        return true;
+    }
+    if max_blind_box_rooms == 0 || active.len() < max_blind_box_rooms {
+        active.insert(slot);
+        true
+    } else {
+        false
+    }
+}
+
 struct SharedState {
     shutdown: AtomicBool,
     shutdown_lock: Mutex<()>,
@@ -1541,11 +1577,45 @@ struct SharedState {
     retry_rooms: Mutex<Vec<(usize, RoomCleanupHandle)>>,
     reclaim_handle: Mutex<Option<thread::JoinHandle<()>>>,
     in_match_flags: HashMap<usize, Arc<AtomicBool>>,
+    active_blind_slots: Mutex<HashSet<usize>>,
     deployed_model: Mutex<DeployedState>,
     stolen_lock: Mutex<()>,
 }
 
 impl SharedState {
+    fn claim_or_release_blind_box(
+        &self,
+        slot: usize,
+        global_hide: bool,
+        explicit_hide_slot: bool,
+        qualifies_streak: bool,
+        max_blind_box_rooms: usize,
+    ) -> (bool, usize) {
+        let mut active = self
+            .active_blind_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let is_blind = update_slot_blind_box(
+            &mut active,
+            slot,
+            global_hide,
+            explicit_hide_slot,
+            qualifies_streak,
+            max_blind_box_rooms,
+        );
+        (is_blind, active.len())
+    }
+
+    fn release_blind_box(&self, slot: usize, global_hide: bool, explicit_hide_slot: bool) {
+        if global_hide || explicit_hide_slot {
+            return;
+        }
+        self.active_blind_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&slot);
+    }
+
     /// Atomically mark shutdown while holding `shutdown_lock` so `shutdown_cv`
     /// never suffers a lost wakeup. Returns `true` if shutdown was already requested.
     fn trigger_shutdown(&self) -> bool {
@@ -1937,9 +2007,16 @@ fn run_slot_loop(
         let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
         let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
         let streak = deck_cfg.win_streak;
-        let is_blind_box = !cfg.reveal_deck
-            || cfg.hide_deck_slots.contains(&slot)
-            || (cfg.streak_blind_threshold > 0 && streak >= cfg.streak_blind_threshold);
+        let explicit_hide_slot = cfg.hide_deck_slots.contains(&slot);
+        let qualifies_streak =
+            cfg.streak_blind_threshold > 0 && streak >= cfg.streak_blind_threshold;
+        let (is_blind_box, blind_active) = shared.claim_or_release_blind_box(
+            slot,
+            !cfg.reveal_deck,
+            explicit_hide_slot,
+            qualifies_streak,
+            cfg.max_blind_box_rooms,
+        );
         let effective_reveal = !is_blind_box;
         let effective_keep_forfeit = cfg.keep_forfeit || is_blind_box;
         let room_name = format_room_title_for_chars(
@@ -1955,8 +2032,13 @@ fn run_slot_loop(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| model.ckpt_path.clone());
+        let blind_cap = if cfg.max_blind_box_rooms == 0 {
+            "inf".to_string()
+        } else {
+            cfg.max_blind_box_rooms.to_string()
+        };
         logger.log(&format!(
-            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={effective_reveal}, blind_box={is_blind_box}, keep_forfeit={effective_keep_forfeit}, deck={})",
+            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={effective_reveal}, blind_box={is_blind_box}, blind_active={blind_active}/{blind_cap}, keep_forfeit={effective_keep_forfeit}, deck={})",
             deck_cfg.share_code
         ));
 
@@ -2078,6 +2160,11 @@ fn run_slot_loop(
                     } else {
                         streak
                     };
+                    if cfg.streak_blind_threshold == 0
+                        || recorded_streak < cfg.streak_blind_threshold
+                    {
+                        shared.release_blind_box(slot, !cfg.reveal_deck, explicit_hide_slot);
+                    }
                     let rec = json!({
                         "ts": now_iso,
                         "slot": slot,
@@ -2255,6 +2342,7 @@ fn run_slot_loop(
             }
         }
     }
+    shared.release_blind_box(slot, !cfg.reveal_deck, cfg.hide_deck_slots.contains(&slot));
 }
 
 fn is_not_found_404(err: Option<&str>) -> bool {
@@ -2351,6 +2439,7 @@ pub fn run_koth_server(args: &[String]) {
         retry_rooms: Mutex::new(Vec::new()),
         reclaim_handle: Mutex::new(None),
         in_match_flags,
+        active_blind_slots: Mutex::new(cfg.hide_deck_slots.clone()),
         deployed_model: Mutex::new(DeployedState {
             model: initial_model.clone(),
             last_failed: None,
@@ -2423,8 +2512,13 @@ pub fn run_koth_server(args: &[String]) {
     });
 
     println!(
-        "[RetaimAI koth] Single-process KOTH server started for slots {:?} (server={}, reveal_deck={}, keep_forfeit={})",
-        cfg.slots, cfg.server_url, cfg.reveal_deck, cfg.keep_forfeit
+        "[RetaimAI koth] Single-process KOTH server started for slots {:?} (server={}, reveal_deck={}, keep_forfeit={}, streak_blind_threshold={}, max_blind_box_rooms={})",
+        cfg.slots,
+        cfg.server_url,
+        cfg.reveal_deck,
+        cfg.keep_forfeit,
+        cfg.streak_blind_threshold,
+        cfg.max_blind_box_rooms
     );
     let _ = std::io::stdout().flush();
 
@@ -2479,6 +2573,11 @@ pub fn run_koth_server(args: &[String]) {
                             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                             .unwrap_or("unknown panic");
                         in_match.store(false, Ordering::SeqCst);
+                        shared_c.release_blind_box(
+                            slot,
+                            !cfg_c.reveal_deck,
+                            cfg_c.hide_deck_slots.contains(&slot),
+                        );
                         shared_c.remove_and_delete_room(slot, "Slot panic cleanup");
                         if !client_c.is_alive() {
                             logger.log(&format!(
@@ -2620,6 +2719,26 @@ mod tests {
         ];
         let cfg = parse_koth_args(&args).unwrap().unwrap();
         assert_eq!(cfg.streak_blind_threshold, 6);
+        assert_eq!(cfg.max_blind_box_rooms, 4);
+        let custom_cap_args = vec!["--max-blind-box-rooms".to_string(), "2".to_string()];
+        assert_eq!(
+            parse_koth_args(&custom_cap_args)
+                .unwrap()
+                .unwrap()
+                .max_blind_box_rooms,
+            2
+        );
+        let unlimited_cap_args = vec!["--max-blind-box-rooms".to_string(), "0".to_string()];
+        assert_eq!(
+            parse_koth_args(&unlimited_cap_args)
+                .unwrap()
+                .unwrap()
+                .max_blind_box_rooms,
+            0
+        );
+        assert!(
+            parse_koth_args(&["--max-blind-box-rooms".to_string(), "bad".to_string()]).is_err()
+        );
         fs::write(&upd_path, "3750\n").unwrap();
         assert_eq!(
             resolve_checkpoint_and_tag(&cfg, &upd_path).unwrap().tag,
@@ -2636,6 +2755,72 @@ mod tests {
             "v6-u3750"
         );
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn blind_box_cap_enforces_max_four_and_promotes_on_release() {
+        let mut active = HashSet::new();
+        // First 4 qualifying slots (streak >= 6) claim blind-box seats.
+        for slot in 1..=4 {
+            assert!(update_slot_blind_box(
+                &mut active,
+                slot,
+                false,
+                false,
+                true,
+                4
+            ));
+        }
+        assert_eq!(active.len(), 4);
+        // Existing blind-box occupant stays blind-box while qualifying.
+        assert!(update_slot_blind_box(&mut active, 2, false, false, true, 4));
+        // 5th qualifying slot is capped out -> stays revealed (keep_forfeit=false).
+        assert!(!update_slot_blind_box(
+            &mut active,
+            5,
+            false,
+            false,
+            true,
+            4
+        ));
+        assert_eq!(active.len(), 4);
+        // When slot 2 drops below threshold, it releases its seat.
+        assert!(!update_slot_blind_box(
+            &mut active,
+            2,
+            false,
+            false,
+            false,
+            4
+        ));
+        assert_eq!(active.len(), 3);
+        // Slot 5 can now promote into the freed blind-box seat.
+        assert!(update_slot_blind_box(&mut active, 5, false, false, true, 4));
+        assert_eq!(active.len(), 4);
+        assert!(active.contains(&5) && !active.contains(&2));
+        // Unlimited mode (0) permits 5+ blind-box rooms simultaneously.
+        assert!(update_slot_blind_box(&mut active, 6, false, false, true, 0));
+        assert_eq!(active.len(), 5);
+        // SharedState release_blind_box frees seats for normal slots only.
+        let shared = test_shared_state();
+        assert_eq!(
+            shared.claim_or_release_blind_box(1, false, false, true, 1),
+            (true, 1)
+        );
+        assert_eq!(
+            shared.claim_or_release_blind_box(2, false, false, true, 1),
+            (false, 1)
+        );
+        shared.release_blind_box(1, false, true);
+        assert_eq!(
+            shared.claim_or_release_blind_box(2, false, false, true, 1),
+            (false, 1)
+        );
+        shared.release_blind_box(1, false, false);
+        assert_eq!(
+            shared.claim_or_release_blind_box(2, false, false, true, 1),
+            (true, 1)
+        );
     }
 
     #[test]
@@ -2941,6 +3126,7 @@ mod tests {
             retry_rooms: Mutex::new(Vec::new()),
             reclaim_handle: Mutex::new(None),
             in_match_flags: HashMap::new(),
+            active_blind_slots: Mutex::new(HashSet::new()),
             deployed_model: Mutex::new(DeployedState {
                 model: ResolvedModel {
                     ckpt_path: String::new(),
