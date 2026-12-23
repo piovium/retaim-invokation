@@ -1853,6 +1853,8 @@ def run_training(cfg: TrainConfig) -> None:
         else None
     )
 
+    if zero_sync_scaler is not None:
+        zero_sync_scaler._lazy_init_scale_growth_tracker(device)
     save_stem = ckpt_stem(cfg.save_path)
     metrics_path = Path(f"{save_stem}.metrics.jsonl")
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
