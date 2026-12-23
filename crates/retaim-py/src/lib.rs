@@ -748,6 +748,16 @@ fn upstream_info() -> (String, String) {
     )
 }
 
+#[pyfunction]
+fn decode_share_code_chars(share_code: &str) -> PyResult<[u32; 3]> {
+    let (chars, _) = retaim_core::share_code::decode_share_code(
+        &retaim_core::v2::generated::registry::REGISTRY_V2,
+        share_code,
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(chars)
+}
+
 #[pymodule]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
@@ -805,5 +815,6 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gts_bus_tables, m)?)?;
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_share_code_chars, m)?)?;
     Ok(())
 }
