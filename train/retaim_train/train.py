@@ -426,6 +426,8 @@ class TrainConfig:
     total_updates: int = 100
     minibatch_size: int = 16384
     ppo_epochs: int = 2
+    ppg_every: int = 0
+    ppg_beta_kl: float = 1.0
     lr: float = 3e-4
     lr_schedule: str = "cosine"  # "cosine" | "wsd"
     gamma: float = 0.999
@@ -963,6 +965,89 @@ def _sample_gumbel_argmax(log_probs: torch.Tensor) -> tuple[torch.Tensor, torch.
     acts = torch.argmax(log_probs + gumbel, dim=-1)
     chosen_lp = log_probs.gather(1, acts.unsqueeze(1)).squeeze(1)
     return acts.to(torch.int32), chosen_lp
+
+
+def _compute_ppg_aux_loss(
+    model: RetaimNet,
+    obs: torch.Tensor,
+    tok: torch.Tensor,
+    eq: torch.Tensor,
+    priv: torch.Tensor,
+    mask: torch.Tensor,
+    tgt: torch.Tensor,
+    hl_tgt: torch.Tensor,
+    aux_ko_tgt: torch.Tensor,
+    aux_surv_tgt: torch.Tensor,
+    anchor_lp: torch.Tensor,
+    belief_col_w: torch.Tensor,
+    vf_coef: float,
+    belief_coef: float,
+    ppg_beta_kl: float,
+    amp_dtype: torch.dtype | None,
+    sp_only_value_loss: bool = False,
+    pwin_z_weight: float = 0.50,
+) -> torch.Tensor:
+    """Lean-PPG auxiliary distillation phase: train critic/belief/EOR while anchoring policy via KL."""
+    use_amp = amp_dtype is not None and obs.is_cuda
+    with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+        out = model.forward_all(obs, tok, eq, priv, mask)
+    lp = out.log_probs
+    z_t = tgt[:, 4]
+    lm = tgt[:, 5]
+    sp = tgt[:, 6]
+    aux_valid = tgt[:, 7]
+    aux_hp_tgt = tgt[:, 8]
+
+    lm_denom = lm.sum().clamp_min(1.0)
+    val_mask = sp if sp_only_value_loss else lm
+    val_denom = val_mask.sum().clamp_min(1.0)
+
+    v_log_probs = F.log_softmax(out.v_oracle_logits, dim=1)
+    v_oracle_hl_loss = (-(hl_tgt * v_log_probs).sum(dim=1) * val_mask).sum() / val_denom
+    oracle_win_loss = (
+        F.binary_cross_entropy_with_logits(out.oracle_win_logit, z_t, reduction="none") * val_mask
+    ).sum() / val_denom
+    v_oracle_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss
+
+    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(out.oracle_win_logit.detach())
+    v_pub_loss = (
+        F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * val_mask
+    ).sum() / val_denom
+
+    aux_mask = lm * aux_valid
+    aux_denom = aux_mask.sum().clamp_min(1.0)
+    eor_hp_loss = (F.smooth_l1_loss(out.aux_eor_hp, aux_hp_tgt, beta=1.0, reduction="none") * aux_mask).sum() / aux_denom
+    eor_surv_loss = (
+        F.binary_cross_entropy_with_logits(out.aux_char_surv, aux_surv_tgt, reduction="none").mean(dim=1) * aux_mask
+    ).sum() / aux_denom
+    eor_ko_loss = (
+        F.binary_cross_entropy_with_logits(out.aux_eor_ko, aux_ko_tgt, reduction="none").mean(dim=1) * aux_mask
+    ).sum() / aux_denom
+    aux_total_loss = (
+        eor_hp_loss * AUX_EOR_HP_COEF
+        + eor_surv_loss * AUX_EOR_SURV_COEF
+        + eor_ko_loss * AUX_EOR_KO_COEF
+    )
+
+    priv_f32 = priv.float()
+    h_32 = F.smooth_l1_loss(out.belief_pred[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
+    dice_bag_row = (h_32 * belief_col_w).sum(dim=1)
+    bucket_row = F.binary_cross_entropy_with_logits(out.belief_pred[:, 32:], priv_f32[:, 32:], reduction="none").mean(dim=1)
+    belief_loss = ((dice_bag_row + bucket_row) * lm).sum() / lm_denom
+
+    # Forward KL(pi_anchor || pi_theta) keeps policy behavior locked while value/belief representations refine
+    m_bool = mask > 0.5
+    anc_f = torch.where(m_bool, anchor_lp.float(), torch.zeros_like(lp))
+    cur_f = torch.where(m_bool, lp.float(), torch.zeros_like(lp))
+    anc_p = torch.where(m_bool, torch.exp(anc_f), torch.zeros_like(lp))
+    bc_kl = ((anc_p * (anc_f - cur_f)).sum(dim=1) * lm).sum() / lm_denom
+
+    return (
+        (v_oracle_loss + v_pub_loss) * vf_coef
+        + belief_loss * belief_coef
+        + aux_total_loss
+        + bc_kl * ppg_beta_kl
+    )
 
 
 def _compute_ppo_loss(
@@ -2460,6 +2545,58 @@ def run_training(cfg: TrainConfig) -> None:
                     raise RuntimeError(
                         f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                     )
+            # Optional Lean-PPG auxiliary distillation phase (Tier B1 Rescue #9)
+            if cfg.ppg_every > 0 and (update % cfg.ppg_every == 0):
+                ppg_perm = torch.randperm(train_n, device=device)
+                if compact_idx is not None:
+                    ppg_perm = compact_idx.index_select(0, ppg_perm)
+                # Freeze post-PPO policy anchor log-probs in 1 no_grad pass
+                anchor_lp_buf = torch.empty((train_n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
+                with torch.no_grad():
+                    for p0 in range(0, train_n, mb):
+                        p_idx = ppg_perm[p0 : p0 + mb]
+                        m_p = all_mask.index_select(0, p_idx)
+                        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+                            alp, _ = raw_model.forward_policy(
+                                all_obs.index_select(0, p_idx),
+                                all_tok.index_select(0, p_idx),
+                                all_eq.index_select(0, p_idx),
+                                m_p,
+                            )
+                        anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
+                for p0 in range(0, train_n, mb):
+                    p_idx = ppg_perm[p0 : p0 + mb]
+                    for opt in optimizers:
+                        opt.zero_grad(set_to_none=True)
+                    aux_loss = _compute_ppg_aux_loss(
+                        model,
+                        all_obs.index_select(0, p_idx),
+                        all_tok.index_select(0, p_idx),
+                        all_eq.index_select(0, p_idx),
+                        all_priv.index_select(0, p_idx),
+                        all_mask.index_select(0, p_idx),
+                        all_tgt.index_select(0, p_idx),
+                        all_hl.index_select(0, p_idx),
+                        all_ko.index_select(0, p_idx),
+                        all_surv.index_select(0, p_idx),
+                        anchor_lp_buf[p0 : p0 + mb],
+                        belief_col_w,
+                        cfg.vf_coef,
+                        cfg.belief_coef,
+                        cfg.ppg_beta_kl,
+                        amp_dtype,
+                        sp_only_value_loss=cfg.sp_only_value_loss,
+                        pwin_z_weight=cfg.pwin_z_weight,
+                    )
+                    aux_loss.backward()
+                    gn_p = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    if zero_sync_scaler is not None:
+                        for opt in optimizers:
+                            zero_sync_scaler.step(opt)
+                        zero_sync_scaler.update()
+                    elif bool(torch.isfinite(gn_p).item()):
+                        for opt in optimizers:
+                            opt.step()
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
@@ -2728,6 +2865,8 @@ def main() -> None:
     parser.add_argument("--updates", type=int)
     parser.add_argument("--minibatch", type=int)
     parser.add_argument("--epochs", type=int)
+    parser.add_argument("--ppg-every", type=int)
+    parser.add_argument("--ppg-beta-kl", type=float)
     parser.add_argument("--lr", type=float)
     parser.add_argument("--lr-schedule", choices=["cosine", "wsd"])
     parser.add_argument("--weight-decay", type=float)
@@ -2805,6 +2944,8 @@ def main() -> None:
         ("total_updates", "updates"),
         ("minibatch_size", "minibatch"),
         ("ppo_epochs", "epochs"),
+        ("ppg_every", "ppg_every"),
+        ("ppg_beta_kl", "ppg_beta_kl"),
         ("lr", "lr"),
         ("lr_schedule", "lr_schedule"),
         ("weight_decay", "weight_decay"),
