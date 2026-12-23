@@ -112,12 +112,35 @@ pub struct StepBufPtrs {
     pub finished_hp_diff_p0: usize,
     #[pyo3(get, set)]
     pub finished_char_alive_bits: usize,
+    #[pyo3(get, set)]
+    pub opp_hand_ids: usize,
 }
 
 #[pymethods]
 impl StepBufPtrs {
     #[allow(clippy::too_many_arguments)]
     #[new]
+    #[pyo3(signature = (
+        count,
+        is_bf16,
+        actor_obs,
+        critic_priv,
+        token_ids,
+        char_equip_ids,
+        action_mask_f32,
+        next_actors,
+        rewards,
+        dones,
+        winners,
+        finished_rounds,
+        finished_focus_seat,
+        cur_rounds,
+        cur_hp_diff_p0,
+        cur_char_alive_bits,
+        finished_hp_diff_p0,
+        finished_char_alive_bits,
+        opp_hand_ids = 0,
+    ))]
     fn new(
         count: usize,
         is_bf16: bool,
@@ -137,6 +160,7 @@ impl StepBufPtrs {
         cur_char_alive_bits: usize,
         finished_hp_diff_p0: usize,
         finished_char_alive_bits: usize,
+        opp_hand_ids: usize,
     ) -> Self {
         Self {
             count,
@@ -157,6 +181,7 @@ impl StepBufPtrs {
             cur_char_alive_bits,
             finished_hp_diff_p0,
             finished_char_alive_bits,
+            opp_hand_ids,
         }
     }
 }
@@ -180,6 +205,7 @@ struct SendPtrs {
     cur_char_alive_bits: usize,
     finished_hp_diff_p0: usize,
     finished_char_alive_bits: usize,
+    opp_hand_ids: usize,
 }
 
 impl From<&StepBufPtrs> for SendPtrs {
@@ -203,6 +229,7 @@ impl From<&StepBufPtrs> for SendPtrs {
             cur_char_alive_bits: p.cur_char_alive_bits,
             finished_hp_diff_p0: p.finished_hp_diff_p0,
             finished_char_alive_bits: p.finished_char_alive_bits,
+            opp_hand_ids: p.opp_hand_ids,
         }
     }
 }
@@ -266,6 +293,17 @@ impl SendPtrs {
             },
             finished_char_alive_bits: unsafe {
                 slice_mut_from_ptr(self.finished_char_alive_bits, n, "finished_char_alive_bits")?
+            },
+            opp_hand_ids: if self.opp_hand_ids != 0 {
+                Some(unsafe {
+                    slice_mut_from_ptr(
+                        self.opp_hand_ids,
+                        n * retaim_core::encoder::OPP_HAND_SLOTS,
+                        "opp_hand_ids",
+                    )?
+                })
+            } else {
+                None
             },
         })
     }
@@ -742,6 +780,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("REGISTER_TOK_IDX", REGISTER_TOK_IDX)?;
     m.add("OPP_KNOWN_HAND_TOK_START", OPP_KNOWN_HAND_TOK_START)?;
     m.add("MAX_OPP_KNOWN_HAND", MAX_OPP_KNOWN_HAND)?;
+    m.add("OPP_HAND_SLOTS", retaim_core::encoder::OPP_HAND_SLOTS)?;
     m.add("HAND_BANK_FEAT_START", HAND_BANK_FEAT_START)?;
     m.add("HAND_BANK_FEAT_END", HAND_BANK_FEAT_END)?;
     m.add("HL_NUM_BINS", HL_NUM_BINS)?;

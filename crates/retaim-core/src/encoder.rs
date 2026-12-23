@@ -64,6 +64,7 @@ const NUM_V2_ENTITIES: usize = REGISTRY_V2.entities.len();
 const NUM_V2_SKILLS: usize = REGISTRY_V2.skills.len();
 
 pub const MAX_ENCODED_HANDS: usize = 10;
+pub const OPP_HAND_SLOTS: usize = MAX_ENCODED_HANDS;
 pub const MAX_ACTIVE_SKILLS: usize = 5;
 pub const MAX_OPP_ACTIVE_SKILLS: usize = 4;
 pub const MAX_SELECT_CANDS: usize = 5;
@@ -622,6 +623,20 @@ fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> u16 {
         SKILL_PACKED_LUT[skill_idx as usize]
     } else {
         pack_skill_const(&reg.skills[skill_idx as usize])
+    }
+}
+
+/// Encode the opponent's hidden hand as up to `OPP_HAND_SLOTS` (10) dense entity vocab IDs
+/// (`ENTITY_ID_BASE + def_idx`, zero-padded) strictly for training-time IAAC critic conditioning.
+#[inline]
+pub fn encode_opp_hand_ids(game: &GameV2, out: &mut [i32; OPP_HAND_SLOTS]) {
+    out.fill(0);
+    let me = usize::from(game.state.current_actor().unwrap_or(0) & 1);
+    let opp = me ^ 1;
+    let hands = game.state.players[opp].hands.as_slice();
+    let n = hands.len().min(OPP_HAND_SLOTS);
+    for (h, hc) in hands[..n].iter().enumerate() {
+        out[h] = ENTITY_ID_BASE + i32::from(hc.def_idx);
     }
 }
 
@@ -3377,6 +3392,37 @@ mod tests {
                 ref_enc, mut_enc,
                 "hidden-info mutation leaked into encoded obs/tok/eq for seed={seed}"
             );
+        }
+    }
+
+    #[test]
+    fn encode_opp_hand_ids_matches_opp_hand_and_stays_in_vocab() {
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            crate::v2::state::GameConfigV2::default(),
+            7,
+        )
+        .expect("game");
+        let me = usize::from(game.state.current_actor().unwrap_or(0) & 1);
+        let opp = me ^ 1;
+        let expected_n = game.state.players[opp].hands.len().min(OPP_HAND_SLOTS);
+        assert!(expected_n > 0);
+        let mut out = [-1i32; OPP_HAND_SLOTS];
+        encode_opp_hand_ids(&game, &mut out);
+        for (h, &id) in out.iter().enumerate() {
+            if h < expected_n {
+                let hc = game.state.players[opp].hands.as_slice()[h];
+                assert_eq!(id, ENTITY_ID_BASE + i32::from(hc.def_idx));
+                assert!(id > 0 && (id as usize) < DENSE_VOCAB_SIZE);
+            } else {
+                assert_eq!(id, 0);
+            }
         }
     }
 }

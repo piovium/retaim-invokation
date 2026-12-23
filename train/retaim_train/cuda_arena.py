@@ -118,7 +118,11 @@ def _meta_bool(meta: dict[str, str], key: str, default: bool) -> bool:
     return meta[key].strip().lower() == "true"
 
 
-def load_eval_net(path: str | Path, device: torch.device) -> tuple[EvalNet, str]:
+def load_eval_net(
+    path: str | Path,
+    device: torch.device,
+    attn_backend: str | None = None,
+) -> tuple[EvalNet, str]:
     """Auto-dispatch `RetaimNet` (`v6`) or `RetaimNetV7` (`v7`) from safetensors metadata."""
     from safetensors import safe_open
 
@@ -137,6 +141,7 @@ def load_eval_net(path: str | Path, device: torch.device) -> tuple[EvalNet, str]
             ffn_mult=int(meta.get("ffn_mult", defaults.ffn_mult)),
             actor_h3_blocks=int(meta.get("actor_h3_blocks", defaults.actor_h3_blocks)),
             critic_h3_blocks=int(meta.get("critic_h3_blocks", defaults.critic_h3_blocks)),
+            attn_backend=attn_backend or defaults.attn_backend,
             use_sheaf_bus=_meta_bool(meta, "use_sheaf_bus", defaults.use_sheaf_bus),
             use_r0_hypernet=_meta_bool(meta, "use_r0_hypernet", defaults.use_r0_hypernet),
             use_sheaf_sdpa=_meta_bool(meta, "use_sheaf_sdpa", defaults.use_sheaf_sdpa),
@@ -164,6 +169,7 @@ def load_eval_net(path: str | Path, device: torch.device) -> tuple[EvalNet, str]
         ffn_mult=int(meta.get("ffn_mult", defaults6.ffn_mult)),
         actor_h3_blocks=int(meta.get("actor_h3_blocks", defaults6.actor_h3_blocks)),
         critic_h3_blocks=int(meta.get("critic_h3_blocks", defaults6.critic_h3_blocks)),
+        attn_backend=attn_backend or defaults6.attn_backend,
     )
     sd = load_and_verify_safetensors(p, cfg6, device=device, allow_legacy_arch=True)
     net6 = RetaimNet(cfg6).to(device)

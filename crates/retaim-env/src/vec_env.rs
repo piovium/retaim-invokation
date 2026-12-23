@@ -14,7 +14,8 @@ use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, OPP_DECK_TOK_IDX,
-    PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask,
+    OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask,
+    encode_opp_hand_ids,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
@@ -79,6 +80,18 @@ pub struct EnvStepSlices<'a> {
     pub cur_char_alive_bits: &'a mut [u8],
     pub finished_hp_diff_p0: &'a mut [i16],
     pub finished_char_alive_bits: &'a mut [u8],
+    pub opp_hand_ids: Option<&'a mut [i32]>,
+}
+
+#[inline]
+fn write_opp_hand_range(envs: &[EnvSlot], out: &mut [i32]) {
+    debug_assert_eq!(out.len(), envs.len() * OPP_HAND_SLOTS);
+    envs.par_iter()
+        .zip(out.par_chunks_exact_mut(OPP_HAND_SLOTS))
+        .for_each(|(slot, dst)| {
+            let arr: &mut [i32; OPP_HAND_SLOTS] = dst.try_into().unwrap();
+            encode_opp_hand_ids(&slot.game, arr);
+        });
 }
 
 pub struct StepBatchOut {
@@ -795,6 +808,9 @@ impl RustBatchEnv {
                     );
             }
         }
+        if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
+            write_opp_hand_range(&self.envs, oh);
+        }
     }
 
     /// Reset a sub-range of environments directly into caller-owned slices (zero heap alloc,
@@ -818,6 +834,7 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
 
+        let mut range_c = range.clone();
         match &mut out.obs {
             ObsOutSlices::Bf16 {
                 actor_obs,
@@ -890,6 +907,10 @@ impl RustBatchEnv {
                     );
             }
         }
+        if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
+            let r = core::mem::take(&mut range_c);
+            write_opp_hand_range(&self.envs[r], oh);
+        }
     }
 
     /// Step a sub-range of environments directly into caller-owned slices (zero heap alloc,
@@ -902,6 +923,7 @@ impl RustBatchEnv {
     ) {
         assert_eq!(actions.len(), range.len());
         assert_eq!(out.next_actors.len(), range.len());
+        let oh_range = range.clone();
         let shaping = self.hp_shaping;
         let gamma = self.gamma;
         let pool = &self.deck_pool;
@@ -1165,6 +1187,9 @@ impl RustBatchEnv {
                         },
                     );
             }
+        }
+        if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
+            write_opp_hand_range(&self.envs[oh_range], oh);
         }
     }
 
@@ -1648,6 +1673,9 @@ impl RustBatchEnv {
             }
         };
 
+        if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
+            oh.fill(0);
+        }
         match &mut out.obs {
             ObsOutSlices::Bf16 {
                 actor_obs,
@@ -2106,6 +2134,7 @@ mod tests {
                 cur_char_alive_bits: &mut cur_char_alive_bits,
                 finished_hp_diff_p0: &mut finished_hp_diff_p0,
                 finished_char_alive_bits: &mut finished_char_alive_bits,
+                opp_hand_ids: None,
             };
             env.expand_topk_into_ptrs(num_roots, k, &actions_i64, &mut slices);
         }
@@ -2252,6 +2281,7 @@ mod tests {
                     cur_char_alive_bits: &mut cal_b,
                     finished_hp_diff_p0: &mut fhp_b,
                     finished_char_alive_bits: &mut fal_b,
+                    opp_hand_ids: None,
                 };
                 term_env.expand_topk_into_ptrs(1, 16, &probe_acts, &mut slices);
             }
@@ -2358,6 +2388,7 @@ mod tests {
                 cur_char_alive_bits: &mut cur_char_alive_bits,
                 finished_hp_diff_p0: &mut finished_hp_diff_p0,
                 finished_char_alive_bits: &mut finished_char_alive_bits,
+                opp_hand_ids: None,
             };
             env.expand_topk_determinized_into_slices(num_roots, k, &actions_i64, seed, &mut slices);
             (actor_obs, critic_priv, token_ids, dones, next_actors)
@@ -2383,5 +2414,73 @@ mod tests {
         assert!(out_c.0.iter().all(|v| v.is_finite()));
         assert!(out_a.1.iter().all(|v| v.is_finite()));
         assert!(out_c.1.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn opp_hand_ids_populated_on_reset_and_step() {
+        let n = 4usize;
+        let mut env = RustBatchEnv::new(n, 4242, 0.0);
+        let mut a = vec![0.0f32; n * ACTOR_OBS_DIM];
+        let mut c = vec![0.0f32; n * PRIVILEGED_DIM];
+        let mut t = vec![0i32; n * NUM_ENTITY_TOKENS];
+        let mut eq = vec![0i32; n * CHAR_EQUIP_SLOTS];
+        let mut m = vec![0.0f32; n * ACTION_SPACE_SIZE];
+        let mut na = vec![0u8; n];
+        let mut rew = vec![0.0f32; n];
+        let mut d = vec![0u8; n];
+        let mut w = vec![255u8; n];
+        let mut fr = vec![0u16; n];
+        let mut ff = vec![255u8; n];
+        let mut cr = vec![0u16; n];
+        let mut chp = vec![0i16; n];
+        let mut cal = vec![0u8; n];
+        let mut fhp = vec![0i16; n];
+        let mut fal = vec![0u8; n];
+        let mut oh = vec![-1i32; n * OPP_HAND_SLOTS];
+        let mut slices = EnvStepSlices {
+            obs: ObsOutSlices::F32 {
+                actor_obs: &mut a,
+                critic_priv: &mut c,
+            },
+            token_ids: &mut t,
+            char_equip_ids: &mut eq,
+            action_mask_f32: &mut m,
+            next_actors: &mut na,
+            rewards: &mut rew,
+            dones: &mut d,
+            winners: &mut w,
+            finished_rounds: &mut fr,
+            finished_focus_seat: &mut ff,
+            cur_rounds: &mut cr,
+            cur_hp_diff_p0: &mut chp,
+            cur_char_alive_bits: &mut cal,
+            finished_hp_diff_p0: &mut fhp,
+            finished_char_alive_bits: &mut fal,
+            opp_hand_ids: Some(&mut oh),
+        };
+        env.reset_range_into_slices(0..n, &mut slices);
+        assert!(
+            slices
+                .opp_hand_ids
+                .as_deref()
+                .unwrap()
+                .iter()
+                .any(|&id| id > 0),
+            "expected non-zero opp_hand_ids after reset"
+        );
+        let acts: Vec<usize> = env
+            .envs
+            .iter()
+            .map(|s| s.legal_bits.trailing_zeros() as usize)
+            .collect();
+        env.step_range_into_slices(0..n, &acts, &mut slices);
+        assert!(
+            oh.iter().any(|&id| id > 0),
+            "expected non-zero opp_hand_ids after step"
+        );
+        assert!(
+            oh.iter()
+                .all(|&id| id >= 0 && (id as usize) < retaim_core::encoder::DENSE_VOCAB_SIZE)
+        );
     }
 }

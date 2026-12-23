@@ -1453,13 +1453,30 @@ class RetaimNetV7(nn.Module):
         char_equip_ids: torch.Tensor,
         critic_priv: torch.Tensor,
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        opp_hand_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        del opp_hand_ids
         ctx, _, _, _, _, _, _, _ = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, False, matchup_cache=matchup_cache
         )
         ctx_h3 = self._apply_actor_h3(ctx)
         v_logits = self._oracle_hl_only(ctx, critic_priv)
         return self._hl_expected_scalar(v_logits), torch.sigmoid(self._pwin_logit(ctx_h3))
+
+    def forward_win_heads(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(oracle_win_logit [B], p_win_logit [B])` for deferred exact-MC supervision."""
+        ctx, _, _, _, _, _, _, _ = self.encode_backbone(
+            actor_obs, token_ids, char_equip_ids, False, matchup_cache=matchup_cache
+        )
+        ctx_h3 = self._apply_actor_h3(ctx)
+        return self._oracle_win_only(ctx, critic_priv), self._pwin_logit(ctx_h3)
 
     def forward_rollout(
         self,
@@ -1469,7 +1486,9 @@ class RetaimNetV7(nn.Module):
         critic_priv: torch.Tensor,
         action_mask: torch.Tensor,
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        opp_hand_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        del opp_hand_ids
         ctx, core_out, ptr_ctx, hand_bank_oh, pair_z, _, _, _ = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, True, matchup_cache=matchup_cache
         )
@@ -1544,7 +1563,9 @@ class RetaimNetV7(nn.Module):
         critic_priv: torch.Tensor,
         action_mask: torch.Tensor,
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        opp_hand_ids: torch.Tensor | None = None,
     ) -> ForwardAllV7Out:
+        del opp_hand_ids
         ctx, core_out, ptr_ctx, hand_bank_oh, pair_z, mode_probs, z_matchup, char_vocab_ids = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, True, matchup_cache=matchup_cache
         )

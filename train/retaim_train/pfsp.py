@@ -99,6 +99,8 @@ def _snapshot_cpu_state(net: RetaimNet, snap_dtype: torch.dtype) -> dict[str, to
     out: dict[str, torch.Tensor] = {}
     with torch.no_grad():
         for name, p in net.named_parameters():
+            if name.startswith("critic_opp_hand_"):
+                continue
             out[name] = p.detach().to(device="cpu", dtype=snap_dtype, copy=True)
     return out
 
