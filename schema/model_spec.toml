@@ -166,6 +166,18 @@ ty = "f32"
 help = "Root Quantal eps-Pooling EV tolerance for finalist sampling (default: 0.0)"
 
 [[search_flags]]
+flag = "--mps-prior-weight"
+field = "mps_prior_weight"
+ty = "f32"
+help = "U(1) x Z_2 Full-MPS deck prior blend weight in [0.0, 1.0] (default: 0.0)"
+
+[[search_flags]]
+flag = "--mps-prior-path"
+field = "mps_prior_path"
+ty = "string"
+help = "Optional path to RMPS v1 binary (default: auto runs/mps_prior_chi8.bin)"
+
+[[search_flags]]
 flag = "--opp-oracle-leaf"
 field = "use_opp_oracle_leaf"
 ty = "bool"

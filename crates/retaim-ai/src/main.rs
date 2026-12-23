@@ -761,7 +761,7 @@ impl MatchThoughtLogger {
         name: &str,
         server: &str,
         deck: &DeckPayload,
-        search_cfg: Option<BeliefSearchConfig>,
+        search_cfg: Option<&BeliefSearchConfig>,
         checkpoint: Option<&str>,
     ) {
         if self.started || self.log_dir.is_none() {
@@ -780,6 +780,8 @@ impl MatchThoughtLogger {
                 "root_min_keep": sc.root_min_keep,
                 "opp_burst_tilt": sc.opp_burst_tilt,
                 "adaptive_budget": sc.adaptive_budget,
+                "mps_prior_weight": sc.mps_prior_weight,
+                "mps_prior_path": sc.mps_prior_path,
             })
         });
         let rec = json!({
@@ -1120,7 +1122,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 cfg.name,
                 cfg.server_url,
                 cfg.deck,
-                cfg.search_cfg,
+                cfg.search_cfg.as_ref(),
                 cfg.checkpoint,
             );
             let t0 = Instant::now();
@@ -1153,7 +1155,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             let mut rpc_cap_ms: Option<u64> = None;
             let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
             let chosen_idx = if any_valid {
-                let search_choice = cfg.search_cfg.and_then(|scfg| {
+                let search_choice = cfg.search_cfg.as_ref().cloned().and_then(|scfg| {
                     let shadow = view.shadow_game.as_ref()?;
                     if is_select_card_prompt {
                         if !matches!(
@@ -1528,7 +1530,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     cfg.name,
                     cfg.server_url,
                     cfg.deck,
-                    cfg.search_cfg,
+                    cfg.search_cfg.as_ref(),
                     cfg.checkpoint,
                 );
                 lg.observe_notification_state(state, my_who);
@@ -1642,7 +1644,7 @@ fn run_neural_server_bot(
     inference::warmup_net_opts(
         net,
         device,
-        search_cfg.is_some_and(|c| c.use_opp_oracle_leaf),
+        search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
     );
     let in_match = Arc::new(AtomicBool::new(false));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -1703,7 +1705,7 @@ fn run_neural_server_bot(
             room_id,
             name,
             deck,
-            search_cfg,
+            search_cfg: search_cfg.clone(),
             checkpoint,
             is_private,
             log_dir,
@@ -1804,7 +1806,7 @@ fn evaluate_belief_puct_vs_search(
                     &game,
                     net,
                     device,
-                    scfg,
+                    scfg.clone(),
                     (g as u32)
                         .wrapping_mul(1009)
                         .wrapping_add(step_i)
@@ -2559,6 +2561,7 @@ fn main() {
             let default_dro_beta = BeliefSearchConfig::default().dro_beta;
             let default_na_st_mpc_rho = BeliefSearchConfig::default().na_st_mpc_rho;
             let default_quantal_eps_pool = BeliefSearchConfig::default().quantal_eps_pool;
+            let default_mps_prior_weight = BeliefSearchConfig::default().mps_prior_weight;
             let search_worlds_a: usize = parse_arg(&args, "--search-worlds-a").unwrap_or(16);
             validate_search_worlds(search_worlds_a, "--search-worlds-a");
             let side_a = ArenaSideConfig {
@@ -2587,6 +2590,10 @@ fn main() {
                     .unwrap_or(default_na_st_mpc_rho),
                 quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-a")
                     .unwrap_or(default_quantal_eps_pool),
+                mps_prior_weight: parse_arg::<f32>(&args, "--mps-prior-weight-a")
+                    .unwrap_or(default_mps_prior_weight)
+                    .clamp(0.0, 1.0),
+                mps_prior_path: arg_val(&args, "--mps-prior-path-a").filter(|s| !s.is_empty()),
             };
             let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
             validate_search_worlds(search_worlds_b, "--search-worlds-b");
@@ -2616,6 +2623,10 @@ fn main() {
                     .unwrap_or(default_na_st_mpc_rho),
                 quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-b")
                     .unwrap_or(default_quantal_eps_pool),
+                mps_prior_weight: parse_arg::<f32>(&args, "--mps-prior-weight-b")
+                    .unwrap_or(default_mps_prior_weight)
+                    .clamp(0.0, 1.0),
+                mps_prior_path: arg_val(&args, "--mps-prior-path-b").filter(|s| !s.is_empty()),
             };
             let net_cfg_a = resolve_net_config(
                 &ckpt_a,
@@ -2907,7 +2918,7 @@ mod tests {
             &game,
             &net,
             &device,
-            scfg,
+            scfg.clone(),
             77,
             Some(Instant::now() + Duration::from_secs(5)),
         );

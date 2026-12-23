@@ -113,7 +113,7 @@ fn parse_spec(src: &str) -> Result<ModelSpec, String> {
                 let field = unquote(kv.get("field").ok_or("search_flag missing `field`")?)?;
                 let ty = unquote(kv.get("ty").ok_or("search_flag missing `ty`")?)?;
                 let help = unquote(kv.get("help").ok_or("search_flag missing `help`")?)?;
-                if !matches!(ty.as_str(), "usize" | "f32" | "bool") {
+                if !matches!(ty.as_str(), "usize" | "f32" | "bool" | "string") {
                     return Err(format!("unsupported search_flag ty `{ty}` for `{flag}`"));
                 }
                 flags.push(SearchFlag {
@@ -386,6 +386,7 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
             "bool" => "",
             "usize" => " <n>",
             "f32" => " <f32>",
+            "string" => " <path>",
             _ => "",
         };
         let label = format!("{}{arg_hint}", f.flag);
@@ -468,6 +469,20 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                     f.flag, f.field
                 ));
             }
+            "f32" if f.field == "mps_prior_weight" => {
+                s.push_str(&format!(
+                    "        \"{}\" => {{\n            \
+                     let raw = val.ok_or_else(|| format!(\"missing value for {{flag}}\"))?;\n            \
+                     let v = raw\n                \
+                         .parse::<f32>()\n                \
+                         .ok()\n                \
+                         .filter(|v| v.is_finite())\n                \
+                         .ok_or_else(|| format!(\"invalid {{flag}}: `{{raw}}`\"))?;\n            \
+                     cfg.mps_prior_weight = v.clamp(0.0, 1.0);\n            \
+                     Ok(true)\n        }}\n",
+                    f.flag
+                ));
+            }
             "f32" => {
                 s.push_str(&format!(
                     "        \"{}\" => {{\n            \
@@ -475,6 +490,19 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                      cfg.{} = raw\n                \
                          .parse::<f32>()\n                \
                          .map_err(|_| format!(\"invalid {{flag}}: `{{raw}}`\"))?;\n            \
+                     Ok(true)\n        }}\n",
+                    f.flag, f.field
+                ));
+            }
+            "string" => {
+                s.push_str(&format!(
+                    "        \"{}\" => {{\n            \
+                     let raw = val.ok_or_else(|| format!(\"missing value for {{flag}}\"))?;\n            \
+                     cfg.{} = if raw.is_empty() {{\n                \
+                         None\n            \
+                     }} else {{\n                \
+                         Some(raw.to_string())\n            \
+                     }};\n            \
                      Ok(true)\n        }}\n",
                     f.flag, f.field
                 ));
@@ -496,6 +524,8 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                          \"--search-worlds\" => \"16\",\n                \
                          \"--root-min-keep\" => \"4\",\n                \
                          \"--ood-tail-thresh\" => \"-12.5\",\n                \
+                         \"--mps-prior-weight\" => \"0.35\",\n                \
+                         \"--mps-prior-path\" => \"runs/mps_prior_chi8.bin\",\n                \
                          _ => \"3\",\n            \
                      };\n            \
                      assert!(\n                \
@@ -522,7 +552,12 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                  assert!(cfg.rpo_mcts);\n        \
                  assert!(cfg.mg_round_cutoff);\n        \
                  assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);\n        \
-                 assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);\n    \
+                 assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);\n        \
+                 assert!((cfg.mps_prior_weight - 0.35).abs() < 1e-6);\n        \
+                 assert_eq!(\n            \
+                     cfg.mps_prior_path.as_deref(),\n            \
+                     Some(\"runs/mps_prior_chi8.bin\")\n        \
+                 );\n    \
              }\n\
          }\n",
     );

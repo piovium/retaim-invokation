@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use retaim_core::deck_pool::{DeckPool, card_max_copies};
 use retaim_core::encoder::threat_bucket_for_def;
@@ -16,6 +16,11 @@ use retaim_core::types::OfficialId;
 use retaim_core::v2::generated::registry::REGISTRY_V2;
 use retaim_core::v2::generated::vocab::{ENTITY_VOCAB_ID, STATIC_SEM_DIM, build_static_sem_table};
 use retaim_core::v2::types::tag_bit;
+
+use crate::mps_prior::{
+    CachedMpsPrior, R0ContractedChain, forward_backward_exp_remaining_cached,
+    sample_exact_remaining_cached,
+};
 
 const UNKNOWN_CARD_PRIOR: f32 = 0.05;
 const POSTERIOR_TOP_K: usize = 32;
@@ -872,6 +877,15 @@ pub struct LegalCardSlot {
     pub weight: f32,
 }
 
+#[derive(Clone, Debug)]
+struct MpsBlendState {
+    r0_chain: Arc<R0ContractedChain>,
+    /// Sorted ascending by `OfficialId`: exact MPS `E[n_k - s_k | S, T]`.
+    exp_remaining: Vec<(OfficialId, f32)>,
+    /// Sanitized blend weight in `(0.0, 1.0]`.
+    weight: f32,
+}
+
 /// Whole-deck Bayesian posterior over `decks/universal.toml` 30-card templates.
 /// Strictly public: depends ONLY on the 3 visible opponent characters and publicly observed cards.
 /// Keeps the top-32 templates by Laplace-smoothed log-posterior and supports coherent sampling
@@ -887,6 +901,8 @@ pub struct OppDeckPosterior {
     n_exact_templates: u16,
     #[cfg_attr(not(test), allow(dead_code))]
     used_pair_fallback: bool,
+    /// Optional `U(1) x Z_2` Full-MPS deck prior state (zero cost when `mps_prior_weight == 0.0`).
+    mps_blend: Option<MpsBlendState>,
 }
 
 impl OppDeckPosterior {
@@ -1088,6 +1104,7 @@ impl OppDeckPosterior {
                 burst_tilt,
                 n_exact_templates,
                 used_pair_fallback,
+                mps_blend: None,
             };
         }
 
@@ -1129,6 +1146,183 @@ impl OppDeckPosterior {
             burst_tilt,
             n_exact_templates,
             used_pair_fallback,
+            mps_blend: None,
+        }
+    }
+
+    /// Attach a cached `U(1) x Z_2` Full-MPS deck prior with blend weight `weight` clamped to
+    /// `[0.0, 1.0]`. Pre-contracts the opponent 3-character team once (Round 0) and runs a
+    /// zero-alloc forward-backward sweep (`~0.1 ms`) over publicly seen cards.
+    pub fn attach_mps_prior(
+        &mut self,
+        opp_chars: [u32; 3],
+        mps_prior: &CachedMpsPrior,
+        weight: f32,
+    ) {
+        let w = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if w <= 0.0 {
+            self.mps_blend = None;
+            return;
+        }
+        let r0_chain = mps_prior.get_or_precontract(opp_chars);
+        let (exp_remaining, _log_z) = forward_backward_exp_remaining_cached(
+            &r0_chain,
+            &self.seen_counts,
+            self.legend_already_seen,
+        );
+        self.mps_blend = Some(MpsBlendState {
+            r0_chain,
+            exp_remaining,
+            weight: w,
+        });
+    }
+
+    /// Active MPS prior blend weight in `[0.0, 1.0]` (`0.0` when disabled or unavailable).
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn mps_weight(&self) -> f32 {
+        self.mps_blend.as_ref().map_or(0.0, |m| m.weight)
+    }
+
+    /// Exact MPS expected remaining unseen copies `E[n_k - s_k | S, T]` for `official_id`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn mps_exp_remaining(&self, official_id: OfficialId) -> Option<f32> {
+        let mps = self.mps_blend.as_ref()?;
+        mps.exp_remaining
+            .binary_search_by_key(&official_id, |&(id, _)| id)
+            .ok()
+            .map(|i| mps.exp_remaining[i].1)
+    }
+
+    /// Compute normalized blended unseen-card remaining probability distribution
+    /// `(1 - w) * p_emp + w * p_mps` over `legal_pool`, strictly respecting remaining copies and
+    /// Arcane Legend constraints (sums to `1.0` whenever any eligible slot exists).
+    pub fn blended_remaining_probs(
+        &self,
+        legal_pool: &[LegalCardSlot],
+        legend_used: bool,
+    ) -> Vec<(OfficialId, f32)> {
+        let legend_taken = self.legend_already_seen || legend_used;
+        let mut emp = vec![0.0f32; legal_pool.len()];
+        let mut emp_sum = 0.0f32;
+        for (i, slot) in legal_pool.iter().enumerate() {
+            if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                continue;
+            }
+            let raw = if let Some(exp_tot) = self.posterior_card_weight(slot.official_id) {
+                let seen_c = self
+                    .seen_counts
+                    .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                    .map_or(0, |idx| self.seen_counts[idx].1);
+                (exp_tot - f32::from(seen_c)).clamp(0.0, f32::from(slot.rem_copies))
+            } else {
+                let w = if slot.weight.is_finite() {
+                    slot.weight.max(0.0)
+                } else {
+                    0.0
+                };
+                f32::from(slot.rem_copies) * w
+            };
+            emp[i] = raw;
+            emp_sum += raw;
+        }
+        if emp_sum <= 0.0 {
+            for (i, slot) in legal_pool.iter().enumerate() {
+                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                    continue;
+                }
+                let w = if slot.weight.is_finite() {
+                    slot.weight.max(1e-4)
+                } else {
+                    1e-4
+                };
+                let v = f32::from(slot.rem_copies) * w;
+                emp[i] = v;
+                emp_sum += v;
+            }
+        }
+        if emp_sum > 0.0 {
+            let inv = emp_sum.recip();
+            for v in &mut emp {
+                *v *= inv;
+            }
+        }
+
+        let Some(ref mps) = self.mps_blend else {
+            return legal_pool
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.official_id, emp[i]))
+                .collect();
+        };
+
+        let mut mps_p = vec![0.0f32; legal_pool.len()];
+        let mut mps_sum = 0.0f32;
+        for (i, slot) in legal_pool.iter().enumerate() {
+            if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                continue;
+            }
+            let raw = mps
+                .exp_remaining
+                .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                .map_or(0.0, |idx| mps.exp_remaining[idx].1)
+                .clamp(0.0, f32::from(slot.rem_copies));
+            mps_p[i] = raw;
+            mps_sum += raw;
+        }
+        if mps_sum > 0.0 {
+            let inv = mps_sum.recip();
+            for v in &mut mps_p {
+                *v *= inv;
+            }
+        } else {
+            return legal_pool
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.official_id, emp[i]))
+                .collect();
+        }
+
+        let w = mps.weight;
+        let mut out = Vec::with_capacity(legal_pool.len());
+        let mut tot = 0.0f32;
+        for (i, slot) in legal_pool.iter().enumerate() {
+            let p = if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                0.0
+            } else {
+                (1.0 - w) * emp[i] + w * mps_p[i]
+            };
+            out.push((slot.official_id, p));
+            tot += p;
+        }
+        if tot > 0.0 && tot.is_finite() {
+            let inv = tot.recip();
+            for (_, p) in &mut out {
+                *p *= inv;
+            }
+        }
+        out
+    }
+
+    /// Blend `slot.weight` in-place using `(1 - w) * p_emp + w * p_mps` when an MPS prior is attached.
+    /// No-op when `mps_blend` is `None`.
+    pub fn blend_slot_weights(&self, slots: &mut [LegalCardSlot], legend_used: bool) {
+        if self.mps_blend.is_none() || slots.is_empty() {
+            return;
+        }
+        let blended = self.blended_remaining_probs(slots, legend_used);
+        let scale = slots.len().max(1) as f32;
+        for (slot, &(_, p)) in slots.iter_mut().zip(blended.iter()) {
+            if slot.rem_copies == 0 {
+                continue;
+            }
+            let per_copy = (p * scale / f32::from(slot.rem_copies)).max(1e-4);
+            slot.weight = per_copy;
         }
     }
 
@@ -1367,7 +1561,59 @@ impl OppDeckPosterior {
 
         let mut avail: Vec<LegalCardSlot> = legal_pool.to_vec();
 
-        if !self.candidates.is_empty() {
+        let use_mps_sample = if let Some(ref mps) = self.mps_blend {
+            if mps.weight >= 0.99 {
+                true
+            } else {
+                let u_mix = (rng.next_u32() as f32) / 2_147_483_647.0;
+                u_mix < mps.weight
+            }
+        } else {
+            false
+        };
+
+        if use_mps_sample && let Some(ref mps) = self.mps_blend {
+            let sampled_oids =
+                sample_exact_remaining_cached(&mps.r0_chain, &self.seen_counts, legend_taken, rng);
+            let mut mps_rem: Vec<(OfficialId, usize)> = Vec::with_capacity(sampled_oids.len());
+            for oid in sampled_oids {
+                if let Some(&ai) = avail_idx.get(&oid) {
+                    let slot = avail[ai];
+                    if slot.rem_copies > 0 && !(slot.is_legend && legend_taken) {
+                        mps_rem.push((oid, ai));
+                    }
+                }
+            }
+            if let Some(bw) = belief_hand_weights
+                && bw.len() == avail.len()
+            {
+                let mut keyed: Vec<(f32, OfficialId, usize)> = Vec::with_capacity(mps_rem.len());
+                for (oid, ai) in mps_rem {
+                    let w = bw[ai].clamp(0.5, 1.5);
+                    let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                    let key = -u_k.ln() / w;
+                    keyed.push((key, oid, ai));
+                }
+                keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                mps_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
+            } else {
+                rng.shuffle(&mut mps_rem);
+            }
+            for (oid, ai) in mps_rem {
+                if out.len() >= remaining_budget {
+                    break;
+                }
+                let slot = &mut avail[ai];
+                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                    continue;
+                }
+                slot.rem_copies -= 1;
+                if slot.is_legend {
+                    legend_taken = true;
+                }
+                out.push(oid);
+            }
+        } else if !self.candidates.is_empty() {
             let u = (rng.next_u32() as f32) / 2_147_483_647.0;
             let mut cdf = 0.0f32;
             let mut chosen_ti = self.candidates[self.candidates.len() - 1].0;
@@ -1897,6 +2143,7 @@ mod tests {
             burst_tilt: 0.0,
             n_exact_templates: 0,
             used_pair_fallback: false,
+            mps_blend: None,
         };
         let synthetic_post_hi = OppDeckPosterior {
             burst_tilt: 3.0,
@@ -2167,6 +2414,139 @@ mod tests {
             f1 > 0.5 && f3 > f1 && f_cert == 1.0,
             "f1={f1} f3={f3} f_cert={f_cert}"
         );
+    }
+
+    #[test]
+    fn mps_prior_blend_and_exact_sampling_preserve_constraints() {
+        use crate::mps_prior::{BondMat, MPS_CHI, MpsSiteCore, U1Z2MpsModel};
+        use retaim_core::deck_pool::is_obtainable_action_card;
+
+        let mut legends = Vec::new();
+        let mut non_legends = Vec::new();
+        for ed in REGISTRY_V2.entities {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                legends.push(ed.official_id);
+            } else {
+                non_legends.push(ed.official_id);
+            }
+        }
+        legends.sort_unstable();
+        non_legends.sort_unstable();
+        let n_legend = legends.len();
+        let mut w0: BondMat = [[0.0; MPS_CHI]; MPS_CHI];
+        let mut w1: BondMat = [[0.0; MPS_CHI]; MPS_CHI];
+        let mut w2: BondMat = [[0.0; MPS_CHI]; MPS_CHI];
+        for i in 0..MPS_CHI {
+            w0[i][i] = 1.0;
+            w1[i][i] = 0.08;
+            w2[i][i] = 0.12;
+        }
+        let sites: Vec<MpsSiteCore> = legends
+            .into_iter()
+            .chain(non_legends)
+            .enumerate()
+            .map(|(k, oid)| {
+                let is_legend = k < n_legend;
+                let max_copies = REGISTRY_V2.find_entity(oid).map_or(2, |di| {
+                    card_max_copies(&REGISTRY_V2.entities[usize::from(di)]) as u8
+                });
+                MpsSiteCore {
+                    official_id: oid,
+                    max_copies,
+                    is_legend,
+                    w0,
+                    w1,
+                    w2: if is_legend {
+                        [[0.0; MPS_CHI]; MPS_CHI]
+                    } else {
+                        w2
+                    },
+                }
+            })
+            .collect();
+        let cached = CachedMpsPrior::new(U1Z2MpsModel {
+            sites,
+            n_legend_sites: n_legend,
+            team_encoder: None,
+        });
+
+        let pool = load_universal_pool();
+        let d = &pool.decks[0];
+        let seen = [(d.cards[0], 1u8), (d.cards[1], 1u8)];
+        let legal_pool = build_test_legal_pool(d.characters, &seen, false);
+
+        let base = OppDeckPosterior::from_evidence(d.characters, &seen);
+        let p_emp = base.blended_remaining_probs(&legal_pool, false);
+        let sum_emp: f32 = p_emp.iter().map(|&(_, p)| p).sum();
+        assert!((sum_emp - 1.0).abs() < 1e-4, "sum_emp={sum_emp}");
+
+        let mut full_mps = base.clone();
+        full_mps.attach_mps_prior(d.characters, &cached, 1.0);
+        assert!((full_mps.mps_weight() - 1.0).abs() < 1e-6);
+        let p_mps = full_mps.blended_remaining_probs(&legal_pool, false);
+        let sum_mps: f32 = p_mps.iter().map(|&(_, p)| p).sum();
+        assert!((sum_mps - 1.0).abs() < 1e-4, "sum_mps={sum_mps}");
+
+        let mut half_mps = base.clone();
+        half_mps.attach_mps_prior(d.characters, &cached, 0.4);
+        assert!((half_mps.mps_weight() - 0.4).abs() < 1e-6);
+        let p_blend = half_mps.blended_remaining_probs(&legal_pool, false);
+        let sum_blend: f32 = p_blend.iter().map(|&(_, p)| p).sum();
+        assert!((sum_blend - 1.0).abs() < 1e-4, "sum_blend={sum_blend}");
+        for i in 0..legal_pool.len() {
+            let expected = 0.6 * p_emp[i].1 + 0.4 * p_mps[i].1;
+            assert!(
+                (p_blend[i].1 - expected).abs() < 1e-4,
+                "blend mismatch at slot {i}: got {}, expected {expected}",
+                p_blend[i].1
+            );
+        }
+
+        // Verify exact sampling for both blended (w=0.4) and pure MPS (w=1.0), including legend_used=true.
+        for (label, post) in [("blend_0.4", &half_mps), ("full_1.0", &full_mps)] {
+            let mut ra = MinStdRng::new(4242);
+            let mut rb = MinStdRng::new(4242);
+            let sa = post.sample_coherent_deck(28, &legal_pool, false, &mut ra);
+            let sb = post.sample_coherent_deck(28, &legal_pool, false, &mut rb);
+            assert_eq!(sa, sb, "{label} must be deterministic");
+            assert_eq!(sa.len(), 28, "{label} must fill exact budget");
+
+            let mut counts: HashMap<OfficialId, u8> = HashMap::new();
+            for &(oid, c) in &seen {
+                *counts.entry(oid).or_insert(0) += c;
+            }
+            let mut legs = 0usize;
+            for &oid in &sa {
+                let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                if (ed.tags & tag_bit::LEGEND) != 0 {
+                    legs += 1;
+                }
+                let c = counts.entry(oid).or_insert(0);
+                *c += 1;
+                assert!(
+                    usize::from(*c) <= card_max_copies(ed),
+                    "{label}: card {oid} exceeded max_copies"
+                );
+            }
+            assert!(legs <= 1, "{label}: Z_2 violated ({legs} legends)");
+
+            let mut rn = MinStdRng::new(9876);
+            let s_noleg = post.sample_coherent_deck(28, &legal_pool, true, &mut rn);
+            assert_eq!(s_noleg.len(), 28);
+            for &oid in &s_noleg {
+                let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                assert_eq!(
+                    ed.tags & tag_bit::LEGEND,
+                    0,
+                    "{label}: sampled legend {oid} when legend_used=true"
+                );
+            }
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ const WILSON_Z_95: f64 = 1.959_963_984_540_054;
 const ELO_PROB_EPS: f64 = 1e-4;
 
 /// Per-side search configuration (`sims_per_world == 0` uses raw 0-sim argmax policy).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ArenaSideConfig {
     pub num_worlds: usize,
     pub sims_per_world: usize,
@@ -70,11 +70,15 @@ pub struct ArenaSideConfig {
     pub na_st_mpc_rho: f32,
     /// Opt-in Root Quantal `ε`-Pooling EV tolerance (`0.0` = disabled).
     pub quantal_eps_pool: f32,
+    /// Opt-in `U(1) x Z_2` Full-MPS deck prior blend weight in `[0.0, 1.0]` (`0.0` = disabled).
+    pub mps_prior_weight: f32,
+    /// Optional explicit path to an RMPS v1 binary.
+    pub mps_prior_path: Option<String>,
 }
 
 impl ArenaSideConfig {
-    pub fn to_belief_search_config(self) -> Option<BeliefSearchConfig> {
-        (self.sims_per_world > 0).then_some(BeliefSearchConfig {
+    pub fn to_belief_search_config(&self) -> Option<BeliefSearchConfig> {
+        (self.sims_per_world > 0).then(|| BeliefSearchConfig {
             num_worlds: self.num_worlds.max(1),
             sims_per_world: self.sims_per_world,
             c_puct: self.c_puct,
@@ -94,10 +98,12 @@ impl ArenaSideConfig {
             mg_round_cutoff: self.mg_round_cutoff,
             na_st_mpc_rho: self.na_st_mpc_rho,
             quantal_eps_pool: self.quantal_eps_pool,
+            mps_prior_weight: self.mps_prior_weight,
+            mps_prior_path: self.mps_prior_path.clone(),
         })
     }
 
-    pub fn label(self) -> String {
+    pub fn label(&self) -> String {
         if self.sims_per_world == 0 {
             if self.raw_tactical {
                 "policy(0-sim+tactical)".to_string()
@@ -154,8 +160,13 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let mps_tag = if self.mps_prior_weight.is_finite() && self.mps_prior_weight > 0.0 {
+                format!(", mps={:.2}", self.mps_prior_weight.clamp(0.0, 1.0))
+            } else {
+                String::new()
+            };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -441,7 +452,7 @@ fn choose_action(
     game: &GameV2,
     net: &RetaimNet,
     device: &Device,
-    search_cfg: Option<BeliefSearchConfig>,
+    search_cfg: Option<&BeliefSearchConfig>,
     raw_tactical: bool,
     move_seed: u32,
     scratch: &mut MoveScratch,
@@ -455,7 +466,7 @@ fn choose_action(
             game,
             net,
             device,
-            scfg,
+            scfg.clone(),
             move_seed,
             deadline,
             None,
@@ -517,8 +528,8 @@ fn play_single_game(
     net_a: &RetaimNet,
     net_b: &RetaimNet,
     device: &Device,
-    scfg_a: Option<BeliefSearchConfig>,
-    scfg_b: Option<BeliefSearchConfig>,
+    scfg_a: Option<&BeliefSearchConfig>,
+    scfg_b: Option<&BeliefSearchConfig>,
     raw_tactical_a: bool,
     raw_tactical_b: bool,
     d0: &retaim_core::deck_pool::OwnedDeckSpec,
@@ -697,8 +708,8 @@ pub fn run_arena(
                 net_a,
                 net_b,
                 device,
-                scfg_a,
-                scfg_b,
+                scfg_a.as_ref(),
+                scfg_b.as_ref(),
                 cfg.side_a.raw_tactical,
                 cfg.side_b.raw_tactical,
                 d0,
@@ -905,6 +916,8 @@ pub fn run_arena(
                     "mg_round_cutoff": cfg.side_a.mg_round_cutoff,
                     "na_st_mpc_rho": cfg.side_a.na_st_mpc_rho,
                     "quantal_eps_pool": cfg.side_a.quantal_eps_pool,
+                    "mps_prior_weight": cfg.side_a.mps_prior_weight,
+                    "mps_prior_path": cfg.side_a.mps_prior_path,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -927,6 +940,8 @@ pub fn run_arena(
                     "mg_round_cutoff": cfg.side_b.mg_round_cutoff,
                     "na_st_mpc_rho": cfg.side_b.na_st_mpc_rho,
                     "quantal_eps_pool": cfg.side_b.quantal_eps_pool,
+                    "mps_prior_weight": cfg.side_b.mps_prior_weight,
+                    "mps_prior_path": cfg.side_b.mps_prior_path,
                 },
             },
             "results": {

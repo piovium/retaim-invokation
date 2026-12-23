@@ -68,7 +68,7 @@ const _: () = assert!(REGISTRY_V2.characters.len() < 4095);
 const _: () = assert!(PLAY_TARGETS_PER_CARD <= 8);
 const _: () = assert!(32 + NUM_THREAT_BUCKETS == PRIVILEGED_DIM);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BeliefSearchConfig {
     /// Target wave parallelism / determinization diversity factor (`total_sims = num_worlds * sims_per_world`).
     pub num_worlds: usize,
@@ -113,6 +113,11 @@ pub struct BeliefSearchConfig {
     /// Opt-in Root Quantal `ε`-Pooling EV tolerance (`0.0` = disabled).
     /// Samples deterministically among visited finalists within `best_q - ε`.
     pub quantal_eps_pool: f32,
+    /// Opt-in `U(1) x Z_2` Full-MPS deck prior blend weight in `[0.0, 1.0]` (`0.0` = disabled).
+    pub mps_prior_weight: f32,
+    /// Optional explicit path to an RMPS v1 binary; when `None` and `mps_prior_weight > 0.0`,
+    /// auto-resolves `runs/mps_prior_chi8.bin`.
+    pub mps_prior_path: Option<String>,
 }
 
 impl Default for BeliefSearchConfig {
@@ -137,6 +142,8 @@ impl Default for BeliefSearchConfig {
             mg_round_cutoff: false,
             na_st_mpc_rho: 0.0,
             quantal_eps_pool: 0.0,
+            mps_prior_weight: 0.0,
+            mps_prior_path: None,
         }
     }
 }
@@ -1366,9 +1373,19 @@ impl OppLegalCardPool {
         evidence: Option<&OppDeckEvidence>,
         opp_burst_tilt: f32,
     ) -> Self {
-        Self::build_with_options(reg, game, observer, evidence, opp_burst_tilt, false)
+        Self::build_with_options(
+            reg,
+            game,
+            observer,
+            evidence,
+            opp_burst_tilt,
+            false,
+            0.0,
+            None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_with_options(
         reg: &RegistryV2,
         game: &GameV2,
@@ -1376,6 +1393,8 @@ impl OppLegalCardPool {
         evidence: Option<&OppDeckEvidence>,
         opp_burst_tilt: f32,
         weight_opp_templates: bool,
+        mps_prior_weight: f32,
+        mps_prior_path: Option<&str>,
     ) -> Self {
         let opp = ((observer & 1) ^ 1) as usize;
         let p_opp = &game.state.players[opp];
@@ -1482,13 +1501,23 @@ impl OppLegalCardPool {
             MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
 
         let team_prior = crate::opp_card_prior::TeamDeckPrior::lookup(team_char_ids);
-        let posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_options(
+        let mut posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_options(
             team_char_ids,
             &seen_oid_pairs,
             legend_already_seen,
             opp_burst_tilt,
             weight_opp_templates,
         );
+        let clamped_mps_w = if mps_prior_weight.is_finite() {
+            mps_prior_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if clamped_mps_w > 0.0
+            && let Some(cached_mps) = crate::mps_prior::load_cached_mps_prior(mps_prior_path)
+        {
+            posterior.attach_mps_prior(team_char_ids, &cached_mps, clamped_mps_w);
+        }
         let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
         let opp_pair_fallback_used = posterior.used_pair_fallback();
@@ -1552,6 +1581,21 @@ impl OppLegalCardPool {
                     threat_bucket,
                     prior_w,
                 });
+            }
+        }
+        if posterior.mps_weight() > 0.0 && !legal_slots.is_empty() {
+            let mut raw_slots: Vec<crate::opp_card_prior::LegalCardSlot> =
+                legal_slots.iter().map(|&(s, _)| s).collect();
+            posterior.blend_slot_weights(&mut raw_slots, legend_already_seen);
+            let mut cand_cursor = 0usize;
+            for ((slot, _), blended) in legal_slots.iter_mut().zip(raw_slots.iter()) {
+                slot.weight = blended.weight;
+                for _ in 0..slot.rem_copies {
+                    if let Some(c) = candidates.get_mut(cand_cursor) {
+                        c.prior_w = blended.weight;
+                    }
+                    cand_cursor += 1;
+                }
             }
         }
 
@@ -4585,6 +4629,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             evidence,
             cfg.opp_burst_tilt,
             cfg.weight_opp_templates,
+            cfg.mps_prior_weight,
+            cfg.mps_prior_path.as_deref(),
         )
     });
     let mut stats = SearchStats {
@@ -9584,6 +9630,8 @@ mod tests {
         assert!(!cfg.mg_round_cutoff);
         assert_eq!(cfg.na_st_mpc_rho, 0.0);
         assert_eq!(cfg.quantal_eps_pool, 0.0);
+        assert_eq!(cfg.mps_prior_weight, 0.0);
+        assert!(cfg.mps_prior_path.is_none());
 
         let reg = &REGISTRY_V2;
         let deck = [332004u32; 30];
@@ -9614,10 +9662,24 @@ mod tests {
             ..BeliefSearchConfig::default()
         };
         let d1 = belief_puct_search_blind_detailed_with_eval(
-            reg, &game, &FlatEval, base_cfg, 123, None, None, None,
+            reg,
+            &game,
+            &FlatEval,
+            base_cfg.clone(),
+            123,
+            None,
+            None,
+            None,
         );
         let d2 = belief_puct_search_blind_detailed_with_eval(
-            reg, &game, &FlatEval, base_cfg, 123, None, None, None,
+            reg,
+            &game,
+            &FlatEval,
+            base_cfg.clone(),
+            123,
+            None,
+            None,
+            None,
         );
         assert_eq!(d1.action_idx, d2.action_idx);
         assert_eq!(d1.best_q.to_bits(), d2.best_q.to_bits());

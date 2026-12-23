@@ -16,6 +16,8 @@ pub const SEARCH_VALUE_FLAGS: &[&str] = &[
     "--dro-beta",
     "--na-st-mpc-rho",
     "--quantal-eps-pool",
+    "--mps-prior-weight",
+    "--mps-prior-path",
 ];
 
 pub const SEARCH_BOOL_FLAGS: &[&str] = &[
@@ -38,6 +40,8 @@ pub const SEARCH_VALUE_FLAGS_A: &[&str] = &[
     "--dro-beta-a",
     "--na-st-mpc-rho-a",
     "--quantal-eps-pool-a",
+    "--mps-prior-weight-a",
+    "--mps-prior-path-a",
 ];
 
 pub const SEARCH_VALUE_FLAGS_B: &[&str] = &[
@@ -50,6 +54,8 @@ pub const SEARCH_VALUE_FLAGS_B: &[&str] = &[
     "--dro-beta-b",
     "--na-st-mpc-rho-b",
     "--quantal-eps-pool-b",
+    "--mps-prior-weight-b",
+    "--mps-prior-path-b",
 ];
 
 pub const SEARCH_BOOL_FLAGS_A: &[&str] = &[
@@ -82,6 +88,8 @@ pub const SEARCH_USAGE_LINES: &str = "\
   --dro-beta <f32>             Finalist SDE-ERM beta (default: 0.0)\n\
   --na-st-mpc-rho <f32>        NA-ST-MPC Progressive Hedging non-anticipativity penalty weight (default: 0.0)\n\
   --quantal-eps-pool <f32>     Root Quantal eps-Pooling EV tolerance for finalist sampling (default: 0.0)\n\
+  --mps-prior-weight <f32>     U(1) x Z_2 Full-MPS deck prior blend weight in [0.0, 1.0] (default: 0.0)\n\
+  --mps-prior-path <path>      Optional path to RMPS v1 binary (default: auto runs/mps_prior_chi8.bin)\n\
   --opp-oracle-leaf            Enable oracle leaf value on opponent search nodes\n\
   --adaptive-budget            Enable variance-aware adaptive early stopping\n\
   --belief-hand-order          Enable tempered Belief Head hand-vs-pile ordering\n\
@@ -178,6 +186,25 @@ pub fn apply_search_flag(
                 .map_err(|_| format!("invalid {flag}: `{raw}`"))?;
             Ok(true)
         }
+        "--mps-prior-weight" => {
+            let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+            let v = raw
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("invalid {flag}: `{raw}`"))?;
+            cfg.mps_prior_weight = v.clamp(0.0, 1.0);
+            Ok(true)
+        }
+        "--mps-prior-path" => {
+            let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+            cfg.mps_prior_path = if raw.is_empty() {
+                None
+            } else {
+                Some(raw.to_string())
+            };
+            Ok(true)
+        }
         "--opp-oracle-leaf" => {
             cfg.use_opp_oracle_leaf = true;
             Ok(true)
@@ -222,6 +249,8 @@ mod tests {
                 "--search-worlds" => "16",
                 "--root-min-keep" => "4",
                 "--ood-tail-thresh" => "-12.5",
+                "--mps-prior-weight" => "0.35",
+                "--mps-prior-path" => "runs/mps_prior_chi8.bin",
                 _ => "3",
             };
             assert!(
@@ -249,5 +278,10 @@ mod tests {
         assert!(cfg.mg_round_cutoff);
         assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);
         assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);
+        assert!((cfg.mps_prior_weight - 0.35).abs() < 1e-6);
+        assert_eq!(
+            cfg.mps_prior_path.as_deref(),
+            Some("runs/mps_prior_chi8.bin")
+        );
     }
 }

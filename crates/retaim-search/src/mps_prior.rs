@@ -14,8 +14,29 @@
 // preserving exact normalization `Z` and exact conditional marginals `P(n_k | S, T)` under
 // exact hypergeometric observation weights `C(n_k, s_k) * 1[n_k >= s_k]`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use retaim_core::deck_pool::{
+    card_required_char_tag, card_required_element, talent_required_char_id,
+};
 use retaim_core::rng::MinStdRng;
 use retaim_core::types::OfficialId;
+use retaim_core::v2::generated::registry::REGISTRY_V2;
+use retaim_core::v2::generated::vocab::{CHAR_VOCAB_ID, STATIC_SEM_DIM, build_static_sem_table};
+use retaim_core::v2::types::tag_bit;
+
+/// Magic header for compact little-endian RMPS binary checkpoints.
+pub const RMPS_MAGIC: &[u8; 4] = b"RMPS";
+/// Binary format version for RMPS checkpoints.
+pub const RMPS_VERSION: u32 = 1;
+/// Team feature vector length matching `train/scripts/probe_mps_prior.py::team_features_np`.
+pub const MPS_TEAM_FEAT_DIM: usize = 142;
+/// Default relative path auto-loaded when `mps_prior_weight > 0.0` and `mps_prior_path` is omitted.
+pub const DEFAULT_MPS_PRIOR_REL_PATH: &str = "runs/mps_prior_chi8.bin";
 
 /// Default bond dimension `chi = 8` (validated sweet spot on held-out trios & joint NLL).
 pub const MPS_CHI: usize = 8;
@@ -135,12 +156,36 @@ pub struct MpsSiteCore {
     pub w2: BondMat,
 }
 
+/// Team-conditioned neural encoder serialized inside RMPS v1 binaries.
+/// Maps a 3-character opponent team to `(v_left [MPS_CHI], u1 [L], u2 [L])`, matching
+/// `U1Z2MpsDeckPrior::encode_teams` in `train/scripts/probe_mps_prior.py`.
+#[derive(Clone, Debug)]
+pub struct MpsTeamEncoder {
+    pub char_ids: Vec<OfficialId>,
+    char_id_to_idx: HashMap<OfficialId, usize>,
+    pub char_emb_dim: usize,
+    pub n_char_feats: usize,
+    pub hidden_dim: usize,
+    pub char_emb: Vec<f32>,
+    pub fc1_w: Vec<f32>,
+    pub fc1_b: Vec<f32>,
+    pub fc2_w: Vec<f32>,
+    pub fc2_b: Vec<f32>,
+    pub vl_w: Vec<f32>,
+    pub vl_b: Vec<f32>,
+    pub aff_w: Vec<f32>,
+    pub aff_b: Vec<f32>,
+    pub bias1: Vec<f32>,
+    pub bias2: Vec<f32>,
+}
+
 /// Full-vocabulary `U(1) x Z_2` Non-Negative MPS model.
 /// All Arcane Legend sites MUST occupy `[0..n_legend_sites)`.
 #[derive(Clone, Debug)]
 pub struct U1Z2MpsModel {
     pub sites: Vec<MpsSiteCore>,
     pub n_legend_sites: usize,
+    pub team_encoder: Option<MpsTeamEncoder>,
 }
 
 /// One legal site after Round-0 illegal-site pre-contraction.
@@ -184,6 +229,10 @@ pub struct MpsSweepScratch {
     non_c2: Vec<f32>,
     leg_seen: Vec<u8>,
     non_seen: Vec<u8>,
+    cached_chain: Option<Arc<R0ContractedChain>>,
+    cached_seen: Vec<(OfficialId, u8)>,
+    cached_forbid_legends: bool,
+    cached_log_z: f64,
 }
 
 /// Exact conditional marginals returned by [`R0ContractedChain::forward_backward`].
@@ -197,7 +246,659 @@ pub struct MpsPosteriorMarginals {
     pub log_z: f64,
 }
 
+#[inline]
+fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
+
+#[inline]
+fn linear_row_dot(weights: &[f32], row: usize, cols: usize, x: &[f32]) -> f32 {
+    let base = row * cols;
+    let mut sum = 0.0f32;
+    for (w, &xv) in weights[base..base + cols].iter().zip(x.iter()) {
+        sum += *w * xv;
+    }
+    sum
+}
+
+fn char_unit_sem_table() -> &'static Vec<[f32; STATIC_SEM_DIM]> {
+    static CHAR_SEM: OnceLock<Vec<[f32; STATIC_SEM_DIM]>> = OnceLock::new();
+    CHAR_SEM.get_or_init(|| {
+        let sem_table = build_static_sem_table();
+        let mut out = vec![[0.0f32; STATIC_SEM_DIM]; REGISTRY_V2.characters.len()];
+        for (ci, dst) in out.iter_mut().enumerate() {
+            if let Some(&vid) = CHAR_VOCAB_ID.get(ci) {
+                let start = usize::from(vid) * STATIC_SEM_DIM;
+                if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
+                    let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
+                    let norm = norm_sq.sqrt();
+                    if norm > 1e-6 {
+                        let inv = norm.recip();
+                        for (d, &v) in dst.iter_mut().zip(src.iter()) {
+                            *d = v * inv;
+                        }
+                    } else {
+                        dst.copy_from_slice(src);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+struct ByteReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn read_exact(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| "RMPS binary offset overflow".to_string())?;
+        if end > self.bytes.len() {
+            return Err(format!(
+                "RMPS binary truncated at byte {} (need {n} more bytes, total {})",
+                self.pos,
+                self.bytes.len()
+            ));
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, String> {
+        Ok(self.read_exact(1)?[0])
+    }
+
+    fn read_u32(&mut self) -> Result<u32, String> {
+        let b = self.read_exact(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_f32(&mut self) -> Result<f32, String> {
+        let b = self.read_exact(4)?;
+        let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if !v.is_finite() {
+            return Err(format!(
+                "RMPS binary contains non-finite f32 at byte {}",
+                self.pos - 4
+            ));
+        }
+        Ok(v)
+    }
+
+    fn read_u32_vec(&mut self, count: usize) -> Result<Vec<u32>, String> {
+        let n_bytes = count
+            .checked_mul(4)
+            .ok_or_else(|| "RMPS u32 array size overflow".to_string())?;
+        let raw = self.read_exact(n_bytes)?;
+        let mut out = Vec::with_capacity(count);
+        for &chunk in raw.as_chunks::<4>().0 {
+            out.push(u32::from_le_bytes(chunk));
+        }
+        Ok(out)
+    }
+
+    fn read_f32_vec(&mut self, count: usize) -> Result<Vec<f32>, String> {
+        let n_bytes = count
+            .checked_mul(4)
+            .ok_or_else(|| "RMPS f32 array size overflow".to_string())?;
+        let raw = self.read_exact(n_bytes)?;
+        let mut out = Vec::with_capacity(count);
+        for &chunk in raw.as_chunks::<4>().0 {
+            let v = f32::from_le_bytes(chunk);
+            if !v.is_finite() {
+                return Err("RMPS binary contains non-finite weight".to_string());
+            }
+            out.push(v);
+        }
+        Ok(out)
+    }
+
+    fn read_bond_mat(&mut self) -> Result<BondMat, String> {
+        let mut m = ZERO_MAT;
+        for row in &mut m {
+            for val in row.iter_mut() {
+                let v = self.read_f32()?;
+                if v < 0.0 {
+                    return Err(format!("RMPS site transfer core has negative entry {v}"));
+                }
+                *val = v;
+            }
+        }
+        Ok(m)
+    }
+}
+
 impl U1Z2MpsModel {
+    /// Load a compact little-endian RMPS v1 binary buffer.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut r = ByteReader::new(bytes);
+        let magic = r.read_exact(4)?;
+        if magic != RMPS_MAGIC {
+            return Err(format!(
+                "invalid RMPS magic: expected {:?}, got {:?}",
+                RMPS_MAGIC, magic
+            ));
+        }
+        let version = r.read_u32()?;
+        if version != RMPS_VERSION {
+            return Err(format!(
+                "unsupported RMPS version {version} (expected {RMPS_VERSION})"
+            ));
+        }
+        let chi = r.read_u32()? as usize;
+        if chi != MPS_CHI {
+            return Err(format!(
+                "unsupported RMPS bond dimension chi={chi} (compiled for chi={MPS_CHI})"
+            ));
+        }
+        let n_sites = r.read_u32()? as usize;
+        let n_legend_sites = r.read_u32()? as usize;
+        let n_chars = r.read_u32()? as usize;
+        let char_emb_dim = r.read_u32()? as usize;
+        let n_char_feats = r.read_u32()? as usize;
+        let hidden_dim = r.read_u32()? as usize;
+
+        if n_sites == 0 || n_legend_sites > n_sites {
+            return Err(format!(
+                "invalid RMPS site counts: n_sites={n_sites}, n_legend_sites={n_legend_sites}"
+            ));
+        }
+        if char_emb_dim == 0 || hidden_dim == 0 || n_char_feats != MPS_TEAM_FEAT_DIM {
+            return Err(format!(
+                "invalid RMPS encoder dims: char_emb_dim={char_emb_dim}, n_char_feats={n_char_feats} (expected {MPS_TEAM_FEAT_DIM}), hidden_dim={hidden_dim}"
+            ));
+        }
+        let in_dim = 3usize
+            .checked_mul(char_emb_dim)
+            .and_then(|v| v.checked_add(n_char_feats))
+            .ok_or_else(|| "RMPS in_dim overflow".to_string())?;
+
+        let char_ids = r.read_u32_vec(n_chars)?;
+        let char_emb = r.read_f32_vec(
+            n_chars
+                .checked_mul(char_emb_dim)
+                .ok_or_else(|| "RMPS char_emb size overflow".to_string())?,
+        )?;
+        let fc1_w = r.read_f32_vec(
+            hidden_dim
+                .checked_mul(in_dim)
+                .ok_or_else(|| "RMPS fc1_w size overflow".to_string())?,
+        )?;
+        let fc1_b = r.read_f32_vec(hidden_dim)?;
+        let fc2_w = r.read_f32_vec(
+            hidden_dim
+                .checked_mul(hidden_dim)
+                .ok_or_else(|| "RMPS fc2_w size overflow".to_string())?,
+        )?;
+        let fc2_b = r.read_f32_vec(hidden_dim)?;
+        let vl_w = r.read_f32_vec(
+            chi.checked_mul(hidden_dim)
+                .ok_or_else(|| "RMPS vl_w size overflow".to_string())?,
+        )?;
+        let vl_b = r.read_f32_vec(chi)?;
+        let aff_w = r.read_f32_vec(
+            n_sites
+                .checked_mul(hidden_dim)
+                .ok_or_else(|| "RMPS aff_w size overflow".to_string())?,
+        )?;
+        let aff_b = r.read_f32_vec(n_sites)?;
+        let bias1 = r.read_f32_vec(n_sites)?;
+        let bias2 = r.read_f32_vec(n_sites)?;
+
+        let mut sites = Vec::with_capacity(n_sites);
+        for k in 0..n_sites {
+            let official_id = r.read_u32()?;
+            let max_copies = r.read_u8()?;
+            let is_leg_byte = r.read_u8()?;
+            let _pad = r.read_exact(2)?;
+            if max_copies == 0 || max_copies > 2 {
+                return Err(format!(
+                    "RMPS site {k} ({official_id}) has invalid max_copies={max_copies}"
+                ));
+            }
+            let is_legend = match is_leg_byte {
+                0 => false,
+                1 => true,
+                other => {
+                    return Err(format!(
+                        "RMPS site {k} ({official_id}) has invalid is_legend={other}"
+                    ));
+                }
+            };
+            if (k < n_legend_sites) != is_legend {
+                return Err(format!(
+                    "RMPS site {k} ({official_id}) violates contiguous legend prefix [0..{n_legend_sites})"
+                ));
+            }
+            let w0 = r.read_bond_mat()?;
+            let w1 = r.read_bond_mat()?;
+            let w2 = r.read_bond_mat()?;
+            sites.push(MpsSiteCore {
+                official_id,
+                max_copies,
+                is_legend,
+                w0,
+                w1,
+                w2,
+            });
+        }
+        if r.pos != bytes.len() {
+            return Err(format!(
+                "RMPS binary has {} trailing bytes",
+                bytes.len() - r.pos
+            ));
+        }
+
+        let mut char_id_to_idx = HashMap::with_capacity(n_chars);
+        for (idx, &cid) in char_ids.iter().enumerate() {
+            char_id_to_idx.insert(cid, idx);
+        }
+
+        Ok(Self {
+            sites,
+            n_legend_sites,
+            team_encoder: Some(MpsTeamEncoder {
+                char_ids,
+                char_id_to_idx,
+                char_emb_dim,
+                n_char_feats,
+                hidden_dim,
+                char_emb,
+                fc1_w,
+                fc1_b,
+                fc2_w,
+                fc2_b,
+                vl_w,
+                vl_b,
+                aff_w,
+                aff_b,
+                bias1,
+                bias2,
+            }),
+        })
+    }
+
+    /// Load a compact little-endian RMPS v1 binary file from disk.
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let bytes = fs::read(path)
+            .map_err(|e| format!("failed to read RMPS file `{}`: {e}", path.display()))?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Serialize this model into compact little-endian RMPS v1 bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let enc = self
+            .team_encoder
+            .as_ref()
+            .ok_or_else(|| "cannot serialize U1Z2MpsModel without team_encoder".to_string())?;
+        let n_sites = self.sites.len();
+        let n_chars = enc.char_ids.len();
+        let in_dim = 3 * enc.char_emb_dim + enc.n_char_feats;
+        let expected_cap = 36
+            + 4 * (n_chars
+                + enc.char_emb.len()
+                + enc.fc1_w.len()
+                + enc.fc1_b.len()
+                + enc.fc2_w.len()
+                + enc.fc2_b.len()
+                + enc.vl_w.len()
+                + enc.vl_b.len()
+                + enc.aff_w.len()
+                + enc.aff_b.len()
+                + enc.bias1.len()
+                + enc.bias2.len())
+            + n_sites * (8 + 3 * MPS_CHI * MPS_CHI * 4);
+        if enc.fc1_w.len() != enc.hidden_dim * in_dim
+            || enc.fc1_b.len() != enc.hidden_dim
+            || enc.fc2_w.len() != enc.hidden_dim * enc.hidden_dim
+            || enc.fc2_b.len() != enc.hidden_dim
+            || enc.vl_w.len() != MPS_CHI * enc.hidden_dim
+            || enc.vl_b.len() != MPS_CHI
+            || enc.aff_w.len() != n_sites * enc.hidden_dim
+            || enc.aff_b.len() != n_sites
+            || enc.bias1.len() != n_sites
+            || enc.bias2.len() != n_sites
+        {
+            return Err("MpsTeamEncoder tensor dimensions mismatch".to_string());
+        }
+
+        let mut buf = Vec::with_capacity(expected_cap);
+        buf.extend_from_slice(RMPS_MAGIC);
+        for v in [
+            RMPS_VERSION,
+            MPS_CHI as u32,
+            n_sites as u32,
+            self.n_legend_sites as u32,
+            n_chars as u32,
+            enc.char_emb_dim as u32,
+            enc.n_char_feats as u32,
+            enc.hidden_dim as u32,
+        ] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for &cid in &enc.char_ids {
+            buf.extend_from_slice(&cid.to_le_bytes());
+        }
+        for slice in [
+            enc.char_emb.as_slice(),
+            enc.fc1_w.as_slice(),
+            enc.fc1_b.as_slice(),
+            enc.fc2_w.as_slice(),
+            enc.fc2_b.as_slice(),
+            enc.vl_w.as_slice(),
+            enc.vl_b.as_slice(),
+            enc.aff_w.as_slice(),
+            enc.aff_b.as_slice(),
+            enc.bias1.as_slice(),
+            enc.bias2.as_slice(),
+        ] {
+            for &v in slice {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for site in &self.sites {
+            buf.extend_from_slice(&site.official_id.to_le_bytes());
+            buf.push(site.max_copies);
+            buf.push(u8::from(site.is_legend));
+            buf.extend_from_slice(&[0u8; 2]);
+            for mat in [&site.w0, &site.w1, &site.w2] {
+                for row in mat {
+                    for &v in row {
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Ok(buf)
+    }
+
+    /// Compute the exact 142-dim permutation-invariant team feature vector matching
+    /// `train/scripts/probe_mps_prior.py::team_features_np`.
+    pub fn team_features(mut team_char_ids: [OfficialId; 3]) -> [f32; MPS_TEAM_FEAT_DIM] {
+        team_char_ids.sort_unstable();
+        let sem_table = char_unit_sem_table();
+        let mut tags = [0u64; 3];
+        let mut hps = [0i32; 3];
+        let mut ens = [0i32; 3];
+        let mut lunars = [0u8; 3];
+        let mut c_indices = [None::<usize>; 3];
+        for (i, &cid) in team_char_ids.iter().enumerate() {
+            if let Some(ci) = REGISTRY_V2.find_char(cid) {
+                let idx = usize::from(ci);
+                let cdef = &REGISTRY_V2.characters[idx];
+                tags[i] = cdef.tags;
+                hps[i] = cdef.max_health;
+                ens[i] = cdef.max_energy;
+                lunars[i] = cdef.enabled_lunar_mask;
+                c_indices[i] = Some(idx);
+            }
+        }
+
+        let mut feats = [0.0f32; MPS_TEAM_FEAT_DIM];
+        let mut off = 0usize;
+
+        // 1. Element counts (7) + >=2 indicators (7)
+        const ELEM_TAGS: [u64; 7] = [
+            tag_bit::CRYO,
+            tag_bit::HYDRO,
+            tag_bit::PYRO,
+            tag_bit::ELECTRO,
+            tag_bit::ANEMO,
+            tag_bit::GEO,
+            tag_bit::DENDRO,
+        ];
+        let mut elem_cnts = [0u8; 7];
+        for (ei, &bit) in ELEM_TAGS.iter().enumerate() {
+            let cnt = tags.iter().filter(|&&t| (t & bit) != 0).count() as u8;
+            elem_cnts[ei] = cnt;
+            feats[off] = f32::from(cnt) / 3.0;
+            off += 1;
+        }
+        for &cnt in &elem_cnts {
+            feats[off] = if cnt >= 2 { 1.0 } else { 0.0 };
+            off += 1;
+        }
+
+        // 2. Pairwise element reaction indicators (21 pairs)
+        for i in 0..7 {
+            for j in (i + 1)..7 {
+                feats[off] = if elem_cnts[i] > 0 && elem_cnts[j] > 0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                off += 1;
+            }
+        }
+
+        // 3. Faction counts (12) + >=2 indicators (12), interleaved
+        const FACTION_TAGS: [u64; 12] = [
+            tag_bit::MONDSTADT,
+            tag_bit::LIYUE,
+            tag_bit::INAZUMA,
+            tag_bit::SUMERU,
+            tag_bit::FONTAINE,
+            tag_bit::NATLAN,
+            tag_bit::NODKRAI,
+            tag_bit::MONSTER,
+            tag_bit::FATUI,
+            tag_bit::HEXENZIRKEL,
+            tag_bit::HILICHURL,
+            tag_bit::EREMITE,
+        ];
+        for &bit in &FACTION_TAGS {
+            let fc = tags.iter().filter(|&&t| (t & bit) != 0).count();
+            feats[off] = (fc as f32) / 3.0;
+            off += 1;
+            feats[off] = if fc >= 2 { 1.0 } else { 0.0 };
+            off += 1;
+        }
+
+        // 4. Weapon counts (5) + presence (5), interleaved
+        const WEAPON_TAGS: [u64; 5] = [
+            tag_bit::BOW,
+            tag_bit::CATALYST,
+            tag_bit::CLAYMORE,
+            tag_bit::POLE,
+            tag_bit::SWORD,
+        ];
+        for &bit in &WEAPON_TAGS {
+            let wc = tags.iter().filter(|&&t| (t & bit) != 0).count();
+            feats[off] = (wc as f32) / 3.0;
+            off += 1;
+            feats[off] = if wc > 0 { 1.0 } else { 0.0 };
+            off += 1;
+        }
+
+        // 5. Special mechanics & stats (9)
+        let hp_sum: i32 = hps.iter().sum();
+        let hp_max: i32 = hps.iter().copied().max().unwrap_or(0);
+        let en_sum: i32 = ens.iter().sum();
+        let en_max: i32 = ens.iter().copied().max().unwrap_or(0);
+        feats[off] = (hp_sum as f32) / 36.0;
+        off += 1;
+        feats[off] = (hp_max as f32) / 15.0;
+        off += 1;
+        feats[off] = (en_sum as f32) / 9.0;
+        off += 1;
+        feats[off] = (en_max as f32) / 4.0;
+        off += 1;
+        for &bit in &[
+            tag_bit::NIGHTSOULS_BLESSING,
+            tag_bit::OUSIA,
+            tag_bit::PNEUMA,
+            tag_bit::BOND_OF_LIFE,
+        ] {
+            let mc = tags.iter().filter(|&&t| (t & bit) != 0).count();
+            feats[off] = (mc as f32) / 3.0;
+            off += 1;
+        }
+        let lunar_cnt = lunars.iter().filter(|&&m| m > 0).count();
+        feats[off] = (lunar_cnt as f32) / 3.0;
+        off += 1;
+
+        // 6. Mean char static_sem (64)
+        for (d, dst) in feats[off..off + STATIC_SEM_DIM].iter_mut().enumerate() {
+            let mut s = 0.0f32;
+            for ci in c_indices.into_iter().flatten() {
+                s += sem_table[ci][d];
+            }
+            *dst = s / 3.0;
+        }
+        off += STATIC_SEM_DIM;
+        debug_assert_eq!(off, MPS_TEAM_FEAT_DIM);
+        feats
+    }
+
+    /// Compute team-conditioned `(v_left, u1, u2)` matching `U1Z2MpsDeckPrior::get_team_params_np`.
+    pub fn encode_team(&self, mut team_char_ids: [OfficialId; 3]) -> (BondVec, Vec<f32>, Vec<f32>) {
+        let n_sites = self.sites.len();
+        let Some(enc) = self.team_encoder.as_ref() else {
+            return (
+                [1.0 / (MPS_CHI as f32); MPS_CHI],
+                vec![1.0; n_sites],
+                vec![1.0; n_sites],
+            );
+        };
+        team_char_ids.sort_unstable();
+        let d = enc.char_emb_dim;
+        let in_dim = 3 * d + enc.n_char_feats;
+        let team_feats = Self::team_features(team_char_ids);
+
+        let mut e = [vec![0.0f32; d], vec![0.0f32; d], vec![0.0f32; d]];
+        for (i, &cid) in team_char_ids.iter().enumerate() {
+            if let Some(&idx) = enc.char_id_to_idx.get(&cid) {
+                let start = idx * d;
+                e[i].copy_from_slice(&enc.char_emb[start..start + d]);
+            }
+        }
+
+        let mut x = Vec::with_capacity(in_dim);
+        // [sum_char, pair_hadamard, max_char, team_feats]
+        for j in 0..d {
+            x.push(e[0][j] + e[1][j] + e[2][j]);
+        }
+        for j in 0..d {
+            x.push(e[0][j] * e[1][j] + e[0][j] * e[2][j] + e[1][j] * e[2][j]);
+        }
+        for j in 0..d {
+            x.push(e[0][j].max(e[1][j]).max(e[2][j]));
+        }
+        x.extend_from_slice(&team_feats[..enc.n_char_feats]);
+
+        let hid = enc.hidden_dim;
+        let mut h1 = vec![0.0f32; hid];
+        for (r, dst) in h1.iter_mut().enumerate() {
+            *dst = silu(linear_row_dot(&enc.fc1_w, r, in_dim, &x) + enc.fc1_b[r]);
+        }
+        let mut h2 = vec![0.0f32; hid];
+        for (r, dst) in h2.iter_mut().enumerate() {
+            *dst = silu(linear_row_dot(&enc.fc2_w, r, hid, &h1) + enc.fc2_b[r]);
+        }
+
+        // v_left = softmax(vl_w @ h2 + vl_b)
+        let mut logits = ZERO_VEC;
+        let mut max_l = f32::NEG_INFINITY;
+        for (c, dst) in logits.iter_mut().enumerate() {
+            let v = linear_row_dot(&enc.vl_w, c, hid, &h2) + enc.vl_b[c];
+            *dst = v;
+            if v > max_l {
+                max_l = v;
+            }
+        }
+        let mut v_left = ZERO_VEC;
+        let mut sum_v = 0.0f32;
+        for c in 0..MPS_CHI {
+            let w = (logits[c] - max_l).exp();
+            v_left[c] = w;
+            sum_v += w;
+        }
+        if sum_v > 0.0 && sum_v.is_finite() {
+            let inv = sum_v.recip();
+            for v in &mut v_left {
+                *v *= inv;
+            }
+        } else {
+            v_left = [1.0 / (MPS_CHI as f32); MPS_CHI];
+        }
+
+        let mut u1 = Vec::with_capacity(n_sites);
+        let mut u2 = Vec::with_capacity(n_sites);
+        for k in 0..n_sites {
+            let aff = (linear_row_dot(&enc.aff_w, k, hid, &h2) + enc.aff_b[k]).clamp(-8.0, 8.0);
+            let lu1 = (aff + enc.bias1[k]).clamp(-12.0, 8.0);
+            let lu2 = (2.0 * aff + enc.bias2[k]).clamp(-12.0, 8.0);
+            u1.push(lu1.exp());
+            u2.push(lu2.exp());
+        }
+        (v_left, u1, u2)
+    }
+
+    /// Exact deck-legality mask over `self.sites` for a 3-character team (`filter_weapon = false`,
+    /// matching `probe_mps_prior.py::legal_mask_for_team`).
+    pub fn legal_mask_for_team(&self, team_char_ids: [OfficialId; 3]) -> Vec<bool> {
+        let mut elem_counts = [0u8; 8];
+        let mut team_tags = [0u64; 3];
+        for (i, &cid) in team_char_ids.iter().enumerate() {
+            if let Some(ci) = REGISTRY_V2.find_char(cid) {
+                let cdef = &REGISTRY_V2.characters[usize::from(ci)];
+                team_tags[i] = cdef.tags;
+                let elem = tag_bit::element_from_tags(cdef.tags) as usize;
+                if (1..=7).contains(&elem) {
+                    elem_counts[elem] = elem_counts[elem].saturating_add(1);
+                }
+            }
+        }
+
+        let mut mask = vec![true; self.sites.len()];
+        for (k, site) in self.sites.iter().enumerate() {
+            let Some(di) = REGISTRY_V2.find_entity(site.official_id) else {
+                mask[k] = false;
+                continue;
+            };
+            let ed = &REGISTRY_V2.entities[usize::from(di)];
+            if let Some(req_char) = talent_required_char_id(ed)
+                && !team_char_ids.contains(&req_char)
+            {
+                mask[k] = false;
+                continue;
+            }
+            if let Some(re) = card_required_element(site.official_id) {
+                let ei = re as usize;
+                if !(1..=7).contains(&ei) || elem_counts[ei] < 2 {
+                    mask[k] = false;
+                    continue;
+                }
+            }
+            if let Some((rt, _)) = card_required_char_tag(site.official_id) {
+                let match_cnt = team_tags.iter().filter(|&&t| (t & rt) != 0).count();
+                if match_cnt < 2 {
+                    mask[k] = false;
+                    continue;
+                }
+            }
+        }
+        mask
+    }
+
+    /// Compute team-conditioned `(v_left, u1, u2)` + deck-legality mask and run Round-0
+    /// illegal-site pre-contraction for a 3-character opponent team.
+    pub fn precontract_for_team(&self, team_char_ids: [OfficialId; 3]) -> R0ContractedChain {
+        let (v_left, u1, u2) = self.encode_team(team_char_ids);
+        let legal = self.legal_mask_for_team(team_char_ids);
+        self.precontract_r0(v_left, &legal, &u1, &u2)
+    }
+
     /// Pre-contract all illegal sites for an opponent team at Round 0:
     /// `M_tilde^{[j]}(n) = u_n^{[k_j]} * W^{[k_j]}(n) * prod_{r = k_j + 1}^{k_{j+1} - 1} W^{[r]}(0)`.
     pub fn precontract_r0(
@@ -270,9 +971,10 @@ impl R0ContractedChain {
         self.leg_sites.len() + self.non_sites.len()
     }
 
-    fn prepare_hypergeom_weights(
+    fn prepare_hypergeom_weights_ex(
         &self,
         seen_counts: &[(OfficialId, u8)],
+        forbid_unseen_legends: bool,
         scratch: &mut MpsSweepScratch,
     ) {
         let j_leg = self.leg_sites.len();
@@ -305,6 +1007,11 @@ impl R0ContractedChain {
             scratch.leg_c0[j] = if eff_s >= 1 { 0.0 } else { 1.0 };
             scratch.leg_c1[j] = 1.0;
         }
+        // When an Arcane Legend is externally known to be impossible/used (e.g. `legend_used` or
+        // `OppLegendHint::Impossible`) without a specific seen Legend card ID, forbid all unseen Legends.
+        if forbid_unseen_legends && leg_observed == 0 {
+            scratch.leg_c1.fill(0.0);
+        }
 
         for (j, site) in self.non_sites.iter().enumerate() {
             let s = seen_counts
@@ -334,12 +1041,13 @@ impl R0ContractedChain {
         }
     }
 
-    fn run_forward_and_backward(
+    fn run_forward_and_backward_ex(
         &self,
         seen_counts: &[(OfficialId, u8)],
+        forbid_unseen_legends: bool,
         scratch: &mut MpsSweepScratch,
     ) -> f64 {
-        self.prepare_hypergeom_weights(seen_counts, scratch);
+        self.prepare_hypergeom_weights_ex(seen_counts, forbid_unseen_legends, scratch);
         let j_leg = self.leg_sites.len();
         let j_non = self.non_sites.len();
 
@@ -505,7 +1213,18 @@ impl R0ContractedChain {
         seen_counts: &[(OfficialId, u8)],
         scratch: &mut MpsSweepScratch,
     ) -> MpsPosteriorMarginals {
-        let log_z = self.run_forward_and_backward(seen_counts, scratch);
+        self.forward_backward_with_legend_forbid(seen_counts, false, scratch)
+    }
+
+    /// Variant of [`Self::forward_backward`] that can also forbid all unseen Arcane Legends when
+    /// `legend_used` / `OppLegendHint::Impossible` is known without a specific seen Legend card ID.
+    pub fn forward_backward_with_legend_forbid(
+        &self,
+        seen_counts: &[(OfficialId, u8)],
+        forbid_unseen_legends: bool,
+        scratch: &mut MpsSweepScratch,
+    ) -> MpsPosteriorMarginals {
+        let log_z = self.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
         let mut p_copies = vec![[1.0f32, 0.0, 0.0]; self.total_sites];
         let mut exp_remaining = vec![0.0f32; self.total_sites];
 
@@ -584,6 +1303,84 @@ impl R0ContractedChain {
         }
     }
 
+    /// Compute `(official_id, exp_remaining)` pairs for all legal sites from an already-computed
+    /// forward-backward `scratch` state (sorted ascending by `OfficialId` for binary search).
+    fn extract_exp_remaining_from_scratch(
+        &self,
+        scratch: &MpsSweepScratch,
+        out_pairs: &mut Vec<(OfficialId, f32)>,
+    ) {
+        out_pairs.clear();
+        out_pairs.reserve(self.num_legal_sites());
+
+        for (j, site) in self.leg_sites.iter().enumerate() {
+            let c0 = scratch.leg_c0[j];
+            let c1 = scratch.leg_c1[j];
+            let w0 = if c0 > 0.0 {
+                (vec_mat_dot(
+                    &scratch.alpha_leg[j][0],
+                    &site.m0,
+                    &scratch.beta_leg[j + 1][0],
+                ) + vec_mat_dot(
+                    &scratch.alpha_leg[j][1],
+                    &site.m0,
+                    &scratch.beta_leg[j + 1][1],
+                )) * c0
+            } else {
+                0.0
+            };
+            let w1 = if c1 > 0.0 {
+                vec_mat_dot(
+                    &scratch.alpha_leg[j][0],
+                    &site.m1,
+                    &scratch.beta_leg[j + 1][1],
+                ) * c1
+            } else {
+                0.0
+            };
+            let tot = (w0 + w1).max(1e-30);
+            let p1 = w1 / tot;
+            let rem = (p1 - f32::from(scratch.leg_seen[j])).max(0.0);
+            out_pairs.push((site.official_id, rem));
+        }
+
+        for (j, site) in self.non_sites.iter().enumerate() {
+            let c0 = scratch.non_c0[j];
+            let c1 = scratch.non_c1[j];
+            let c2 = scratch.non_c2[j];
+            let a = &scratch.alpha_non[j];
+            let b = &scratch.beta_non[j + 1];
+            let mut w0 = 0.0f32;
+            if c0 > 0.0 {
+                for q in 0..Q_STATES {
+                    w0 += vec_mat_dot(&a[q], &site.m0, &b[q]);
+                }
+                w0 *= c0;
+            }
+            let mut w1 = 0.0f32;
+            if c1 > 0.0 {
+                for q in 0..(Q_STATES - 1) {
+                    w1 += vec_mat_dot(&a[q], &site.m1, &b[q + 1]);
+                }
+                w1 *= c1;
+            }
+            let mut w2 = 0.0f32;
+            if c2 > 0.0 {
+                for q in 0..(Q_STATES - 2) {
+                    w2 += vec_mat_dot(&a[q], &site.m2, &b[q + 2]);
+                }
+                w2 *= c2;
+            }
+            let tot = (w0 + w1 + w2).max(1e-30);
+            let p1 = w1 / tot;
+            let p2 = w2 / tot;
+            let rem = (p1 + 2.0 * p2 - f32::from(scratch.non_seen[j])).max(0.0);
+            out_pairs.push((site.official_id, rem));
+        }
+
+        out_pairs.sort_unstable_by_key(|&(oid, _)| oid);
+    }
+
     /// Exact ancestral left-to-right sampling of remaining unseen cards from `P(n | S, T)`.
     /// Strictly conserves `U(1)` (`len == 30 - K_seen`), `max_copies`, and `Z_2` (`<= 1` Legend)
     /// with zero rejection sampling.
@@ -593,7 +1390,27 @@ impl R0ContractedChain {
         scratch: &mut MpsSweepScratch,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
-        let _ = self.run_forward_and_backward(seen_counts, scratch);
+        self.sample_exact_remaining_with_legend_forbid(seen_counts, false, scratch, rng)
+    }
+
+    /// Variant of [`Self::sample_exact_remaining`] honoring `forbid_unseen_legends`.
+    pub fn sample_exact_remaining_with_legend_forbid(
+        &self,
+        seen_counts: &[(OfficialId, u8)],
+        forbid_unseen_legends: bool,
+        scratch: &mut MpsSweepScratch,
+        rng: &mut MinStdRng,
+    ) -> Vec<OfficialId> {
+        let _ = self.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
+        self.sample_exact_remaining_from_scratch(scratch, rng)
+    }
+
+    /// Draw one exact ancestral sample from an already-computed backward table in `scratch`.
+    pub fn sample_exact_remaining_from_scratch(
+        &self,
+        scratch: &MpsSweepScratch,
+        rng: &mut MinStdRng,
+    ) -> Vec<OfficialId> {
         let mut out = Vec::with_capacity(DECK_SIZE);
 
         let mut cur_vec = vec_mat_mul(&self.v_left, &self.lead_leg);
@@ -680,6 +1497,147 @@ impl R0ContractedChain {
 
         out
     }
+}
+
+/// Thread-safe loaded `U1Z2MpsModel` with per-team R0-contracted chain cache.
+/// Pre-contracts each opponent 3-character team once (Round 0) so per-move inference
+/// performs zero R0 pre-contractions and zero sweep-buffer allocations.
+#[derive(Debug)]
+pub struct CachedMpsPrior {
+    model: U1Z2MpsModel,
+    r0_cache: RwLock<HashMap<[OfficialId; 3], Arc<R0ContractedChain>>>,
+}
+
+impl CachedMpsPrior {
+    pub fn new(model: U1Z2MpsModel) -> Self {
+        Self {
+            model,
+            r0_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    #[inline]
+    pub fn model(&self) -> &U1Z2MpsModel {
+        &self.model
+    }
+
+    /// Look up or pre-contract the Round-0 legal chain for `team_char_ids` (order-invariant).
+    pub fn get_or_precontract(&self, mut team_char_ids: [OfficialId; 3]) -> Arc<R0ContractedChain> {
+        team_char_ids.sort_unstable();
+        if let Ok(guard) = self.r0_cache.read()
+            && let Some(chain) = guard.get(&team_char_ids)
+        {
+            return Arc::clone(chain);
+        }
+        let chain = Arc::new(self.model.precontract_for_team(team_char_ids));
+        if let Ok(mut guard) = self.r0_cache.write() {
+            let entry = guard
+                .entry(team_char_ids)
+                .or_insert_with(|| Arc::clone(&chain));
+            return Arc::clone(entry);
+        }
+        chain
+    }
+}
+
+thread_local! {
+    static TLS_MPS_SCRATCH: RefCell<MpsSweepScratch> = RefCell::new(MpsSweepScratch::default());
+}
+
+fn ensure_tls_sweep(
+    chain: &Arc<R0ContractedChain>,
+    seen_counts: &[(OfficialId, u8)],
+    forbid_unseen_legends: bool,
+    scratch: &mut MpsSweepScratch,
+) -> f64 {
+    let hit = scratch
+        .cached_chain
+        .as_ref()
+        .is_some_and(|c| Arc::ptr_eq(c, chain))
+        && scratch.cached_forbid_legends == forbid_unseen_legends
+        && scratch.cached_seen.as_slice() == seen_counts;
+    if hit {
+        return scratch.cached_log_z;
+    }
+    let log_z = chain.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
+    scratch.cached_chain = Some(Arc::clone(chain));
+    scratch.cached_seen.clear();
+    scratch.cached_seen.extend_from_slice(seen_counts);
+    scratch.cached_forbid_legends = forbid_unseen_legends;
+    scratch.cached_log_z = log_z;
+    log_z
+}
+
+/// Run forward-backward on the thread-local zero-alloc `MpsSweepScratch` (also warming the
+/// backward table for subsequent [`sample_exact_remaining_cached`] calls on the same root state).
+pub fn forward_backward_exp_remaining_cached(
+    chain: &Arc<R0ContractedChain>,
+    seen_counts: &[(OfficialId, u8)],
+    forbid_unseen_legends: bool,
+) -> (Vec<(OfficialId, f32)>, f64) {
+    TLS_MPS_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let log_z = ensure_tls_sweep(chain, seen_counts, forbid_unseen_legends, &mut scratch);
+        let mut pairs = Vec::with_capacity(chain.num_legal_sites());
+        chain.extract_exp_remaining_from_scratch(&scratch, &mut pairs);
+        (pairs, log_z)
+    })
+}
+
+/// Draw one exact ancestral sample reusing the thread-local cached backward sweep when
+/// `(chain, seen_counts, forbid_unseen_legends)` matches the last root sweep.
+pub fn sample_exact_remaining_cached(
+    chain: &Arc<R0ContractedChain>,
+    seen_counts: &[(OfficialId, u8)],
+    forbid_unseen_legends: bool,
+    rng: &mut MinStdRng,
+) -> Vec<OfficialId> {
+    TLS_MPS_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let _ = ensure_tls_sweep(chain, seen_counts, forbid_unseen_legends, &mut scratch);
+        chain.sample_exact_remaining_from_scratch(&scratch, rng)
+    })
+}
+
+fn resolve_default_mps_prior_path() -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from(DEFAULT_MPS_PRIOR_REL_PATH),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(DEFAULT_MPS_PRIOR_REL_PATH),
+    ];
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Load and process-cache a `CachedMpsPrior` by path (or auto-resolve `runs/mps_prior_chi8.bin`
+/// when `path` is `None`). Returns `None` gracefully if the file is unavailable.
+pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<CachedMpsPrior>>>>> = OnceLock::new();
+    let resolved = match path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => resolve_default_mps_prior_path()?,
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&resolved)
+    {
+        return cached.clone();
+    }
+    let loaded = match U1Z2MpsModel::from_file(&resolved) {
+        Ok(model) => Some(Arc::new(CachedMpsPrior::new(model))),
+        Err(err) => {
+            eprintln!(
+                "[retaim-search] warning: failed to load MPS prior `{}`: {err}",
+                resolved.display()
+            );
+            None
+        }
+    };
+    if let Ok(mut guard) = cache.lock() {
+        let entry = guard.entry(resolved).or_insert_with(|| loaded.clone());
+        return entry.clone();
+    }
+    loaded
 }
 
 /// Smooth Empirical-Bayes / Bayes-factor template weight `w_lib in (0, 1)` for combining
@@ -769,6 +1727,7 @@ mod tests {
         U1Z2MpsModel {
             sites,
             n_legend_sites: n_legend,
+            team_encoder: None,
         }
     }
 
@@ -966,5 +1925,241 @@ mod tests {
                 "expected R0-contracted 120-site FB sweep < 0.5 ms on M4 CPU, got {fb_120_ms:.4} ms"
             );
         }
+    }
+
+    fn build_synthetic_model_with_encoder() -> U1Z2MpsModel {
+        use retaim_core::deck_pool::is_obtainable_action_card;
+
+        let mut legends = Vec::new();
+        let mut non_legends = Vec::new();
+        for ed in REGISTRY_V2.entities {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                legends.push(ed.official_id);
+            } else {
+                non_legends.push(ed.official_id);
+            }
+        }
+        legends.sort_unstable();
+        non_legends.sort_unstable();
+        let n_legend = legends.len();
+        let all_oids: Vec<OfficialId> = legends.into_iter().chain(non_legends).collect();
+        let mut base = build_synthetic_model(n_legend, all_oids.len() - n_legend);
+        for (site, &oid) in base.sites.iter_mut().zip(all_oids.iter()) {
+            site.official_id = oid;
+            if let Some(di) = REGISTRY_V2.find_entity(oid) {
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                site.max_copies = retaim_core::deck_pool::card_max_copies(ed) as u8;
+                site.is_legend = (ed.tags & tag_bit::LEGEND) != 0;
+            }
+        }
+
+        let char_ids: Vec<OfficialId> = REGISTRY_V2
+            .characters
+            .iter()
+            .map(|c| c.official_id)
+            .collect();
+        let n_chars = char_ids.len();
+        let char_emb_dim = 8usize;
+        let hidden_dim = 16usize;
+        let in_dim = 3 * char_emb_dim + MPS_TEAM_FEAT_DIM;
+        let n_sites = base.sites.len();
+        let mut rng = MinStdRng::new(1234567);
+        let mut rand_vec = |len: usize, scale: f32| -> Vec<f32> {
+            (0..len)
+                .map(|_| {
+                    let u = (rng.next_u32() as f32) / 2_147_483_647.0;
+                    (u * 2.0 - 1.0) * scale
+                })
+                .collect()
+        };
+        let mut char_id_to_idx = HashMap::with_capacity(n_chars);
+        for (i, &cid) in char_ids.iter().enumerate() {
+            char_id_to_idx.insert(cid, i);
+        }
+        base.team_encoder = Some(MpsTeamEncoder {
+            char_ids,
+            char_id_to_idx,
+            char_emb_dim,
+            n_char_feats: MPS_TEAM_FEAT_DIM,
+            hidden_dim,
+            char_emb: rand_vec(n_chars * char_emb_dim, 0.2),
+            fc1_w: rand_vec(hidden_dim * in_dim, 0.1),
+            fc1_b: rand_vec(hidden_dim, 0.05),
+            fc2_w: rand_vec(hidden_dim * hidden_dim, 0.1),
+            fc2_b: rand_vec(hidden_dim, 0.05),
+            vl_w: rand_vec(MPS_CHI * hidden_dim, 0.1),
+            vl_b: rand_vec(MPS_CHI, 0.05),
+            aff_w: rand_vec(n_sites * hidden_dim, 0.1),
+            aff_b: rand_vec(n_sites, 0.05),
+            bias1: vec![-2.5; n_sites],
+            bias2: vec![-3.0; n_sites],
+        });
+        base
+    }
+
+    #[test]
+    fn binary_roundtrip_team_conditioning_and_u1_z2_conservation() {
+        let model = build_synthetic_model_with_encoder();
+        let bytes = model.to_bytes().expect("serialize synthetic RMPS");
+        let loaded = U1Z2MpsModel::from_bytes(&bytes).expect("deserialize RMPS");
+        assert_eq!(loaded.sites.len(), model.sites.len());
+        assert_eq!(loaded.n_legend_sites, model.n_legend_sites);
+
+        // Corrupt magic / truncated buffer must fail cleanly.
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(U1Z2MpsModel::from_bytes(&bad_magic).is_err());
+        assert!(U1Z2MpsModel::from_bytes(&bytes[..bytes.len() - 4]).is_err());
+
+        // Team conditioning must be permutation-invariant and produce valid simplex v_left & positive u1/u2.
+        let team_a = [
+            REGISTRY_V2.characters[0].official_id,
+            REGISTRY_V2.characters[1].official_id,
+            REGISTRY_V2.characters[2].official_id,
+        ];
+        let team_b = [team_a[2], team_a[0], team_a[1]];
+        let (vl_orig, u1_orig, u2_orig) = model.encode_team(team_a);
+        let (vl_a, u1_a, u2_a) = loaded.encode_team(team_a);
+        let (vl_b, u1_b, u2_b) = loaded.encode_team(team_b);
+        let vl_sum: f32 = vl_a.iter().sum();
+        assert!((vl_sum - 1.0).abs() < 1e-5, "v_left sum={vl_sum}");
+        for c in 0..MPS_CHI {
+            assert!((vl_orig[c] - vl_a[c]).abs() < 1e-6);
+            assert!((vl_a[c] - vl_b[c]).abs() < 1e-6);
+            assert!(vl_a[c] >= 0.0);
+        }
+        for k in 0..loaded.sites.len() {
+            assert!((u1_orig[k] - u1_a[k]).abs() < 1e-6);
+            assert!((u2_orig[k] - u2_a[k]).abs() < 1e-6);
+            assert!((u1_a[k] - u1_b[k]).abs() < 1e-6);
+            assert!((u2_a[k] - u2_b[k]).abs() < 1e-6);
+            assert!(u1_a[k] > 0.0 && u2_a[k] > 0.0);
+        }
+
+        // R0 precontraction + forward-backward + cached sampling enforce exact U(1) x Z_2.
+        let cached = CachedMpsPrior::new(loaded);
+        let chain1 = cached.get_or_precontract(team_a);
+        let chain2 = cached.get_or_precontract(team_b);
+        assert!(
+            Arc::ptr_eq(&chain1, &chain2),
+            "permuted team must hit R0 cache"
+        );
+
+        let seen = [
+            (chain1.non_sites[0].official_id, 1u8),
+            (chain1.non_sites[1].official_id, 2u8),
+        ];
+        let (exp_rem_open, lz_open) = forward_backward_exp_remaining_cached(&chain1, &seen, false);
+        assert!(lz_open.is_finite());
+        let sum_open: f32 = exp_rem_open.iter().map(|&(_, v)| v).sum();
+        assert!(
+            (sum_open - 27.0).abs() < 1e-3,
+            "expected U(1) remaining sum 27.0, got {sum_open}"
+        );
+
+        let (exp_rem_noleg, lz_noleg) = forward_backward_exp_remaining_cached(&chain1, &seen, true);
+        assert!(lz_noleg.is_finite());
+        let sum_noleg: f32 = exp_rem_noleg.iter().map(|&(_, v)| v).sum();
+        assert!(
+            (sum_noleg - 27.0).abs() < 1e-3,
+            "expected U(1) remaining sum 27.0 with forbid_legends, got {sum_noleg}"
+        );
+        for site in &chain1.leg_sites {
+            let p = exp_rem_noleg
+                .binary_search_by_key(&site.official_id, |&(id, _)| id)
+                .map_or(0.0, |i| exp_rem_noleg[i].1);
+            assert!(
+                p < 1e-6,
+                "forbid_unseen_legends must zero legend prob, got {p}"
+            );
+        }
+
+        let mut rng = MinStdRng::new(7777);
+        for _ in 0..20 {
+            let sample = sample_exact_remaining_cached(&chain1, &seen, true, &mut rng);
+            assert_eq!(sample.len(), 27);
+            for &oid in &sample {
+                let is_leg = chain1.leg_sites.iter().any(|s| s.official_id == oid);
+                assert!(
+                    !is_leg,
+                    "sampled legend {oid} when forbid_unseen_legends=true"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_exported_rmps_golden_parity() {
+        let cached = load_cached_mps_prior(None)
+            .expect("runs/mps_prior_chi8.bin must exist for golden parity check");
+        let team = [1101u32, 1105, 1202];
+        let seen = [(211011u32, 2u8), (212021, 1), (312004, 2)];
+
+        let (vl_rust, _u1, _u2) = cached.model().encode_team(team);
+        let chain = cached.get_or_precontract(team);
+        let mut scratch = MpsSweepScratch::default();
+        let marg = chain.forward_backward(&seen, &mut scratch);
+
+        let py_vl: [f32; MPS_CHI] = [
+            0.462_108_88,
+            0.138_386_93,
+            0.024_559_766,
+            0.021_702_304,
+            0.041_110_076,
+            0.278_443_5,
+            0.010_624_804,
+            0.023_063_779,
+        ];
+        let py_log_z = 29.191_868_551_548_03f64;
+        let py_top5: [(OfficialId, f32); 5] = [
+            (331102, 1.195_496_5),
+            (331101, 1.174_169_3),
+            (332004, 1.068_890_1),
+            (332006, 0.779_285_1),
+            (311204, 0.714_900_3),
+        ];
+
+        let max_vl_diff = vl_rust
+            .iter()
+            .zip(py_vl.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let log_z_diff = (marg.log_z - py_log_z).abs();
+        let sum_rem: f32 = marg.exp_remaining.iter().sum();
+
+        let mut indexed: Vec<(OfficialId, f32)> = cached
+            .model()
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (s.official_id, marg.exp_remaining[k]))
+            .collect();
+        indexed.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut max_top5_diff = 0.0f32;
+        for (i, &(py_oid, py_val)) in py_top5.iter().enumerate() {
+            let (rs_oid, rs_val) = indexed[i];
+            assert_eq!(rs_oid, py_oid, "top5 rank {i} oid mismatch");
+            let d = (rs_val - py_val).abs();
+            if d > max_top5_diff {
+                max_top5_diff = d;
+            }
+        }
+        println!(
+            "=== RMPS GOLDEN PARITY (Python vs Rust) ===\n\
+             max_v_left_diff = {max_vl_diff:.3e}\n\
+             log_z_diff      = {log_z_diff:.3e} (rust={:.6}, py={py_log_z:.6})\n\
+             sum_exp_rem     = {sum_rem:.6}\n\
+             max_top5_diff   = {max_top5_diff:.3e}",
+            marg.log_z,
+        );
+        assert!(max_vl_diff < 1e-4, "v_left diff {max_vl_diff}");
+        assert!(log_z_diff < 1e-4, "log_z diff {log_z_diff}");
+        assert!((sum_rem - 25.0).abs() < 1e-3, "sum_rem {sum_rem}");
+        assert!(max_top5_diff < 1e-4, "top5 diff {max_top5_diff}");
     }
 }

@@ -1126,6 +1126,8 @@ struct KothConfig {
     mg_round_cutoff: bool,
     na_st_mpc_rho: f32,
     quantal_eps_pool: f32,
+    mps_prior_weight: f32,
+    mps_prior_path: Option<String>,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
 }
@@ -1201,6 +1203,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         mg_round_cutoff: BeliefSearchConfig::default().mg_round_cutoff,
         na_st_mpc_rho: BeliefSearchConfig::default().na_st_mpc_rho,
         quantal_eps_pool: BeliefSearchConfig::default().quantal_eps_pool,
+        mps_prior_weight: BeliefSearchConfig::default().mps_prior_weight,
+        mps_prior_path: BeliefSearchConfig::default().mps_prior_path,
         names_json: None,
         share_id_json: None,
     };
@@ -1311,6 +1315,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     mg_round_cutoff: cfg.mg_round_cutoff,
                     na_st_mpc_rho: cfg.na_st_mpc_rho,
                     quantal_eps_pool: cfg.quantal_eps_pool,
+                    mps_prior_weight: cfg.mps_prior_weight,
+                    mps_prior_path: cfg.mps_prior_path.clone(),
                     ..BeliefSearchConfig::default()
                 };
                 let val_opt = if retaim_search::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
@@ -1340,6 +1346,8 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     cfg.mg_round_cutoff = tmp_scfg.mg_round_cutoff;
                     cfg.na_st_mpc_rho = tmp_scfg.na_st_mpc_rho;
                     cfg.quantal_eps_pool = tmp_scfg.quantal_eps_pool;
+                    cfg.mps_prior_weight = tmp_scfg.mps_prior_weight;
+                    cfg.mps_prior_path = tmp_scfg.mps_prior_path;
                 } else {
                     return Err(format!("unknown option `{other}`"));
                 }
@@ -1802,6 +1810,8 @@ fn run_slot_loop(
         mg_round_cutoff: cfg.mg_round_cutoff,
         na_st_mpc_rho: cfg.na_st_mpc_rho,
         quantal_eps_pool: cfg.quantal_eps_pool,
+        mps_prior_weight: cfg.mps_prior_weight,
+        mps_prior_path: cfg.mps_prior_path.clone(),
         ..BeliefSearchConfig::default()
     });
 
@@ -1897,7 +1907,7 @@ fn run_slot_loop(
             room_id: None,
             name: &room_name,
             deck: &deck_payload,
-            search_cfg,
+            search_cfg: search_cfg.clone(),
             checkpoint: Some(&model.ckpt_path),
             is_private: false,
             log_dir: Some(&matches_dir),

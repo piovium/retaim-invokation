@@ -1834,6 +1834,132 @@ def print_table(title: str, results: dict[str, dict], ks: tuple[int, ...]) -> No
         )
 
 
+RMPS_MAGIC = b"RMPS"
+RMPS_VERSION = 1
+
+
+@torch.no_grad()
+def export_mps_binary(cat: GameCatalog, mdl: U1Z2MpsDeckPrior, out_path: Path) -> int:
+    """Export trained Full-MPS (`mode == 'full'`) model in compact little-endian RMPS v1 format."""
+    if mdl.mode != "full":
+        raise ValueError(f"RMPS binary export requires mode='full', got {mdl.mode!r}")
+    mdl.eval()
+    W0, W1, W2 = mdl.get_site_cores()
+    w0_np = W0.detach().cpu().numpy().astype("<f4")
+    w1_np = W1.detach().cpu().numpy().astype("<f4")
+    w2_np = W2.detach().cpu().numpy().astype("<f4")
+
+    n_sites = mdl.num_sites
+    n_legend_sites = mdl.n_legend_sites
+    chi = mdl.chi
+    n_chars = len(cat.char_ids)
+    char_emb_w = mdl.char_emb.weight.detach().cpu().numpy().astype("<f4")
+    char_emb_dim = int(char_emb_w.shape[1])
+
+    fc1 = mdl.team_mlp[0]
+    fc2 = mdl.team_mlp[3]
+    assert isinstance(fc1, nn.Linear) and isinstance(fc2, nn.Linear)
+    fc1_w = fc1.weight.detach().cpu().numpy().astype("<f4")
+    fc1_b = fc1.bias.detach().cpu().numpy().astype("<f4")
+    fc2_w = fc2.weight.detach().cpu().numpy().astype("<f4")
+    fc2_b = fc2.bias.detach().cpu().numpy().astype("<f4")
+    hidden_dim = int(fc1_w.shape[0])
+    in_dim = int(fc1_w.shape[1])
+    n_char_feats = in_dim - 3 * char_emb_dim
+    assert n_char_feats > 0
+
+    vl_w = mdl.vL_head.weight.detach().cpu().numpy().astype("<f4")
+    vl_b = mdl.vL_head.bias.detach().cpu().numpy().astype("<f4")
+
+    # Algebraically fold `card_proj(h) + sem_proj(h) @ card_sem.T` into `[n_sites, hidden_dim]`.
+    card_w = mdl.card_proj.weight.detach().cpu().numpy().astype(np.float64)
+    card_b = mdl.card_proj.bias.detach().cpu().numpy().astype(np.float64)
+    sem_w = mdl.sem_proj.weight.detach().cpu().numpy().astype(np.float64)
+    sem_b = mdl.sem_proj.bias.detach().cpu().numpy().astype(np.float64)
+    card_sem = mdl.card_sem.detach().cpu().numpy().astype(np.float64)
+    aff_w = (card_w + card_sem @ sem_w).astype("<f4")
+    aff_b = (card_b + card_sem @ sem_b).astype("<f4")
+    bias1 = mdl.bias1.detach().cpu().numpy().astype("<f4")
+    bias2 = mdl.bias2.detach().cpu().numpy().astype("<f4")
+
+    buf = bytearray()
+    buf += struct.pack(
+        "<4sIIIIIIII",
+        RMPS_MAGIC,
+        RMPS_VERSION,
+        chi,
+        n_sites,
+        n_legend_sites,
+        n_chars,
+        char_emb_dim,
+        n_char_feats,
+        hidden_dim,
+    )
+    buf += np.asarray(cat.char_ids, dtype="<u4").tobytes()
+    buf += np.ascontiguousarray(char_emb_w, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(fc1_w, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(fc1_b, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(fc2_w, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(fc2_b, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(vl_w, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(vl_b, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(aff_w, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(aff_b, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(bias1, dtype="<f4").tobytes()
+    buf += np.ascontiguousarray(bias2, dtype="<f4").tobytes()
+
+    for k in range(n_sites):
+        oid = int(cat.site_oids[k])
+        max_c = int(cat.site_max_copies[k])
+        is_leg = 1 if bool(cat.site_is_legend[k]) else 0
+        buf += struct.pack("<IBB2x", oid, max_c, is_leg)
+        buf += np.ascontiguousarray(w0_np[k], dtype="<f4").tobytes()
+        buf += np.ascontiguousarray(w1_np[k], dtype="<f4").tobytes()
+        buf += np.ascontiguousarray(w2_np[k], dtype="<f4").tobytes()
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(buf)
+    return len(buf)
+
+
+def print_golden_reference(
+    cat: GameCatalog,
+    mdl: U1Z2MpsDeckPrior,
+    params: dict[str, np.ndarray],
+    sample_deck: DeckRecord,
+) -> dict:
+    """Compute and print a 1-team golden reference check for Python-vs-Rust `< 1e-4` parity."""
+    trio = sample_deck.trio
+    vL, u1, u2 = mdl.get_team_params_np(cat, trio)
+    legal = legal_mask_for_team(cat, trio, filter_weapon=False)
+    r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
+    seen_oids = Counter(sample_deck.cards[:5])
+    seen_pairs = sorted((int(oid), int(c)) for oid, c in seen_oids.items())
+    seen_sites = {cat.oid_to_site[oid]: c for oid, c in seen_pairs}
+    _p_n, exp_rem, log_z = r0_forward_backward(r0, seen_sites)
+    top5_idx = np.argsort(-exp_rem)[:5]
+    top5 = [(int(cat.site_oids[i]), float(exp_rem[i])) for i in top5_idx]
+    golden = {
+        "team_ids": [int(c) for c in trio],
+        "seen_cards": seen_pairs,
+        "log_z": float(log_z),
+        "sum_exp_remaining": float(exp_rem.sum()),
+        "v_left": [float(x) for x in vL],
+        "top5_exp_remaining": top5,
+    }
+    print("\n=== GOLDEN REFERENCE CHECK (Full-MPS chi=8) ===", flush=True)
+    print(f"  team_ids           = {golden['team_ids']}", flush=True)
+    print(f"  seen_cards         = {golden['seen_cards']}", flush=True)
+    print(f"  log_z              = {golden['log_z']:.6f}", flush=True)
+    print(f"  sum_exp_remaining  = {golden['sum_exp_remaining']:.6f}", flush=True)
+    print(
+        f"  top5_exp_remaining = {[(oid, round(val, 6)) for oid, val in top5]}",
+        flush=True,
+    )
+    print(f"  GOLDEN_JSON: {json.dumps(golden)}", flush=True)
+    return golden
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tier A4 U(1)xZ2 MPS Deck Prior Benchmark")
     parser.add_argument("--epochs", type=int, default=25)
@@ -1842,6 +1968,17 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "mps"])
     parser.add_argument("--out-json", type=str, default="")
+    parser.add_argument(
+        "--export-bin",
+        type=str,
+        default="",
+        help="Optional path to export trained Full-MPS (chi=8) binary (RMPS v1).",
+    )
+    parser.add_argument(
+        "--export-only",
+        action="store_true",
+        help="Train ONLY Full-MPS (chi=8) on full universal_v6, export --export-bin, and exit.",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -1877,6 +2014,42 @@ def main() -> None:
 
     # Spectrally seriate universal sites using ONLY `univ_no_holdout` (zero leakage!)
     reorder_universal_sites_spectral(cat, univ_no_holdout)
+
+    if args.export_only:
+        if not args.export_bin:
+            raise SystemExit("--export-only requires --export-bin <path>")
+        print("\n--- Training Full-MPS (chi=8) on FULL universal_v6 for export ---", flush=True)
+        u_all_trios = sorted({d.trio for d in univ_decks})
+        perm_all = rng_split.permutation(len(u_all_trios))
+        val_all_trios = {u_all_trios[i] for i in perm_all[: max(1, len(u_all_trios) // 20)]}
+        train_all = [d for d in univ_decks if d.trio not in val_all_trios]
+        val_all = [d for d in univ_decks if d.trio in val_all_trios]
+        mdl, info = train_mps_model(
+            cat,
+            train_all,
+            val_all,
+            mode="full",
+            chi=8,
+            epochs=args.epochs,
+            lr=args.lr,
+            weight_decay=args.wd,
+            device=device,
+            seed=args.seed,
+        )
+        params = mdl.export_numpy_params()
+        export_path = Path(args.export_bin)
+        n_bytes = export_mps_binary(cat, mdl, export_path)
+        print(
+            f"Exported Full-MPS (chi=8) binary to {export_path} ({n_bytes:,} bytes, "
+            f"val_joint_nll={info['best_val_joint_nll']:.4f}, train_sec={info['train_sec']:.1f}s)",
+            flush=True,
+        )
+        golden = print_golden_reference(cat, mdl, params, live_decks[0])
+        if args.out_json:
+            Path(args.out_json).write_text(
+                json.dumps({"train_meta": info, "export_bytes": n_bytes, "golden": golden}, indent=2)
+            )
+        return
 
     # Internal 5% validation split of `univ_no_holdout` for early stopping
     u_trios = sorted({d.trio for d in univ_no_holdout})
@@ -2052,6 +2225,17 @@ def main() -> None:
             f"FB_sweep({b['n_legal_120']})={b['numpy_fb_sweep_120_ms']:.2f} ms"
         )
 
+    golden_ref = None
+    if args.export_bin:
+        mdl_exp, params_exp = models_full["Full-MPS (chi=8)"]
+        export_path = Path(args.export_bin)
+        n_bytes = export_mps_binary(cat, mdl_exp, export_path)
+        print(
+            f"\nExported Full-MPS (chi=8) binary to {export_path} ({n_bytes:,} bytes)",
+            flush=True,
+        )
+        golden_ref = print_golden_reference(cat, mdl_exp, params_exp, live_decks[0])
+
     if args.out_json:
         payload = {
             "train_meta": train_meta,
@@ -2063,6 +2247,7 @@ def main() -> None:
             "bench_2_unseen_trios": res_unseen,
             "bench_3_tech_swap_4": res_swap,
             "bench_4_r0_exactness_latency": r0_bench,
+            "golden_ref": golden_ref,
         }
         Path(args.out_json).write_text(json.dumps(payload, indent=2))
         print(f"\nSaved JSON report to {args.out_json}")
