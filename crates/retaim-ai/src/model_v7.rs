@@ -151,6 +151,14 @@ pub enum LoadedModel {
 
 impl LoadedModel {
     #[inline]
+    pub const fn arch_name(&self) -> &'static str {
+        match self {
+            Self::V6(_) => retaim_env::ARCH_NAME,
+            Self::V7(_) => ARCH_V7_NAME,
+        }
+    }
+
+    #[inline]
     pub fn v6(m: RetaimNet) -> Self {
         Self::V6(Box::new(m))
     }

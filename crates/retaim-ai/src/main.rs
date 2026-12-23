@@ -768,6 +768,8 @@ impl MatchThoughtLogger {
         deck: &DeckPayload,
         search_cfg: Option<&BeliefSearchConfig>,
         checkpoint: Option<&str>,
+        checkpoint_arch_override: Option<&str>,
+        checkpoint_update_override: Option<u64>,
     ) {
         if self.started || self.log_dir.is_none() {
             return;
@@ -795,12 +797,18 @@ impl MatchThoughtLogger {
                 "mps_prior_path": sc.mps_prior_path,
             })
         });
-        let checkpoint_arch = checkpoint
-            .map(std::path::Path::new)
-            .filter(|p| p.exists())
-            .and_then(|p| crate::model::read_safetensors_header(p).ok())
-            .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
+        let checkpoint_arch = checkpoint_arch_override
+            .map(str::to_string)
+            .or_else(|| {
+                checkpoint
+                    .map(std::path::Path::new)
+                    .filter(|p| p.exists())
+                    .and_then(|p| crate::model::read_safetensors_header(p).ok())
+                    .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
+            })
             .unwrap_or_else(|| retaim_env::ARCH_NAME.to_string());
+        let checkpoint_update = checkpoint_update_override
+            .or_else(|| parse_checkpoint_update(checkpoint).map(u64::from));
         let rec = json!({
             "type": "match_start",
             "room_id": room_id,
@@ -813,7 +821,7 @@ impl MatchThoughtLogger {
             "built_at_utc": retaim_build_info::build_utc(),
             "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),
             "checkpoint": checkpoint,
-            "checkpoint_update": parse_checkpoint_update(checkpoint),
+            "checkpoint_update": checkpoint_update,
             "upstream_commit": retaim_core::v2::generated::meta::UPSTREAM_COMMIT,
             "deck": deck,
             "search": search_json,
@@ -933,6 +941,8 @@ pub(crate) struct LiveRoomConfig<'a> {
     pub deck: &'a DeckPayload,
     pub search_cfg: Option<BeliefSearchConfig>,
     pub checkpoint: Option<&'a str>,
+    pub checkpoint_arch: Option<&'a str>,
+    pub checkpoint_update: Option<u64>,
     pub is_private: bool,
     pub log_dir: Option<&'a Path>,
     pub match_no: usize,
@@ -1128,7 +1138,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
     let session = std::cell::RefCell::new(ShadowSession::new(0, Some(cfg.deck.clone())));
     let logger = std::cell::RefCell::new(MatchThoughtLogger::new(cfg.log_dir, client.room_id()));
     let cur_room_id = client.room_id();
-    let match_res = client.run_match_full(
+    let match_res = client.run_match_full_stoppable(
+        || shutdown_requested.load(Ordering::SeqCst) && !in_match.load(Ordering::SeqCst),
         |state, my_who, req, timer| {
             in_match.store(true, Ordering::SeqCst);
             last_my_who.set(Some(my_who));
@@ -1141,6 +1152,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 cfg.deck,
                 cfg.search_cfg.as_ref(),
                 cfg.checkpoint,
+                cfg.checkpoint_arch,
+                cfg.checkpoint_update,
             );
             let t0 = Instant::now();
             rpc_count += 1;
@@ -1549,6 +1562,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     cfg.deck,
                     cfg.search_cfg.as_ref(),
                     cfg.checkpoint,
+                    cfg.checkpoint_arch,
+                    cfg.checkpoint_update,
                 );
                 lg.observe_notification_state(state, my_who);
             }
@@ -1753,6 +1768,8 @@ fn run_neural_server_bot_with_eval<E: SearchEvaluator>(
             deck,
             search_cfg: search_cfg.clone(),
             checkpoint,
+            checkpoint_arch: None,
+            checkpoint_update: None,
             is_private,
             log_dir,
             match_no,
@@ -3484,7 +3501,17 @@ mod tests {
                 cards: vec![],
             };
             let mut lg = super::MatchThoughtLogger::new(Some(&dir), 1234);
-            lg.ensure_started(1234, my_who, "bot", "http://local", &deck, None, None);
+            lg.ensure_started(
+                1234,
+                my_who,
+                "bot",
+                "http://local",
+                &deck,
+                None,
+                None,
+                None,
+                None,
+            );
             lg.record_rpc_stats(
                 1,
                 rpc_state.round_number,
@@ -3826,5 +3853,39 @@ mod tests {
             max_owin_diff < 5e-3,
             "oracle_win max_abs_diff={max_owin_diff:.4e} >= 5e-3"
         );
+    }
+
+    #[test]
+    fn match_thought_logger_uses_load_time_arch_without_disk_probe() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_logger_arch_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lg = crate::MatchThoughtLogger::new(Some(&dir), 12345);
+        let deck = retaim_proto::client::DeckPayload {
+            characters: vec![1101, 1201, 1301],
+            cards: vec![],
+        };
+        lg.ensure_started(
+            12345,
+            0,
+            "#1test",
+            "https://example.invalid",
+            &deck,
+            None,
+            Some("/nonexistent/deleted_checkpoint.safetensors"),
+            Some("v7.0-sheaf-evoformer-hypernet-adt"),
+            Some(4500),
+        );
+        let log_path = dir.join(format!("{}.think.jsonl", lg.stem));
+        let line = std::fs::read_to_string(&log_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(parsed["arch"], "v7.0-sheaf-evoformer-hypernet-adt");
+        assert_eq!(parsed["checkpoint_update"], 4500);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

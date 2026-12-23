@@ -12,12 +12,13 @@
 // - `<runs-dir>/bot_room<N>.log` (includes `Live room active: #<id> (<room_name>)`)
 // - `<runs-dir>/current_deployed_upd.txt` (single coordinator fail-closed hot-reload)
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,19 +34,19 @@ use crate::search_nn::BeliefSearchConfig;
 use crate::{LiveRoomConfig, civil_from_days, init_optimal_device, run_live_room_once};
 
 const DEFAULT_SERVER_URL: &str = "https://play.piovium.org";
+#[cfg(test)]
 const SLOT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const RECONCILE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const CAPS_FAIL_LOG_COOLDOWN: Duration = Duration::from_secs(30);
+const SLOT_CRASH_COOLDOWN: Duration = Duration::from_secs(15);
+const SLOT_FAST_EXIT_SECS: u64 = 5;
+const BLIND_BOX_HANDOVER_TTL_MS: u64 = 30_000;
 
 struct SlotLockGuard {
     _file: File,
 }
 
-fn acquire_slot_lock_or_stop(
-    runs_dir: &Path,
-    slot: usize,
-    shared: &SharedState,
-    is_alive: impl Fn() -> bool,
-    logger: Option<&SlotLogger>,
-) -> Result<Option<SlotLockGuard>, String> {
+fn try_acquire_slot_lock(runs_dir: &Path, slot: usize) -> Result<Option<SlotLockGuard>, String> {
     let lock_path = runs_dir.join(format!("slot{slot}.lock"));
     // Never truncate or unlink the lockfile so competing processes lock the exact same inode.
     let file = OpenOptions::new()
@@ -55,16 +56,33 @@ fn acquire_slot_lock_or_stop(
         .truncate(false)
         .open(&lock_path)
         .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(SlotLockGuard { _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(format!("failed to lock {}: {e}", lock_path.display()))
+        }
+    }
+}
+
+#[cfg(test)]
+fn acquire_slot_lock_or_stop(
+    runs_dir: &Path,
+    slot: usize,
+    shared: &SharedState,
+    is_alive: impl Fn() -> bool,
+    logger: Option<&SlotLogger>,
+) -> Result<Option<SlotLockGuard>, String> {
     let mut waited = false;
     while !shared.is_stopping() && is_alive() {
-        match file.try_lock() {
-            Ok(()) => {
+        match try_acquire_slot_lock(runs_dir, slot)? {
+            Some(guard) => {
                 if waited && let Some(log) = logger {
                     log.log("Acquired slot lock; taking over slot for rolling handover.");
                 }
-                return Ok(Some(SlotLockGuard { _file: file }));
+                return Ok(Some(guard));
             }
-            Err(fs::TryLockError::WouldBlock) => {
+            None => {
                 if !waited {
                     waited = true;
                     if let Some(log) = logger {
@@ -75,13 +93,110 @@ fn acquire_slot_lock_or_stop(
                 }
                 let _ = shared.sleep_interruptible(SLOT_LOCK_POLL_INTERVAL);
             }
-            Err(fs::TryLockError::Error(e)) => {
-                return Err(format!("failed to lock {}: {e}", lock_path.display()));
-            }
         }
     }
     Ok(None)
 }
+
+struct PidLockGuard {
+    runs_dir: PathBuf,
+    pid: u32,
+    _file: File,
+}
+
+impl PidLockGuard {
+    fn acquire(runs_dir: &Path) -> Result<Self, String> {
+        let pid = std::process::id();
+        let lock_path = runs_dir.join(format!("koth_pid_{pid}.lock"));
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+        file.lock()
+            .map_err(|e| format!("failed to lock {}: {e}", lock_path.display()))?;
+        Ok(Self {
+            runs_dir: runs_dir.to_path_buf(),
+            pid,
+            _file: file,
+        })
+    }
+}
+
+impl Drop for PidLockGuard {
+    fn drop(&mut self) {
+        let status_path = self.runs_dir.join(format!("koth_pid_{}.json", self.pid));
+        let _ = fs::remove_file(status_path);
+    }
+}
+
+fn is_pid_lock_alive(runs_dir: &Path, pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let lock_path = runs_dir.join(format!("koth_pid_{pid}.lock"));
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+fn write_json_atomic(path: &Path, body: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_file_name(format!(
+        "{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    let serialized = serde_json::to_string_pretty(body)
+        .map_err(|e| format!("failed to serialize JSON for {}: {e}", path.display()))?;
+    {
+        let mut f = File::create(&tmp)
+            .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
+        f.write_all(serialized.as_bytes())
+            .and_then(|()| f.write_all(b"\n"))
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("failed to write temp file {}: {e}", tmp.display()))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        format!(
+            "failed to rename {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        )
+    })
+}
+
+fn write_pid_status_atomic(
+    runs_dir: &Path,
+    model: &ImmutableModel,
+    target_rooms: usize,
+    held_slots: &[usize],
+) {
+    let pid = std::process::id();
+    let status_path = runs_dir.join(format!("koth_pid_{pid}.json"));
+    let body = json!({
+        "pid": pid,
+        "tag": model.tag,
+        "checkpoint": model.ckpt_path,
+        "arch": model.arch,
+        "target_rooms": target_rooms,
+        "held_slots": held_slots,
+        "updated_at": iso_timestamp_now(),
+    });
+    if let Err(e) = write_json_atomic(&status_path, &body) {
+        eprintln!(
+            "[RetaimAI koth] failed to update {}: {e}",
+            status_path.display()
+        );
+    }
+}
+
 const DEFAULT_CHECKPOINT_TEMPLATE: &str = "checkpoints/pt_bw_d384_l6_univ_u{upd}.ema.safetensors";
 const DEFAULT_SHARE_ID_REL: &str =
     "vendor/genius-invokation/packages/assets-manager/src/data/share_id.json";
@@ -93,9 +208,6 @@ const BACKOFF_MAX_MS: u64 = 60_000;
 const BACKOFF_JITTER_MS: u64 = 3_000;
 const SERVER_RETRY_SECS: u64 = 15;
 const HEALTHY_SESSION_SECS: u64 = 60;
-const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const HOT_RELOAD_REOPEN_DELAY: Duration = Duration::from_millis(250);
-const RELOAD_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_DEREF_DEPTH: usize = 64;
 
 /// Extracted opponent initial 3+30 deck and match-end forfeit telemetry.
@@ -1080,33 +1192,9 @@ pub fn extract_opponent_deck_from_gamelog_json(
     })
 }
 
-/// Atomically write JSON to `path` by writing `<path>.tmp`, flushing, and renaming.
+/// Atomically write JSON to `path` by writing `<path>.<pid>.tmp`, flushing, and renaming.
 pub fn write_slot_deck_atomic(path: &Path, data: &SlotDeckConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let body = serde_json::to_string_pretty(&data.to_json())
-        .map_err(|e| format!("failed to serialize slot deck JSON: {e}"))?;
-    {
-        let mut f = File::create(&tmp)
-            .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
-        f.write_all(body.as_bytes())
-            .and_then(|()| f.write_all(b"\n"))
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("failed to write temp file {}: {e}", tmp.display()))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        format!(
-            "failed to rename {} -> {}: {e}",
-            tmp.display(),
-            path.display()
-        )
-    })
+    write_json_atomic(path, &data.to_json())
 }
 
 fn read_slot_deck(path: &Path) -> Result<SlotDeckConfig, String> {
@@ -1120,6 +1208,10 @@ fn read_slot_deck(path: &Path) -> Result<SlotDeckConfig, String> {
 #[derive(Debug, Clone)]
 struct KothConfig {
     slots: Vec<usize>,
+    max_rooms: Option<usize>,
+    caps_file: Option<PathBuf>,
+    instance: Option<String>,
+    keep_alive_at_zero: bool,
     checkpoint: Option<PathBuf>,
     checkpoint_template: PathBuf,
     tag: Option<String>,
@@ -1163,10 +1255,14 @@ fn print_usage() {
 Usage: retaim-ai koth [OPTIONS]
 
 Options:
-  --slots <spec>               Room slots (e.g. 1..8, 1..=8, 1,2,3; default: 1)
+  --slots <spec>               Candidate room slots (e.g. 1..8, 1..=8, 1,2,3; default: 1)
   --slot <N>                   Single room slot number (alias for --slots <N>)
-  --checkpoint <path>          Direct checkpoint path (overrides template & current_deployed_upd.txt)
-  --checkpoint-template <path> Template with {{upd}} placeholder (default: {DEFAULT_CHECKPOINT_TEMPLATE})
+  --max-rooms <N>              Max concurrent rooms to hold from --slots (default: all slots in --slots)
+  --caps-file <path>           Optional JSON map {{ \"<instance|tag>\": <max_rooms> }} polled every 2s (opt-in)
+  --instance <name>            Optional instance key override for --caps-file (default: compact tag)
+  --keep-alive-at-zero         Stay alive at 0 rooms instead of exiting cleanly when target reaches 0
+  --checkpoint <path>          Direct immutable checkpoint path (overrides template & current_deployed_upd.txt)
+  --checkpoint-template <path> Template with {{upd}} placeholder read once at startup (default: {DEFAULT_CHECKPOINT_TEMPLATE})
   --tag <str>                  Room label tag (e.g. v5-u5725; auto-derived from checkpoint if omitted)
   --deck-code <68-char>        Seed share code used when slot<N>_deck.json does not exist yet
   --deck-label <str>           Label for the seed deck (default: 种子卡组)
@@ -1205,6 +1301,10 @@ fn require_flag_val(args: &[String], i: &mut usize, flag: &str) -> Result<String
 fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
     let mut cfg = KothConfig {
         slots: vec![1],
+        max_rooms: None,
+        caps_file: None,
+        instance: None,
+        keep_alive_at_zero: false,
         checkpoint: None,
         checkpoint_template: PathBuf::from(DEFAULT_CHECKPOINT_TEMPLATE),
         tag: None,
@@ -1263,6 +1363,20 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     .ok_or_else(|| format!("invalid value for --slot: `{raw}`"))?;
                 cfg.slots = vec![n];
             }
+            "--max-rooms" => {
+                let raw = require_flag_val(args, &mut i, arg)?;
+                let n: usize = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --max-rooms: `{raw}`"))?;
+                cfg.max_rooms = Some(n);
+            }
+            "--caps-file" => {
+                cfg.caps_file = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
+            }
+            "--instance" => {
+                cfg.instance = Some(require_flag_val(args, &mut i, arg)?);
+            }
+            "--keep-alive-at-zero" => cfg.keep_alive_at_zero = true,
             "--checkpoint" => {
                 cfg.checkpoint = Some(PathBuf::from(require_flag_val(args, &mut i, arg)?));
             }
@@ -1519,155 +1633,350 @@ impl SlotLogger {
 }
 
 #[derive(Debug, Clone)]
-struct FailedReloadEntry {
-    path: PathBuf,
-    mtime: Option<SystemTime>,
-    len: u64,
-    retry_after: Instant,
+struct ImmutableModel {
+    ckpt_path: String,
+    ckpt_name: String,
+    tag: String,
+    upd_num: Option<u64>,
+    arch: String,
 }
 
-impl FailedReloadEntry {
-    fn should_skip(&self, path: &Path, mtime: Option<SystemTime>, len: u64, now: Instant) -> bool {
-        self.path == path && self.mtime == mtime && self.len == len && now < self.retry_after
+fn resolve_target_rooms_from_caps_file(
+    path: &Path,
+    keys: &[&str],
+    default_cap: usize,
+) -> Result<usize, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| format!("caps file {} must be a JSON object", path.display()))?;
+    for (k, v) in obj {
+        if v.as_u64().is_none() {
+            return Err(format!(
+                "caps file {} entry `{k}` must be a non-negative integer",
+                path.display()
+            ));
+        }
+    }
+    for &key in keys {
+        if let Some(cap) = obj.get(key).and_then(Value::as_u64) {
+            return Ok(cap as usize);
+        }
+    }
+    // Omitted key keeps CLI default so a typo never drains/kills a live server.
+    Ok(default_cap)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlindSeatEntry {
+    pid: u32,
+    handover_until_ms: Option<u64>,
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn open_and_lock_blind_store(runs_dir: &Path) -> Result<File, String> {
+    let lock_path = runs_dir.join("blind_box_seats.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("failed to lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
+fn load_blind_seats(runs_dir: &Path) -> BTreeMap<usize, BlindSeatEntry> {
+    let path = runs_dir.join("blind_box_seats.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return BTreeMap::new();
+    };
+    let Some(obj) = val.get("slots").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        let Ok(slot) = k.parse::<usize>() else {
+            continue;
+        };
+        let Some(pid) = v.get("pid").and_then(Value::as_u64).map(|p| p as u32) else {
+            continue;
+        };
+        let handover_until_ms = v.get("handover_until_ms").and_then(Value::as_u64);
+        out.insert(
+            slot,
+            BlindSeatEntry {
+                pid,
+                handover_until_ms,
+            },
+        );
+    }
+    out
+}
+
+fn save_blind_seats(runs_dir: &Path, slots: &BTreeMap<usize, BlindSeatEntry>) {
+    let path = runs_dir.join("blind_box_seats.json");
+    let mut map = serde_json::Map::with_capacity(slots.len());
+    for (&slot, entry) in slots {
+        map.insert(
+            slot.to_string(),
+            json!({
+                "pid": entry.pid,
+                "handover_until_ms": entry.handover_until_ms,
+            }),
+        );
+    }
+    let body = json!({ "slots": Value::Object(map) });
+    if let Err(e) = write_json_atomic(&path, &body) {
+        eprintln!("[RetaimAI koth] failed to write {}: {e}", path.display());
     }
 }
 
-struct DeployedState {
-    model: ResolvedModel,
-    last_failed: Option<FailedReloadEntry>,
+fn prune_blind_seats(slots: &mut BTreeMap<usize, BlindSeatEntry>, runs_dir: &Path, now_ms: u64) {
+    slots.retain(|_, entry| match entry.handover_until_ms {
+        Some(until) => now_ms < until,
+        None => is_pid_lock_alive(runs_dir, entry.pid),
+    });
 }
 
-fn file_sig(path: &Path) -> (Option<SystemTime>, u64) {
-    match fs::metadata(path) {
-        Ok(meta) => (meta.modified().ok(), meta.len()),
-        Err(_) => (None, 0),
-    }
-}
-
-fn update_slot_blind_box(
-    active: &mut HashSet<usize>,
+#[allow(clippy::too_many_arguments)]
+fn claim_or_release_blind_box_with_pid(
+    runs_dir: &Path,
     slot: usize,
+    my_pid: u32,
+    now_ms: u64,
     global_hide: bool,
     explicit_hide_slot: bool,
     qualifies_streak: bool,
     max_blind_box_rooms: usize,
-) -> bool {
-    if global_hide || explicit_hide_slot {
-        active.insert(slot);
-        return true;
-    }
-    if !qualifies_streak {
-        active.remove(&slot);
-        return false;
-    }
-    if active.contains(&slot) {
-        return true;
-    }
-    if max_blind_box_rooms == 0 || active.len() < max_blind_box_rooms {
-        active.insert(slot);
+) -> (bool, usize) {
+    let _guard = match open_and_lock_blind_store(runs_dir) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] blind-box lock error: {e}");
+            return (global_hide || explicit_hide_slot, 0);
+        }
+    };
+    let mut slots = load_blind_seats(runs_dir);
+    prune_blind_seats(&mut slots, runs_dir, now_ms);
+    let is_blind = if global_hide || explicit_hide_slot {
+        slots.insert(
+            slot,
+            BlindSeatEntry {
+                pid: my_pid,
+                handover_until_ms: None,
+            },
+        );
+        true
+    } else if !qualifies_streak {
+        slots.remove(&slot);
+        false
+    } else if slots.contains_key(&slot)
+        || max_blind_box_rooms == 0
+        || slots.len() < max_blind_box_rooms
+    {
+        slots.insert(
+            slot,
+            BlindSeatEntry {
+                pid: my_pid,
+                handover_until_ms: None,
+            },
+        );
         true
     } else {
         false
-    }
+    };
+    save_blind_seats(runs_dir, &slots);
+    (is_blind, slots.len())
 }
 
-fn should_fast_refresh_for_reload(was_in_match: bool, epoch_before: u64, epoch_after: u64) -> bool {
-    !was_in_match && epoch_after != epoch_before
+fn release_blind_box_with_pid(
+    runs_dir: &Path,
+    slot: usize,
+    my_pid: u32,
+    now_ms: u64,
+    global_hide: bool,
+    explicit_hide_slot: bool,
+    preserve_for_handover: bool,
+) {
+    let _guard = match open_and_lock_blind_store(runs_dir) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] blind-box lock error on release: {e}");
+            return;
+        }
+    };
+    let mut slots = load_blind_seats(runs_dir);
+    prune_blind_seats(&mut slots, runs_dir, now_ms);
+    if global_hide || explicit_hide_slot {
+        if preserve_for_handover {
+            slots.insert(
+                slot,
+                BlindSeatEntry {
+                    pid: my_pid,
+                    handover_until_ms: Some(now_ms.saturating_add(BLIND_BOX_HANDOVER_TTL_MS)),
+                },
+            );
+        } else {
+            slots.remove(&slot);
+        }
+    } else if preserve_for_handover {
+        if let Some(entry) = slots.get_mut(&slot) {
+            entry.pid = my_pid;
+            entry.handover_until_ms = Some(now_ms.saturating_add(BLIND_BOX_HANDOVER_TTL_MS));
+        }
+    } else {
+        slots.remove(&slot);
+    }
+    save_blind_seats(runs_dir, &slots);
+}
+
+fn rank_slots_for_shrink(candidates: &[(usize, bool, bool, u32)]) -> Vec<usize> {
+    let mut sorted = candidates.to_vec();
+    sorted.sort_by_key(|&(slot, in_match, is_blind, streak)| {
+        (in_match, is_blind, streak, Reverse(slot))
+    });
+    sorted.into_iter().map(|(slot, ..)| slot).collect()
+}
+
+struct ActiveRoomEntry {
+    slot: usize,
+    handle: RoomCleanupHandle,
+    in_match: Arc<AtomicBool>,
+    slot_stop: Arc<AtomicBool>,
 }
 
 struct SharedState {
     shutdown: AtomicBool,
     shutdown_lock: Mutex<()>,
     shutdown_cv: Condvar,
-    active_rooms: Mutex<HashMap<usize, RoomCleanupHandle>>,
+    slot_stops: Mutex<HashMap<usize, Arc<AtomicBool>>>,
+    active_rooms: Mutex<HashMap<i64, ActiveRoomEntry>>,
     retry_rooms: Mutex<Vec<(usize, RoomCleanupHandle)>>,
     reclaim_handle: Mutex<Option<thread::JoinHandle<()>>>,
-    in_match_flags: HashMap<usize, Arc<AtomicBool>>,
-    active_blind_slots: Mutex<HashSet<usize>>,
-    reload_epoch: AtomicU64,
-    deployed_model: Mutex<DeployedState>,
     stolen_lock: Mutex<()>,
 }
 
 impl SharedState {
-    fn claim_or_release_blind_box(
-        &self,
-        slot: usize,
-        global_hide: bool,
-        explicit_hide_slot: bool,
-        qualifies_streak: bool,
-        max_blind_box_rooms: usize,
-    ) -> (bool, usize) {
-        let mut active = self
-            .active_blind_slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let is_blind = update_slot_blind_box(
-            &mut active,
-            slot,
-            global_hide,
-            explicit_hide_slot,
-            qualifies_streak,
-            max_blind_box_rooms,
-        );
-        (is_blind, active.len())
+    /// Atomically mark shutdown and flip every registered `slot_stop` while holding
+    /// `shutdown_lock` so `shutdown_cv` never suffers a lost wakeup.
+    fn trigger_shutdown(&self) -> bool {
+        let _guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let already = self.shutdown.swap(true, Ordering::SeqCst);
+        let stops = self.slot_stops.lock().unwrap_or_else(|e| e.into_inner());
+        for stop in stops.values() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        drop(stops);
+        self.shutdown_cv.notify_all();
+        already
     }
 
-    fn release_blind_box(&self, slot: usize, global_hide: bool, explicit_hide_slot: bool) {
-        if global_hide || explicit_hide_slot {
-            return;
+    fn register_slot_stop(&self, slot: usize, stop: Arc<AtomicBool>) {
+        let _guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutdown.load(Ordering::SeqCst) {
+            stop.store(true, Ordering::SeqCst);
         }
-        self.active_blind_slots
+        self.slot_stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(slot, stop);
+    }
+
+    fn unregister_slot_stop(&self, slot: usize) {
+        self.slot_stops
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&slot);
     }
 
-    /// Atomically mark shutdown while holding `shutdown_lock` so `shutdown_cv`
-    /// never suffers a lost wakeup. Returns `true` if shutdown was already requested.
-    fn trigger_shutdown(&self) -> bool {
+    fn notify_reconciler(&self) {
         let _guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let already = self.shutdown.swap(true, Ordering::SeqCst);
         self.shutdown_cv.notify_all();
-        already
     }
 
-    fn sleep_interruptible(&self, dur: Duration) -> bool {
+    fn wait_reconciler(&self, dur: Duration) {
         if self.shutdown.load(Ordering::SeqCst) || dur.is_zero() {
-            return !self.shutdown.load(Ordering::SeqCst);
+            return;
         }
         let guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.shutdown.load(Ordering::SeqCst) {
-            return false;
+            return;
         }
         let _ = self
             .shutdown_cv
             .wait_timeout(guard, dur)
             .unwrap_or_else(|e| e.into_inner());
-        !self.shutdown.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn sleep_interruptible(&self, dur: Duration) -> bool {
+        let dummy = AtomicBool::new(false);
+        self.sleep_slot_interruptible(&dummy, dur)
+    }
+
+    fn sleep_slot_interruptible(&self, slot_stop: &AtomicBool, dur: Duration) -> bool {
+        if self.shutdown.load(Ordering::SeqCst) || slot_stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        if dur.is_zero() {
+            return true;
+        }
+        let deadline = Instant::now() + dur;
+        let mut guard = self.shutdown_lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.shutdown.load(Ordering::SeqCst) || slot_stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            if remaining.is_zero() {
+                return true;
+            }
+            let (next_guard, _) = self
+                .shutdown_cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
     }
 
     fn is_stopping(&self) -> bool {
         self.shutdown.load(Ordering::SeqCst)
     }
 
-    fn reclaim_idle_rooms(&self, reason: &str) {
+    fn reclaim_stopped_idle_rooms(&self, reason: &str) {
         let max_passes = if self.is_stopping() { 3 } else { 1 };
+        let global_stop = self.is_stopping();
         for pass in 0..max_passes {
             let mut drained: Vec<(usize, RoomCleanupHandle)> = {
                 let mut rooms = self.active_rooms.lock().unwrap_or_else(|e| e.into_inner());
-                let idle_slots: Vec<usize> = rooms
-                    .keys()
-                    .copied()
-                    .filter(|slot| {
-                        self.in_match_flags
-                            .get(slot)
-                            .is_none_or(|f| !f.load(Ordering::SeqCst))
+                let target_rids: Vec<i64> = rooms
+                    .iter()
+                    .filter(|(_, entry)| {
+                        (global_stop || entry.slot_stop.load(Ordering::SeqCst))
+                            && !entry.in_match.load(Ordering::SeqCst)
                     })
+                    .map(|(&rid, _)| rid)
                     .collect();
-                idle_slots
+                target_rids
                     .into_iter()
-                    .filter_map(|slot| rooms.remove(&slot).map(|h| (slot, h)))
+                    .filter_map(|rid| rooms.remove(&rid).map(|e| (e.slot, e.handle)))
                     .collect()
             };
             {
@@ -1727,20 +2036,20 @@ impl SharedState {
         let _ = std::io::stdout().flush();
     }
 
-    fn remove_and_delete_room(&self, slot: usize, reason: &str) {
+    fn remove_and_delete_room_by_id(&self, slot: usize, room_id: i64, reason: &str) {
         let stale = self
             .active_rooms
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&slot);
-        if let Some(handle) = stale {
-            let rid = handle.room_id();
-            if let Err(e) = handle.delete_if_waiting() {
+            .remove(&room_id);
+        if let Some(entry) = stale {
+            let rid = entry.handle.room_id();
+            if let Err(e) = entry.handle.delete_if_waiting() {
                 println!("[RetaimAI] [slot{slot}] {reason}; failed to delete room #{rid}: {e}");
                 self.retry_rooms
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push((slot, handle));
+                    .push((slot, entry.handle));
             }
         }
     }
@@ -1758,18 +2067,25 @@ fn jitter_ms(slot: usize, attempt: u32) -> u64 {
     x % (BACKOFF_JITTER_MS + 1)
 }
 
-fn wait_for_server(server_url: &str, shared: &SharedState, logger: &SlotLogger) -> bool {
-    while !shared.is_stopping() {
+fn wait_for_server(
+    server_url: &str,
+    shared: &SharedState,
+    slot_stop: &AtomicBool,
+    logger: &SlotLogger,
+) -> bool {
+    while !shared.is_stopping() && !slot_stop.load(Ordering::SeqCst) {
         match ServerBotClient::probe_server(server_url) {
             Ok(()) => return true,
             Err(e) => {
-                if shared.is_stopping() {
+                if shared.is_stopping() || slot_stop.load(Ordering::SeqCst) {
                     return false;
                 }
                 logger.log(&format!(
                     "Server unreachable ({e}); retrying in {SERVER_RETRY_SECS}s (zero GPU churn)..."
                 ));
-                if !shared.sleep_interruptible(Duration::from_secs(SERVER_RETRY_SECS)) {
+                if !shared
+                    .sleep_slot_interruptible(slot_stop, Duration::from_secs(SERVER_RETRY_SECS))
+                {
                     return false;
                 }
             }
@@ -1808,147 +2124,28 @@ fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Res
     write_slot_deck_atomic(slot_deck_path, &seed)
 }
 
-fn maybe_hot_reload_with_log(
-    cfg: &KothConfig,
-    upd_path: &Path,
-    preset_cfg: &PresetConfig,
-    shared: &SharedState,
-    client: &InferenceClient,
-    log: impl Fn(&str),
-) -> (ResolvedModel, bool) {
-    if cfg.checkpoint.is_some() {
-        return (
-            shared
-                .deployed_model
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .model
-                .clone(),
-            false,
-        );
-    }
-    let desired = match resolve_checkpoint_and_tag(cfg, upd_path) {
-        Ok(m) => m,
-        Err(_) => {
-            return (
-                shared
-                    .deployed_model
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .model
-                    .clone(),
-                false,
-            );
-        }
-    };
-    let mut deployed = shared
-        .deployed_model
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if deployed.model.ckpt_path == desired.ckpt_path {
-        deployed.last_failed = None;
-        return (deployed.model.clone(), false);
-    }
-    let desired_path = Path::new(&desired.ckpt_path);
-    let (mtime, len) = file_sig(desired_path);
-    let now = Instant::now();
-    if let Some(ref fail) = deployed.last_failed
-        && fail.should_skip(desired_path, mtime, len, now)
-    {
-        return (deployed.model.clone(), false);
-    }
-    let arch = match resolve_arch_for_checkpoint(&desired.ckpt_path, preset_cfg) {
-        Ok(a) => a,
-        Err(e) => {
-            log(&format!(
-                "Hot-reload rejected for {} ({e}); keeping {} (cooldown {}s)",
-                desired.ckpt_path,
-                deployed.model.ckpt_path,
-                RELOAD_FAIL_COOLDOWN.as_secs()
-            ));
-            deployed.last_failed = Some(FailedReloadEntry {
-                path: desired_path.to_path_buf(),
-                mtime,
-                len,
-                retry_after: now + RELOAD_FAIL_COOLDOWN,
-            });
-            return (deployed.model.clone(), false);
-        }
-    };
-    log(&format!(
-        "Hot-reloading checkpoint {} (tag={})...",
-        desired.ckpt_path, desired.tag
-    ));
-    match client.reload_checkpoint(
-        &desired.ckpt_path,
-        arch.0,
-        arch.1,
-        arch.2,
-        arch.3,
-        cfg.precision.as_deref(),
-    ) {
-        Ok(()) => {
-            log(&format!(
-                "Hot-reload complete: {} (tag={})",
-                desired.ckpt_path, desired.tag
-            ));
-            deployed.model = desired.clone();
-            deployed.last_failed = None;
-            shared.reload_epoch.fetch_add(1, Ordering::SeqCst);
-            (desired, true)
-        }
-        Err(e) => {
-            log(&format!(
-                "Hot-reload FAILED for {} ({e}); keeping {} (cooldown {}s)",
-                desired.ckpt_path,
-                deployed.model.ckpt_path,
-                RELOAD_FAIL_COOLDOWN.as_secs()
-            ));
-            deployed.last_failed = Some(FailedReloadEntry {
-                path: desired_path.to_path_buf(),
-                mtime,
-                len,
-                retry_after: Instant::now() + RELOAD_FAIL_COOLDOWN,
-            });
-            (deployed.model.clone(), false)
-        }
-    }
-}
-
-fn maybe_hot_reload(
-    cfg: &KothConfig,
-    upd_path: &Path,
-    preset_cfg: &PresetConfig,
-    shared: &SharedState,
-    client: &InferenceClient,
-    logger: &SlotLogger,
-) -> ResolvedModel {
-    let (model, reloaded) =
-        maybe_hot_reload_with_log(cfg, upd_path, preset_cfg, shared, client, |msg| {
-            logger.log(msg);
-        });
-    if reloaded {
-        shared.reclaim_idle_rooms("Hot-reload checkpoint updated");
-    }
-    model
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_slot_loop(
     slot: usize,
     cfg: &KothConfig,
-    preset_cfg: &PresetConfig,
+    model: &ImmutableModel,
     shared: &Arc<SharedState>,
     client: &InferenceClient,
+    slot_stop: &Arc<AtomicBool>,
     in_match: &Arc<AtomicBool>,
+    is_blind_flag: &Arc<AtomicBool>,
+    win_streak_flag: &Arc<AtomicU32>,
+    panic_room_id: &Arc<Mutex<Option<i64>>>,
     names_map: &HashMap<String, String>,
     share_id_map: Option<&HashMap<u32, u16>>,
     logger: &SlotLogger,
 ) {
     let matches_dir = cfg.runs_dir.join("matches");
     let slot_deck_path = cfg.runs_dir.join(format!("slot{slot}_deck.json"));
-    let upd_path = cfg.runs_dir.join("current_deployed_upd.txt");
     let stolen_path = cfg.runs_dir.join("stolen_decks.jsonl");
+    let my_pid = std::process::id();
+    let explicit_hide_slot = cfg.hide_deck_slots.contains(&slot);
+    let mut last_streak = 0u32;
 
     let search_cfg = (cfg.search_sims > 0).then_some(BeliefSearchConfig {
         num_worlds: cfg.search_worlds,
@@ -1972,20 +2169,6 @@ fn run_slot_loop(
         ..BeliefSearchConfig::default()
     });
 
-    let _slot_lock = match acquire_slot_lock_or_stop(
-        &cfg.runs_dir,
-        slot,
-        shared,
-        || client.is_alive(),
-        Some(logger),
-    ) {
-        Ok(Some(guard)) => guard,
-        Ok(None) => return,
-        Err(e) => {
-            logger.log(&format!("FATAL: {e}"));
-            return;
-        }
-    };
     if let Err(e) = ensure_seed_deck(cfg, slot, &slot_deck_path) {
         logger.log(&format!("FATAL: {e}"));
         return;
@@ -1994,16 +2177,14 @@ fn run_slot_loop(
     let mut no_room_backoff_attempts = 0u32;
     let mut match_no = 0usize;
 
-    while !shared.is_stopping() && client.is_alive() {
-        if !wait_for_server(&cfg.server_url, shared, logger) {
+    while !shared.is_stopping() && !slot_stop.load(Ordering::SeqCst) && client.is_alive() {
+        if !wait_for_server(&cfg.server_url, shared, slot_stop, logger) {
             break;
         }
-        let model = maybe_hot_reload(cfg, &upd_path, preset_cfg, shared, client, logger);
-        let epoch_before = shared.reload_epoch.load(Ordering::SeqCst);
         if !client.is_alive() {
             logger.log("FATAL: inference worker died; shutting down KOTH and reclaiming rooms.");
             shared.trigger_shutdown();
-            shared.reclaim_idle_rooms("Fatal GPU worker exit");
+            shared.reclaim_stopped_idle_rooms("Fatal GPU worker exit");
             break;
         }
         let deck_cfg = match read_slot_deck(&slot_deck_path) {
@@ -2013,7 +2194,7 @@ fn run_slot_loop(
                     "Failed to read {}: {e}; retrying in 15s...",
                     slot_deck_path.display()
                 ));
-                if !shared.sleep_interruptible(Duration::from_secs(15)) {
+                if !shared.sleep_slot_interruptible(slot_stop, Duration::from_secs(15)) {
                     break;
                 }
                 continue;
@@ -2026,7 +2207,7 @@ fn run_slot_loop(
                     "Invalid share_code `{}` in slot{slot}_deck.json: {e}; retrying in 15s...",
                     deck_cfg.share_code
                 ));
-                if !shared.sleep_interruptible(Duration::from_secs(15)) {
+                if !shared.sleep_slot_interruptible(slot_stop, Duration::from_secs(15)) {
                     break;
                 }
                 continue;
@@ -2040,16 +2221,21 @@ fn run_slot_loop(
         let raw_label = deck_cfg.label.as_deref().unwrap_or("通用");
         let base_label = raw_label.strip_prefix("克隆:").unwrap_or(raw_label);
         let streak = deck_cfg.win_streak;
-        let explicit_hide_slot = cfg.hide_deck_slots.contains(&slot);
+        last_streak = streak;
+        win_streak_flag.store(streak, Ordering::SeqCst);
         let qualifies_streak =
             cfg.streak_blind_threshold > 0 && streak >= cfg.streak_blind_threshold;
-        let (is_blind_box, blind_active) = shared.claim_or_release_blind_box(
+        let (is_blind_box, blind_active) = claim_or_release_blind_box_with_pid(
+            &cfg.runs_dir,
             slot,
+            my_pid,
+            unix_now_ms(),
             !cfg.reveal_deck,
             explicit_hide_slot,
             qualifies_streak,
             cfg.max_blind_box_rooms,
         );
+        is_blind_flag.store(is_blind_box, Ordering::SeqCst);
         let effective_reveal = !is_blind_box;
         let effective_keep_forfeit = cfg.keep_forfeit || is_blind_box;
         let room_name = format_room_title_for_chars(
@@ -2061,23 +2247,18 @@ fn run_slot_loop(
             effective_reveal,
             names_map,
         );
-        let ckpt_name = Path::new(&model.ckpt_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| model.ckpt_path.clone());
         let blind_cap = if cfg.max_blind_box_rooms == 0 {
             "inf".to_string()
         } else {
             cfg.max_blind_box_rooms.to_string()
         };
         logger.log(&format!(
-            "Opening room: {room_name} (ckpt={ckpt_name}, label={base_label}, streak={streak}, reveal_deck={effective_reveal}, blind_box={is_blind_box}, blind_active={blind_active}/{blind_cap}, keep_forfeit={effective_keep_forfeit}, deck={})",
-            deck_cfg.share_code
+            "Opening room: {room_name} (ckpt={}, arch={}, label={base_label}, streak={streak}, reveal_deck={effective_reveal}, blind_box={is_blind_box}, blind_active={blind_active}/{blind_cap}, keep_forfeit={effective_keep_forfeit}, deck={})",
+            model.ckpt_name, model.arch, deck_cfg.share_code
         ));
 
         match_no += 1;
         let slot_active_room = Arc::clone(shared);
-        let in_match_for_create = Arc::clone(in_match);
         let room_cfg = LiveRoomConfig {
             server_url: &cfg.server_url,
             room_id: None,
@@ -2085,73 +2266,54 @@ fn run_slot_loop(
             deck: &deck_payload,
             search_cfg: search_cfg.clone(),
             checkpoint: Some(&model.ckpt_path),
+            checkpoint_arch: Some(&model.arch),
+            checkpoint_update: model.upd_num,
             is_private: false,
             log_dir: Some(&matches_dir),
             match_no,
             log_prefix: Some(&format!("[slot{slot}]")),
         };
 
-        if shared.is_stopping() || !client.is_alive() {
+        if shared.is_stopping() || slot_stop.load(Ordering::SeqCst) || !client.is_alive() {
             break;
         }
         let session_started = Instant::now();
+        let created_rid_cell = std::cell::Cell::new(None::<i64>);
         let outcome = run_live_room_once(
             client,
             &room_cfg,
             in_match,
-            &shared.shutdown,
+            slot_stop,
             |handle, rid| {
-                if !slot_active_room.is_stopping()
-                    && slot_active_room.reload_epoch.load(Ordering::SeqCst) != epoch_before
-                    && !in_match_for_create.load(Ordering::SeqCst)
-                    && matches!(
-                        handle.delete_if_waiting(),
-                        Ok(DeleteRoomOutcome::Deleted | DeleteRoomOutcome::NotFound)
-                    )
-                {
-                    logger.log(&format!(
-                        "Deleted freshly opened stale-title room #{rid} for hot-reload refresh."
-                    ));
-                    return;
-                }
-                let displaced = slot_active_room
-                    .active_rooms
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(slot, handle);
-                if let Some(old_handle) = displaced {
-                    // Best-effort cleanup of any stale handle retained after a prior idle SSE
-                    // delete failure; re-queue into `retry_rooms` if still failing.
-                    let old_rid = old_handle.room_id();
-                    if let Err(e) = old_handle.delete_if_waiting() {
-                        logger.log(&format!(
-                            "Failed to delete displaced stale room #{old_rid}: {e}; queuing for retry"
-                        ));
-                        slot_active_room
-                            .retry_rooms
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((slot, old_handle));
-                    }
-                }
-                if !slot_active_room.is_stopping() {
-                    logger.log(&format!("Live room active: #{rid} ({room_name})"));
-                }
-            },
-            || {
+                created_rid_cell.set(Some(rid));
+                *panic_room_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(rid);
+                let entry = ActiveRoomEntry {
+                    slot,
+                    handle,
+                    in_match: Arc::clone(in_match),
+                    slot_stop: Arc::clone(slot_stop),
+                };
                 slot_active_room
                     .active_rooms
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(&slot);
+                    .insert(rid, entry);
+                if !slot_active_room.is_stopping() && !slot_stop.load(Ordering::SeqCst) {
+                    logger.log(&format!("Live room active: #{rid} ({room_name})"));
+                }
+            },
+            || {
+                if let Some(rid) = created_rid_cell.get() {
+                    slot_active_room
+                        .active_rooms
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&rid);
+                }
+                *panic_room_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
             },
         );
         let session_duration = session_started.elapsed();
-        let refreshed_for_reload = should_fast_refresh_for_reload(
-            outcome.was_in_match,
-            epoch_before,
-            shared.reload_epoch.load(Ordering::SeqCst),
-        );
 
         let mut extracted_ok = false;
         if let Some(ref gamelog_json) = outcome.game_log_json
@@ -2212,10 +2374,21 @@ fn run_slot_loop(
                     } else {
                         streak
                     };
+                    last_streak = recorded_streak;
+                    win_streak_flag.store(recorded_streak, Ordering::SeqCst);
                     if cfg.streak_blind_threshold == 0
                         || recorded_streak < cfg.streak_blind_threshold
                     {
-                        shared.release_blind_box(slot, !cfg.reveal_deck, explicit_hide_slot);
+                        release_blind_box_with_pid(
+                            &cfg.runs_dir,
+                            slot,
+                            my_pid,
+                            unix_now_ms(),
+                            !cfg.reveal_deck,
+                            explicit_hide_slot,
+                            false,
+                        );
+                        is_blind_flag.store(false, Ordering::SeqCst);
                     }
                     let rec = json!({
                         "ts": now_iso,
@@ -2228,7 +2401,8 @@ fn run_slot_loop(
                         "label": extracted.label,
                         "characters": extracted.characters,
                         "share_code": extracted.share_code,
-                        "checkpoint": ckpt_name,
+                        "checkpoint": model.ckpt_name,
+                        "arch": model.arch,
                         "tag": model.tag,
                         "checkpoint_upd": model.upd_num,
                         "game_log": game_log_name,
@@ -2240,26 +2414,10 @@ fn run_slot_loop(
                         "decision": tr.decision.as_str(),
                         "win_streak": recorded_streak,
                     });
-                    if let Ok(_guard) = shared.stolen_lock.lock() {
-                        match OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&stolen_path)
-                        {
-                            Ok(mut f) => {
-                                let line = format!("{rec}\n");
-                                if let Err(e) = f.write_all(line.as_bytes()) {
-                                    logger.log(&format!(
-                                        "Failed to append {}: {e}",
-                                        stolen_path.display()
-                                    ));
-                                }
-                            }
-                            Err(e) => {
-                                logger
-                                    .log(&format!("Failed to open {}: {e}", stolen_path.display()));
-                            }
-                        }
+                    if let Err(e) =
+                        append_stolen_jsonl_locked(&stolen_path, &shared.stolen_lock, &rec)
+                    {
+                        logger.log(&e);
                     }
                     if tr.swapped && !persist_ok {
                         logger.log(&format!(
@@ -2324,13 +2482,9 @@ fn run_slot_loop(
                 "fetch_game_log skipped/unavailable for room #{room_id} (outcome={}, exit_ok={}, err={:?})",
                 outcome.outcome, outcome.exit_ok, outcome.error
             ));
-        } else if refreshed_for_reload && !shared.is_stopping() {
-            logger.log(&format!(
-                "Idle room {:?} refreshed for hot-reload; reopening immediately.",
-                outcome.room_id
-            ));
         } else if !outcome.was_in_match
             && !outcome.exit_ok
+            && !slot_stop.load(Ordering::SeqCst)
             && (!is_not_found_404(outcome.error.as_deref())
                 || session_duration < Duration::from_secs(HEALTHY_SESSION_SECS))
         {
@@ -2342,7 +2496,7 @@ fn run_slot_loop(
             ));
         }
 
-        if shared.is_stopping() || !client.is_alive() {
+        if shared.is_stopping() || slot_stop.load(Ordering::SeqCst) || !client.is_alive() {
             break;
         }
 
@@ -2361,19 +2515,14 @@ fn run_slot_loop(
             || (outcome.saw_conflict_409 && !extracted_ok && !outcome.exit_ok)
             || rapid_pre_match_err;
 
-        if refreshed_for_reload {
-            no_room_backoff_attempts = 0;
-            if !shared.sleep_interruptible(HOT_RELOAD_REOPEN_DELAY) {
-                break;
-            }
-        } else if healthy {
+        if healthy {
             no_room_backoff_attempts = 0;
             let delay = if outcome.exit_ok {
                 Duration::from_millis(1500)
             } else {
                 Duration::from_secs(3)
             };
-            if !shared.sleep_interruptible(delay) {
+            if !shared.sleep_slot_interruptible(slot_stop, delay) {
                 break;
             }
         } else if had_room_failure {
@@ -2390,7 +2539,7 @@ fn run_slot_loop(
                 "Backing off {:.1}s ({reason}, attempt={no_room_backoff_attempts})",
                 delay_ms as f64 / 1000.0
             ));
-            if !shared.sleep_interruptible(Duration::from_millis(delay_ms)) {
+            if !shared.sleep_slot_interruptible(slot_stop, Duration::from_millis(delay_ms)) {
                 break;
             }
         } else {
@@ -2399,12 +2548,52 @@ fn run_slot_loop(
             } else {
                 Duration::from_secs(3)
             };
-            if !shared.sleep_interruptible(delay) {
+            if !shared.sleep_slot_interruptible(slot_stop, delay) {
                 break;
             }
         }
     }
-    shared.release_blind_box(slot, !cfg.reveal_deck, cfg.hide_deck_slots.contains(&slot));
+    let preserve_for_handover = explicit_hide_slot
+        || !cfg.reveal_deck
+        || (cfg.streak_blind_threshold > 0 && last_streak >= cfg.streak_blind_threshold);
+    release_blind_box_with_pid(
+        &cfg.runs_dir,
+        slot,
+        my_pid,
+        unix_now_ms(),
+        !cfg.reveal_deck,
+        explicit_hide_slot,
+        preserve_for_handover,
+    );
+}
+
+fn append_stolen_jsonl_locked(
+    stolen_path: &Path,
+    stolen_lock: &Mutex<()>,
+    rec: &Value,
+) -> Result<(), String> {
+    let _guard = stolen_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(stolen_path)
+        .map_err(|e| format!("Failed to open {}: {e}", stolen_path.display()))?;
+    f.lock()
+        .map_err(|e| format!("Failed to lock {}: {e}", stolen_path.display()))?;
+    let line = format!("{rec}\n");
+    f.write_all(line.as_bytes())
+        .and_then(|()| f.flush())
+        .map_err(|e| format!("Failed to append {}: {e}", stolen_path.display()))
+}
+
+struct ManagedSlot {
+    stop: Arc<AtomicBool>,
+    in_match: Arc<AtomicBool>,
+    is_blind: Arc<AtomicBool>,
+    win_streak: Arc<AtomicU32>,
+    exited: Arc<AtomicBool>,
+    started_at: Instant,
+    handle: thread::JoinHandle<()>,
 }
 
 fn is_not_found_404(err: Option<&str>) -> bool {
@@ -2489,24 +2678,22 @@ pub fn run_koth_server(args: &[String]) {
             .flatten()
     };
 
-    let mut in_match_flags = HashMap::with_capacity(cfg.slots.len());
-    for &slot in &cfg.slots {
-        in_match_flags.insert(slot, Arc::new(AtomicBool::new(false)));
-    }
+    let _pid_guard = match PidLockGuard::acquire(&cfg.runs_dir) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("[RetaimAI koth] {e}");
+            std::process::exit(1);
+        }
+    };
+
     let shared = Arc::new(SharedState {
         shutdown: AtomicBool::new(false),
         shutdown_lock: Mutex::new(()),
         shutdown_cv: Condvar::new(),
+        slot_stops: Mutex::new(HashMap::new()),
         active_rooms: Mutex::new(HashMap::new()),
         retry_rooms: Mutex::new(Vec::new()),
         reclaim_handle: Mutex::new(None),
-        in_match_flags,
-        active_blind_slots: Mutex::new(cfg.hide_deck_slots.clone()),
-        reload_epoch: AtomicU64::new(0),
-        deployed_model: Mutex::new(DeployedState {
-            model: initial_model.clone(),
-            last_failed: None,
-        }),
         stolen_lock: Mutex::new(()),
     });
 
@@ -2516,7 +2703,7 @@ pub fn run_koth_server(args: &[String]) {
     let fatal_shared = Arc::clone(&shared);
     let on_fatal: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         fatal_shared.trigger_shutdown();
-        fatal_shared.reclaim_idle_rooms("Fatal inference worker exit");
+        fatal_shared.reclaim_stopped_idle_rooms("Fatal inference worker exit");
     });
     let (infer_server, infer_client) = if cfg.native_metal {
         println!(
@@ -2555,7 +2742,35 @@ pub fn run_koth_server(args: &[String]) {
         }
     };
 
-    // Unified SIGINT/SIGTERM handler: immediately deletes all idle waiting rooms across slots
+    let ckpt_name = Path::new(&initial_model.ckpt_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| initial_model.ckpt_path.clone());
+    let model = Arc::new(ImmutableModel {
+        ckpt_path: initial_model.ckpt_path,
+        ckpt_name,
+        tag: initial_model.tag,
+        upd_num: initial_model.upd_num,
+        arch: infer_client.model_arch().to_string(),
+    });
+    let default_cap = cfg
+        .max_rooms
+        .unwrap_or(cfg.slots.len())
+        .min(cfg.slots.len());
+    let compact_tag = compact_version_tag(&model.tag);
+    let mut cap_keys: Vec<String> = Vec::with_capacity(3);
+    if let Some(ref inst) = cfg.instance {
+        cap_keys.push(inst.clone());
+    }
+    if !cap_keys.contains(&compact_tag) {
+        cap_keys.push(compact_tag);
+    }
+    if !cap_keys.contains(&model.tag) {
+        cap_keys.push(model.tag.clone());
+    }
+    let cap_key_refs: Vec<&str> = cap_keys.iter().map(String::as_str).collect();
+
+    // Unified SIGINT/SIGTERM handler: atomically marks every slot stopping and deletes idle rooms
     // while allowing active matches to finish naturally.
     let sig_shared = Arc::clone(&shared);
     let _ = ctrlc::set_handler(move || {
@@ -2565,7 +2780,7 @@ pub fn run_koth_server(args: &[String]) {
         let reclaim_shared = Arc::clone(&sig_shared);
         if let Ok(jh) = std::thread::Builder::new()
             .name("retaim-reclaim".to_string())
-            .spawn(move || reclaim_shared.reclaim_idle_rooms("Shutdown signal received"))
+            .spawn(move || reclaim_shared.reclaim_stopped_idle_rooms("Shutdown signal received"))
         {
             *sig_shared
                 .reclaim_handle
@@ -2575,9 +2790,14 @@ pub fn run_koth_server(args: &[String]) {
     });
 
     println!(
-        "[RetaimAI koth] Single-process KOTH server started for slots {:?} (server={}, reveal_deck={}, keep_forfeit={}, streak_blind_threshold={}, max_blind_box_rooms={})",
+        "[RetaimAI koth] Immutable single-weight KOTH server started (pid={}, tag={}, arch={}, ckpt={}, slots={:?}, default_max_rooms={}, caps_file={:?}, reveal_deck={}, keep_forfeit={}, streak_blind_threshold={}, max_blind_box_rooms={})",
+        std::process::id(),
+        model.tag,
+        model.arch,
+        model.ckpt_name,
         cfg.slots,
-        cfg.server_url,
+        default_cap,
+        cfg.caps_file,
         cfg.reveal_deck,
         cfg.keep_forfeit,
         cfg.streak_blind_threshold,
@@ -2585,137 +2805,308 @@ pub fn run_koth_server(args: &[String]) {
     );
     let _ = std::io::stdout().flush();
 
-    let reload_watcher: Option<thread::JoinHandle<()>> = if cfg.checkpoint.is_none() {
-        let cfg_w = cfg.clone();
-        let upd_path_w = upd_path.clone();
-        let preset_w = preset_cfg.clone();
-        let shared_w = Arc::clone(&shared);
-        let client_w = infer_client.clone();
-        Some(
-            thread::Builder::new()
-                .name("koth-hot-reload".to_string())
-                .spawn(move || {
-                    while !shared_w.is_stopping() && client_w.is_alive() {
-                        if !shared_w.sleep_interruptible(HOT_RELOAD_POLL_INTERVAL) {
-                            break;
-                        }
-                        if !client_w.is_alive() {
-                            break;
-                        }
-                        let (model, reloaded) = maybe_hot_reload_with_log(
-                            &cfg_w,
-                            &upd_path_w,
-                            &preset_w,
-                            &shared_w,
-                            &client_w,
-                            |msg| {
-                                println!("[{}] [hot-reload] {msg}", iso_timestamp_now());
-                                let _ = std::io::stdout().flush();
-                            },
-                        );
-                        if reloaded {
-                            println!(
-                                "[{}] [hot-reload] Refreshing idle waiting rooms for hot-reload (tag={})...",
-                                iso_timestamp_now(),
-                                model.tag
-                            );
-                            let _ = std::io::stdout().flush();
-                            shared_w.reclaim_idle_rooms("Hot-reload checkpoint updated");
-                        }
-                    }
-                })
-                .expect("failed to spawn KOTH hot-reload watcher thread"),
-        )
-    } else {
-        None
-    };
+    let mut workers: HashMap<usize, ManagedSlot> = HashMap::new();
+    let mut slot_cooldowns: HashMap<usize, Instant> = HashMap::new();
+    let mut last_target = default_cap;
+    let mut last_caps_err_at: Option<Instant> = None;
+    let mut last_status_sig: Option<(usize, Vec<usize>)> = None;
+    let mut logged_missing_deck: HashSet<usize> = HashSet::new();
 
-    let mut handles = Vec::with_capacity(cfg.slots.len());
-    for &slot in &cfg.slots {
-        let cfg_c = cfg.clone();
-        let preset_c = preset_cfg.clone();
-        let shared_c = Arc::clone(&shared);
-        let client_c = infer_client.clone();
-        let in_match = Arc::clone(&shared.in_match_flags[&slot]);
-        let names_c = Arc::clone(&names_map);
-        let share_c = share_id_map.clone();
-        let log_path = cfg.runs_dir.join(format!("bot_room{slot}.log"));
+    loop {
+        if !infer_client.is_alive() {
+            eprintln!(
+                "[RetaimAI koth] FATAL: GPU inference worker died; shutting down and reclaiming idle rooms."
+            );
+            shared.trigger_shutdown();
+            shared.reclaim_stopped_idle_rooms("Fatal GPU worker exit");
+        }
 
-        let h = thread::Builder::new()
-            .name(format!("koth-slot-{slot}"))
-            .spawn(move || {
-                let logger = match SlotLogger::open(slot, &log_path) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        eprintln!("[RetaimAI koth] [slot{slot}] {e}");
-                        return;
-                    }
-                };
-                logger.log("King-of-the-Hill room slot (Rust single-process) started.");
-                while !shared_c.is_stopping() {
-                    if !client_c.is_alive() {
-                        logger.log(
-                            "FATAL: GPU inference worker died; shutting down KOTH instead of restarting slot.",
+        // 1. Reap exited slot workers first so their locks are free before re-evaluating capacity.
+        let finished_slots: Vec<usize> = workers
+            .iter()
+            .filter(|(_, w)| w.exited.load(Ordering::SeqCst))
+            .map(|(&s, _)| s)
+            .collect();
+        for slot in finished_slots {
+            if let Some(w) = workers.remove(&slot) {
+                let was_stopped = shared.is_stopping() || w.stop.load(Ordering::SeqCst);
+                let lived = w.started_at.elapsed();
+                shared.unregister_slot_stop(slot);
+                let _ = w.handle.join();
+                if !was_stopped && lived < Duration::from_secs(SLOT_FAST_EXIT_SECS) {
+                    slot_cooldowns.insert(slot, Instant::now() + SLOT_CRASH_COOLDOWN);
+                }
+            }
+        }
+
+        // 2. Refresh desired room cap from opt-in --caps-file (fail-closed, keeps last_target).
+        let target = if let Some(ref caps_path) = cfg.caps_file {
+            match resolve_target_rooms_from_caps_file(caps_path, &cap_key_refs, default_cap) {
+                Ok(cap) => {
+                    let clamped = cap.min(cfg.slots.len());
+                    if clamped != last_target {
+                        println!(
+                            "[{}] [reconcile] Target rooms updated: {} -> {} (keys={:?})",
+                            iso_timestamp_now(),
+                            last_target,
+                            clamped,
+                            cap_keys
                         );
-                        shared_c.trigger_shutdown();
-                        shared_c.reclaim_idle_rooms("Fatal GPU worker exit");
+                        let _ = std::io::stdout().flush();
+                        last_target = clamped;
+                    }
+                    last_caps_err_at = None;
+                    clamped
+                }
+                Err(e) => {
+                    let should_log =
+                        last_caps_err_at.is_none_or(|t| t.elapsed() >= CAPS_FAIL_LOG_COOLDOWN);
+                    if should_log {
+                        eprintln!(
+                            "[{}] [reconcile] Caps file error ({e}); keeping target={last_target}",
+                            iso_timestamp_now()
+                        );
+                        last_caps_err_at = Some(Instant::now());
+                    }
+                    last_target
+                }
+            }
+        } else {
+            default_cap
+        };
+
+        // 3. Periodically retry failed deletes and reclaim any idle rooms marked stopping.
+        shared.reclaim_stopped_idle_rooms("Dynamic slot shrink / retry");
+
+        // 4. Reconcile active slots when not globally shutting down.
+        if !shared.is_stopping() && infer_client.is_alive() {
+            let mut active_non_stopping = workers
+                .values()
+                .filter(|w| !w.stop.load(Ordering::SeqCst))
+                .count();
+
+            // If target grew back up, un-mark stopping in-match slots before claiming new locks.
+            if active_non_stopping < target {
+                let mut reclaimable_in_match: Vec<(usize, bool, u32)> = workers
+                    .iter()
+                    .filter(|(_, w)| {
+                        w.stop.load(Ordering::SeqCst) && w.in_match.load(Ordering::SeqCst)
+                    })
+                    .map(|(&s, w)| {
+                        (
+                            s,
+                            w.is_blind.load(Ordering::SeqCst),
+                            w.win_streak.load(Ordering::SeqCst),
+                        )
+                    })
+                    .collect();
+                reclaimable_in_match.sort_by_key(|&(slot, is_blind, streak)| {
+                    (Reverse(is_blind), Reverse(streak), slot)
+                });
+                for (slot, ..) in reclaimable_in_match {
+                    if active_non_stopping >= target {
                         break;
                     }
-                    let res = catch_unwind(AssertUnwindSafe(|| {
-                        run_slot_loop(
-                            slot,
-                            &cfg_c,
-                            &preset_c,
-                            &shared_c,
-                            &client_c,
-                            &in_match,
-                            &names_c,
-                            share_c.as_deref(),
-                            &logger,
-                        );
-                    }));
-                    if let Err(payload) = res {
-                        let msg = payload
-                            .downcast_ref::<&str>()
-                            .copied()
-                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                            .unwrap_or("unknown panic");
-                        in_match.store(false, Ordering::SeqCst);
-                        shared_c.release_blind_box(
-                            slot,
-                            !cfg_c.reveal_deck,
-                            cfg_c.hide_deck_slots.contains(&slot),
-                        );
-                        shared_c.remove_and_delete_room(slot, "Slot panic cleanup");
-                        if !client_c.is_alive() {
-                            logger.log(&format!(
-                                "FATAL: GPU inference worker died ({msg}); shutting down KOTH instead of restarting slot {slot}."
-                            ));
-                            shared_c.trigger_shutdown();
-                            shared_c.reclaim_idle_rooms("Fatal GPU worker exit");
-                            break;
-                        }
-                        logger.log(&format!(
-                            "Slot thread panicked ({msg}); restarting only slot {slot} in 5s..."
-                        ));
-                        if !shared_c.sleep_interruptible(Duration::from_secs(5)) {
-                            break;
-                        }
-                    } else {
-                        break;
+                    if let Some(w) = workers.get(&slot) {
+                        w.stop.store(false, Ordering::SeqCst);
+                        active_non_stopping += 1;
                     }
                 }
-                logger.log("King-of-the-Hill room slot exited cleanly.");
-            })
-            .expect("failed to spawn KOTH slot thread");
-        handles.push(h);
+            }
+
+            // Shrink: idle low-streak revealed rooms first, active high-streak blind-box bosses last.
+            if active_non_stopping > target {
+                let excess = active_non_stopping - target;
+                let candidates: Vec<(usize, bool, bool, u32)> = workers
+                    .iter()
+                    .filter(|(_, w)| !w.stop.load(Ordering::SeqCst))
+                    .map(|(&s, w)| {
+                        (
+                            s,
+                            w.in_match.load(Ordering::SeqCst),
+                            w.is_blind.load(Ordering::SeqCst),
+                            w.win_streak.load(Ordering::SeqCst),
+                        )
+                    })
+                    .collect();
+                for slot in rank_slots_for_shrink(&candidates).into_iter().take(excess) {
+                    if let Some(w) = workers.get(&slot) {
+                        w.stop.store(true, Ordering::SeqCst);
+                    }
+                }
+                shared.notify_reconciler();
+                shared.reclaim_stopped_idle_rooms("Dynamic slot shrink");
+            }
+
+            // Expand / auto-fill vacant slots via non-blocking `try_lock`.
+            if workers.len() < target {
+                let now = Instant::now();
+                for &slot in &cfg.slots {
+                    if workers.len() >= target || shared.is_stopping() {
+                        break;
+                    }
+                    if workers.contains_key(&slot) {
+                        continue;
+                    }
+                    if slot_cooldowns.get(&slot).is_some_and(|&until| now < until) {
+                        continue;
+                    }
+                    let slot_deck_path = cfg.runs_dir.join(format!("slot{slot}_deck.json"));
+                    if !slot_deck_path.exists() && cfg.deck_code.is_none() {
+                        if logged_missing_deck.insert(slot) {
+                            eprintln!(
+                                "[RetaimAI koth] skipping slot {slot}: missing {} and no --deck-code provided",
+                                slot_deck_path.display()
+                            );
+                        }
+                        continue;
+                    }
+                    let lock_guard = match try_acquire_slot_lock(&cfg.runs_dir, slot) {
+                        Ok(Some(g)) => g,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            eprintln!("[RetaimAI koth] [slot{slot}] {e}");
+                            slot_cooldowns.insert(slot, Instant::now() + SLOT_CRASH_COOLDOWN);
+                            continue;
+                        }
+                    };
+                    let slot_stop = Arc::new(AtomicBool::new(false));
+                    let in_match = Arc::new(AtomicBool::new(false));
+                    let is_blind = Arc::new(AtomicBool::new(false));
+                    let win_streak = Arc::new(AtomicU32::new(0));
+                    let exited = Arc::new(AtomicBool::new(false));
+                    shared.register_slot_stop(slot, Arc::clone(&slot_stop));
+
+                    let cfg_c = cfg.clone();
+                    let model_c = Arc::clone(&model);
+                    let shared_c = Arc::clone(&shared);
+                    let client_c = infer_client.clone();
+                    let stop_c = Arc::clone(&slot_stop);
+                    let in_match_c = Arc::clone(&in_match);
+                    let is_blind_c = Arc::clone(&is_blind);
+                    let streak_c = Arc::clone(&win_streak);
+                    let exited_c = Arc::clone(&exited);
+                    let names_c = Arc::clone(&names_map);
+                    let share_c = share_id_map.clone();
+                    let log_path = cfg.runs_dir.join(format!("bot_room{slot}.log"));
+
+                    let handle = thread::Builder::new()
+                        .name(format!("koth-slot-{slot}"))
+                        .spawn(move || {
+                            // Hold `_slot_lock` strictly outside `SlotLogger` so logs flush before unlock.
+                            let _slot_lock = lock_guard;
+                            let logger = match SlotLogger::open(slot, &log_path) {
+                                Ok(l) => l,
+                                Err(e) => {
+                                    eprintln!("[RetaimAI koth] [slot{slot}] {e}");
+                                    exited_c.store(true, Ordering::SeqCst);
+                                    shared_c.notify_reconciler();
+                                    return;
+                                }
+                            };
+                            logger.log(&format!(
+                                "King-of-the-Hill room slot started (tag={}, arch={}, pid={}).",
+                                model_c.tag,
+                                model_c.arch,
+                                std::process::id()
+                            ));
+                            let panic_room_id = Arc::new(Mutex::new(None::<i64>));
+                            let res = catch_unwind(AssertUnwindSafe(|| {
+                                run_slot_loop(
+                                    slot,
+                                    &cfg_c,
+                                    &model_c,
+                                    &shared_c,
+                                    &client_c,
+                                    &stop_c,
+                                    &in_match_c,
+                                    &is_blind_c,
+                                    &streak_c,
+                                    &panic_room_id,
+                                    &names_c,
+                                    share_c.as_deref(),
+                                    &logger,
+                                );
+                            }));
+                            if let Err(payload) = res {
+                                let msg = payload
+                                    .downcast_ref::<&str>()
+                                    .copied()
+                                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                                    .unwrap_or("unknown panic");
+                                in_match_c.store(false, Ordering::SeqCst);
+                                if let Some(rid) = *panic_room_id.lock().unwrap_or_else(|e| e.into_inner()) {
+                                    shared_c.remove_and_delete_room_by_id(
+                                        slot,
+                                        rid,
+                                        "Slot panic cleanup",
+                                    );
+                                }
+                                release_blind_box_with_pid(
+                                    &cfg_c.runs_dir,
+                                    slot,
+                                    std::process::id(),
+                                    unix_now_ms(),
+                                    !cfg_c.reveal_deck,
+                                    cfg_c.hide_deck_slots.contains(&slot),
+                                    false,
+                                );
+                                if !client_c.is_alive() {
+                                    logger.log(&format!(
+                                        "FATAL: GPU inference worker died ({msg}); shutting down KOTH."
+                                    ));
+                                    shared_c.trigger_shutdown();
+                                    shared_c.reclaim_stopped_idle_rooms("Fatal GPU worker exit");
+                                } else {
+                                    logger.log(&format!(
+                                        "Slot thread panicked ({msg}); releasing slot {slot} for reconciler."
+                                    ));
+                                }
+                            } else {
+                                logger.log("King-of-the-Hill room slot exited cleanly.");
+                            }
+                            drop(logger);
+                            exited_c.store(true, Ordering::SeqCst);
+                            shared_c.notify_reconciler();
+                        })
+                        .expect("failed to spawn KOTH slot thread");
+
+                    workers.insert(
+                        slot,
+                        ManagedSlot {
+                            stop: slot_stop,
+                            in_match,
+                            is_blind,
+                            win_streak,
+                            exited,
+                            started_at: Instant::now(),
+                            handle,
+                        },
+                    );
+                }
+            }
+        }
+
+        // 5. Update fleet visibility status file whenever target or held slots change.
+        let mut held_slots: Vec<usize> = workers.keys().copied().collect();
+        held_slots.sort_unstable();
+        let sig = (target, held_slots.clone());
+        if last_status_sig.as_ref() != Some(&sig) {
+            write_pid_status_atomic(&cfg.runs_dir, &model, target, &held_slots);
+            last_status_sig = Some(sig);
+        }
+
+        // 6. Clean exit on global shutdown OR dynamic shrink to 0 (unless --keep-alive-at-zero).
+        if (shared.is_stopping() || (target == 0 && !cfg.keep_alive_at_zero)) && workers.is_empty()
+        {
+            break;
+        }
+        shared.wait_reconciler(RECONCILE_POLL_INTERVAL);
     }
 
-    for h in handles {
-        let _ = h.join();
-    }
-    if let Some(wh) = reload_watcher {
-        let _ = wh.join();
+    for (slot, w) in workers {
+        shared.unregister_slot_stop(slot);
+        let _ = w.handle.join();
     }
     if let Some(jh) = shared
         .reclaim_handle
@@ -2725,7 +3116,7 @@ pub fn run_koth_server(args: &[String]) {
     {
         let _ = jh.join();
     }
-    shared.reclaim_idle_rooms("Final cleanup");
+    shared.reclaim_stopped_idle_rooms("Final cleanup");
     infer_server.shutdown();
     if !infer_client.is_alive() {
         eprintln!("[RetaimAI koth] FATAL: inference worker died; exiting with status 1.");
@@ -2869,69 +3260,188 @@ mod tests {
     }
 
     #[test]
-    fn blind_box_cap_enforces_max_four_and_promotes_on_release() {
-        let mut active = HashSet::new();
-        // First 4 qualifying slots (streak >= 6) claim blind-box seats.
-        for slot in 1..=4 {
-            assert!(update_slot_blind_box(
-                &mut active,
-                slot,
+    fn blind_box_cross_process_cap4_handover_ttl_and_dead_pid_pruning() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_blind_box_xproc_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let make_live = |pid: u32| {
+            let p = dir.join(format!("koth_pid_{pid}.lock"));
+            let f = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(p)
+                .unwrap();
+            f.lock().unwrap();
+            f
+        };
+        let pid_a = 900_001;
+        let pid_b = 900_002;
+        let lock_a = make_live(pid_a);
+        let lock_b = make_live(pid_b);
+        let t0 = 1_000_000u64;
+
+        // First 4 qualifying slots claim seats across 2 simulated processes.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 1, pid_a, t0, false, false, true, 4),
+            (true, 1)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_a, t0, false, false, true, 4),
+            (true, 2)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 3, pid_b, t0, false, false, true, 4),
+            (true, 3)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 4, pid_b, t0, false, false, true, 4),
+            (true, 4)
+        );
+        // 5th qualifying slot is capped out.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 5, pid_b, t0, false, false, true, 4),
+            (false, 4)
+        );
+
+        // Voluntary handover of slot 2 preserves its seat for 30s so slot 5 cannot steal it.
+        release_blind_box_with_pid(&dir, 2, pid_a, t0 + 1_000, false, false, true);
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 5, pid_b, t0 + 2_000, false, false, true, 4),
+            (false, 4)
+        );
+        // Incoming owner (pid_b) claims slot 2 seamlessly inside the 30s handover TTL.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_b, t0 + 5_000, false, false, true, 4),
+            (true, 4)
+        );
+
+        // Handover reservation expires cleanly after TTL.
+        release_blind_box_with_pid(&dir, 2, pid_b, t0 + 6_000, false, false, true);
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(
+                &dir,
+                5,
+                pid_b,
+                t0 + 6_000 + BLIND_BOX_HANDOVER_TTL_MS,
                 false,
                 false,
                 true,
                 4
-            ));
+            ),
+            (true, 4)
+        );
+
+        // Crash of pid_a prunes slot 1 immediately via kernel flock check on koth_pid_<pid>.lock.
+        drop(lock_a);
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(
+                &dir,
+                6,
+                pid_b,
+                t0 + 6_000 + BLIND_BOX_HANDOVER_TTL_MS + 100,
+                false,
+                false,
+                true,
+                4
+            ),
+            (true, 4)
+        );
+
+        drop(lock_b);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_file_parsing_typo_safety_and_fail_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_caps_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("koth_caps.json");
+
+        assert!(resolve_target_rooms_from_caps_file(&path, &["v7u4500"], 10).is_err());
+        fs::write(&path, r#"{"v7u4500": 5, "v7final": 0}"#).unwrap();
+        assert_eq!(
+            resolve_target_rooms_from_caps_file(&path, &["v7u4500"], 10).unwrap(),
+            5
+        );
+        assert_eq!(
+            resolve_target_rooms_from_caps_file(&path, &["v7final"], 10).unwrap(),
+            0
+        );
+        // Omitted key keeps CLI default (typo-safe).
+        assert_eq!(
+            resolve_target_rooms_from_caps_file(&path, &["typo_key"], 7).unwrap(),
+            7
+        );
+        // Non-integer value or malformed JSON fails closed.
+        fs::write(&path, r#"{"v7u4500": -1}"#).unwrap();
+        assert!(resolve_target_rooms_from_caps_file(&path, &["v7u4500"], 10).is_err());
+        fs::write(&path, r#"{"v7u4500": "five"}"#).unwrap();
+        assert!(resolve_target_rooms_from_caps_file(&path, &["v7u4500"], 10).is_err());
+        fs::write(&path, r#"{broken"#).unwrap();
+        assert!(resolve_target_rooms_from_caps_file(&path, &["v7u4500"], 10).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shrink_priority_ranks_idle_low_streak_revealed_before_active_bosses() {
+        let cands = vec![
+            (1, true, true, 9),   // active blind-box boss (keep last)
+            (2, true, false, 1),  // active revealed
+            (3, false, true, 7),  // idle blind-box boss
+            (4, false, false, 2), // idle revealed streak=2
+            (5, false, false, 0), // idle revealed streak=0 (evict #2)
+            (8, false, false, 0), // idle revealed streak=0 higher slot (evict #1)
+        ];
+        assert_eq!(rank_slots_for_shrink(&cands), vec![8, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn stolen_decks_concurrent_flock_appends_zero_corruption() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_stolen_flock_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = Arc::new(dir.join("stolen_decks.jsonl"));
+        let lock = Arc::new(Mutex::new(()));
+        let mut threads = Vec::new();
+        for tid in 0..8usize {
+            let p = Arc::clone(&path);
+            let l = Arc::clone(&lock);
+            threads.push(thread::spawn(move || {
+                for seq in 0..40usize {
+                    let rec = json!({ "tid": tid, "seq": seq, "payload": "x".repeat(64) });
+                    append_stolen_jsonl_locked(&p, &l, &rec).unwrap();
+                }
+            }));
         }
-        assert_eq!(active.len(), 4);
-        // Existing blind-box occupant stays blind-box while qualifying.
-        assert!(update_slot_blind_box(&mut active, 2, false, false, true, 4));
-        // 5th qualifying slot is capped out -> stays revealed (keep_forfeit=false).
-        assert!(!update_slot_blind_box(
-            &mut active,
-            5,
-            false,
-            false,
-            true,
-            4
-        ));
-        assert_eq!(active.len(), 4);
-        // When slot 2 drops below threshold, it releases its seat.
-        assert!(!update_slot_blind_box(
-            &mut active,
-            2,
-            false,
-            false,
-            false,
-            4
-        ));
-        assert_eq!(active.len(), 3);
-        // Slot 5 can now promote into the freed blind-box seat.
-        assert!(update_slot_blind_box(&mut active, 5, false, false, true, 4));
-        assert_eq!(active.len(), 4);
-        assert!(active.contains(&5) && !active.contains(&2));
-        // Unlimited mode (0) permits 5+ blind-box rooms simultaneously.
-        assert!(update_slot_blind_box(&mut active, 6, false, false, true, 0));
-        assert_eq!(active.len(), 5);
-        // SharedState release_blind_box frees seats for normal slots only.
-        let shared = test_shared_state();
-        assert_eq!(
-            shared.claim_or_release_blind_box(1, false, false, true, 1),
-            (true, 1)
-        );
-        assert_eq!(
-            shared.claim_or_release_blind_box(2, false, false, true, 1),
-            (false, 1)
-        );
-        shared.release_blind_box(1, false, true);
-        assert_eq!(
-            shared.claim_or_release_blind_box(2, false, false, true, 1),
-            (false, 1)
-        );
-        shared.release_blind_box(1, false, false);
-        assert_eq!(
-            shared.claim_or_release_blind_box(2, false, false, true, 1),
-            (true, 1)
-        );
+        for t in threads {
+            t.join().unwrap();
+        }
+        let content = fs::read_to_string(&*path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 320);
+        for line in lines {
+            let v: Value = serde_json::from_str(line).expect("valid JSON line");
+            assert!(v.get("tid").is_some() && v.get("seq").is_some());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3201,52 +3711,15 @@ mod tests {
         assert_eq!(extracted.outcome, "LOSS");
     }
 
-    #[test]
-    fn failed_reload_negative_cache_cooldown_and_invalidation() {
-        let p = Path::new("checkpoints/bad.safetensors");
-        let t0 = Instant::now();
-        let entry = FailedReloadEntry {
-            path: p.to_path_buf(),
-            mtime: None,
-            len: 123,
-            retry_after: t0 + RELOAD_FAIL_COOLDOWN,
-        };
-        assert!(entry.should_skip(p, None, 123, t0 + Duration::from_secs(1)));
-        assert!(!entry.should_skip(p, None, 456, t0 + Duration::from_secs(1)));
-        assert!(!entry.should_skip(
-            p,
-            Some(SystemTime::UNIX_EPOCH),
-            123,
-            t0 + Duration::from_secs(1)
-        ));
-        assert!(!entry.should_skip(p, None, 123, t0 + RELOAD_FAIL_COOLDOWN));
-        assert!(!entry.should_skip(
-            Path::new("checkpoints/other.safetensors"),
-            None,
-            123,
-            t0 + Duration::from_secs(1)
-        ));
-    }
-
     fn test_shared_state() -> Arc<SharedState> {
         Arc::new(SharedState {
             shutdown: AtomicBool::new(false),
             shutdown_lock: Mutex::new(()),
             shutdown_cv: Condvar::new(),
+            slot_stops: Mutex::new(HashMap::new()),
             active_rooms: Mutex::new(HashMap::new()),
             retry_rooms: Mutex::new(Vec::new()),
             reclaim_handle: Mutex::new(None),
-            in_match_flags: HashMap::new(),
-            active_blind_slots: Mutex::new(HashSet::new()),
-            reload_epoch: AtomicU64::new(0),
-            deployed_model: Mutex::new(DeployedState {
-                model: ResolvedModel {
-                    ckpt_path: String::new(),
-                    tag: String::new(),
-                    upd_num: None,
-                },
-                last_failed: None,
-            }),
             stolen_lock: Mutex::new(()),
         })
     }
@@ -3329,26 +3802,36 @@ mod tests {
     }
 
     #[test]
-    fn hot_reload_fast_refresh_skips_in_match_and_unchanged_epoch() {
-        assert!(!should_fast_refresh_for_reload(false, 0, 0));
-        assert!(!should_fast_refresh_for_reload(true, 0, 0));
-        assert!(!should_fast_refresh_for_reload(true, 0, 1));
-        assert!(should_fast_refresh_for_reload(false, 0, 1));
-        assert!(should_fast_refresh_for_reload(false, 3, 4));
-
-        // Interruptible sleep used by the hot-reload watcher must wake promptly on shutdown.
+    fn sleep_slot_interruptible_wakes_on_slot_stop_and_global_shutdown() {
         let shared = test_shared_state();
+        let slot_stop = Arc::new(AtomicBool::new(false));
+        shared.register_slot_stop(1, Arc::clone(&slot_stop));
         let shared_w = Arc::clone(&shared);
+        let stop_w = Arc::clone(&slot_stop);
         let started = Instant::now();
-        let waiter = thread::spawn(move || shared_w.sleep_interruptible(HOT_RELOAD_POLL_INTERVAL));
+        let waiter = thread::spawn(move || {
+            shared_w.sleep_slot_interruptible(&stop_w, Duration::from_secs(10))
+        });
+        thread::sleep(Duration::from_millis(80));
+        slot_stop.store(true, Ordering::SeqCst);
+        shared.notify_reconciler();
+        assert!(!waiter.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Global trigger_shutdown flips registered slot_stop and wakes sleeper immediately.
+        let slot_stop2 = Arc::new(AtomicBool::new(false));
+        shared.register_slot_stop(2, Arc::clone(&slot_stop2));
+        let shared_w2 = Arc::clone(&shared);
+        let stop_w2 = Arc::clone(&slot_stop2);
+        let started2 = Instant::now();
+        let waiter2 = thread::spawn(move || {
+            shared_w2.sleep_slot_interruptible(&stop_w2, Duration::from_secs(10))
+        });
         thread::sleep(Duration::from_millis(80));
         shared.trigger_shutdown();
-        let keep_running = waiter.join().expect("waiter join");
-        assert!(!keep_running);
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "watcher sleep must abort immediately on shutdown"
-        );
+        assert!(slot_stop2.load(Ordering::SeqCst));
+        assert!(!waiter2.join().unwrap());
+        assert!(started2.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

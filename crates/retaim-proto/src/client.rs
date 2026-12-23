@@ -448,11 +448,38 @@ impl ServerBotClient {
         F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
         O: FnMut(&pb::Notification, usize),
     {
-        self.run_match_full_with_idle_timeout(decide, on_notification, SSE_IDLE_READ_TIMEOUT)
+        self.run_match_full_with_idle_timeout(
+            || false,
+            decide,
+            on_notification,
+            SSE_IDLE_READ_TIMEOUT,
+        )
     }
 
-    fn run_match_full_with_idle_timeout<F, O>(
+    /// Like [`Self::run_match_full`], but stops promptly when `should_stop_idle()` returns `true`
+    /// (checked during idle SSE polling and before reconnect attempts, never aborting active play).
+    pub fn run_match_full_stoppable<F, O, S>(
         &self,
+        should_stop_idle: S,
+        decide: F,
+        on_notification: O,
+    ) -> Result<Option<i32>, String>
+    where
+        F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
+        O: FnMut(&pb::Notification, usize),
+        S: Fn() -> bool,
+    {
+        self.run_match_full_with_idle_timeout(
+            should_stop_idle,
+            decide,
+            on_notification,
+            SSE_IDLE_READ_TIMEOUT,
+        )
+    }
+
+    fn run_match_full_with_idle_timeout<F, O, S>(
+        &self,
+        should_stop_idle: S,
         mut decide: F,
         mut on_notification: O,
         idle_timeout: Duration,
@@ -460,6 +487,7 @@ impl ServerBotClient {
     where
         F: FnMut(&pb::State, usize, &pb::Request, Option<RpcTimer>) -> pb::Response,
         O: FnMut(&pb::Notification, usize),
+        S: Fn() -> bool,
     {
         let sse_url = format!(
             "{}/rooms/{}/players/{}/notification",
@@ -473,10 +501,16 @@ impl ServerBotClient {
         let mut consecutive_failures = 0usize;
 
         while consecutive_failures <= SSE_RETRY_DELAYS_MS.len() {
+            if should_stop_idle() {
+                return Err("Stopped while waiting for opponent".to_string());
+            }
             if consecutive_failures > 0 {
                 std::thread::sleep(Duration::from_millis(
                     SSE_RETRY_DELAYS_MS[consecutive_failures - 1],
                 ));
+                if should_stop_idle() {
+                    return Err("Stopped while waiting for opponent".to_string());
+                }
             }
             let response = match self
                 .sse_http
@@ -516,21 +550,35 @@ impl ServerBotClient {
                 }
             });
             let mut stream_had_io_err = false;
+            let mut stopped_idle = false;
+            let mut idle_wait = Duration::ZERO;
             loop {
-                let line = match rx.recv_timeout(idle_timeout) {
-                    Ok(Ok(l)) => l,
+                let slice = Duration::from_secs(1).min(idle_timeout.saturating_sub(idle_wait));
+                let line = match rx.recv_timeout(slice) {
+                    Ok(Ok(l)) => {
+                        idle_wait = Duration::ZERO;
+                        l
+                    }
                     Ok(Err(e)) => {
                         last_err = format!("SSE read error: {e}");
                         stream_had_io_err = true;
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        last_err = format!(
-                            "SSE read idle timeout ({}s without ping/event)",
-                            idle_timeout.as_secs()
-                        );
-                        stream_had_io_err = true;
-                        break;
+                        if should_stop_idle() {
+                            stopped_idle = true;
+                            break;
+                        }
+                        idle_wait = idle_wait.saturating_add(slice);
+                        if idle_wait >= idle_timeout {
+                            last_err = format!(
+                                "SSE read idle timeout ({}s without ping/event)",
+                                idle_timeout.as_secs()
+                            );
+                            stream_had_io_err = true;
+                            break;
+                        }
+                        continue;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         break;
@@ -598,6 +646,9 @@ impl ServerBotClient {
             }
             drop(rx);
             drop(reader_handle);
+            if stopped_idle || should_stop_idle() {
+                return Err("Stopped while waiting for opponent".to_string());
+            }
             if !stream_had_io_err {
                 last_err = "SSE stream closed before GameEnd".to_string();
             }
@@ -732,6 +783,7 @@ mod tests {
         };
         let t0 = Instant::now();
         let res = client.run_match_full_with_idle_timeout(
+            || false,
             |_, _, _, _| pb::Response::default(),
             |_, _| {},
             Duration::from_millis(120),

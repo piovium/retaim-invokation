@@ -440,6 +440,7 @@ enum EvalMsg {
         bsz: usize,
         reply: SyncSender<Vec<f32>>,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     Reload {
         ckpt_path: String,
         d_model: usize,
@@ -497,12 +498,18 @@ pub struct InferenceClient {
     worker_dead: Arc<AtomicBool>,
     use_gpu_buckets: bool,
     prefer_large_gpu_waves: bool,
+    model_arch: String,
 }
 
 impl InferenceClient {
     /// Returns `false` if the dedicated GPU/CPU inference worker has exited abnormally.
     pub fn is_alive(&self) -> bool {
         !self.worker_dead.load(Ordering::SeqCst)
+    }
+
+    /// Returns the architecture label verified from the loaded in-memory model.
+    pub fn model_arch(&self) -> &str {
+        &self.model_arch
     }
 
     fn send_msg(&self, msg: EvalMsg) -> Result<(), &'static str> {
@@ -515,6 +522,7 @@ impl InferenceClient {
     }
 
     /// Hot-reload a new checkpoint on the worker thread (fail-closed: preserves current model on error).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reload_checkpoint(
         &self,
         ckpt_path: &str,
@@ -670,7 +678,7 @@ impl InferenceServer {
         F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let worker = thread::Builder::new()
@@ -689,13 +697,13 @@ impl InferenceServer {
                     clean_shutdown: false,
                 };
                 warmup_net_opts(&net, &device, warm_oracle);
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(net.arch_name().to_string()));
                 let clean = worker_loop(device, net, rx, warm_oracle);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn inference worker thread: {e}"))?;
 
-        ready_rx
+        let model_arch = ready_rx
             .recv()
             .map_err(|_| "inference worker exited before reporting ready".to_string())??;
 
@@ -706,6 +714,7 @@ impl InferenceServer {
             worker_dead,
             use_gpu_buckets: use_gpu,
             prefer_large_gpu_waves: use_gpu,
+            model_arch,
         };
         Ok((
             Self {
@@ -725,7 +734,7 @@ impl InferenceServer {
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<(Self, InferenceClient), String> {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let worker = thread::Builder::new()
@@ -746,13 +755,13 @@ impl InferenceServer {
                     clean_shutdown: false,
                 };
                 warmup_native_metal(&eval, warm_oracle);
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(eval.metadata().arch.clone()));
                 let clean = worker_loop_native_metal(eval, rx, warm_oracle);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
 
-        ready_rx.recv().map_err(|_| {
+        let model_arch = ready_rx.recv().map_err(|_| {
             "native Metal inference worker exited before reporting ready".to_string()
         })??;
 
@@ -762,6 +771,7 @@ impl InferenceServer {
             worker_dead,
             use_gpu_buckets: false,
             prefer_large_gpu_waves: true,
+            model_arch,
         };
         Ok((
             Self {
@@ -1548,6 +1558,7 @@ mod tests {
             worker_dead: dead,
             use_gpu_buckets: false,
             prefer_large_gpu_waves: false,
+            model_arch: String::new(),
         };
         assert!(!client.is_alive());
         let err = client.reload_checkpoint("x", 32, 2, 1, false, Some("f32"));
