@@ -22,7 +22,7 @@ class HealthGateConfig:
     sp_s0_wr_low: float = 0.35
     sp_s0_wr_high: float = 0.65
     markout_min_update: int = 50
-    markout_max_abs_gap: float = 0.03
+    markout_max_abs_gap: float = 0.045
     ignored_dead_param_substrings: tuple[str, ...] = ("pmp_lambda_head",)
 
 

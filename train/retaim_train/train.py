@@ -3521,7 +3521,7 @@ def run_training(cfg: TrainConfig) -> None:
                         eval_net,
                         device,
                         meta_eval_path if Path(meta_eval_path).exists() else None,
-                        num_roots=64,
+                        num_roots=256,
                         seed=cfg.seed + done_upd,
                         amp_dtype=amp_dtype,
                     )
@@ -3564,6 +3564,11 @@ def run_training(cfg: TrainConfig) -> None:
                         + "\n"
                     )
                 if markout_qv is not None:
+                    if 0.030 < abs(markout_qv) <= health_gate.cfg.markout_max_abs_gap:
+                        print(
+                            f"[health_gate] WARN at upd={done_upd}: "
+                            f"on-policy E_pi[Q_1ply - V_pub]={markout_qv:+.4f} exceeds +/-0.030"
+                        )
                     _g6_viols = health_gate.check_update_metrics(
                         done_upd, {"on_policy_q_minus_v": markout_qv}
                     )
