@@ -63,12 +63,18 @@ from .pfsp import (
     copy_state_into_net_,
     write_json_atomic,
 )
+from .saddle_solver import (
+    AndersonAccelerator,
+    PastExtragradientHelper,
+    imex_rnad_forward_kl_loss,
+)
 from .sliced_muon import (
     SlicedMuon,
     build_sliced_muon_param_groups,
     classify_param_for_muon,
     sliced_muon_coverage,
 )
+from .sliced_soap import SlicedSOAP
 from .spot_ops import (
     SpotPreemptionWatcher,
     load_optimizer_safetensors,
@@ -433,6 +439,10 @@ class TrainConfig:
     rnad_eta_end: float | None = None
     rnad_sync_every: int = 50
     reg_ema_tau: float = 0.0
+    imex_rnad: bool = False
+    imex_h_eff: float = 0.25
+    peg_beta: float = 0.0
+    aa_window: int = 0
     sp_only_value_loss: bool = False
     pwin_z_weight: float = 0.50
     hp_shaping: float = 0.015
@@ -447,13 +457,15 @@ class TrainConfig:
     attn_backend: str = "efficient"
     compile_mode: str = "default"  # "none" | "default" | "reduce-overhead" | "max-autotune-no-cudagraphs"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
-    optimizer: str = "adamw"  # "adamw" | "muon" | "sliced-muon"
+    optimizer: str = "adamw"  # "adamw" | "muon" | "sliced-muon" | "sliced-soap"
     muon_momentum: float = 0.95
+    soap_freq: int = 10
     weight_decay: float = 1e-4
     warmup_updates: int = 25
     muon_include_qkv: bool = False
     simba_proj: bool = False
     fp8: bool = False
+    fp8_recipe: str = "rowwise"
     ema_decay: float = 0.995
     exploiter_ratio: float = 0.20
     pfsp_pool_size: int = 24
@@ -797,6 +809,38 @@ def build_optimizers(
             else:
                 adam_nodecay.append(p)
 
+    if cfg.optimizer == "sliced-soap":
+        muon_groups, adam_groups = build_sliced_muon_param_groups(
+            model,
+            lr=cfg.lr,
+            momentum=cfg.muon_momentum,
+            weight_decay=cfg.weight_decay,
+            adamw_lr=cfg.lr,
+            adamw_wd=cfg.weight_decay,
+        )
+        soap_groups = [
+            {k: v for k, v in grp.items() if k != "momentum"}
+            for grp in muon_groups
+        ]
+        opts: list[torch.optim.Optimizer] = []
+        if soap_groups:
+            opts.append(
+                SlicedSOAP(
+                    soap_groups,
+                    lr=cfg.lr,
+                    weight_decay=cfg.weight_decay,
+                    precondition_frequency=cfg.soap_freq,
+                )
+            )
+        if adam_groups:
+            opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, fused=fused))
+        soap_params = [p for grp in soap_groups for p in grp["params"]]
+        cov = sliced_muon_coverage(model, muon_groups)
+        print(
+            f"[Retaim-PT] SlicedSOAP(freq={cfg.soap_freq}) coverage: {cov['muon_params']:,}/{cov['total_params']:,} "
+            f"({cov['coverage_frac'] * 100:.1f}%) | slices={cov['slice_tensor_counts']}"
+        )
+        return opts, soap_params
     if cfg.optimizer == "sliced-muon":
         muon_groups, adam_groups = build_sliced_muon_param_groups(
             model,
@@ -891,19 +935,22 @@ def maybe_enable_fp8_(model: RetaimNet, cfg: TrainConfig, device: torch.device) 
     def _module_filter(mod: nn.Module, fqn: str) -> bool:
         if not isinstance(mod, nn.Linear) or not fqn.startswith("blocks."):
             return False
+        # Guard ReLU^2 FFN down-projections against dynamic-range outlier quantization
+        if cfg.use_relu_sq and fqn.endswith(".ffn_down"):
+            return False
         return (
-            mod.in_features >= 512
-            and mod.out_features >= 512
-            and mod.in_features % 16 == 0
-            and mod.out_features % 16 == 0
+            mod.in_features >= 256
+            and mod.out_features >= 256
+            and mod.in_features % 32 == 0
+            and mod.out_features % 32 == 0
         )
 
     convert_to_float8_training(
         model,
-        config=Float8LinearConfig.from_recipe_name("tensorwise"),
+        config=Float8LinearConfig.from_recipe_name(cfg.fp8_recipe),
         module_filter_fn=_module_filter,
     )
-    print("[Retaim-PT] Enabled torchao Float8Linear (tensorwise) on blocks.* Linear>=512")
+    print(f"[Retaim-PT] Enabled torchao Float8Linear ({cfg.fp8_recipe}) on blocks.* Linear>=256")
 
 
 def _sample_gumbel_argmax(log_probs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -938,6 +985,9 @@ def _compute_ppo_loss(
     amp_dtype: torch.dtype | None,
     sp_only_value_loss: bool = False,
     pwin_z_weight: float = 0.50,
+    base_lp: torch.Tensor | None = None,
+    imex_rnad: bool = False,
+    imex_h_eff: float = 0.25,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
@@ -1016,18 +1066,39 @@ def _compute_ppo_loss(
         + (v_oracle_loss + v_pub_loss) * vf_coef
         + belief_loss * belief_coef
         + aux_total_loss
-        - entropy * cur_ent_coef
         + z_loss * Z_LOSS_COEF
     )
 
-    # 6. Exact single-counted Rao-Blackwellized R-NaD KL (self-play only, masked by `sp`)
-    if reg_lp is not None:
-        kl_per_state = (probs * (safe_lp - reg_lp.float())).sum(dim=1)
-        sp_denom = sp.sum().clamp_min(1.0)
-        rnad_kl = (kl_per_state * sp).sum() / sp_denom
-        total_loss = total_loss + rnad_kl * lambda_kl
+    # 6. Regularization: either A-stable IMEX Forward-KL (Tier B3, handles both R-NaD & PFSP MaxEnt)
+    #    or standard explicit MaxEnt + Rao-Blackwellized R-NaD KL.
+    if imex_rnad and base_lp is not None:
+        imex_loss = imex_rnad_forward_kl_loss(
+            lp,
+            base_lp,
+            reg_lp,
+            mask,
+            lm,
+            sp,
+            lambda_kl,
+            cur_ent_coef,
+            h_eff=imex_h_eff,
+        )
+        total_loss = total_loss + imex_loss
+        if reg_lp is not None:
+            kl_per_state = (probs * (safe_lp - reg_lp.float())).sum(dim=1)
+            sp_denom = sp.sum().clamp_min(1.0)
+            rnad_kl = (kl_per_state * sp).sum() / sp_denom
+        else:
+            rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
     else:
-        rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
+        total_loss = total_loss - entropy * cur_ent_coef
+        if reg_lp is not None:
+            kl_per_state = (probs * (safe_lp - reg_lp.float())).sum(dim=1)
+            sp_denom = sp.sum().clamp_min(1.0)
+            rnad_kl = (kl_per_state * sp).sum() / sp_denom
+            total_loss = total_loss + rnad_kl * lambda_kl
+        else:
+            rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
 
     # Detached metrics vector (13 scalars, zero mid-loop sync)
     with torch.no_grad():
@@ -1647,7 +1718,7 @@ def run_training(cfg: TrainConfig) -> None:
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
     def _fwd_bwd_raw(
-        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, ent_c, lam_kl
+        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, base_m, ent_c, lam_kl
     ):
         loss, metrics = _compute_ppo_loss(
             model, obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m,
@@ -1655,6 +1726,9 @@ def run_training(cfg: TrainConfig) -> None:
             ent_c, lam_kl, amp_dtype,
             sp_only_value_loss=cfg.sp_only_value_loss,
             pwin_z_weight=cfg.pwin_z_weight,
+            base_lp=base_m,
+            imex_rnad=cfg.imex_rnad,
+            imex_h_eff=cfg.imex_h_eff,
         )
         loss.backward()
         return metrics.clone()
@@ -1673,6 +1747,8 @@ def run_training(cfg: TrainConfig) -> None:
     copy_stream = torch.cuda.Stream(device=device) if use_cuda else None
     executor = ThreadPoolExecutor(max_workers=1) if use_ping_pong else None
 
+    peg_helper = PastExtragradientHelper(beta=cfg.peg_beta) if cfg.peg_beta > 0.0 else None
+    aa_acc = AndersonAccelerator(m=cfg.aa_window) if cfg.aa_window >= 2 else None
     spot_watcher = SpotPreemptionWatcher(poll_interval_s=1.0, enable_gcp_poll=use_cuda)
     spot_watcher.start()
     use_zero_sync_scaler = use_cuda and cfg.optimizer == "adamw"
@@ -2280,6 +2356,23 @@ def run_training(cfg: TrainConfig) -> None:
             upd_nan_skips = 0
             epochs_run = 0
             early_stopped = False
+            all_old_lp = gpu_old_lp.view(batch_total, ACTION_SPACE_SIZE) if gpu_old_lp is not None else None
+            # Steel-Man Rescue #3a: when PEG lookahead AND IMEX-RNaD are both active, feed base `theta_k`
+            # log-probs (never lookahead `theta_hat_k`) into `l_IMEX` to prevent anti-damping!
+            if cfg.imex_rnad and cfg.peg_beta > 0.0:
+                base_lp_buf = torch.empty((batch_total, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
+                with torch.no_grad():
+                    for b0 in range(0, batch_total, cfg.minibatch_size):
+                        b1 = min(b0 + cfg.minibatch_size, batch_total)
+                        m_b = all_mask[b0:b1]
+                        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+                            blp_c, _ = raw_model.forward_policy(
+                                all_obs[b0:b1], all_tok[b0:b1], all_eq[b0:b1], m_b
+                            )
+                        base_lp_buf[b0:b1] = torch.where(m_b > 0.5, blp_c.float(), 0.0).to(reg_gpu_dtype)
+                all_base_lp = base_lp_buf
+            else:
+                all_base_lp = all_old_lp if cfg.imex_rnad else None
             mb = cfg.minibatch_size
             compact_idx = compact_lm_indices(all_tgt[:, 5], mb) if pfsp_envs_total > 0 else None
             train_n = int(compact_idx.numel()) if compact_idx is not None else batch_total
@@ -2297,6 +2390,7 @@ def run_training(cfg: TrainConfig) -> None:
                         opt.zero_grad(set_to_none=True)
                     mark_step()
                     reg_slice = gpu_reg_lp.index_select(0, idx) if gpu_reg_lp is not None else None
+                    base_slice = all_base_lp.index_select(0, idx) if all_base_lp is not None else None
                     m_vec = fwd_bwd_step(
                         all_obs.index_select(0, idx),
                         all_tok.index_select(0, idx),
@@ -2309,6 +2403,7 @@ def run_training(cfg: TrainConfig) -> None:
                         all_ko.index_select(0, idx),
                         all_surv.index_select(0, idx),
                         reg_slice,
+                        base_slice,
                         ent_c_t,
                         lam_kl_t,
                     )
@@ -2363,8 +2458,13 @@ def run_training(cfg: TrainConfig) -> None:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
 
-            # In-place sync shadow `infer_net`, optional EMA `reg_net`, & update FP32 EMA
-            copy_state_into_net_(infer_net, {k: v.detach() for k, v in raw_model.named_parameters()})
+            # In-place sync shadow `infer_net` (with optional PEG lookahead), optional EMA `reg_net`, & update FP32 EMA / AA
+            if peg_helper is not None:
+                peg_helper.write_lookahead_into_(infer_net, raw_model)
+            else:
+                copy_state_into_net_(infer_net, {k: v.detach() for k, v in raw_model.named_parameters()})
+            if aa_acc is not None:
+                aa_acc.record(list(raw_model.named_parameters()))
             if use_rnad and cfg.reg_ema_tau > 0.0:
                 with torch.no_grad():
                     if reg_ema_params is not None:
@@ -2583,7 +2683,11 @@ def run_training(cfg: TrainConfig) -> None:
                     done_upd, global_steps, ema_adv_std,
                     raw_decks_spec=raw_decks_spec, git_sha=git_sha,
                 )
-                print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,train.pt,state.json,meta.json}}")
+                if aa_acc is not None:
+                    aa_sd = aa_acc.extrapolate_state_dict()
+                    if aa_sd is not None:
+                        export_safetensors(aa_sd, f"{save_stem}.aa.safetensors", net_cfg, dtype=torch.float32)
+                print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,opt.safetensors,state.json,meta.json}}")
     finally:
         preempted = spot_watcher.should_stop()
         spot_watcher.close()
@@ -2645,11 +2749,13 @@ def main() -> None:
     parser.add_argument("--attn", choices=["hybrid", "efficient", "sdpa", "flex", "math"])
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
-    parser.add_argument("--optimizer", choices=["adamw", "muon", "sliced-muon"])
+    parser.add_argument("--optimizer", choices=["adamw", "muon", "sliced-muon", "sliced-soap"])
+    parser.add_argument("--soap-freq", type=int)
     parser.add_argument("--muon-momentum", type=float)
     parser.add_argument("--muon-include-qkv", action="store_true")
     parser.add_argument("--simba-proj", action="store_true")
     parser.add_argument("--fp8", action="store_true")
+    parser.add_argument("--fp8-recipe", choices=["rowwise", "tensorwise"])
     parser.add_argument("--ema-decay", type=float)
     parser.add_argument("--exploiter-ratio", type=float)
     parser.add_argument("--pfsp-pool-size", type=int)
@@ -2659,6 +2765,10 @@ def main() -> None:
     parser.add_argument("--rnad-eta-end", type=float)
     parser.add_argument("--rnad-sync", type=int)
     parser.add_argument("--reg-ema-tau", type=float)
+    parser.add_argument("--imex-rnad", action="store_true")
+    parser.add_argument("--imex-h-eff", type=float)
+    parser.add_argument("--peg-beta", type=float)
+    parser.add_argument("--aa-window", type=int)
     parser.add_argument("--decks", type=str)
     parser.add_argument("--blend-decks", type=str)
     parser.add_argument("--blend-ratio", type=float)
@@ -2706,6 +2816,7 @@ def main() -> None:
         ("compile_mode", "compile_mode"),
         ("precision", "precision"),
         ("optimizer", "optimizer"),
+        ("soap_freq", "soap_freq"),
         ("muon_momentum", "muon_momentum"),
         ("ema_decay", "ema_decay"),
         ("exploiter_ratio", "exploiter_ratio"),
@@ -2716,6 +2827,9 @@ def main() -> None:
         ("rnad_eta_end", "rnad_eta_end"),
         ("rnad_sync_every", "rnad_sync"),
         ("reg_ema_tau", "reg_ema_tau"),
+        ("imex_h_eff", "imex_h_eff"),
+        ("peg_beta", "peg_beta"),
+        ("aa_window", "aa_window"),
         ("decks_path", "decks"),
         ("blend_decks_path", "blend_decks"),
         ("blend_ratio", "blend_ratio"),
@@ -2754,8 +2868,12 @@ def main() -> None:
         cfg.use_relu_sq = True
     if args.simba_proj:
         cfg.simba_proj = True
+    if args.imex_rnad:
+        cfg.imex_rnad = True
     if args.fp8:
         cfg.fp8 = True
+    if args.fp8_recipe is not None:
+        cfg.fp8_recipe = args.fp8_recipe
     if args.profile:
         cfg.profile = True
 

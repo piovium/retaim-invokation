@@ -65,13 +65,13 @@ def _zeropower_via_newtonschulz5(
     steps: int = 5,
     eps: float = 1e-7,
 ) -> torch.Tensor:
-    """Approximate `G -> U V^T` via quintic Newton-Schulz iteration.
+    """Approximate `G -> U V^T` via quintic Newton-Schulz iteration (supports 2D `[R, C]` and 3D `[B, R, C]`).
 
     Runs in BF16 on CUDA for Tensor Core throughput and keeps FP32/FP64 on CPU
     (upcasting FP16/BF16 CPU tensors to FP32 for numerical safety).
     """
-    if g.ndim != 2:
-        raise ValueError(f"Expected 2D matrix for Newton-Schulz-5, got shape {tuple(g.shape)}")
+    if g.ndim not in (2, 3):
+        raise ValueError(f"Expected 2D or 3D tensor for Newton-Schulz-5, got shape {tuple(g.shape)}")
     orig_dtype = g.dtype
     if g.is_cuda:
         work_dtype = torch.bfloat16
@@ -81,7 +81,7 @@ def _zeropower_via_newtonschulz5(
         work_dtype = orig_dtype
 
     x = g.to(dtype=work_dtype)
-    transposed = x.size(0) > x.size(1)
+    transposed = x.size(-2) > x.size(-1)
     if transposed:
         x = x.mT
     x = x / (x.norm(dim=(-2, -1), keepdim=True) + eps)
@@ -148,6 +148,8 @@ class SlicedMuon(torch.optim.Optimizer):
             slice_dim0: int = group["slice_dim0"]
             eps: float = group["eps"]
 
+            # Group identical slice shapes within the param_group into batched 3D Newton-Schulz calls.
+            buckets: dict[tuple[int, int, torch.dtype, torch.device], list[tuple[torch.nn.Parameter, int, torch.Tensor]]] = {}
             for p in group["params"]:
                 grad = p.grad
                 if grad is None:
@@ -168,23 +170,23 @@ class SlicedMuon(torch.optim.Optimizer):
                 buf.lerp_(grad, 1.0 - momentum)
                 update = grad.lerp(buf, momentum) if nesterov else buf
 
-                if slice_dim0 > 1 and p.shape[0] % slice_dim0 == 0:
-                    ortho_slices: list[torch.Tensor] = []
-                    for s in update.chunk(slice_dim0, dim=0):
-                        rows, cols = s.shape
-                        scale = 0.2 * math.sqrt(max(rows, cols))
-                        ortho_slices.append(
-                            _zeropower_via_newtonschulz5(s, steps=ns_steps, eps=eps) * scale
-                        )
-                    ortho = torch.cat(ortho_slices, dim=0)
-                else:
-                    rows, cols = update.shape
-                    scale = 0.2 * math.sqrt(max(rows, cols))
-                    ortho = _zeropower_via_newtonschulz5(update, steps=ns_steps, eps=eps) * scale
+                n_slices = slice_dim0 if (slice_dim0 > 1 and p.shape[0] % slice_dim0 == 0) else 1
+                sub_rows = p.shape[0] // n_slices
+                sub_cols = p.shape[1]
+                key = (sub_rows, sub_cols, update.dtype, update.device)
+                buckets.setdefault(key, []).append((p, n_slices, update.view(n_slices, sub_rows, sub_cols)))
 
-                if weight_decay != 0.0:
-                    p.mul_(1.0 - lr * weight_decay)
-                p.add_(ortho.to(dtype=p.dtype), alpha=-lr)
+            for (sub_rows, sub_cols, _dt, _dev), items in buckets.items():
+                scale = 0.2 * math.sqrt(max(sub_rows, sub_cols))
+                stacked = torch.cat([u for _, _, u in items], dim=0)  # [N_tot, R, C]
+                ortho_all = _zeropower_via_newtonschulz5(stacked, steps=ns_steps, eps=eps) * scale
+                offset = 0
+                for p, n_slices, _ in items:
+                    ortho = ortho_all[offset : offset + n_slices].reshape_as(p)
+                    offset += n_slices
+                    if weight_decay != 0.0:
+                        p.mul_(1.0 - lr * weight_decay)
+                    p.add_(ortho.to(dtype=p.dtype), alpha=-lr)
 
         return loss
 
