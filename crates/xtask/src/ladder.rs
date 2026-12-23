@@ -289,11 +289,24 @@ pub fn run_ladder(root: &Path, args: &[String]) -> Result<(), String> {
         if v.get("kind").and_then(Value::as_str) != Some("arena") {
             continue;
         }
-        let Some(side_a) = v.get("side_a").and_then(Value::as_str) else {
+        let Some(side_a_raw) = v.get("side_a").and_then(Value::as_str) else {
             continue;
         };
-        let Some(side_b) = v.get("side_b").and_then(Value::as_str) else {
+        let Some(side_b_raw) = v.get("side_b").and_then(Value::as_str) else {
             continue;
+        };
+        let ckpt_stem = |key: &str| -> Option<String> {
+            let p = v.get("provenance")?.get(key)?.as_str()?;
+            let fname = Path::new(p).file_name()?.to_str()?;
+            Some(fname.trim_end_matches(".safetensors").to_string())
+        };
+        let side_a = match ckpt_stem("ckpt_a") {
+            Some(stem) if !stem.is_empty() => format!("{stem} | {side_a_raw}"),
+            _ => side_a_raw.to_string(),
+        };
+        let side_b = match ckpt_stem("ckpt_b") {
+            Some(stem) if !stem.is_empty() => format!("{stem} | {side_b_raw}"),
+            _ => side_b_raw.to_string(),
         };
         let a_wins = v.get("a_wins").and_then(Value::as_f64).unwrap_or(0.0);
         let a_losses = v.get("a_losses").and_then(Value::as_f64).unwrap_or(0.0);
@@ -304,8 +317,8 @@ pub fn run_ladder(root: &Path, args: &[String]) -> Result<(), String> {
         }
         let a_score = a_wins + 0.5 * draws;
         let b_score = a_losses + 0.5 * draws;
-        let a = intern(side_a, &mut id_map, &mut names, &mut stats);
-        let b = intern(side_b, &mut id_map, &mut names, &mut stats);
+        let a = intern(&side_a, &mut id_map, &mut names, &mut stats);
+        let b = intern(&side_b, &mut id_map, &mut names, &mut stats);
         stats[a].games += games;
         stats[a].score += a_score;
         stats[b].games += games;
