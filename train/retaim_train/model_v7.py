@@ -241,6 +241,23 @@ class RetaimNetV7Config:
         base.update(overrides)
         return cls(**base)
 
+    @classmethod
+    def v7_locked(cls, **overrides) -> RetaimNetV7Config:
+        """Locked Pareto-optimal `v7.0` architecture (Tier C winner):
+        Stacks A1 (`GTS-Sheaf-Bus`) + A2 (`R0-HyperNet`, REGISTER-only) + A5 (`ADT`) + A6 (`Structured Heads`).
+        Drops compute-heavy A3 (`Sheaf-SDPA`) and A4 (`Mini-Evoformer`) so all attention stays standard Flash/cuDNN/Metal SDPA.
+        """
+        base = {
+            "use_sheaf_bus": True,
+            "use_r0_hypernet": True,
+            "use_sheaf_sdpa": False,
+            "use_mini_evoformer": False,
+            "use_adt_modes": True,
+            "use_structured_heads": True,
+        }
+        base.update(overrides)
+        return cls(**base)
+
     def metadata_dict(self) -> dict[str, str]:
         return {
             "arch": ARCH_V7_NAME,
@@ -578,6 +595,9 @@ class R0HyperNet(nn.Module):
         self.out_char_proj = nn.Linear(d_m, d_out, bias=False)
         self.out_matchup_proj = nn.Linear(d_m * 2, d_out, bias=True)
         nn.init.normal_(self.char_pos_emb.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.out_char_proj.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.out_matchup_proj.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.out_matchup_proj.bias)
 
     def forward(self, id_vec: torch.Tensor, sem_vec: torch.Tensor) -> MatchupCache:
         h = F.silu(rms_norm(self.id_proj(id_vec) + self.sem_proj(sem_vec)))
@@ -1170,7 +1190,9 @@ class RetaimNetV7(nn.Module):
         core = core_raw + self.core_pos_emb.weight.to(w_dtype).unsqueeze(0) + g_proj.unsqueeze(1)
         ctx_tok = ctx_tok_raw + self.ctx_pos_emb.weight.to(w_dtype).unsqueeze(0)
 
-        # Stack A2: R0-HyperNet input-only injection (NO per-layer FiLM)
+        # Stack A2: R0-HyperNet input-only injection into chars [0..6] and REGISTER_TOK_IDX (31) ONLY.
+        # Deliberately excludes GLOBAL_CLS_TOK_IDX (29) so `p_win_logit` cannot bypass live board state
+        # via a static R0 matchup shortcut (verified in Tier C Round 2 Brier ablation).
         z_matchup_out: torch.Tensor | None = None
         if self.r0_hypernet is not None:
             if matchup_cache is not None:
@@ -1183,17 +1205,21 @@ class RetaimNetV7(nn.Module):
                     z_char = z_char.expand(bsz, -1, -1)
                     z_matchup = z_matchup.expand(bsz, -1)
             else:
+                r0_id = emb_all[:, :TOTAL_CHARS_LEN, :]
+                if self.training and self.cfg.id_dropout > 0.0:
+                    char_keep = (
+                        torch.rand((bsz, TOTAL_CHARS_LEN, 1), device=r0_id.device) < (1.0 - self.cfg.id_dropout)
+                    ).to(w_dtype)
+                    r0_id = r0_id * char_keep
                 z_char, z_matchup = self.r0_hypernet(
-                    emb_all[:, :TOTAL_CHARS_LEN, :],
+                    r0_id,
                     sem_all[:, :TOTAL_CHARS_LEN, :],
                 )
             z_matchup_out = z_matchup
             core = torch.cat(
                 (
                     core[:, :TOTAL_CHARS_LEN, :] + z_char,
-                    core[:, TOTAL_CHARS_LEN:GLOBAL_CLS_TOK_IDX, :],
-                    core[:, GLOBAL_CLS_TOK_IDX : GLOBAL_CLS_TOK_IDX + 1, :] + z_matchup.unsqueeze(1),
-                    core[:, GLOBAL_CLS_TOK_IDX + 1 : REGISTER_TOK_IDX, :],
+                    core[:, TOTAL_CHARS_LEN:REGISTER_TOK_IDX, :],
                     core[:, REGISTER_TOK_IDX : REGISTER_TOK_IDX + 1, :] + z_matchup.unsqueeze(1),
                 ),
                 dim=1,
