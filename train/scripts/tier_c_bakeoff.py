@@ -233,7 +233,8 @@ def _load_teacher(teacher_path: str | None, device: torch.device) -> RetaimNet |
         attn_backend="hybrid" if device.type == "cuda" else "sdpa",
     )
     net = RetaimNet(cfg).to(device)
-    load_and_verify_safetensors(net, str(p), device)
+    sd = load_and_verify_safetensors(str(p), cfg, device=str(device))
+    net.load_state_dict(sd, strict=True)
     net.eval()
     return net
 
