@@ -58,6 +58,16 @@ from .model import (
     load_and_verify_safetensors,
     verify_attention_backward,
 )
+from .model_v7 import (
+    ARCH_V7_NAME,
+    HJI_CBF_DIM,
+    RetaimNetV7,
+    RetaimNetV7Config,
+    adt_mode_entropy,
+    expectile_loss,
+    export_safetensors_v7,
+    load_and_verify_safetensors_v7,
+)
 from .pfsp import (
     StratifiedPfspPool,
     copy_state_into_net_,
@@ -327,6 +337,23 @@ Z_LOSS_COEF = 1e-4
 AUX_EOR_HP_COEF = 0.10
 AUX_EOR_SURV_COEF = 0.05
 AUX_EOR_KO_COEF = 0.05
+V7_BELIEF_STATIC_COEF = 0.15
+V7_V_JUMP_COEF = 0.10
+V7_HJI_CBF_COEF = 0.10
+V7_HJI_CBF_TAU = 0.15
+V7_ADT_ENT_COEF = 0.005
+
+PRESETS: tuple[str, ...] = (
+    "cpu",
+    "l4",
+    "blackwell",
+    "blackwell-384",
+    "blackwell-384-l6",
+    "blackwell-512",
+    "blackwell-v6-prep",
+    "blackwell-v6",
+    "blackwell-v7",
+)
 
 
 def compute_schedule_progress(
@@ -421,6 +448,7 @@ def compute_rnad_eta(
 @dataclass
 class TrainConfig:
     preset: str = "blackwell"
+    arch: str = "v6"  # "v6" | "v7"
     num_envs: int = 4096
     rollout_steps: int = 64
     total_updates: int = 100
@@ -501,6 +529,8 @@ class TrainConfig:
 
 def validate_train_cfg(cfg: TrainConfig) -> None:
     """Fail-fast validation of training configuration invariants."""
+    if cfg.arch not in ("v6", "v7"):
+        raise ValueError(f"--arch must be 'v6' or 'v7', got {cfg.arch!r}")
     if cfg.resume_path is not None and cfg.init_from_path is not None:
         raise ValueError("--resume and --init-from are mutually exclusive")
     if cfg.keep_pfsp_from is not None and cfg.init_from_path is None:
@@ -729,7 +759,176 @@ def preset_config(preset: str) -> TrainConfig:
             mutate_ratio=0.15,
             save_path="checkpoints/pt_bw_d384_l6_v6",
         )
+    if preset == "blackwell-v7":
+        return TrainConfig(
+            preset="blackwell-v7",
+            arch="v7",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=5725,
+            minibatch_size=16384,
+            ppo_epochs=1,
+            ppg_every=4,
+            ppg_beta_kl=1.0,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-2,
+            warmup_updates=50,
+            gamma=1.0,
+            ent_coef=0.015,
+            ent_coef_end=0.004,
+            rnad_eta=0.025,
+            rnad_eta_end=0.008,
+            rnad_sync_every=50,
+            reg_ema_tau=0.0,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.50,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            use_relu_sq=True,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            id_dropout=0.12,
+            attn_backend="hybrid",
+            compile_mode="default",
+            optimizer="sliced-soap",
+            soap_freq=10,
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal_v6.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_v7",
+        )
     raise ValueError(f"Unknown preset: {preset}")
+
+
+def _build_net_cfg(cfg: TrainConfig) -> RetaimNetConfig | RetaimNetV7Config:
+    if cfg.arch == "v7":
+        return RetaimNetV7Config.v7_locked(
+            d_model=cfg.d_model,
+            n_heads=cfg.n_heads,
+            n_layers=cfg.n_layers,
+            use_relu_sq=cfg.use_relu_sq,
+            ffn_mult=cfg.ffn_mult,
+            actor_h3_blocks=cfg.actor_h3_blocks,
+            critic_h3_blocks=cfg.critic_h3_blocks,
+            id_dropout=cfg.id_dropout,
+            attn_backend=cfg.attn_backend,
+        )
+    return RetaimNetConfig(
+        d_model=cfg.d_model,
+        n_heads=cfg.n_heads,
+        n_layers=cfg.n_layers,
+        use_relu_sq=cfg.use_relu_sq,
+        ffn_mult=cfg.ffn_mult,
+        actor_h3_blocks=cfg.actor_h3_blocks,
+        critic_h3_blocks=cfg.critic_h3_blocks,
+        id_dropout=cfg.id_dropout,
+        attn_backend=cfg.attn_backend,
+    )
+
+
+def _build_net(net_cfg: RetaimNetConfig | RetaimNetV7Config) -> RetaimNet | RetaimNetV7:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        return RetaimNetV7(net_cfg)
+    return RetaimNet(net_cfg)
+
+
+def _export_ckpt(
+    state_dict: dict[str, torch.Tensor],
+    path: str | Path,
+    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    dtype: torch.dtype = torch.float32,
+) -> None:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        export_safetensors_v7(state_dict, path, net_cfg, dtype=dtype)
+    else:
+        export_safetensors(state_dict, path, net_cfg, dtype=dtype)
+
+
+def _load_and_verify_ckpt(
+    path: str | Path,
+    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype | None = None,
+) -> dict[str, torch.Tensor]:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        return load_and_verify_safetensors_v7(path, net_cfg, device=device, dtype=dtype)
+    return load_and_verify_safetensors(path, net_cfg, device=device, dtype=dtype)
+
+
+def _arch_name_for_cfg(net_cfg: RetaimNetConfig | RetaimNetV7Config) -> str:
+    return ARCH_V7_NAME if isinstance(net_cfg, RetaimNetV7Config) else native.ARCH_NAME
+
+
+def _verify_attention_backward_any(
+    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+) -> None:
+    if not isinstance(net_cfg, RetaimNetV7Config):
+        verify_attention_backward(net_cfg, device, amp_dtype)
+        return
+    if device.type != "cuda":
+        return
+    with torch.random.fork_rng(devices=[device]):
+        torch.manual_seed(0)
+        bsz = 16
+        obs = torch.randn((bsz, ACTOR_OBS_DIM), device=device, dtype=torch.float32)
+        tok = torch.randint(0, 100, (bsz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
+        eq = torch.randint(0, 50, (bsz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
+        priv = torch.randn((bsz, PRIVILEGED_DIM), device=device, dtype=torch.float32)
+        mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+
+        m_ref = RetaimNetV7(RetaimNetV7Config(**{**net_cfg.__dict__, "attn_backend": "math"})).to(device)
+        m_tst = RetaimNetV7(net_cfg).to(device)
+        m_tst.load_state_dict(m_ref.state_dict())
+
+        def run_once(m: RetaimNetV7) -> dict[str, torch.Tensor]:
+            torch.manual_seed(1234)
+            torch.cuda.manual_seed_all(1234)
+            m.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+                out = m.forward_all(obs, tok, eq, priv, mask)
+                loss = (
+                    out.log_probs.mean()
+                    + out.v_oracle_logits.square().mean()
+                    + out.p_win_logit.square().mean()
+                    + out.belief_pred.square().mean()
+                )
+                if out.belief_static is not None:
+                    loss = loss + out.belief_static.square().mean()
+                if out.hji_cbf is not None:
+                    loss = loss + out.hji_cbf.square().mean()
+                if out.v_jump is not None:
+                    loss = loss + out.v_jump.square().mean()
+                if out.mode_probs is not None:
+                    loss = loss - 0.005 * adt_mode_entropy(out.mode_probs)
+            loss.backward()
+            return {n: p.grad.detach().float() for n, p in m.named_parameters() if p.grad is not None}
+
+        g_ref = run_once(m_ref)
+        g_tst = run_once(m_tst)
+        max_rel = 0.0
+        for name, gr in g_ref.items():
+            gt = g_tst[name]
+            if not torch.isfinite(gt).all():
+                raise RuntimeError(f"Non-finite gradient in `{name}` with attn_backend={net_cfg.attn_backend}")
+            diff = (gt - gr).abs().max().item()
+            denom = max(1.0, gr.abs().max().item())
+            max_rel = max(max_rel, diff / denom)
+        if max_rel > 0.05:
+            raise RuntimeError(
+                f"V7 attention backward mismatch vs MATH for backend={net_cfg.attn_backend} "
+                f"dtype={amp_dtype}: max_rel={max_rel:.4f}"
+            )
 
 
 def ckpt_stem(path: str) -> str:
@@ -796,7 +995,7 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
 
 
 def build_optimizers(
-    model: RetaimNet, cfg: TrainConfig, device: torch.device
+    model: RetaimNet | RetaimNetV7, cfg: TrainConfig, device: torch.device
 ) -> tuple[list[torch.optim.Optimizer], list[torch.Tensor]]:
     fused = device.type == "cuda"
     trunk_2d: list[torch.Tensor] = []
@@ -924,7 +1123,7 @@ def apply_simba_projection_(trunk_2d: list[torch.Tensor]) -> None:
             p.div_(norms)
 
 
-def maybe_enable_fp8_(model: RetaimNet, cfg: TrainConfig, device: torch.device) -> None:
+def maybe_enable_fp8_(model: RetaimNet | RetaimNetV7, cfg: TrainConfig, device: torch.device) -> None:
     if not cfg.fp8:
         return
     if device.type != "cuda":
@@ -967,8 +1166,95 @@ def _sample_gumbel_argmax(log_probs: torch.Tensor) -> tuple[torch.Tensor, torch.
     return acts.to(torch.int32), chosen_lp
 
 
+def _compute_hji_downside_targets(
+    val_tn: torch.Tensor,
+    ret_tn: torch.Tensor,
+    actor_tn: torch.Tensor,
+    done_tn: torch.Tensor,
+) -> torch.Tensor:
+    """Compute 8-horizon perspective-aligned downside value targets `[T*N, 8]` on device (zero host sync)."""
+    t_steps, n_envs = val_tn.shape
+    horizons = (1, 2, 3, 4, 6, 8, 12, 16)
+    max_h = min(horizons[-1], max(1, t_steps - 1))
+    cur_min = torch.minimum(val_tn, ret_tn)
+    alive_ep = torch.ones((t_steps, n_envs), device=val_tn.device, dtype=torch.bool)
+    out = torch.empty((t_steps, n_envs, HJI_CBF_DIM), device=val_tn.device, dtype=torch.float32)
+    h_ptr = 0
+    for step in range(1, max_h + 1):
+        alive_ep = alive_ep & (~done_tn.roll(-(step - 1), dims=0))
+        valid = alive_ep.clone()
+        valid[t_steps - step :] = False
+        v_fut = val_tn.roll(-step, dims=0)
+        same_act = actor_tn == actor_tn.roll(-step, dims=0)
+        v_aligned = torch.where(same_act, v_fut, -v_fut)
+        cur_min = torch.where(valid, torch.minimum(cur_min, v_aligned), cur_min)
+        while h_ptr < HJI_CBF_DIM and horizons[h_ptr] == step:
+            out[:, :, h_ptr] = cur_min
+            h_ptr += 1
+    while h_ptr < HJI_CBF_DIM:
+        out[:, :, h_ptr] = cur_min
+        h_ptr += 1
+    return out.reshape(t_steps * n_envs, HJI_CBF_DIM)
+
+
+def _compute_v7_structured_aux_loss(
+    out: Any,
+    priv_f32: torch.Tensor,
+    belief_col_w: torch.Tensor,
+    v_old: torch.Tensor,
+    ret: torch.Tensor,
+    lm: torch.Tensor,
+    lm_denom: torch.Tensor,
+    downside_tgt: torch.Tensor | None,
+) -> torch.Tensor | None:
+    """Compute optional `RetaimNetV7` structured auxiliary losses (strict zero-op `None` for v6)."""
+    belief_static = getattr(out, "belief_static", None)
+    v_jump = getattr(out, "v_jump", None)
+    hji_cbf = getattr(out, "hji_cbf", None)
+    mode_probs = getattr(out, "mode_probs", None)
+    if belief_static is None and v_jump is None and hji_cbf is None and mode_probs is None:
+        return None
+
+    loss: torch.Tensor | None = None
+
+    def _add(term: torch.Tensor) -> None:
+        nonlocal loss
+        loss = term if loss is None else (loss + term)
+
+    if belief_static is not None:
+        bs_h32 = F.smooth_l1_loss(belief_static[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
+        bs_dice_row = (bs_h32 * belief_col_w).sum(dim=1)
+        bs_bkt_row = F.binary_cross_entropy_with_logits(
+            belief_static[:, 32:], priv_f32[:, 32:], reduction="none"
+        ).mean(dim=1)
+        _add(V7_BELIEF_STATIC_COEF * (((bs_dice_row + bs_bkt_row) * lm).sum() / lm_denom))
+
+    if v_jump is not None:
+        v_jump_tgt = ret - v_old
+        _add(V7_V_JUMP_COEF * (((v_jump - v_jump_tgt).square() * lm).sum() / lm_denom))
+
+    if hji_cbf is not None:
+        ds_tgt = (
+            downside_tgt
+            if downside_tgt is not None
+            else torch.minimum(v_old, ret).unsqueeze(1).expand_as(hji_cbf)
+        )
+        lm_col = lm.unsqueeze(1)
+        hji_scale = float(hji_cbf.shape[0]) / lm_denom
+        _add(
+            V7_HJI_CBF_COEF
+            * expectile_loss(hji_cbf * lm_col, ds_tgt * lm_col, tau=V7_HJI_CBF_TAU)
+            * hji_scale
+        )
+
+    if mode_probs is not None:
+        _add(-V7_ADT_ENT_COEF * adt_mode_entropy(mode_probs).mean())
+
+    return loss
+
+
 def _compute_ppg_aux_loss(
-    model: RetaimNet,
+    model: RetaimNet | RetaimNetV7,
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -986,12 +1272,15 @@ def _compute_ppg_aux_loss(
     amp_dtype: torch.dtype | None,
     sp_only_value_loss: bool = False,
     pwin_z_weight: float = 0.50,
+    downside_tgt: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Lean-PPG auxiliary distillation phase: train critic/belief/EOR while anchoring policy via KL."""
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
         out = model.forward_all(obs, tok, eq, priv, mask)
     lp = out.log_probs
+    v_old = tgt[:, 1]
+    ret = tgt[:, 3]
     z_t = tgt[:, 4]
     lm = tgt[:, 5]
     sp = tgt[:, 6]
@@ -1042,16 +1331,22 @@ def _compute_ppg_aux_loss(
     anc_p = torch.where(m_bool, torch.exp(anc_f), torch.zeros_like(lp))
     bc_kl = ((anc_p * (anc_f - cur_f)).sum(dim=1) * lm).sum() / lm_denom
 
-    return (
+    ppg_loss = (
         (v_oracle_loss + v_pub_loss) * vf_coef
         + belief_loss * belief_coef
         + aux_total_loss
         + bc_kl * ppg_beta_kl
     )
+    v7_aux_loss = _compute_v7_structured_aux_loss(
+        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt
+    )
+    if v7_aux_loss is not None:
+        ppg_loss = ppg_loss + v7_aux_loss
+    return ppg_loss
 
 
 def _compute_ppo_loss(
-    model: RetaimNet,
+    model: RetaimNet | RetaimNetV7,
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -1076,6 +1371,7 @@ def _compute_ppo_loss(
     base_lp: torch.Tensor | None = None,
     imex_rnad: bool = False,
     imex_h_eff: float = 0.25,
+    downside_tgt: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
@@ -1083,6 +1379,7 @@ def _compute_ppo_loss(
 
     lp = out.log_probs
     old_lp = tgt[:, 0]
+    v_old = tgt[:, 1]
     adv = tgt[:, 2]
     ret = tgt[:, 3]
     z_t = tgt[:, 4]
@@ -1156,6 +1453,11 @@ def _compute_ppo_loss(
         + aux_total_loss
         + z_loss * Z_LOSS_COEF
     )
+    v7_aux_loss = _compute_v7_structured_aux_loss(
+        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt
+    )
+    if v7_aux_loss is not None:
+        total_loss = total_loss + v7_aux_loss
 
     # 6. Regularization: either A-stable IMEX Forward-KL (Tier B3, handles both R-NaD & PFSP MaxEnt)
     #    or standard explicit MaxEnt + Rao-Blackwellized R-NaD KL.
@@ -1262,14 +1564,14 @@ def compact_lm_indices(lm_col: torch.Tensor, mb: int) -> torch.Tensor | None:
 
 
 def _save_full_checkpoint(
-    model: RetaimNet,
+    model: RetaimNet | RetaimNetV7,
     ema_params: list[torch.Tensor] | None,
-    reg_net: RetaimNet,
+    reg_net: RetaimNet | RetaimNetV7,
     reg_ema_params: list[torch.Tensor] | None,
     optimizers: list[torch.optim.Optimizer],
     pfsp_pool: StratifiedPfspPool,
     cfg: TrainConfig,
-    net_cfg: RetaimNetConfig,
+    net_cfg: RetaimNetConfig | RetaimNetV7Config,
     updates_done: int,
     global_steps: int,
     ema_adv_std: float,
@@ -1280,14 +1582,14 @@ def _save_full_checkpoint(
     stem = ckpt_stem(cfg.save_path)
     save_p = Path(f"{stem}.safetensors")
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
-    export_safetensors(raw_model.state_dict(), save_p, net_cfg, dtype=torch.float32)
+    _export_ckpt(raw_model.state_dict(), save_p, net_cfg, dtype=torch.float32)
 
     if ema_params is not None:
         ema_sd = {
             name: ema_p
             for (name, _), ema_p in zip(raw_model.named_parameters(), ema_params)
         }
-        export_safetensors(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
+        _export_ckpt(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
 
     opt_classes = [type(o).__name__ for o in optimizers]
     eff_decks_spec = raw_decks_spec if raw_decks_spec is not None else (cfg.decks_path or "v7.3")
@@ -1324,8 +1626,38 @@ def _save_full_checkpoint(
     os.replace(train_tmp, train_pt_path)
 
     pfsp_meta = pfsp_pool.meta()
+    arch_name = _arch_name_for_cfg(net_cfg)
+    arch_cfg: dict[str, Any] = {
+        "vocab_size": native.VOCAB_SIZE,
+        "vocab_hash": native.VOCAB_HASH_HEX,
+        "d_model": cfg.d_model,
+        "n_heads": cfg.n_heads,
+        "n_layers": cfg.n_layers,
+        "use_relu_sq": cfg.use_relu_sq,
+        "ffn_mult": cfg.ffn_mult,
+        "actor_h3_blocks": cfg.actor_h3_blocks,
+        "critic_h3_blocks": cfg.critic_h3_blocks,
+        "id_dropout": cfg.id_dropout,
+    }
+    if isinstance(net_cfg, RetaimNetV7Config):
+        arch_cfg.update(
+            {
+                "use_sheaf_bus": net_cfg.use_sheaf_bus,
+                "use_r0_hypernet": net_cfg.use_r0_hypernet,
+                "use_sheaf_sdpa": net_cfg.use_sheaf_sdpa,
+                "use_mini_evoformer": net_cfg.use_mini_evoformer,
+                "use_adt_modes": net_cfg.use_adt_modes,
+                "use_structured_heads": net_cfg.use_structured_heads,
+                "bus_channels": net_cfg.bus_channels,
+                "r0_d_model": net_cfg.r0_d_model,
+                "r0_n_heads": net_cfg.r0_n_heads,
+                "r0_n_layers": net_cfg.r0_n_layers,
+                "pair_dim": net_cfg.pair_dim,
+                "adt_num_modes": net_cfg.adt_num_modes,
+            }
+        )
     state_json = {
-        "arch": native.ARCH_NAME,
+        "arch": arch_name,
         "vocab_hash": native.VOCAB_HASH_HEX,
         "framework": "pytorch",
         "git_sha": eff_git_sha,
@@ -1336,23 +1668,12 @@ def _save_full_checkpoint(
         "ema_adv_std": ema_adv_std,
         "pfsp_meta": pfsp_meta,
         "pfsp_pool": pfsp_state,
-        "arch_cfg": {
-            "vocab_size": native.VOCAB_SIZE,
-            "vocab_hash": native.VOCAB_HASH_HEX,
-            "d_model": cfg.d_model,
-            "n_heads": cfg.n_heads,
-            "n_layers": cfg.n_layers,
-            "use_relu_sq": cfg.use_relu_sq,
-            "ffn_mult": cfg.ffn_mult,
-            "actor_h3_blocks": cfg.actor_h3_blocks,
-            "critic_h3_blocks": cfg.critic_h3_blocks,
-            "id_dropout": cfg.id_dropout,
-        },
+        "arch_cfg": arch_cfg,
     }
     write_json_atomic(Path(f"{stem}.state.json"), state_json)
     commit, gi_ver = native.upstream_info()
-    meta_json = {
-        "arch": native.ARCH_NAME,
+    meta_json: dict[str, Any] = {
+        "arch": arch_name,
         "vocab_hash": native.VOCAB_HASH_HEX,
         "upstream_commit": commit,
         "gi_version": gi_ver,
@@ -1379,6 +1700,23 @@ def _save_full_checkpoint(
         "pwin_z_weight": cfg.pwin_z_weight,
         "reg_ema_tau": cfg.reg_ema_tau,
     }
+    if isinstance(net_cfg, RetaimNetV7Config):
+        meta_json.update(
+            {
+                "use_sheaf_bus": net_cfg.use_sheaf_bus,
+                "use_r0_hypernet": net_cfg.use_r0_hypernet,
+                "use_sheaf_sdpa": net_cfg.use_sheaf_sdpa,
+                "use_mini_evoformer": net_cfg.use_mini_evoformer,
+                "use_adt_modes": net_cfg.use_adt_modes,
+                "use_structured_heads": net_cfg.use_structured_heads,
+                "bus_channels": net_cfg.bus_channels,
+                "r0_d_model": net_cfg.r0_d_model,
+                "r0_n_heads": net_cfg.r0_n_heads,
+                "r0_n_layers": net_cfg.r0_n_layers,
+                "pair_dim": net_cfg.pair_dim,
+                "adt_num_modes": net_cfg.adt_num_modes,
+            }
+        )
     write_json_atomic(Path(f"{stem}.meta.json"), meta_json)
 
 
@@ -1407,24 +1745,14 @@ def run_training(cfg: TrainConfig) -> None:
     use_cuda = device.type == "cuda"
     use_ping_pong = use_cuda and cfg.num_envs >= 2 and (cfg.num_envs % 2 == 0)
 
-    net_cfg = RetaimNetConfig(
-        d_model=cfg.d_model,
-        n_heads=cfg.n_heads,
-        n_layers=cfg.n_layers,
-        use_relu_sq=cfg.use_relu_sq,
-        ffn_mult=cfg.ffn_mult,
-        actor_h3_blocks=cfg.actor_h3_blocks,
-        critic_h3_blocks=cfg.critic_h3_blocks,
-        id_dropout=cfg.id_dropout,
-        attn_backend=cfg.attn_backend,
-    )
+    net_cfg = _build_net_cfg(cfg)
     if use_cuda:
-        verify_attention_backward(net_cfg, device, amp_dtype)
+        _verify_attention_backward_any(net_cfg, device, amp_dtype)
 
-    model = RetaimNet(net_cfg).to(device)
-    infer_net = RetaimNet(net_cfg).to(device).eval()
-    reg_net = RetaimNet(net_cfg).to(device).eval()
-    opp_net = RetaimNet(net_cfg).to(device).eval()
+    model = _build_net(net_cfg).to(device)
+    infer_net = _build_net(net_cfg).to(device).eval()
+    reg_net = _build_net(net_cfg).to(device).eval()
+    opp_net = _build_net(net_cfg).to(device).eval()
     for p in infer_net.parameters():
         p.requires_grad_(False)
     for p in reg_net.parameters():
@@ -1468,7 +1796,7 @@ def run_training(cfg: TrainConfig) -> None:
         init_path = Path(cfg.init_from_path)
         if not init_path.exists():
             raise FileNotFoundError(f"--init-from checkpoint not found: {init_path}")
-        sd = load_and_verify_safetensors(init_path, net_cfg, device=device)
+        sd = _load_and_verify_ckpt(init_path, net_cfg, device=device)
         model.load_state_dict(sd, strict=True)
         copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
         if reg_ema_params is not None:
@@ -1492,7 +1820,7 @@ def run_training(cfg: TrainConfig) -> None:
     elif cfg.resume_path is not None:
         stem = ckpt_stem(cfg.resume_path)
         st_path = Path(f"{stem}.safetensors")
-        sd = load_and_verify_safetensors(st_path, net_cfg, device=device)
+        sd = _load_and_verify_ckpt(st_path, net_cfg, device=device)
         model.load_state_dict(sd, strict=True)
         state_p = Path(f"{stem}.state.json")
         if state_p.exists():
@@ -1806,7 +2134,7 @@ def run_training(cfg: TrainConfig) -> None:
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
     def _fwd_bwd_raw(
-        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, base_m, ent_c, lam_kl
+        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, base_m, ent_c, lam_kl, ds_m
     ):
         loss, metrics = _compute_ppo_loss(
             model, obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m,
@@ -1817,13 +2145,14 @@ def run_training(cfg: TrainConfig) -> None:
             base_lp=base_m,
             imex_rnad=cfg.imex_rnad,
             imex_h_eff=cfg.imex_h_eff,
+            downside_tgt=ds_m,
         )
         loss.backward()
         return metrics.clone()
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
 
-    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m):
+    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m, ds_m):
         aux_loss = _compute_ppg_aux_loss(
             model,
             obs_m,
@@ -1843,6 +2172,7 @@ def run_training(cfg: TrainConfig) -> None:
             amp_dtype,
             sp_only_value_loss=cfg.sp_only_value_loss,
             pwin_z_weight=cfg.pwin_z_weight,
+            downside_tgt=ds_m,
         )
         aux_loss.backward()
         return aux_loss.detach()
@@ -1889,7 +2219,7 @@ def run_training(cfg: TrainConfig) -> None:
             json.dumps(
                 {
                     "type": "config",
-                    "arch": native.ARCH_NAME,
+                    "arch_name": _arch_name_for_cfg(net_cfg),
                     "git_sha": git_sha,
                     "raw_decks_spec": raw_decks_spec,
                     **asdict(cfg),
@@ -1917,7 +2247,7 @@ def run_training(cfg: TrainConfig) -> None:
             "(focus_decks_path=None)."
         )
     print(
-        f"[Retaim-PT] torch={torch.__version__} device={device} amp={amp_dtype} "
+        f"[Retaim-PT] torch={torch.__version__} device={device} amp={amp_dtype} arch={cfg.arch} "
         f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} sched={cfg.lr_schedule} "
         f"sp_val={cfg.sp_only_value_loss} pz={cfg.pwin_z_weight} reg_tau={cfg.reg_ema_tau} "
         f"fp8={cfg.fp8} simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} "
@@ -2464,6 +2794,16 @@ def run_training(cfg: TrainConfig) -> None:
             all_hl = h_hl_tgt.to(device, non_blocking=use_cuda)
             all_ko = h_aux_ko.to(device, non_blocking=use_cuda)
             all_surv = h_aux_surv.to(device, non_blocking=use_cuda)
+            all_downside: torch.Tensor | None = (
+                _compute_hji_downside_targets(
+                    gpu_val,
+                    all_tgt[:, 3].view(t_steps, n),
+                    h_actor.to(device, non_blocking=use_cuda),
+                    h_done.to(device, non_blocking=use_cuda) != 0,
+                )
+                if cfg.arch == "v7"
+                else None
+            )
 
             # ---- 4. PPO + R-NaD + HL-Gauss + EOR + Belief Optimization ----
             t_opt0 = time.perf_counter()
@@ -2510,6 +2850,7 @@ def run_training(cfg: TrainConfig) -> None:
                     mark_step()
                     reg_slice = gpu_reg_lp.index_select(0, idx) if gpu_reg_lp is not None else None
                     base_slice = all_base_lp.index_select(0, idx) if all_base_lp is not None else None
+                    ds_slice = all_downside.index_select(0, idx) if all_downside is not None else None
                     m_vec = fwd_bwd_step(
                         all_obs.index_select(0, idx),
                         all_tok.index_select(0, idx),
@@ -2525,6 +2866,7 @@ def run_training(cfg: TrainConfig) -> None:
                         base_slice,
                         ent_c_t,
                         lam_kl_t,
+                        ds_slice,
                     )
                     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                     if zero_sync_scaler is not None:
@@ -2600,6 +2942,7 @@ def run_training(cfg: TrainConfig) -> None:
                     for opt in optimizers:
                         opt.zero_grad(set_to_none=True)
                     mark_step()
+                    ds_p = all_downside.index_select(0, p_idx) if all_downside is not None else None
                     ppg_aux_step(
                         all_obs.index_select(0, p_idx),
                         all_tok.index_select(0, p_idx),
@@ -2611,6 +2954,7 @@ def run_training(cfg: TrainConfig) -> None:
                         all_ko.index_select(0, p_idx),
                         all_surv.index_select(0, p_idx),
                         anchor_lp_buf[p0 : p0 + mb],
+                        ds_p,
                     )
                     gn_p = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                     if zero_sync_scaler is not None:
@@ -2781,7 +3125,7 @@ def run_training(cfg: TrainConfig) -> None:
                     mf.write(json.dumps(row) + "\n")
 
             if cfg.eval_every > 0 and (done_upd % cfg.eval_every == 0) and not spot_watcher.should_stop():
-                eval_net = RetaimNet(net_cfg).to(device).eval()
+                eval_net = _build_net(net_cfg).to(device).eval()
                 if ema_params is not None:
                     sd_eval = {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)}
                 else:
@@ -2852,7 +3196,7 @@ def run_training(cfg: TrainConfig) -> None:
                 if aa_acc is not None:
                     aa_sd = aa_acc.extrapolate_state_dict()
                     if aa_sd is not None:
-                        export_safetensors(aa_sd, f"{save_stem}.aa.safetensors", net_cfg, dtype=torch.float32)
+                        _export_ckpt(aa_sd, f"{save_stem}.aa.safetensors", net_cfg, dtype=torch.float32)
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,opt.safetensors,state.json,meta.json}}")
     finally:
         preempted = spot_watcher.should_stop()
@@ -2872,17 +3216,9 @@ def main() -> None:
     parser.add_argument(
         "--preset",
         default="blackwell",
-        choices=[
-            "cpu",
-            "l4",
-            "blackwell",
-            "blackwell-384",
-            "blackwell-384-l6",
-            "blackwell-512",
-            "blackwell-v6-prep",
-            "blackwell-v6",
-        ],
+        choices=list(PRESETS),
     )
+    parser.add_argument("--arch", choices=["v6", "v7"])
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--rollout-steps", type=int)
     parser.add_argument("--updates", type=int)
@@ -2962,6 +3298,7 @@ def main() -> None:
 
     cfg = preset_config(args.preset)
     for attr, cli in (
+        ("arch", "arch"),
         ("num_envs", "num_envs"),
         ("rollout_steps", "rollout_steps"),
         ("total_updates", "updates"),

@@ -12,6 +12,9 @@ import torch
 
 from . import _retaim_native as native
 from .model import RetaimNet
+from .model_v7 import RetaimNetV7
+
+EvalNet = RetaimNet | RetaimNetV7
 
 
 @dataclass
@@ -101,7 +104,7 @@ def _compute_ece_10(preds: list[float], labels: list[float]) -> float:
 
 @torch.no_grad()
 def _run_eval_env_detailed(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     env: native.PyBatchEnv,
     num_games: int,
@@ -224,7 +227,7 @@ def _run_eval_env_detailed(
 
 
 def _run_eval_env(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     env: native.PyBatchEnv,
     num_games: int,
@@ -236,7 +239,7 @@ def _run_eval_env(
 
 
 def evaluate_pool_detailed(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     decks_path: str | None,
     split: str,
@@ -254,7 +257,7 @@ def evaluate_pool_detailed(
 
 
 def evaluate_pool(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     decks_path: str | None,
     split: str,
@@ -272,7 +275,7 @@ def evaluate_pool(
 
 
 def evaluate_generalization_suite(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     decks_path: str | None,
     games_per_split: int,
@@ -286,7 +289,7 @@ def evaluate_generalization_suite(
 
 
 def evaluate_focus_vs_pool(
-    net: RetaimNet,
+    net: EvalNet,
     device: torch.device,
     focus_decks_path: str,
     opp_decks_path: str | None,

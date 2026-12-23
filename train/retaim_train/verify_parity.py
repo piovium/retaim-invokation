@@ -20,10 +20,18 @@ from .eval import _alloc_eval_host
 from .model import (
     REGISTER_TOK_IDX,
     SAFETENSORS_DIMS_STR,
+    TOTAL_CHARS_LEN,
     RetaimNet,
     RetaimNetConfig,
     export_safetensors,
     load_and_verify_safetensors,
+)
+from .model_v7 import (
+    ARCH_V7_NAME,
+    RetaimNetV7,
+    RetaimNetV7Config,
+    export_safetensors_v7,
+    load_and_verify_safetensors_v7,
 )
 
 
@@ -302,9 +310,201 @@ def verify_one(
             print(res.stderr.strip())
 
 
+def _check_exported_metadata_v7(ckpt_path: Path, cfg: RetaimNetV7Config) -> None:
+    with safe_open(str(ckpt_path), framework="pt", device="cpu") as f:
+        meta = f.metadata() or {}
+    expected = cfg.metadata_dict()
+    for key in (
+        "arch",
+        "vocab_hash",
+        "dims",
+        "d_model",
+        "n_heads",
+        "n_layers",
+        "use_relu_sq",
+        "ffn_mult",
+        "actor_h3_blocks",
+        "critic_h3_blocks",
+        "use_sheaf_bus",
+        "use_r0_hypernet",
+        "use_sheaf_sdpa",
+        "use_mini_evoformer",
+        "use_adt_modes",
+        "use_structured_heads",
+        "bus_channels",
+        "r0_d_model",
+        "r0_n_heads",
+        "r0_n_layers",
+        "pair_dim",
+        "adt_num_modes",
+    ):
+        assert meta.get(key) == expected[key], (
+            f"safetensors v7 metadata mismatch for `{key}`: got={meta.get(key)!r} expected={expected[key]!r}"
+        )
+    assert meta["arch"] == ARCH_V7_NAME
+    assert meta["dims"] == SAFETENSORS_DIMS_STR
+
+
+def export_golden_v7(
+    out_dir: Path,
+    *,
+    use_relu_sq: bool,
+    d_model: int,
+    n_heads: int,
+    n_layers: int,
+    ffn_mult: int,
+    actor_h3_blocks: int,
+    critic_h3_blocks: int,
+    seed: int,
+    states: dict[str, torch.Tensor],
+) -> tuple[Path, Path]:
+    """Export a `RetaimNetV7(v7_locked)` golden checkpoint + golden input/output safetensors."""
+    torch.manual_seed(seed)
+    cfg = RetaimNetV7Config.v7_locked(
+        d_model=d_model,
+        n_heads=n_heads,
+        n_layers=n_layers,
+        use_relu_sq=use_relu_sq,
+        ffn_mult=ffn_mult,
+        actor_h3_blocks=actor_h3_blocks,
+        critic_h3_blocks=critic_h3_blocks,
+        id_dropout=0.25,  # Verify train-only id_dropout is a strict no-op in .eval()
+        attn_backend="math",
+    )
+    model = RetaimNetV7(cfg).eval()
+    cfg_nodrop = RetaimNetV7Config(**{**cfg.__dict__, "id_dropout": 0.0})
+    model_nodrop = RetaimNetV7(cfg_nodrop).eval()
+    model_nodrop.load_state_dict(model.state_dict())
+
+    with torch.no_grad():
+        lp, val, bel = model.forward_search_with_belief(
+            states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
+        )
+        fs_lp, fs_val = model.forward_search(
+            states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
+        )
+        assert torch.allclose(fs_lp, lp, atol=1e-6), "PyTorch v7 forward_search log_probs mismatch"
+        assert torch.allclose(fs_val, val, atol=1e-6), "PyTorch v7 forward_search value mismatch"
+        cache = model.compile_matchup_from_dense(states["token_ids"][:, :TOTAL_CHARS_LEN])
+        c_lp, c_val = model.forward_search(
+            states["actor_obs"],
+            states["token_ids"],
+            states["char_equip_ids"],
+            states["action_mask"],
+            matchup_cache=cache,
+        )
+        assert torch.allclose(c_lp, lp, atol=1e-6), "PyTorch v7 cached matchup log_probs mismatch"
+        assert torch.allclose(c_val, val, atol=1e-6), "PyTorch v7 cached matchup value mismatch"
+        print(
+            f"[parity-v7] forward_search OK (max_lp_diff={(fs_lp - lp).abs().max().item():.2e}, "
+            f"max_val_diff={(fs_val - val).abs().max().item():.2e}, "
+            f"cache_diff={(c_lp - lp).abs().max().item():.2e})"
+        )
+        lp_nd, val_nd, bel_nd = model_nodrop.forward_search_with_belief(
+            states["actor_obs"], states["token_ids"], states["char_equip_ids"], states["action_mask"]
+        )
+        assert torch.allclose(lp, lp_nd, atol=0.0), "v7 id_dropout leaked into .eval() log_probs"
+        assert torch.allclose(val, val_nd, atol=0.0), "v7 id_dropout leaked into .eval() value"
+        assert torch.allclose(bel, bel_nd, atol=0.0), "v7 id_dropout leaked into .eval() belief"
+
+        out_all = model.forward_all(
+            states["actor_obs"],
+            states["token_ids"],
+            states["char_equip_ids"],
+            states["critic_priv"],
+            states["action_mask"],
+        )
+        so_lp, so_pwin, so_owin = model.forward_search_with_oracle(
+            states["actor_obs"],
+            states["token_ids"],
+            states["char_equip_ids"],
+            states["critic_priv"],
+            states["action_mask"],
+        )
+        assert torch.allclose(so_lp, lp, atol=1e-6), "PyTorch v7 forward_search_with_oracle log_probs mismatch"
+        assert torch.allclose(so_pwin, val, atol=1e-6), "PyTorch v7 forward_search_with_oracle p_win_val mismatch"
+        assert torch.allclose(
+            so_owin, torch.sigmoid(out_all.oracle_win_logit) * 2.0 - 1.0, atol=1e-6
+        ), "PyTorch v7 forward_search_with_oracle oracle_win_val mismatch"
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_path = out_dir / "model_v7.safetensors"
+    golden_path = out_dir / "golden_v7.safetensors"
+    export_safetensors_v7(model.state_dict(), ckpt_path, cfg, dtype=torch.float32)
+    _check_exported_metadata_v7(ckpt_path, cfg)
+    reloaded = load_and_verify_safetensors_v7(ckpt_path, cfg, device="cpu", dtype=torch.float32)
+    assert set(reloaded.keys()) == set(model.state_dict().keys()), (
+        "load_and_verify_safetensors_v7 key mismatch"
+    )
+    golden_tensors: dict[str, torch.Tensor] = {
+        **states,
+        "log_probs": lp.contiguous(),
+        "value": val.contiguous(),
+        "belief": bel.contiguous(),
+        "v_oracle_logits": out_all.v_oracle_logits.contiguous(),
+        "oracle_win_logit": out_all.oracle_win_logit.contiguous(),
+        "p_win_logit": out_all.p_win_logit.contiguous(),
+        "p_win_val_oracle": so_pwin.contiguous(),
+        "oracle_win_val": so_owin.contiguous(),
+        "aux_eor_hp": out_all.aux_eor_hp.contiguous(),
+        "aux_eor_ko": out_all.aux_eor_ko.contiguous(),
+        "aux_char_surv": out_all.aux_char_surv.contiguous(),
+    }
+    for key in ("mode_probs", "belief_static", "log_bf", "hji_cbf", "pmp_lambda", "v_jump"):
+        val_t = getattr(out_all, key)
+        if val_t is not None:
+            golden_tensors[key] = val_t.contiguous()
+    st_save_file(golden_tensors, str(golden_path))
+    return ckpt_path, golden_path
+
+
+def verify_one_v7(
+    retaim_ai_bin: Path,
+    *,
+    use_relu_sq: bool,
+    d_model: int,
+    n_heads: int,
+    n_layers: int,
+    ffn_mult: int,
+    actor_h3_blocks: int,
+    critic_h3_blocks: int,
+    tol: float,
+    seed: int,
+    states: dict[str, torch.Tensor],
+) -> None:
+    with tempfile.TemporaryDirectory(prefix="retaim_parity_v7_") as td:
+        ckpt_path, golden_path = export_golden_v7(
+            Path(td),
+            use_relu_sq=use_relu_sq,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            ffn_mult=ffn_mult,
+            actor_h3_blocks=actor_h3_blocks,
+            critic_h3_blocks=critic_h3_blocks,
+            seed=seed,
+            states=states,
+        )
+        cmd = [
+            str(retaim_ai_bin),
+            "verify-parity",
+            "--checkpoint",
+            str(ckpt_path),
+            "--golden",
+            str(golden_path),
+            "--tol",
+            str(tol),
+        ]
+        res = subprocess.run(cmd, check=True, text=True, capture_output=True)
+        print(res.stdout.strip())
+        if res.stderr.strip():
+            print(res.stderr.strip())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify PyTorch <-> Burn SafetensorsStore parity")
     parser.add_argument("--retaim-ai", type=Path, default=Path("../target/release/retaim-ai"))
+    parser.add_argument("--arch", choices=["v6", "v7"], default="v6")
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=6)
@@ -314,6 +514,37 @@ def main() -> None:
         raise FileNotFoundError(f"retaim-ai binary not found at {args.retaim_ai}")
 
     states = collect_diverse_states(8, num_synthetic=4)
+    if args.arch == "v7":
+        # 1. `blackwell-v7` locked default: ReLU², ffn_mult=2, actor_h3=0, critic_h3=1
+        verify_one_v7(
+            args.retaim_ai,
+            use_relu_sq=True,
+            d_model=args.d_model,
+            n_heads=args.heads,
+            n_layers=args.layers,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            tol=args.tol,
+            seed=42,
+            states=states,
+        )
+        # 2. SwiGLU fallback on v7_locked
+        verify_one_v7(
+            args.retaim_ai,
+            use_relu_sq=False,
+            d_model=args.d_model,
+            n_heads=args.heads,
+            n_layers=args.layers,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            tol=args.tol,
+            seed=44,
+            states=states,
+        )
+        return
+
     # 1. Arbiter-B A0 / `blackwell-v6` default: ReLU², ffn_mult=2, actor_h3=0, critic_h3=1
     verify_one(
         args.retaim_ai,
