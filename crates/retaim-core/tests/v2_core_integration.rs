@@ -6,7 +6,9 @@
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
-use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, verify_deck};
+use retaim_core::deck_pool::{
+    DeckPool, EMBEDDED_META_TOML, VERIFIED_CHAR_IDS, generate_synergy_deck, verify_deck,
+};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, TOTAL_LUT_BYTES,
     VOCAB_SIZE, encode_observation_f32_mask,
@@ -434,4 +436,139 @@ fn azhdaha_first_swirlable_type_and_flying_squad_dispose_area_work() {
         matches!(via, HVal::Null),
         "default SkillRef via must be Null"
     );
+}
+
+#[test]
+fn search_round_rng_salt_synchronizes_roll_phase_dice() {
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::from_toml_str(reg, "meta", EMBEDDED_META_TOML).expect("meta pool");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1];
+    let cfg = GameConfigV2 {
+        always_omni: false,
+        ..GameConfigV2::default()
+    };
+
+    let mut g_none_a = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        cfg,
+        777,
+    )
+    .expect("game");
+    let mut g_none_b = g_none_a;
+    // Advance both past InitHands to RollPhase(R1) via identical switch/choose calls.
+    for g in [&mut g_none_a, &mut g_none_b] {
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+    }
+    assert_eq!(
+        g_none_a.state.players[0].dice,
+        g_none_b.state.players[0].dice
+    );
+
+    // Diverge RNG stream BEFORE RollPhase with `search_round_rng_salt = None` -> different dice.
+    let mut g_div_none_a = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        cfg,
+        777,
+    )
+    .expect("game");
+    let mut g_div_none_b = g_div_none_a;
+    g_div_none_b.state.rng.step();
+    g_div_none_b.state.rng.step();
+    for g in [&mut g_div_none_a, &mut g_div_none_b] {
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+    }
+    assert_ne!(
+        (
+            g_div_none_a.state.players[0].dice,
+            g_div_none_a.state.players[1].dice
+        ),
+        (
+            g_div_none_b.state.players[0].dice,
+            g_div_none_b.state.players[1].dice
+        ),
+        "salt=None must preserve natural RNG stream divergence"
+    );
+
+    // With `search_round_rng_salt = Some(42)`, diverging RNG streams MUST roll identical Round 1 dice.
+    let mut g_salt_a = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        cfg,
+        777,
+    )
+    .expect("game");
+    let mut g_salt_b = g_salt_a;
+    g_salt_a.search_round_rng_salt = Some(42);
+    g_salt_b.search_round_rng_salt = Some(42);
+    g_salt_b.state.rng.step();
+    g_salt_b.state.rng.step();
+    g_salt_b.state.rng.step();
+    for g in [&mut g_salt_a, &mut g_salt_b] {
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::SwitchHands(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+        g.step_rl(reg, Action::ChooseActive(0));
+    }
+    assert_eq!(
+        (
+            g_salt_a.state.players[0].dice,
+            g_salt_a.state.players[1].dice
+        ),
+        (
+            g_salt_b.state.players[0].dice,
+            g_salt_b.state.players[1].dice
+        ),
+        "same search_round_rng_salt must yield bit-identical Round R+1 dice rolls"
+    );
+
+    // Regression: salts whose XOR hits 0 or 0x7FFF_FFFF (RngV2::M) must NEVER zero-latch the LCG.
+    for target_raw in [0u32, 0x7FFF_FFFFu32] {
+        let round_mix = 1u32.wrapping_mul(0x85EB_CA77);
+        let salt =
+            (target_raw ^ round_mix).wrapping_mul(0x9E37_79B1u32.wrapping_pow((1 << 31) - 1));
+        let mut g_edge = GameV2::new_game(
+            reg,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            cfg,
+            777,
+        )
+        .expect("game");
+        g_edge.search_round_rng_salt = Some(salt);
+        g_edge.step_rl(reg, Action::SwitchHands(0));
+        g_edge.step_rl(reg, Action::SwitchHands(0));
+        g_edge.step_rl(reg, Action::ChooseActive(0));
+        g_edge.step_rl(reg, Action::ChooseActive(0));
+        let s1 = g_edge.state.rng.step();
+        let s2 = g_edge.state.rng.step();
+        assert_ne!(
+            s1, 0,
+            "LCG must not zero-latch for target_raw={target_raw:#x}"
+        );
+        assert_ne!(
+            s2, 0,
+            "LCG must not zero-latch for target_raw={target_raw:#x}"
+        );
+        assert_ne!(s1, s2, "LCG must advance for target_raw={target_raw:#x}");
+    }
 }

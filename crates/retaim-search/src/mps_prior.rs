@@ -844,15 +844,17 @@ impl U1Z2MpsModel {
         (v_left, u1, u2)
     }
 
-    /// Exact deck-legality mask over `self.sites` for a 3-character team (`filter_weapon = false`,
-    /// matching `probe_mps_prior.py::legal_mask_for_team`).
+    /// Exact deck-legality mask over `self.sites` for a 3-character team (enforcing
+    /// talent, elemental resonance, faction resonance, and weapon-type legality).
     pub fn legal_mask_for_team(&self, team_char_ids: [OfficialId; 3]) -> Vec<bool> {
         let mut elem_counts = [0u8; 8];
         let mut team_tags = [0u64; 3];
+        let mut weapon_mask = 0u64;
         for (i, &cid) in team_char_ids.iter().enumerate() {
             if let Some(ci) = REGISTRY_V2.find_char(cid) {
                 let cdef = &REGISTRY_V2.characters[usize::from(ci)];
                 team_tags[i] = cdef.tags;
+                weapon_mask |= cdef.tags & tag_bit::WEAPON_MASK;
                 let elem = tag_bit::element_from_tags(cdef.tags) as usize;
                 if (1..=7).contains(&elem) {
                     elem_counts[elem] = elem_counts[elem].saturating_add(1);
@@ -867,6 +869,12 @@ impl U1Z2MpsModel {
                 continue;
             };
             let ed = &REGISTRY_V2.entities[usize::from(di)];
+            if (ed.tags & tag_bit::WEAPON) != 0
+                && (ed.tags & tag_bit::WEAPON_MASK & weapon_mask) == 0
+            {
+                mask[k] = false;
+                continue;
+            }
             if let Some(req_char) = talent_required_char_id(ed)
                 && !team_char_ids.contains(&req_char)
             {

@@ -39,12 +39,14 @@ import torch.nn.functional as F
 from torch import nn
 
 from . import _retaim_native as native
+from .cuda_arena import measure_on_policy_1ply_markout
 from .eval import (
     evaluate_focus_vs_pool,
     evaluate_generalization_suite,
     evaluate_pool,
     evaluate_pool_detailed,
 )
+from .health_gate import HealthGateState
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -2413,6 +2415,7 @@ def run_training(cfg: TrainConfig) -> None:
 
     last_done_upd = start_update
     active_opp_id: int | None = None
+    health_gate = HealthGateState()
     try:
         for upd in range(start_update, total_target_updates):
             if spot_watcher.should_stop():
@@ -2876,6 +2879,53 @@ def run_training(cfg: TrainConfig) -> None:
                         ds_slice,
                     )
                     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    if not health_gate.zero_grad_checked and update == start_update + 1 and mb_count == 0:
+                        dead_params = health_gate.check_zero_grad(model.named_parameters())
+                        if dead_params:
+                            print(
+                                f"[health_gate] WARN: {len(dead_params)} active parameter(s) have zero grad on upd={update}: "
+                                f"{dead_params[:8]}"
+                            )
+                    if (
+                        not health_gate.lp_consistency_checked
+                        and update == start_update + 1
+                        and epoch == 0
+                        and mb_count == 0
+                    ):
+                        with torch.no_grad():
+                            _idx_chk = idx
+                            _m_chk = all_mask.index_select(0, _idx_chk)
+                            with torch.amp.autocast(
+                                "cuda",
+                                dtype=amp_dtype,
+                                enabled=use_cuda and amp_dtype is not None,
+                            ):
+                                _nlp_chk, _ = model.forward_policy(
+                                    all_obs.index_select(0, _idx_chk),
+                                    all_tok.index_select(0, _idx_chk),
+                                    all_eq.index_select(0, _idx_chk),
+                                    _m_chk,
+                                )
+                            if all_old_lp is not None:
+                                _diff = (_nlp_chk.float() - all_old_lp.index_select(0, _idx_chk).float()).abs()
+                                _valid_m = _m_chk > 0.5
+                                _mean_abs_lp = (
+                                    float(_diff[_valid_m].mean().item()) if bool(_valid_m.any().item()) else 0.0
+                                )
+                            else:
+                                # Fallback when `--rnad-eta 0`: compare chosen-action log-prob against `tgt[:, 0]`.
+                                _act_chk = all_act.index_select(0, _idx_chk).to(torch.int64)
+                                _old_sel = all_tgt.index_select(0, _idx_chk)[:, 0].float()
+                                _new_sel = _nlp_chk.float().gather(1, _act_chk.unsqueeze(1)).squeeze(1)
+                                _lm_chk = all_tgt.index_select(0, _idx_chk)[:, 5] > 0.5
+                                _mean_abs_lp = (
+                                    float((_new_sel[_lm_chk] - _old_sel[_lm_chk]).abs().mean().item())
+                                    if bool(_lm_chk.any().item())
+                                    else 0.0
+                                )
+                        _ok_lp, _msg_lp = health_gate.check_lp_consistency(_mean_abs_lp)
+                        if not _ok_lp:
+                            raise RuntimeError(f"[health_gate] {_msg_lp}")
                     if zero_sync_scaler is not None:
                         # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
                         is_fin = torch.isfinite(gn)
@@ -2890,29 +2940,36 @@ def run_training(cfg: TrainConfig) -> None:
                         ep_akl.add_(m_vec[7])
                         mb_count += 1
                         ep_mbs += 1
-                        continue
-                    if not bool(torch.isfinite(gn).item()):
-                        upd_nan_skips += 1
-                        for opt in optimizers:
-                            opt.zero_grad(set_to_none=True)
-                        print(
-                            f"[warn] upd={update} epoch={epochs_run} non-finite grad_norm={gn.item()} "
-                            f"(skip {upd_nan_skips}/5 in this update)"
-                        )
-                        if upd_nan_skips >= 5:
-                            raise RuntimeError(
-                                f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                    else:
+                        if not bool(torch.isfinite(gn).item()):
+                            upd_nan_skips += 1
+                            for opt in optimizers:
+                                opt.zero_grad(set_to_none=True)
+                            print(
+                                f"[warn] upd={update} epoch={epochs_run} non-finite grad_norm={gn.item()} "
+                                f"(skip {upd_nan_skips}/5 in this update)"
                             )
-                        continue
-                    for opt in optimizers:
-                        opt.step()
-                    if cfg.simba_proj:
-                        apply_simba_projection_(trunk_2d)
-                    metrics_acc.add_(m_vec)
-                    gnorm_acc.add_(gn.detach())
-                    ep_akl.add_(m_vec[7])
-                    mb_count += 1
-                    ep_mbs += 1
+                            if upd_nan_skips >= 5:
+                                raise RuntimeError(
+                                    f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                                )
+                            continue
+                        for opt in optimizers:
+                            opt.step()
+                        if cfg.simba_proj:
+                            apply_simba_projection_(trunk_2d)
+                        metrics_acc.add_(m_vec)
+                        gnorm_acc.add_(gn.detach())
+                        ep_akl.add_(m_vec[7])
+                        mb_count += 1
+                        ep_mbs += 1
+                    # Enforce intra-epoch PPO_TARGET_KL guard every 4 minibatches across BOTH
+                    # `zero_sync_scaler` and standard paths (covers `ppo_epochs == 1` + `SlicedSOAP`).
+                    if (ep_mbs % 4 == 0) and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
+                        early_stopped = True
+                        break
+                if early_stopped:
+                    break
                 if epoch + 1 < cfg.ppo_epochs and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
                     early_stopped = True
                     break
@@ -3137,6 +3194,22 @@ def run_training(cfg: TrainConfig) -> None:
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(row) + "\n")
 
+            # Run Gate 4 (u50..100 pg_loss window) & Gate 5 (u20+ sp_s0_wr) on EVERY update,
+            # independent of `--log-every`, so coarse logging can never skip or alias health gates.
+            if done_upd >= 20:
+                _hg_metrics: dict[str, float] = {"ep_sp_s0_done": float(ep_sp_s0_done)}
+                if ep_sp_s0_done > 0:
+                    _hg_metrics["sp_s0_wr"] = float(ep_sp_s0_wins / ep_sp_s0_done)
+                if should_log:
+                    _hg_metrics["pg_loss"] = float(m[1])
+                elif health_gate.cfg.pg_loss_window_start <= done_upd <= health_gate.cfg.pg_loss_window_end:
+                    _hg_metrics["pg_loss"] = float((metrics_acc[1] / max(1, mb_count)).item())
+                _hg_viols = health_gate.check_update_metrics(done_upd, _hg_metrics)
+                if _hg_viols:
+                    raise RuntimeError(
+                        f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_hg_viols)
+                    )
+
             if cfg.eval_every > 0 and (done_upd % cfg.eval_every == 0) and not spot_watcher.should_stop():
                 eval_net = _build_net(net_cfg).to(device).eval()
                 if ema_params is not None:
@@ -3163,6 +3236,18 @@ def run_training(cfg: TrainConfig) -> None:
                         eval_net, device, cfg.focus_decks_path, meta_eval_path, cfg.eval_games, True, 2, amp_dtype
                     )
                     extra = f" | focus_vs_d2={f_wr_d2 * 100:.1f}%"
+                markout_qv: float | None = None
+                if done_upd >= health_gate.cfg.markout_min_update:
+                    markout_qv = measure_on_policy_1ply_markout(
+                        eval_net,
+                        device,
+                        meta_eval_path if Path(meta_eval_path).exists() else None,
+                        num_roots=64,
+                        seed=cfg.seed + done_upd,
+                        amp_dtype=amp_dtype,
+                    )
+                    if markout_qv is not None:
+                        extra += f" | q-v={markout_qv:+.4f}"
                 print(
                     f"  [EVAL upd={done_upd}] rnd(meta={rep.meta_wr * 100:.1f}% mut={rep.mutated_meta_wr * 100:.1f}% "
                     f"unseen={rep.unseen_synergy_wr * 100:.1f}%) | vsSearch(d=2, n={cfg.eval_games}): "
@@ -3194,10 +3279,19 @@ def run_training(cfg: TrainConfig) -> None:
                                 "pool_vs_search_d2_s1_wr": pool_d2_m.s1_wr,
                                 "unseen_vs_search_d2_wr": unseen_d2,
                                 "focus_vs_search_d2_wr": f_wr_d2,
+                                "on_policy_q_minus_v": markout_qv,
                             }
                         )
                         + "\n"
                     )
+                if markout_qv is not None:
+                    _g6_viols = health_gate.check_update_metrics(
+                        done_upd, {"on_policy_q_minus_v": markout_qv}
+                    )
+                    if _g6_viols:
+                        raise RuntimeError(
+                            f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_g6_viols)
+                        )
                 del eval_net
 
             if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == total_target_updates):

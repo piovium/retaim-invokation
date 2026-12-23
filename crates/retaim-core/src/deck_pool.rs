@@ -78,6 +78,10 @@ pub enum DeckError {
         card_id: OfficialId,
         required_tag_name: &'static str,
     },
+    /// Strict global deck-legality limit: at most 1 Arcane Legend total across the 30-card deck.
+    TooManyLegends(usize),
+    /// Strict global deck-legality limit: at most 1 Elemental Blessing total across the 30-card deck.
+    TooManyBlessings(usize),
 }
 
 impl fmt::Display for DeckError {
@@ -126,6 +130,15 @@ impl fmt::Display for DeckError {
                 f,
                 "resonance card {card_id} requires >= 2 {required_tag_name} characters"
             ),
+            Self::TooManyLegends(n) => {
+                write!(f, "deck contains {n} Arcane Legend cards, max allowed is 1")
+            }
+            Self::TooManyBlessings(n) => {
+                write!(
+                    f,
+                    "deck contains {n} Elemental Blessing cards, max allowed is 1"
+                )
+            }
         }
     }
 }
@@ -339,6 +352,38 @@ pub fn verify_deck_parts(
 /// (`vendor/genius-invokation/packages/server/src/utils.ts:69-159`).
 pub fn verify_deck<D: DeckLike>(reg: &RegistryV2, deck: &D) -> Result<(), DeckError> {
     verify_deck_parts(reg, deck.characters(), deck.cards())
+}
+
+/// Tournament-strict deck validator enforcing upstream `verify_deck_parts` rules PLUS global
+/// singleton caps (`total_legends <= 1` and `total_blessings <= 1`). Note that the upstream live
+/// server (`packages/server/src/utils.ts:110-126`) enforces only per-card singleton caps via
+/// [`verify_deck_parts`], so live-meta ingestion should use [`verify_deck_parts`].
+pub fn verify_deck_strict(
+    reg: &RegistryV2,
+    characters: &[OfficialId],
+    cards: &[OfficialId],
+) -> Result<(), DeckError> {
+    verify_deck_parts(reg, characters, cards)?;
+    let mut total_legends = 0usize;
+    let mut total_blessings = 0usize;
+    for &card_id in cards {
+        if let Some(idx) = reg.find_entity(card_id) {
+            let tags = reg.entities[idx as usize].tags;
+            if (tags & tag_bit::LEGEND) != 0 {
+                total_legends += 1;
+            }
+            if (tags & tag_bit::BLESSING) != 0 {
+                total_blessings += 1;
+            }
+        }
+    }
+    if total_legends > 1 {
+        return Err(DeckError::TooManyLegends(total_legends));
+    }
+    if total_blessings > 1 {
+        return Err(DeckError::TooManyBlessings(total_blessings));
+    }
+    Ok(())
 }
 
 /// Weighted collection of decks used for training, evaluation, and differential auditing.
@@ -1147,6 +1192,74 @@ mod tests {
             verify_deck(&REGISTRY_V2, &d).expect("synergy deck must be valid");
             let m = mutate_deck(&REGISTRY_V2, &d, &mut rng);
             verify_deck(&REGISTRY_V2, &m).expect("mutated deck must be valid");
+        }
+    }
+
+    #[test]
+    fn verify_deck_strict_rejects_multiple_legends_and_blessings() {
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let base = &pool.decks[0];
+        let mut legend_ids = Vec::new();
+        let mut blessing_ids = Vec::new();
+        for ed in REGISTRY_V2.entities {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            if (ed.tags & tag_bit::LEGEND) != 0 && legend_ids.len() < 2 {
+                legend_ids.push(ed.official_id);
+            }
+            if (ed.tags & tag_bit::BLESSING) != 0 && blessing_ids.len() < 2 {
+                blessing_ids.push(ed.official_id);
+            }
+        }
+        assert_eq!(legend_ids.len(), 2, "expected >= 2 obtainable legend cards");
+        let mut cards = base.cards;
+        // Replace first two non-legend/non-blessing slots with two distinct legends.
+        let mut replaced = 0usize;
+        for slot in &mut cards {
+            let is_special = REGISTRY_V2.find_entity(*slot).is_some_and(|i| {
+                (REGISTRY_V2.entities[i as usize].tags & (tag_bit::LEGEND | tag_bit::BLESSING)) != 0
+            });
+            if !is_special {
+                *slot = legend_ids[replaced];
+                replaced += 1;
+                if replaced == 2 {
+                    break;
+                }
+            }
+        }
+        assert!(
+            matches!(
+                verify_deck_strict(&REGISTRY_V2, &base.characters, &cards),
+                Err(DeckError::TooManyLegends(n)) if n >= 2
+            ),
+            "deck with multiple distinct legends must fail verify_deck_strict"
+        );
+
+        if blessing_ids.len() == 2 {
+            let mut bcards = base.cards;
+            let mut breplaced = 0usize;
+            for slot in &mut bcards {
+                let is_special = REGISTRY_V2.find_entity(*slot).is_some_and(|i| {
+                    (REGISTRY_V2.entities[i as usize].tags & (tag_bit::LEGEND | tag_bit::BLESSING))
+                        != 0
+                });
+                if !is_special {
+                    *slot = blessing_ids[breplaced];
+                    breplaced += 1;
+                    if breplaced == 2 {
+                        break;
+                    }
+                }
+            }
+            assert!(
+                matches!(
+                    verify_deck_strict(&REGISTRY_V2, &base.characters, &bcards),
+                    Err(DeckError::TooManyBlessings(n)) if n >= 2
+                ),
+                "deck with multiple distinct blessings must fail verify_deck_strict"
+            );
         }
     }
 }

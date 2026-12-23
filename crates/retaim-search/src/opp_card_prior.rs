@@ -6,10 +6,14 @@
 // matches `OppLegalCardPool::build` exactly (talent char, 2+ elem, 2+ tag, weapon mask).
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use retaim_core::deck_pool::{DeckPool, card_max_copies};
+use retaim_core::deck_pool::{
+    DeckPool, card_max_copies, card_required_char_tag, card_required_element,
+};
 use retaim_core::encoder::threat_bucket_for_def;
 use retaim_core::rng::MinStdRng;
 use retaim_core::types::OfficialId;
@@ -579,7 +583,7 @@ pub fn card_empirical_prior(official_id: OfficialId) -> f32 {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct TeamEntry {
     n_decks: u16,
     /// Sorted ascending by `OfficialId`: `(official_id, unweighted mean copies per deck)`.
@@ -591,6 +595,7 @@ struct TeamEntry {
 /// - `team_ranges` / `team_tmpls`: flat CSR slice index keyed by canonical sorted 3-char team
 /// - `pair_ranges` / `pair_tmpls`: flat CSR slice index keyed by sorted 2-char pair (3 pairs/deck)
 /// - `team_marginals`: unweighted team-marginal card priors for `TeamDeckPrior`
+#[derive(Debug)]
 struct UniversalDeckLibrary {
     templates: Vec<[OfficialId; 30]>,
     template_weights: Vec<f32>,
@@ -602,6 +607,39 @@ struct UniversalDeckLibrary {
     pair_tmpls: Vec<u32>,
     pair_ranges: HashMap<[u32; 2], (u32, u32)>,
     team_marginals: HashMap<[u32; 3], TeamEntry>,
+    /// Normalized empirical card rates (copies per deck) from `live_meta.toml` + overlay,
+    /// sorted ascending by `OfficialId` for zero-support-free tech-tail / resonance repair.
+    live_meta_rates: Vec<(OfficialId, f32)>,
+}
+
+struct CachedUniversalLibrary {
+    overlay_path: Option<PathBuf>,
+    overlay_mtime_ns: u64,
+    lib: Arc<UniversalDeckLibrary>,
+}
+
+const OVERLAY_CHECK_INTERVAL_SECS: u64 = 60;
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn file_mtime_ns(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
+}
+
+fn configured_overlay_path() -> Option<PathBuf> {
+    let raw = std::env::var_os("RETAIM_LIVE_META_OVERLAY")?;
+    if raw.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
 }
 
 #[inline]
@@ -714,31 +752,6 @@ fn load_live_meta_pool() -> Option<DeckPool> {
     None
 }
 
-fn load_live_meta_overlay_pool() -> Option<DeckPool> {
-    let raw = std::env::var_os("RETAIM_LIVE_META_OVERLAY")?;
-    if raw.is_empty() {
-        return None;
-    }
-    let path = std::path::PathBuf::from(raw);
-    if !path.exists() {
-        eprintln!(
-            "[retaim-search] RETAIM_LIVE_META_OVERLAY not found: {}",
-            path.display()
-        );
-        return None;
-    }
-    match DeckPool::from_file(&REGISTRY_V2, &path) {
-        Ok(pool) => Some(pool),
-        Err(e) => {
-            eprintln!(
-                "[retaim-search] failed to load RETAIM_LIVE_META_OVERLAY {}: {e}",
-                path.display()
-            );
-            None
-        }
-    }
-}
-
 fn flatten_index<K: Eq + std::hash::Hash>(
     map: HashMap<K, Vec<u32>>,
 ) -> (Vec<u32>, HashMap<K, (u32, u32)>) {
@@ -753,148 +766,183 @@ fn flatten_index<K: Eq + std::hash::Hash>(
     (flat, ranges)
 }
 
-fn global_library() -> &'static UniversalDeckLibrary {
-    static LIB: OnceLock<UniversalDeckLibrary> = OnceLock::new();
-    LIB.get_or_init(|| {
-        let mut pool = load_universal_pool();
-        let mut seen_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])> = pool
-            .decks
-            .iter()
-            .map(|d| {
-                let mut cards = d.cards;
-                cards.sort_unstable();
-                (canonical_team_key(d.characters), cards)
-            })
-            .collect();
-        if let Some(live_pool) = load_live_meta_pool() {
-            for deck in live_pool.decks {
-                let mut cards = deck.cards;
-                cards.sort_unstable();
-                if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
-                    pool.decks.push(deck);
-                }
+fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLibrary>, u64, bool) {
+    let mut pool = load_universal_pool();
+    let mut seen_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])> = pool
+        .decks
+        .iter()
+        .map(|d| {
+            let mut cards = d.cards;
+            cards.sort_unstable();
+            (canonical_team_key(d.characters), cards)
+        })
+        .collect();
+    let mut live_counts: HashMap<OfficialId, u32> = HashMap::new();
+    let mut live_decks = 0u32;
+    if let Some(live_pool) = load_live_meta_pool() {
+        for deck in live_pool.decks {
+            live_decks = live_decks.saturating_add(1);
+            for &cid in &deck.cards {
+                *live_counts.entry(cid).or_insert(0) += 1;
+            }
+            let mut cards = deck.cards;
+            cards.sort_unstable();
+            if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+                pool.decks.push(deck);
             }
         }
-        if let Some(overlay_pool) = load_live_meta_overlay_pool() {
-            let mut added = 0usize;
-            for deck in overlay_pool.decks {
-                let mut cards = deck.cards;
-                cards.sort_unstable();
-                if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
-                    pool.decks.push(deck);
-                    added += 1;
-                }
-            }
-            if added > 0 {
-                eprintln!(
-                    "[retaim-search] loaded {added} unique overlay decks from RETAIM_LIVE_META_OVERLAY"
-                );
-            }
-        }
-        let sem_table = build_static_sem_table();
-        let mut card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])> =
-            HashMap::with_capacity(REGISTRY_V2.entities.len());
-        for (di, ed) in REGISTRY_V2.entities.iter().enumerate() {
-            if ed.official_id == 0 {
-                continue;
-            }
-            let bucket = threat_bucket_for_def(&REGISTRY_V2, di as u16).map(|b| b as u8);
-            let mut vec = [0.0f32; STATIC_SEM_DIM];
-            if let Some(&vid) = ENTITY_VOCAB_ID.get(di) {
-                let start = usize::from(vid) * STATIC_SEM_DIM;
-                if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
-                    let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
-                    if norm_sq > 1e-12 {
-                        let inv = norm_sq.sqrt().recip();
-                        for (dst, &v) in vec.iter_mut().zip(src.iter()) {
-                            *dst = v * inv;
+    }
+    let mut overlay_mtime_ns = 0u64;
+    let mut overlay_ok = true;
+    if let Some(path) = overlay_path {
+        overlay_mtime_ns = file_mtime_ns(path);
+        if path.exists() {
+            match DeckPool::from_file(&REGISTRY_V2, path) {
+                Ok(overlay_pool) => {
+                    let mut added = 0usize;
+                    for deck in overlay_pool.decks {
+                        live_decks = live_decks.saturating_add(1);
+                        for &cid in &deck.cards {
+                            *live_counts.entry(cid).or_insert(0) += 1;
                         }
+                        let mut cards = deck.cards;
+                        cards.sort_unstable();
+                        if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+                            pool.decks.push(deck);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        eprintln!(
+                            "[retaim-search] loaded {added} unique overlay decks from RETAIM_LIVE_META_OVERLAY"
+                        );
+                    }
+                }
+                Err(e) => {
+                    overlay_ok = false;
+                    eprintln!(
+                        "[retaim-search] failed to load RETAIM_LIVE_META_OVERLAY {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    let mut live_meta_rates: Vec<(OfficialId, f32)> = if live_decks > 0 {
+        let denom = live_decks as f32;
+        live_counts
+            .into_iter()
+            .map(|(oid, c)| (oid, (c as f32) / denom))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    live_meta_rates.sort_unstable_by_key(|&(oid, _)| oid);
+
+    let sem_table = build_static_sem_table();
+    let mut card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])> =
+        HashMap::with_capacity(REGISTRY_V2.entities.len());
+    for (di, ed) in REGISTRY_V2.entities.iter().enumerate() {
+        if ed.official_id == 0 {
+            continue;
+        }
+        let bucket = threat_bucket_for_def(&REGISTRY_V2, di as u16).map(|b| b as u8);
+        let mut vec = [0.0f32; STATIC_SEM_DIM];
+        if let Some(&vid) = ENTITY_VOCAB_ID.get(di) {
+            let start = usize::from(vid) * STATIC_SEM_DIM;
+            if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
+                let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
+                if norm_sq > 1e-12 {
+                    let inv = norm_sq.sqrt().recip();
+                    for (dst, &v) in vec.iter_mut().zip(src.iter()) {
+                        *dst = v * inv;
                     }
                 }
             }
-            card_sem.insert(ed.official_id, (bucket, vec));
         }
+        card_sem.insert(ed.official_id, (bucket, vec));
+    }
 
-        let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
-        let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
-        let mut template_bucket_counts: Vec<[u8; 32]> = Vec::with_capacity(pool.decks.len());
-        let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
-        let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
-        let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
-        let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
+    let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
+    let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
+    let mut template_bucket_counts: Vec<[u8; 32]> = Vec::with_capacity(pool.decks.len());
+    let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
+    let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
+    let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
+    let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
 
-        for deck in &pool.decks {
-            let ti = templates.len() as u32;
-            let mut sorted_cards = deck.cards;
-            sorted_cards.sort_unstable();
-            let mut bcnt = [0u8; 32];
-            for &cid in &sorted_cards {
-                if let Some(&(Some(b), _)) = card_sem.get(&cid)
-                    && usize::from(b) < 32
-                {
-                    bcnt[usize::from(b)] = bcnt[usize::from(b)].saturating_add(1);
-                }
-            }
-            templates.push(sorted_cards);
-            template_bucket_counts.push(bcnt);
-            let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
-                deck.weight
-            } else {
-                1.0
-            };
-            template_weights.push(dw);
-            pos_weights.push(dw);
-
-            let key = canonical_team_key(deck.characters);
-            raw_team_idx.entry(key).or_default().push(ti);
-
-            let pairs = canonical_pair_keys(key);
-            for (pi, &pair) in pairs.iter().enumerate() {
-                // Skip duplicate pair entries if a synthetic deck repeats a character.
-                if pairs[..pi].contains(&pair) {
-                    continue;
-                }
-                raw_pair_idx.entry(pair).or_default().push(ti);
-            }
-
-            let slot = raw_marginals
-                .entry(key)
-                .or_insert_with(|| (0, HashMap::new()));
-            slot.0 = slot.0.saturating_add(1);
-            for &cid in &deck.cards {
-                let e = slot.1.entry(cid).or_insert(0);
-                *e = e.saturating_add(1);
+    for deck in &pool.decks {
+        let ti = templates.len() as u32;
+        let mut sorted_cards = deck.cards;
+        sorted_cards.sort_unstable();
+        let mut bcnt = [0u8; 32];
+        for &cid in &sorted_cards {
+            if let Some(&(Some(b), _)) = card_sem.get(&cid)
+                && usize::from(b) < 32
+            {
+                bcnt[usize::from(b)] = bcnt[usize::from(b)].saturating_add(1);
             }
         }
-
-        let (team_tmpls, team_ranges) = flatten_index(raw_team_idx);
-        let (pair_tmpls, pair_ranges) = flatten_index(raw_pair_idx);
-
-        let mut team_marginals = HashMap::with_capacity(raw_marginals.len());
-        for (key, (n_decks, counts)) in raw_marginals {
-            let denom = (n_decks.max(1)) as f32;
-            let mut card_rates: Vec<(OfficialId, f32)> = counts
-                .into_iter()
-                .map(|(oid, c)| (oid, (c as f32) / denom))
-                .collect();
-            card_rates.sort_unstable_by_key(|&(oid, _)| oid);
-            team_marginals.insert(
-                key,
-                TeamEntry {
-                    n_decks: n_decks.min(u16::MAX as u32) as u16,
-                    card_rates,
-                },
-            );
-        }
-
-        pos_weights.sort_unstable_by(f32::total_cmp);
-        let median_weight = if pos_weights.is_empty() {
-            1.0
+        templates.push(sorted_cards);
+        template_bucket_counts.push(bcnt);
+        let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
+            deck.weight
         } else {
-            pos_weights[pos_weights.len() / 2].max(1e-4)
+            1.0
         };
+        template_weights.push(dw);
+        pos_weights.push(dw);
 
-        UniversalDeckLibrary {
+        let key = canonical_team_key(deck.characters);
+        raw_team_idx.entry(key).or_default().push(ti);
+
+        let pairs = canonical_pair_keys(key);
+        for (pi, &pair) in pairs.iter().enumerate() {
+            if pairs[..pi].contains(&pair) {
+                continue;
+            }
+            raw_pair_idx.entry(pair).or_default().push(ti);
+        }
+
+        let slot = raw_marginals
+            .entry(key)
+            .or_insert_with(|| (0, HashMap::new()));
+        slot.0 = slot.0.saturating_add(1);
+        for &cid in &deck.cards {
+            let e = slot.1.entry(cid).or_insert(0);
+            *e = e.saturating_add(1);
+        }
+    }
+
+    let (team_tmpls, team_ranges) = flatten_index(raw_team_idx);
+    let (pair_tmpls, pair_ranges) = flatten_index(raw_pair_idx);
+
+    let mut team_marginals = HashMap::with_capacity(raw_marginals.len());
+    for (key, (n_decks, counts)) in raw_marginals {
+        let denom = (n_decks.max(1)) as f32;
+        let mut card_rates: Vec<(OfficialId, f32)> = counts
+            .into_iter()
+            .map(|(oid, c)| (oid, (c as f32) / denom))
+            .collect();
+        card_rates.sort_unstable_by_key(|&(oid, _)| oid);
+        team_marginals.insert(
+            key,
+            TeamEntry {
+                n_decks: n_decks.min(u16::MAX as u32) as u16,
+                card_rates,
+            },
+        );
+    }
+
+    pos_weights.sort_unstable_by(f32::total_cmp);
+    let median_weight = if pos_weights.is_empty() {
+        1.0
+    } else {
+        pos_weights[pos_weights.len() / 2].max(1e-4)
+    };
+
+    (
+        Arc::new(UniversalDeckLibrary {
             templates,
             template_weights,
             template_bucket_counts,
@@ -905,8 +953,73 @@ fn global_library() -> &'static UniversalDeckLibrary {
             pair_tmpls,
             pair_ranges,
             team_marginals,
-        }
+            live_meta_rates,
+        }),
+        overlay_mtime_ns,
+        overlay_ok,
+    )
+}
+
+fn global_library_cache() -> &'static RwLock<CachedUniversalLibrary> {
+    static LIB: OnceLock<RwLock<CachedUniversalLibrary>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let overlay_path = configured_overlay_path();
+        let (lib, overlay_mtime_ns, _overlay_ok) = build_universal_library(overlay_path.as_deref());
+        RwLock::new(CachedUniversalLibrary {
+            overlay_path,
+            overlay_mtime_ns,
+            lib,
+        })
     })
+}
+
+fn maybe_reload_library_from_cache(
+    cache: &RwLock<CachedUniversalLibrary>,
+) -> Option<Arc<UniversalDeckLibrary>> {
+    let (path_opt, known_mtime) = {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        (guard.overlay_path.clone(), guard.overlay_mtime_ns)
+    };
+    let path = path_opt?;
+    let cur_mtime = file_mtime_ns(&path);
+    if cur_mtime == 0 || cur_mtime == known_mtime {
+        return None;
+    }
+    // Rebuild completely outside the write lock to avoid blocking live search threads.
+    // Fail-closed: preserve previous valid `Arc<UniversalDeckLibrary>` on parse error.
+    let (rebuilt, new_mtime, overlay_ok) = build_universal_library(Some(path.as_path()));
+    if !overlay_ok {
+        return None;
+    }
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    guard.lib = Arc::clone(&rebuilt);
+    guard.overlay_mtime_ns = new_mtime;
+    Some(rebuilt)
+}
+
+fn global_library() -> Arc<UniversalDeckLibrary> {
+    static LAST_CHECK_SECS: AtomicU64 = AtomicU64::new(0);
+    let cache = global_library_cache();
+    let now = current_unix_secs();
+    let prev = LAST_CHECK_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) >= OVERLAY_CHECK_INTERVAL_SECS
+        && LAST_CHECK_SECS
+            .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        && let Some(rebuilt) = maybe_reload_library_from_cache(cache)
+    {
+        return rebuilt;
+    }
+    Arc::clone(&cache.read().unwrap_or_else(|e| e.into_inner()).lib)
+}
+
+#[allow(dead_code)]
+fn load_live_meta_overlay_pool() -> Option<DeckPool> {
+    let path = configured_overlay_path()?;
+    if !path.exists() {
+        return None;
+    }
+    DeckPool::from_file(&REGISTRY_V2, &path).ok()
 }
 
 /// Entry describing remaining legal copies of one obtainable action card for coherent sampling.
@@ -933,6 +1046,9 @@ struct MpsBlendState {
 /// that respects max-copy limits, the Arcane Legend cap, and exact `remaining_budget`.
 #[derive(Clone, Debug)]
 pub struct OppDeckPosterior {
+    /// Snapshot of the deck library that produced `candidates` indices (`ti`), preventing
+    /// out-of-bounds / silent deck corruption if `RETAIM_LIVE_META_OVERLAY` reloads mid-move.
+    lib: Arc<UniversalDeckLibrary>,
     /// Top-K `(template_idx, normalized_prob)` pairs summing to `1.0` (empty if no template matched).
     candidates: Vec<(u32, f32)>,
     /// Publicly seen initial-deck card counts, sorted ascending by `OfficialId`.
@@ -1078,7 +1194,7 @@ impl OppDeckPosterior {
                         if rem == 0 {
                             continue;
                         }
-                        let sim = card_functional_sim(lib, exc_oid, cand_oid);
+                        let sim = card_functional_sim(&lib, exc_oid, cand_oid);
                         if sim > best_sim {
                             best_sim = sim;
                             best_idx = Some(ui);
@@ -1139,6 +1255,7 @@ impl OppDeckPosterior {
 
         if scored.is_empty() {
             return Self {
+                lib,
                 candidates: Vec::new(),
                 seen_counts: merged_seen,
                 legend_already_seen,
@@ -1181,6 +1298,7 @@ impl OppDeckPosterior {
         }
 
         Self {
+            lib,
             candidates: weights,
             seen_counts: merged_seen,
             legend_already_seen,
@@ -1410,7 +1528,7 @@ impl OppDeckPosterior {
         if m < 2 {
             return;
         }
-        let lib = global_library();
+        let lib = &self.lib;
         let mut seen_bucket_counts = [0u8; 32];
         for &(oid, cnt) in &self.seen_counts {
             if let Some(&(Some(b), _)) = lib.card_sem.get(&oid)
@@ -1547,7 +1665,7 @@ impl OppDeckPosterior {
         if self.candidates.is_empty() {
             return None;
         }
-        let lib = global_library();
+        let lib = &self.lib;
         let mut exp_copies = 0.0f32;
         for &(ti, prob) in &self.candidates {
             let c = count_in_template(&lib.templates[ti as usize], official_id);
@@ -1666,7 +1784,8 @@ impl OppDeckPosterior {
                 }
             }
 
-            let tmpl = &global_library().templates[chosen_ti as usize];
+            let lib = &self.lib;
+            let tmpl = &lib.templates[chosen_ti as usize];
             let mut tmpl_rem: Vec<(OfficialId, usize)> = Vec::with_capacity(30);
             let mut prev_oid = 0u32;
             let mut skipped_for_prev = 0u8;
@@ -1692,36 +1811,174 @@ impl OppDeckPosterior {
                 }
             }
 
-            if let Some(bw) = belief_hand_weights
-                && bw.len() == avail.len()
-            {
-                // Higher belief weight -> smaller exponential key -> placed earlier in `out` (opp hand).
-                let mut keyed: Vec<(f32, OfficialId, usize)> = Vec::with_capacity(tmpl_rem.len());
-                for (oid, ai) in tmpl_rem {
-                    let w = bw[ai].clamp(0.5, 1.5);
-                    let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
-                    let key = -u_k.ln() / w;
-                    keyed.push((key, oid, ai));
+            // Pair-fallback resonance repair & live-meta tech tail:
+            // When templates came from 2-char pair fallback (`!is_exact`), mismatched 3rd characters
+            // suppress newly-legal Element/Faction resonances and zero-support live-meta Arcane
+            // Legends (e.g. `330015`, `331807` on `叶莉仆`). Reserve up to ~12% of unseen slots for
+            // team-eligible live-meta tech & missing resonance cards, then mix them across the FULL
+            // combined deck before belief-ordering / shuffling so injected cards are never pinned
+            // into `out[0..target_tech]` (opponent hand). Exact-team sampling stays bit-identical.
+            let mut pair_injected: Vec<(OfficialId, usize)> = Vec::new();
+            if self.used_pair_fallback && remaining_budget >= 4 && !lib.live_meta_rates.is_empty() {
+                let target_tech = ((remaining_budget as f32) * 0.12).round().max(1.0) as usize;
+                let mut res_injected = 0usize;
+                let mut res_candidates: Vec<(f32, OfficialId, usize)> = Vec::new();
+                for (ai, slot) in avail.iter().enumerate() {
+                    if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                        continue;
+                    }
+                    let is_res = card_required_element(slot.official_id).is_some()
+                        || card_required_char_tag(slot.official_id).is_some();
+                    if is_res && !tmpl_rem.iter().any(|&(oid, _)| oid == slot.official_id) {
+                        let live_r = lib
+                            .live_meta_rates
+                            .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                            .map_or(0.0, |i| lib.live_meta_rates[i].1);
+                        let w = (slot.weight + live_r * 2.0).max(0.05);
+                        let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                        res_candidates.push((-u_k.ln() / w, slot.official_id, ai));
+                    }
                 }
-                keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-                tmpl_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
-            } else {
-                // Shuffle template remainder before truncating so every unseen copy has equal chance.
-                rng.shuffle(&mut tmpl_rem);
+                res_candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                let max_res = (target_tech / 2).clamp(1, 2);
+                for (_, oid, ai) in res_candidates {
+                    if res_injected >= max_res || pair_injected.len() >= remaining_budget {
+                        break;
+                    }
+                    if avail[ai].is_legend && legend_taken {
+                        continue;
+                    }
+                    let u_take = (rng.next_u32() as f32) / 2_147_483_647.0;
+                    if u_take < 0.45 && avail[ai].rem_copies > 0 {
+                        avail[ai].rem_copies -= 1;
+                        if avail[ai].is_legend {
+                            legend_taken = true;
+                        }
+                        pair_injected.push((oid, ai));
+                        res_injected += 1;
+                    }
+                }
+                let tech_cap = target_tech.saturating_sub(res_injected);
+                let mut pair_tech_slots = 0usize;
+                if tech_cap > 0 && pair_injected.len() < remaining_budget {
+                    let mut tech_keyed: Vec<(f32, OfficialId, usize, bool)> = Vec::new();
+                    for &(oid, rate) in &lib.live_meta_rates {
+                        if rate <= 0.0 {
+                            continue;
+                        }
+                        if let Some(&ai) = avail_idx.get(&oid) {
+                            let slot = avail[ai];
+                            if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                                continue;
+                            }
+                            if !tmpl_rem.iter().any(|&(t_oid, _)| t_oid == oid) {
+                                let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                                tech_keyed.push((
+                                    -u_k.ln() / rate.max(1e-4),
+                                    oid,
+                                    ai,
+                                    slot.is_legend,
+                                ));
+                            }
+                        }
+                    }
+                    tech_keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    for (_, oid, ai, is_leg) in tech_keyed {
+                        if pair_tech_slots >= tech_cap || pair_injected.len() >= remaining_budget {
+                            break;
+                        }
+                        if is_leg && legend_taken {
+                            continue;
+                        }
+                        if avail[ai].rem_copies > 0 {
+                            avail[ai].rem_copies -= 1;
+                            if is_leg {
+                                legend_taken = true;
+                            }
+                            pair_injected.push((oid, ai));
+                            pair_tech_slots += 1;
+                        }
+                    }
+                }
             }
-            for (oid, ai) in tmpl_rem {
-                if out.len() >= remaining_budget {
-                    break;
+
+            if !pair_injected.is_empty() {
+                rng.shuffle(&mut tmpl_rem);
+                let tmpl_budget = remaining_budget.saturating_sub(pair_injected.len());
+                let mut combined: Vec<(OfficialId, usize)> = Vec::with_capacity(remaining_budget);
+                for (oid, ai) in tmpl_rem {
+                    if combined.len() >= tmpl_budget {
+                        break;
+                    }
+                    let slot = &mut avail[ai];
+                    if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                        continue;
+                    }
+                    slot.rem_copies -= 1;
+                    if slot.is_legend {
+                        legend_taken = true;
+                    }
+                    combined.push((oid, ai));
                 }
-                let slot = &mut avail[ai];
-                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
-                    continue;
+                combined.extend(pair_injected);
+                if let Some(bw) = belief_hand_weights
+                    && bw.len() == avail.len()
+                {
+                    let mut keyed: Vec<(f32, OfficialId)> = Vec::with_capacity(combined.len());
+                    for (oid, ai) in combined {
+                        let w = bw[ai].clamp(0.5, 1.5);
+                        let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                        keyed.push((-u_k.ln() / w, oid));
+                    }
+                    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    for (_, oid) in keyed {
+                        if out.len() >= remaining_budget {
+                            break;
+                        }
+                        out.push(oid);
+                    }
+                } else {
+                    rng.shuffle(&mut combined);
+                    for (oid, _) in combined {
+                        if out.len() >= remaining_budget {
+                            break;
+                        }
+                        out.push(oid);
+                    }
                 }
-                slot.rem_copies -= 1;
-                if slot.is_legend {
-                    legend_taken = true;
+            } else {
+                if let Some(bw) = belief_hand_weights
+                    && bw.len() == avail.len()
+                {
+                    // Higher belief weight -> smaller exponential key -> placed earlier in `out` (opp hand).
+                    let mut keyed: Vec<(f32, OfficialId, usize)> =
+                        Vec::with_capacity(tmpl_rem.len());
+                    for (oid, ai) in tmpl_rem {
+                        let w = bw[ai].clamp(0.5, 1.5);
+                        let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                        let key = -u_k.ln() / w;
+                        keyed.push((key, oid, ai));
+                    }
+                    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    tmpl_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
+                } else {
+                    // Shuffle template remainder before truncating so every unseen copy has equal chance.
+                    rng.shuffle(&mut tmpl_rem);
                 }
-                out.push(oid);
+                for (oid, ai) in tmpl_rem {
+                    if out.len() >= remaining_budget {
+                        break;
+                    }
+                    let slot = &mut avail[ai];
+                    if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                        continue;
+                    }
+                    slot.rem_copies -= 1;
+                    if slot.is_legend {
+                        legend_taken = true;
+                    }
+                    out.push(oid);
+                }
             }
         }
 
@@ -1776,32 +2033,38 @@ impl OppDeckPosterior {
 /// Pre-looked-up smoothed unweighted team-marginal card prior for one opponent team.
 /// Strictly public (depends ONLY on the 3 visible opponent characters).
 pub struct TeamDeckPrior {
-    entry: Option<&'static TeamEntry>,
+    lib: Arc<UniversalDeckLibrary>,
+    team_key: [u32; 3],
 }
 
 impl TeamDeckPrior {
     #[inline]
     pub fn lookup(team_char_ids: [u32; 3]) -> Self {
-        let key = canonical_team_key(team_char_ids);
-        let entry = global_library().team_marginals.get(&key);
-        Self { entry }
+        let team_key = canonical_team_key(team_char_ids);
+        let lib = global_library();
+        Self { lib, team_key }
+    }
+
+    #[inline]
+    fn entry(&self) -> Option<&TeamEntry> {
+        self.lib.team_marginals.get(&self.team_key)
     }
 
     #[inline]
     pub fn n_templates(&self) -> u16 {
-        self.entry.map_or(0, |e| e.n_decks)
+        self.entry().map_or(0, |e| e.n_decks)
     }
 
     #[inline]
     pub fn fallback_used(&self) -> bool {
-        self.entry.is_none()
+        self.entry().is_none()
     }
 
     /// Conjugate Empirical-Bayes blended prior: `w_team * team_U + (1 - w_team) * global_raw`
     /// where `w_team = min(0.90, n / (n + 4))`, eliminating the old `n=1 => 0.85` cliff.
     #[inline]
     pub fn card_prior(&self, official_id: OfficialId) -> f32 {
-        if let Some(entry) = self.entry {
+        if let Some(entry) = self.entry() {
             let team_rate = entry
                 .card_rates
                 .binary_search_by_key(&official_id, |&(id, _)| id)
@@ -2178,6 +2441,7 @@ mod tests {
 
         // Verify fallback sampling rate strictly increases for burst staples when no template matches.
         let synthetic_post_0 = OppDeckPosterior {
+            lib: global_library(),
             candidates: Vec::new(),
             seen_counts: Vec::new(),
             legend_already_seen: false,
@@ -2357,14 +2621,14 @@ mod tests {
         let lib = global_library();
         // Compare two food cards (333002 Sweet Madame vs 333003 Lotus Flower Crisp) against
         // a weapon card (311101) — functional OT similarity must rank food-food strictly higher.
-        let sim_food = card_functional_sim(lib, 333002, 333003);
-        let sim_cross = card_functional_sim(lib, 333002, 311101);
+        let sim_food = card_functional_sim(&lib, 333002, 333003);
+        let sim_cross = card_functional_sim(&lib, 333002, 311101);
         assert!(
             sim_food > sim_cross,
             "expected food-food OT sim ({sim_food}) > food-weapon ({sim_cross})"
         );
         // Self-similarity is exactly 1.0 and penalty discount stays bounded in `[0.35, 1.0] * base`.
-        assert!((card_functional_sim(lib, 333002, 333002) - 1.0).abs() < 1e-6);
+        assert!((card_functional_sim(&lib, 333002, 333002) - 1.0).abs() < 1e-6);
         let discounted = TECH_SWAP_LOG_PENALTY * (1.0 - OT_SIM_MAX_DISCOUNT * sim_food);
         assert!(discounted > TECH_SWAP_LOG_PENALTY && discounted < 0.0);
     }
@@ -2769,6 +3033,135 @@ mod tests {
             "  top-1 recall    : old={:.4} ({old_top1_exact}/{total_unseen_evals}) vs new={:.4} ({new_top1_exact}/{total_unseen_evals})",
             old_nll / total_cases.max(1) as f64,
             new_nll / total_cases.max(1) as f64,
+        );
+    }
+
+    #[test]
+    fn overlay_hot_reload_swaps_arc_when_mtime_changes() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "retaim_overlay_reload_{}_{}",
+            std::process::id(),
+            current_unix_secs()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let overlay_path = tmp_dir.join("overlay.toml");
+
+        let live = load_live_meta_pool().expect("live_meta.toml must exist");
+        let base_deck = &live.decks[0];
+        let code =
+            retaim_core::share_code::encode_share_code(&base_deck.characters, &base_deck.cards)
+                .expect("encode share code");
+
+        let initial_toml =
+            format!("[[deck]]\nname = \"base\"\nshare_code = \"{code}\"\nweight = 1.0\n");
+        std::fs::write(&overlay_path, &initial_toml).expect("write initial overlay");
+        let (init_lib, init_mtime, init_ok) = build_universal_library(Some(&overlay_path));
+        assert!(init_ok);
+        let cache = RwLock::new(CachedUniversalLibrary {
+            overlay_path: Some(overlay_path.clone()),
+            overlay_mtime_ns: init_mtime,
+            lib: init_lib,
+        });
+
+        // Unchanged mtime -> no reload.
+        assert!(maybe_reload_library_from_cache(&cache).is_none());
+
+        // Write updated deck with a distinct legal card count and ensure mtime advances.
+        let mut alt_deck = base_deck.clone();
+        // Swap an obtainable card into a copy of another legal deck from live_meta if available.
+        if let Some(other) = live
+            .decks
+            .iter()
+            .find(|d| d.characters != base_deck.characters)
+        {
+            alt_deck = other.clone();
+        }
+        let code2 =
+            retaim_core::share_code::encode_share_code(&alt_deck.characters, &alt_deck.cards)
+                .expect("encode share code 2");
+        let updated_toml = format!(
+            "[[deck]]\nname = \"base\"\nshare_code = \"{code}\"\nweight = 1.0\n\
+             [[deck]]\nname = \"added\"\nshare_code = \"{code2}\"\nweight = 2.0\n"
+        );
+        // Ensure filesystem mtime granularity advances reliably.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&overlay_path, &updated_toml).expect("write updated overlay");
+        let new_mtime = file_mtime_ns(&overlay_path);
+        if new_mtime == init_mtime {
+            cache.write().unwrap().overlay_mtime_ns = init_mtime.saturating_sub(1);
+        }
+        let reloaded = maybe_reload_library_from_cache(&cache);
+        assert!(
+            reloaded.is_some(),
+            "mtime bump must trigger Arc library reload"
+        );
+        let reloaded_arc = reloaded.unwrap();
+        assert!(maybe_reload_library_from_cache(&cache).is_none());
+
+        // Corrupt overlay write -> fail-closed: preserve previous valid Arc & mtime.
+        let prev_mtime = cache.read().unwrap().overlay_mtime_ns;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&overlay_path, "<<<NOT VALID TOML>>>").expect("write corrupt overlay");
+        let corrupt_mtime = file_mtime_ns(&overlay_path);
+        if corrupt_mtime == prev_mtime {
+            cache.write().unwrap().overlay_mtime_ns = prev_mtime.saturating_sub(1);
+        }
+        assert!(
+            maybe_reload_library_from_cache(&cache).is_none(),
+            "corrupt overlay reload must fail closed"
+        );
+        assert!(
+            Arc::ptr_eq(&cache.read().unwrap().lib, &reloaded_arc),
+            "corrupt overlay reload must preserve previous valid Arc<UniversalDeckLibrary>"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn pair_fallback_yelipu_samples_legal_nodkrai_resonance_and_live_meta_tech() {
+        let team = [1314u32, 1612, 1614]; // 叶莉仆 (Arlecchino + Illuga + Linnea)
+        let mut post = OppDeckPosterior::from_evidence(team, &[]);
+        // Force pair-fallback behavior explicitly for this regression check even after
+        // future live_meta updates add exact templates for [1314, 1612, 1614].
+        post.used_pair_fallback = true;
+        let legal_pool = build_test_legal_pool(team, &[], false);
+        let mut rng = MinStdRng::new(20261224);
+        let mut seen_331807 = 0usize;
+        let mut seen_330015 = 0usize;
+        let mut tech_in_hand4 = 0usize;
+        let mut tech_in_pile = 0usize;
+        for _ in 0..256 {
+            let deck = post.sample_coherent_deck(30, &legal_pool, false, &mut rng);
+            assert_eq!(deck.len(), 30);
+            if let Some(pos) = deck.iter().position(|&id| id == 331807) {
+                seen_331807 += 1;
+                if pos < 4 {
+                    tech_in_hand4 += 1;
+                } else {
+                    tech_in_pile += 1;
+                }
+            }
+            if let Some(pos) = deck.iter().position(|&id| id == 330015) {
+                seen_330015 += 1;
+                if pos < 4 {
+                    tech_in_hand4 += 1;
+                } else {
+                    tech_in_pile += 1;
+                }
+            }
+        }
+        assert!(
+            seen_331807 > 0,
+            "pair-fallback repair must give Nod-Krai resonance 331807 non-zero support on [1314, 1612, 1614]"
+        );
+        assert!(
+            seen_330015 > 0,
+            "live-meta tech tail must give 330015 non-zero support on [1314, 1612, 1614]"
+        );
+        assert!(
+            tech_in_pile > tech_in_hand4,
+            "injected pair-fallback cards must be shuffled across the deck, not pinned in out[0..4] (hand4={tech_in_hand4}, pile={tech_in_pile})"
         );
     }
 }

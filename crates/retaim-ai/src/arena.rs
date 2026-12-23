@@ -27,7 +27,9 @@ use serde_json::json;
 use crate::checkpoint::argmax_masked;
 use crate::inference::{DirectEvaluator, SearchEvaluator};
 use crate::model_v7::BurnSearchModel;
-use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence_eval};
+use crate::search_nn::{
+    BeliefSearchConfig, MatchEvalCache, belief_puct_search_detailed_masked_with_evidence_eval_cache,
+};
 
 const MAX_STEPS_PER_GAME: u32 = 1200;
 const ECE_BINS: usize = 10;
@@ -190,6 +192,7 @@ pub struct ArenaConfig {
     pub precision: Option<String>,
     pub no_ledger: bool,
     pub native_metal: bool,
+    pub workers: usize,
 }
 
 fn compile_time_backend() -> &'static str {
@@ -332,8 +335,10 @@ pub struct ArenaReport {
     pub draws: usize,
     pub a_score: f64,
     pub wilson_ci_95: (f64, f64),
+    pub paired_score_ci_95: (f64, f64),
     pub elo_delta: f64,
     pub elo_ci_95: (f64, f64),
+    pub paired_elo_ci_95: (f64, f64),
     pub a_seat0_score: f64,
     pub a_seat1_score: f64,
     pub pairs: PairStats,
@@ -374,6 +379,33 @@ pub fn wilson_ci_95(score_sum: f64, n: usize) -> (f64, f64) {
         (center - half).clamp(0.0, 1.0),
         (center + half).clamp(0.0, 1.0),
     )
+}
+
+/// Paired-mirror 95% confidence interval computed from empirical variance of pair mean scores
+/// `D_k = (s_{k,0} + s_{k,1}) / 2 in [0, 1]`. Recovers the true statistical power when `1-1`
+/// splits dominate (`1.56x` at 68% splits, `4.0x` at 87.5% splits). Falls back to Wilson 95% CI
+/// when empirical pair variance is zero (e.g., all pairs `2-0` or all `1-1`).
+pub fn paired_score_ci_95(pair_means: &[f64]) -> (f64, f64) {
+    let m = pair_means.len();
+    if m < 2 {
+        return (0.0, 1.0);
+    }
+    let mean = pair_means.iter().sum::<f64>() / (m as f64);
+    let var = pair_means
+        .iter()
+        .map(|&d| {
+            let diff = d - mean;
+            diff * diff
+        })
+        .sum::<f64>()
+        / ((m - 1) as f64);
+    if var == 0.0 {
+        let score_sum = 2.0 * pair_means.iter().sum::<f64>();
+        return wilson_ci_95(score_sum, 2 * m);
+    }
+    let se = (var / (m as f64)).sqrt();
+    let half = WILSON_Z_95 * se;
+    ((mean - half).clamp(0.0, 1.0), (mean + half).clamp(0.0, 1.0))
 }
 
 /// Convert expected score `p in [0, 1]` to Elo difference, clamping extremes to `±1e-4`.
@@ -457,12 +489,13 @@ fn choose_action<E: SearchEvaluator>(
     raw_tactical: bool,
     move_seed: u32,
     scratch: &mut MoveScratch,
+    eval_cache: Option<&mut MatchEvalCache>,
 ) -> (usize, Option<f32>) {
     if let Some(scfg) = search_cfg {
         let deadline = scfg
             .deadline_ms
             .map(|ms| Instant::now() + Duration::from_millis(ms));
-        let dec = belief_puct_search_detailed_masked_with_evidence_eval(
+        let dec = belief_puct_search_detailed_masked_with_evidence_eval_cache(
             &REGISTRY_V2,
             game,
             eval,
@@ -471,6 +504,7 @@ fn choose_action<E: SearchEvaluator>(
             deadline,
             None,
             None,
+            eval_cache,
         );
         let bits = game.legal_action_bits(&REGISTRY_V2);
         expand_bits_to_bool(bits, &mut scratch.mask_bool);
@@ -551,6 +585,9 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
     let mut moves_b = 0u64;
     let mut ns_a = 0u128;
     let mut ns_b = 0u128;
+    // Independent per-game eval caches (never shared across Side A and Side B).
+    let mut cache_a = scfg_a.map(|_| MatchEvalCache::with_capacity(2048));
+    let mut cache_b = scfg_b.map(|_| MatchEvalCache::with_capacity(2048));
 
     while !game.state.is_terminal() && step_i < MAX_STEPS_PER_GAME {
         let actor = game.state.current_actor().unwrap_or(0);
@@ -562,9 +599,25 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
             .wrapping_add(1);
         let t0 = Instant::now();
         let (chosen_idx, p_win) = if is_a {
-            choose_action(&game, eval_a, scfg_a, raw_tactical_a, move_seed, scratch)
+            choose_action(
+                &game,
+                eval_a,
+                scfg_a,
+                raw_tactical_a,
+                move_seed,
+                scratch,
+                cache_a.as_mut(),
+            )
         } else {
-            choose_action(&game, eval_b, scfg_b, raw_tactical_b, move_seed, scratch)
+            choose_action(
+                &game,
+                eval_b,
+                scfg_b,
+                raw_tactical_b,
+                move_seed,
+                scratch,
+                cache_b.as_mut(),
+            )
         };
         let dt = t0.elapsed().as_nanos();
         if is_a {
@@ -631,6 +684,226 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
     deck_pool_a: Option<&DeckPool>,
     deck_pool_b: Option<&DeckPool>,
 ) -> ArenaReport {
+    run_arena_inner(
+        cfg,
+        eval_a,
+        eval_b,
+        deck_pool,
+        deck_pool_a,
+        deck_pool_b,
+        None,
+    )
+}
+
+/// Multi-threaded backend-agnostic paired-mirror arena evaluation over `Sync` evaluators
+/// (e.g., `InferenceClient` backed by `InferenceServer`). NEVER pass `!Sync` `MetalBatchEvaluator`
+/// directly across threads.
+pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + Sync>(
+    cfg: &ArenaConfig,
+    eval_a: &EA,
+    eval_b: &EB,
+    deck_pool: &DeckPool,
+    deck_pool_a: Option<&DeckPool>,
+    deck_pool_b: Option<&DeckPool>,
+) -> ArenaReport {
+    let w = cfg.workers.max(1);
+    let num_pairs = cfg.num_games.div_ceil(2);
+    let effective_w = w.min(num_pairs.max(1));
+    if effective_w <= 1 {
+        return run_arena_inner(
+            cfg,
+            eval_a,
+            eval_b,
+            deck_pool,
+            deck_pool_a,
+            deck_pool_b,
+            None,
+        );
+    }
+    let mt_exec = |schedules: &[(
+        retaim_core::deck_pool::OwnedDeckSpec,
+        retaim_core::deck_pool::OwnedDeckSpec,
+        u32,
+    )],
+                   asymmetric_decks: bool,
+                   scfg_a: Option<&BeliefSearchConfig>,
+                   scfg_b: Option<&BeliefSearchConfig>| {
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let done_pairs = std::sync::atomic::AtomicUsize::new(0);
+        let live_w = std::sync::atomic::AtomicUsize::new(0);
+        let live_l = std::sync::atomic::AtomicUsize::new(0);
+        let live_d = std::sync::atomic::AtomicUsize::new(0);
+        let live_2_0 = std::sync::atomic::AtomicUsize::new(0);
+        let live_1_1 = std::sync::atomic::AtomicUsize::new(0);
+        let live_0_2 = std::sync::atomic::AtomicUsize::new(0);
+        let t_mt = Instant::now();
+        let total_pairs_mt = schedules.len();
+        let raw_t_a = cfg.side_a.raw_tactical;
+        let raw_t_b = cfg.side_b.raw_tactical;
+        let mut sorted: Vec<_> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(effective_w);
+            for _ in 0..effective_w {
+                let next_idx_ref = &next_idx;
+                let done_pairs_ref = &done_pairs;
+                let live_w_ref = &live_w;
+                let live_l_ref = &live_l;
+                let live_d_ref = &live_d;
+                let live_2_0_ref = &live_2_0;
+                let live_1_1_ref = &live_1_1;
+                let live_0_2_ref = &live_0_2;
+                handles.push(s.spawn(move || {
+                    let mut scratch = MoveScratch::new();
+                    let mut preds_a = Vec::with_capacity(64);
+                    let mut preds_b = Vec::with_capacity(64);
+                    let mut local = Vec::new();
+                    loop {
+                        let pair_idx =
+                            next_idx_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if pair_idx >= schedules.len() {
+                            break;
+                        }
+                        let (da, db, game_seed) = &schedules[pair_idx];
+                        let mut outs = [GameOutcome::Draw; 2];
+                        let mut l_rounds = 0u64;
+                        let mut l_ma = 0u64;
+                        let mut l_mb = 0u64;
+                        let mut l_na = 0u128;
+                        let mut l_nb = 0u128;
+                        let mut l_cal_a = CalibrationAccum::default();
+                        let mut l_cal_b = CalibrationAccum::default();
+                        for (seat_idx, slot) in outs.iter_mut().enumerate() {
+                            let a_seat = seat_idx as u8;
+                            let (d0, d1) = if asymmetric_decks && seat_idx == 1 {
+                                (db, da)
+                            } else {
+                                (da, db)
+                            };
+                            let (outcome, round, ma, mb, tna, tnb) = play_single_game(
+                                eval_a,
+                                eval_b,
+                                scfg_a,
+                                scfg_b,
+                                raw_t_a,
+                                raw_t_b,
+                                d0,
+                                d1,
+                                *game_seed,
+                                a_seat,
+                                &mut scratch,
+                                &mut preds_a,
+                                &mut preds_b,
+                            );
+                            *slot = outcome;
+                            l_rounds = l_rounds.saturating_add(u64::from(round));
+                            l_ma = l_ma.saturating_add(ma);
+                            l_mb = l_mb.saturating_add(mb);
+                            l_na = l_na.saturating_add(tna);
+                            l_nb = l_nb.saturating_add(tnb);
+                            let ya = outcome.score_a() as f32;
+                            l_cal_a.flush_game(&preds_a, ya);
+                            l_cal_b.flush_game(&preds_b, 1.0 - ya);
+                        }
+                        for &o in &outs {
+                            match o {
+                                GameOutcome::WinA => {
+                                    live_w_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                GameOutcome::LossA => {
+                                    live_l_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                GameOutcome::Draw => {
+                                    live_d_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        match (outs[0], outs[1]) {
+                            (GameOutcome::WinA, GameOutcome::WinA) => {
+                                live_2_0_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            (GameOutcome::LossA, GameOutcome::LossA) => {
+                                live_0_2_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            _ => {
+                                live_1_1_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                        let done =
+                            done_pairs_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if done.is_multiple_of(8) && done < total_pairs_mt {
+                            let w = live_w_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let l = live_l_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let d = live_d_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let p20 = live_2_0_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let p11 = live_1_1_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let p02 = live_0_2_ref.load(std::sync::atomic::Ordering::Relaxed);
+                            let games = w + l + d;
+                            let pct = ((w as f64 + 0.5 * d as f64) / (games.max(1) as f64)) * 100.0;
+                            println!(
+                                "[Arena] progress {done}/{total_pairs_mt} pairs ({games} games) | A: {w}W-{l}L-{d}D ({pct:.1}%) | pairs {p20}-{p11}-{p02} | {:.1}s",
+                                t_mt.elapsed().as_secs_f64()
+                            );
+                            let _ = std::io::stdout().flush();
+                        }
+                        local.push((
+                            pair_idx, outs, l_rounds, l_ma, l_mb, l_na, l_nb, l_cal_a, l_cal_b,
+                        ));
+                    }
+                    local
+                }));
+            }
+            let mut merged = Vec::with_capacity(schedules.len());
+            for h in handles {
+                merged.extend(h.join().expect("arena worker thread panicked"));
+            }
+            merged
+        });
+        sorted.sort_unstable_by_key(|r| r.0);
+        sorted
+    };
+    run_arena_inner(
+        cfg,
+        eval_a,
+        eval_b,
+        deck_pool,
+        deck_pool_a,
+        deck_pool_b,
+        Some(&mt_exec),
+    )
+}
+
+type MtPairResult = (
+    usize,
+    [GameOutcome; 2],
+    u64,
+    u64,
+    u64,
+    u128,
+    u128,
+    CalibrationAccum,
+    CalibrationAccum,
+);
+
+#[allow(clippy::type_complexity)]
+fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
+    cfg: &ArenaConfig,
+    eval_a: &EA,
+    eval_b: &EB,
+    deck_pool: &DeckPool,
+    deck_pool_a: Option<&DeckPool>,
+    deck_pool_b: Option<&DeckPool>,
+    mt_runner: Option<
+        &dyn Fn(
+            &[(
+                retaim_core::deck_pool::OwnedDeckSpec,
+                retaim_core::deck_pool::OwnedDeckSpec,
+                u32,
+            )],
+            bool,
+            Option<&BeliefSearchConfig>,
+            Option<&BeliefSearchConfig>,
+        ) -> Vec<MtPairResult>,
+    >,
+) -> ArenaReport {
     let num_pairs = cfg.num_games.div_ceil(2);
     let total_games = num_pairs * 2;
     let scfg_a = cfg.side_a.to_belief_search_config();
@@ -638,11 +911,31 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
     let asymmetric_decks = deck_pool_a.is_some() || deck_pool_b.is_some();
     let pool_a = deck_pool_a.unwrap_or(deck_pool);
     let pool_b = deck_pool_b.unwrap_or(deck_pool);
+    let workers = if mt_runner.is_some() {
+        cfg.workers.max(1).min(num_pairs.max(1))
+    } else {
+        1
+    };
 
     let mut rng_state = cfg.seed;
-    let mut scratch = MoveScratch::new();
-    let mut preds_a = Vec::with_capacity(64);
-    let mut preds_b = Vec::with_capacity(64);
+    let mut schedules = Vec::with_capacity(num_pairs);
+    for _ in 0..num_pairs {
+        let pair_rng_seed = (splitmix64(&mut rng_state) as u32) & 0x7FFF_FFFF;
+        let mut pair_rng = MinStdRng::new(pair_rng_seed);
+        let (da, db) = if asymmetric_decks {
+            (
+                pool_a.sample(&mut pair_rng).clone(),
+                pool_b.sample(&mut pair_rng).clone(),
+            )
+        } else {
+            (
+                deck_pool.sample(&mut pair_rng).clone(),
+                deck_pool.sample(&mut pair_rng).clone(),
+            )
+        };
+        let game_seed = (splitmix64(&mut rng_state) as u32).max(1);
+        schedules.push((da, db, game_seed));
+    }
 
     let mut a_wins = 0usize;
     let mut a_losses = 0usize;
@@ -650,6 +943,7 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
     let mut seat0_score_sum = 0.0f64;
     let mut seat1_score_sum = 0.0f64;
     let mut pairs = PairStats::default();
+    let mut pair_means = vec![0.5f64; num_pairs];
     let mut total_rounds = 0u64;
     let mut moves_a = 0u64;
     let mut moves_b = 0u64;
@@ -660,7 +954,7 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
 
     if asymmetric_decks {
         println!(
-            "[Arena] Starting {total_games} games ({num_pairs} paired asymmetric deck matches) on decks_a={} ({} decks) vs decks_b={} ({} decks) seed={}",
+            "[Arena] Starting {total_games} games ({num_pairs} paired asymmetric deck matches, workers={workers}) on decks_a={} ({} decks) vs decks_b={} ({} decks) seed={}",
             pool_a.source,
             pool_a.len(),
             pool_b.source,
@@ -669,7 +963,7 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
         );
     } else {
         println!(
-            "[Arena] Starting {total_games} games ({num_pairs} paired mirrors) on decks={} ({} decks) seed={}",
+            "[Arena] Starting {total_games} games ({num_pairs} paired mirrors, workers={workers}) on decks={} ({} decks) seed={}",
             deck_pool.source,
             deck_pool.len(),
             cfg.seed,
@@ -679,77 +973,119 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
     println!("[Arena] Side B: {} | {}", cfg.ckpt_b, cfg.side_b.label());
 
     let t_start = Instant::now();
-    for pair_idx in 0..num_pairs {
-        let pair_rng_seed = (splitmix64(&mut rng_state) as u32) & 0x7FFF_FFFF;
-        let mut pair_rng = MinStdRng::new(pair_rng_seed);
-        let (da, db) = if asymmetric_decks {
-            (pool_a.sample(&mut pair_rng), pool_b.sample(&mut pair_rng))
-        } else {
-            (
-                deck_pool.sample(&mut pair_rng),
-                deck_pool.sample(&mut pair_rng),
-            )
-        };
-        let game_seed = (splitmix64(&mut rng_state) as u32).max(1);
-
-        let mut pair_outcomes = [GameOutcome::Draw; 2];
-        for (seat_idx, slot) in pair_outcomes.iter_mut().enumerate() {
-            let a_seat = seat_idx as u8;
-            let (d0, d1) = if asymmetric_decks && seat_idx == 1 {
-                (db, da)
-            } else {
-                (da, db)
-            };
-            let (outcome, round, ma, mb, tna, tnb) = play_single_game(
-                eval_a,
-                eval_b,
-                scfg_a.as_ref(),
-                scfg_b.as_ref(),
-                cfg.side_a.raw_tactical,
-                cfg.side_b.raw_tactical,
-                d0,
-                d1,
-                game_seed,
-                a_seat,
-                &mut scratch,
-                &mut preds_a,
-                &mut preds_b,
-            );
-            *slot = outcome;
-            match outcome {
-                GameOutcome::WinA => a_wins += 1,
-                GameOutcome::LossA => a_losses += 1,
-                GameOutcome::Draw => draws += 1,
+    if let Some(runner) = mt_runner {
+        let sorted = runner(
+            &schedules,
+            asymmetric_decks,
+            scfg_a.as_ref(),
+            scfg_b.as_ref(),
+        );
+        for (pair_idx, outs, l_rounds, l_ma, l_mb, l_na, l_nb, l_cal_a, l_cal_b) in sorted {
+            for (seat_idx, &outcome) in outs.iter().enumerate() {
+                match outcome {
+                    GameOutcome::WinA => a_wins += 1,
+                    GameOutcome::LossA => a_losses += 1,
+                    GameOutcome::Draw => draws += 1,
+                }
+                let sa = outcome.score_a();
+                if seat_idx == 0 {
+                    seat0_score_sum += sa;
+                } else {
+                    seat1_score_sum += sa;
+                }
             }
-            let sa = outcome.score_a();
-            if seat_idx == 0 {
-                seat0_score_sum += sa;
-            } else {
-                seat1_score_sum += sa;
+            pairs.record_pair(outs[0], outs[1]);
+            pair_means[pair_idx] = 0.5 * (outs[0].score_a() + outs[1].score_a());
+            total_rounds = total_rounds.saturating_add(l_rounds);
+            moves_a = moves_a.saturating_add(l_ma);
+            moves_b = moves_b.saturating_add(l_mb);
+            ns_a = ns_a.saturating_add(l_na);
+            ns_b = ns_b.saturating_add(l_nb);
+            cal_a.count += l_cal_a.count;
+            cal_a.brier_sum += l_cal_a.brier_sum;
+            cal_b.count += l_cal_b.count;
+            cal_b.brier_sum += l_cal_b.brier_sum;
+            for b in 0..ECE_BINS {
+                cal_a.bin_count[b] += l_cal_a.bin_count[b];
+                cal_a.bin_pred_sum[b] += l_cal_a.bin_pred_sum[b];
+                cal_a.bin_obs_sum[b] += l_cal_a.bin_obs_sum[b];
+                cal_b.bin_count[b] += l_cal_b.bin_count[b];
+                cal_b.bin_pred_sum[b] += l_cal_b.bin_pred_sum[b];
+                cal_b.bin_obs_sum[b] += l_cal_b.bin_obs_sum[b];
             }
-            total_rounds = total_rounds.saturating_add(u64::from(round));
-            moves_a = moves_a.saturating_add(ma);
-            moves_b = moves_b.saturating_add(mb);
-            ns_a = ns_a.saturating_add(tna);
-            ns_b = ns_b.saturating_add(tnb);
-            let ya = sa as f32;
-            cal_a.flush_game(&preds_a, ya);
-            cal_b.flush_game(&preds_b, 1.0 - ya);
         }
-        pairs.record_pair(pair_outcomes[0], pair_outcomes[1]);
-
-        let done_pairs = pair_idx + 1;
-        if done_pairs == num_pairs || done_pairs.is_multiple_of(8) {
-            let done_games = done_pairs * 2;
-            let cur_score = (a_wins as f64 + 0.5 * draws as f64) / (done_games as f64);
-            println!(
-                "[Arena] progress {done_pairs}/{num_pairs} pairs ({done_games} games) | A: {a_wins}W-{a_losses}L-{draws}D ({:.1}%) | pairs {}-{}-{} | {:.1}s",
-                cur_score * 100.0,
-                pairs.a_2_0,
-                pairs.split_1_1,
-                pairs.a_0_2,
-                t_start.elapsed().as_secs_f64(),
-            );
+        println!(
+            "[Arena] progress {num_pairs}/{num_pairs} pairs ({total_games} games) | A: {a_wins}W-{a_losses}L-{draws}D ({:.1}%) | pairs {}-{}-{} | {:.1}s",
+            ((a_wins as f64 + 0.5 * draws as f64) / (total_games.max(1) as f64)) * 100.0,
+            pairs.a_2_0,
+            pairs.split_1_1,
+            pairs.a_0_2,
+            t_start.elapsed().as_secs_f64(),
+        );
+    } else {
+        let mut scratch = MoveScratch::new();
+        let mut preds_a = Vec::with_capacity(64);
+        let mut preds_b = Vec::with_capacity(64);
+        for (pair_idx, (da, db, game_seed)) in schedules.iter().enumerate() {
+            let mut pair_outcomes = [GameOutcome::Draw; 2];
+            for (seat_idx, slot) in pair_outcomes.iter_mut().enumerate() {
+                let a_seat = seat_idx as u8;
+                let (d0, d1) = if asymmetric_decks && seat_idx == 1 {
+                    (db, da)
+                } else {
+                    (da, db)
+                };
+                let (outcome, round, ma, mb, tna, tnb) = play_single_game(
+                    eval_a,
+                    eval_b,
+                    scfg_a.as_ref(),
+                    scfg_b.as_ref(),
+                    cfg.side_a.raw_tactical,
+                    cfg.side_b.raw_tactical,
+                    d0,
+                    d1,
+                    *game_seed,
+                    a_seat,
+                    &mut scratch,
+                    &mut preds_a,
+                    &mut preds_b,
+                );
+                *slot = outcome;
+                match outcome {
+                    GameOutcome::WinA => a_wins += 1,
+                    GameOutcome::LossA => a_losses += 1,
+                    GameOutcome::Draw => draws += 1,
+                }
+                let sa = outcome.score_a();
+                if seat_idx == 0 {
+                    seat0_score_sum += sa;
+                } else {
+                    seat1_score_sum += sa;
+                }
+                total_rounds = total_rounds.saturating_add(u64::from(round));
+                moves_a = moves_a.saturating_add(ma);
+                moves_b = moves_b.saturating_add(mb);
+                ns_a = ns_a.saturating_add(tna);
+                ns_b = ns_b.saturating_add(tnb);
+                let ya = sa as f32;
+                cal_a.flush_game(&preds_a, ya);
+                cal_b.flush_game(&preds_b, 1.0 - ya);
+            }
+            pairs.record_pair(pair_outcomes[0], pair_outcomes[1]);
+            pair_means[pair_idx] = 0.5 * (pair_outcomes[0].score_a() + pair_outcomes[1].score_a());
+            let done_pairs = pair_idx + 1;
+            if done_pairs == num_pairs || done_pairs.is_multiple_of(8) {
+                let done_games = done_pairs * 2;
+                let cur_score = (a_wins as f64 + 0.5 * draws as f64) / (done_games as f64);
+                println!(
+                    "[Arena] progress {done_pairs}/{num_pairs} pairs ({done_games} games) | A: {a_wins}W-{a_losses}L-{draws}D ({:.1}%) | pairs {}-{}-{} | {:.1}s",
+                    cur_score * 100.0,
+                    pairs.a_2_0,
+                    pairs.split_1_1,
+                    pairs.a_0_2,
+                    t_start.elapsed().as_secs_f64(),
+                );
+            }
         }
     }
 
@@ -760,10 +1096,15 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
         0.5
     };
     let wilson = wilson_ci_95(score_sum, total_games);
+    let paired_ci = paired_score_ci_95(&pair_means);
     let elo_delta = elo_delta_from_score(a_score);
     let elo_ci_95 = (
         elo_delta_from_score(wilson.0),
         elo_delta_from_score(wilson.1),
+    );
+    let paired_elo_ci_95 = (
+        elo_delta_from_score(paired_ci.0),
+        elo_delta_from_score(paired_ci.1),
     );
     let a_seat0_score = if num_pairs > 0 {
         seat0_score_sum / (num_pairs as f64)
@@ -802,8 +1143,10 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
         draws,
         a_score,
         wilson_ci_95: wilson,
+        paired_score_ci_95: paired_ci,
         elo_delta,
         elo_ci_95,
+        paired_elo_ci_95,
         a_seat0_score,
         a_seat1_score,
         pairs,
@@ -826,8 +1169,12 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
         report.wilson_ci_95.1 * 100.0,
     );
     println!(
-        "  Elo delta (A-B): {:+.1} (95% CI [{:+.1}, {:+.1}])",
-        report.elo_delta, report.elo_ci_95.0, report.elo_ci_95.1,
+        "  Elo delta (A-B): {:+.1} (95% paired CI [{:+.1}, {:+.1}] | Wilson [{:+.1}, {:+.1}])",
+        report.elo_delta,
+        report.paired_elo_ci_95.0,
+        report.paired_elo_ci_95.1,
+        report.elo_ci_95.0,
+        report.elo_ci_95.1,
     );
     println!(
         "  Seat splits (A): Seat 0 = {:.2}% | Seat 1 = {:.2}%",
@@ -871,6 +1218,10 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
         "ckpt_a": cfg.ckpt_a,
         "ckpt_b": cfg.ckpt_b,
         "decks": deck_pool.source,
+        "asymmetric_decks": asymmetric_decks,
+        "decks_a": deck_pool_a.map(|p| p.source.as_str()),
+        "decks_b": deck_pool_b.map(|p| p.source.as_str()),
+        "workers": workers,
         "seed": cfg.seed,
         "games": total_games,
     });
@@ -945,8 +1296,10 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "draws": report.draws,
                 "a_score": report.a_score,
                 "wilson_ci_95": [report.wilson_ci_95.0, report.wilson_ci_95.1],
+                "paired_score_ci_95": [report.paired_score_ci_95.0, report.paired_score_ci_95.1],
                 "elo_delta": report.elo_delta,
                 "elo_ci_95": [report.elo_ci_95.0, report.elo_ci_95.1],
+                "paired_elo_ci_95": [report.paired_elo_ci_95.0, report.paired_elo_ci_95.1],
                 "mean_rounds": report.mean_rounds,
             },
             "seat_splits": {
@@ -1017,6 +1370,7 @@ pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
             "a_score": report.a_score,
             "elo_delta": report.elo_delta,
             "elo_ci_95": [report.elo_ci_95.0, report.elo_ci_95.1],
+            "paired_elo_ci_95": [report.paired_elo_ci_95.0, report.paired_elo_ci_95.1],
             "mcnemar_p": report.mcnemar_p_two_sided,
             "mean_rounds": report.mean_rounds,
             "mean_ms_per_move_a": report.mean_ms_per_move_a,
@@ -1155,5 +1509,31 @@ mod tests {
         assert_eq!(ps.split_1_1, 5);
         assert_eq!(ps.mcnemar_n10, 2); // (W,W) and (W,D)
         assert_eq!(ps.mcnemar_n01, 2); // (L,L) and (D,L)
+    }
+
+    #[test]
+    fn paired_score_ci_narrows_with_high_split_rate() {
+        let mut pair_means = vec![0.5f64; 68];
+        pair_means.extend(std::iter::repeat_n(1.0, 16));
+        pair_means.extend(std::iter::repeat_n(0.0, 16));
+        let (plo, phi) = super::paired_score_ci_95(&pair_means);
+        let (wlo, whi) = wilson_ci_95(100.0, 200);
+        assert!(
+            (phi - plo) < (whi - wlo),
+            "paired CI width ({:.4}) must be narrower than unpaired Wilson ({:.4}) at 68% splits",
+            phi - plo,
+            whi - wlo
+        );
+    }
+
+    #[test]
+    fn paired_score_ci_zero_variance_falls_back_to_wilson() {
+        let all_split = vec![0.5f64; 16];
+        let (slo, shi) = super::paired_score_ci_95(&all_split);
+        assert!(shi > slo && slo < 0.5 && shi > 0.5, "got [{slo}, {shi}]");
+
+        let all_win = vec![1.0f64; 16];
+        let (wlo, whi) = super::paired_score_ci_95(&all_win);
+        assert!(wlo < 1.0 && (whi - wlo) > 0.01, "got [{wlo}, {whi}]");
     }
 }

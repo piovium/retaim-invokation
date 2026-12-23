@@ -48,7 +48,52 @@ use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, 
 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
-const MAX_WAVE_LEAVES: usize = 32;
+const MAX_WAVE_LEAVES: usize = 64;
+/// Maximum entries kept in a match-scoped stateless `MatchEvalCache` (~8.5 MB/room).
+pub const MATCH_EVAL_CACHE_CAP: usize = 16_384;
+
+/// Match-scoped bounded evaluation cache storing strictly stateless `(obs+mask+r0) -> (log_probs, v_pub)`.
+/// NEVER stores `particles` or `SoTree` state; safe to reuse across RPCs under immutable weights.
+#[derive(Clone, Debug, Default)]
+pub struct MatchEvalCache {
+    map: HashMap<u64, ([f32; ACTION_SPACE_SIZE], f32)>,
+}
+
+impl MatchEvalCache {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(cap.min(MATCH_EVAL_CACHE_CAP)),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    #[inline]
+    pub fn get(&self, key: &u64) -> Option<&([f32; ACTION_SPACE_SIZE], f32)> {
+        self.map.get(key)
+    }
+
+    #[inline]
+    pub fn insert(&mut self, key: u64, val: ([f32; ACTION_SPACE_SIZE], f32)) {
+        if self.map.len() >= MATCH_EVAL_CACHE_CAP && !self.map.contains_key(&key) {
+            self.map.clear();
+        }
+        self.map.insert(key, val);
+    }
+}
 const LETHAL_DFS_MAX_DEPTH: usize = 9;
 const LETHAL_DFS_MAX_NODES: usize = 1024;
 const LETHAL_DFS_TIME_CAP_MS: u64 = 10;
@@ -868,7 +913,7 @@ impl SoTree {
         {
             det_game.step_rl(reg, act);
         }
-        let mut cur_bits = advance_forced_1_action(reg, det_game);
+        let mut cur_bits = advance_interior_forced_and_reroll(reg, det_game);
         let root_step_stoch = det_game.state.rng != pre_rng
             || det_game.state.players[(root_actor & 1) as usize].pile.len() != pre_pile_len;
 
@@ -1159,7 +1204,7 @@ impl SoTree {
             {
                 det_game.step_rl(reg, act);
             }
-            cur_bits = advance_forced_1_action(reg, det_game);
+            cur_bits = advance_interior_forced_and_reroll(reg, det_game);
             let inner_step_stoch = det_game.state.rng != inner_pre_rng
                 || det_game.state.players[(root_actor & 1) as usize].pile.len()
                     != inner_pre_pile_len;
@@ -1229,6 +1274,7 @@ impl SoTree {
     }
 }
 
+#[allow(dead_code)]
 #[inline]
 fn advance_forced_1_action(reg: &RegistryV2, game: &mut GameV2) -> u128 {
     for _ in 0..8 {
@@ -1245,6 +1291,93 @@ fn advance_forced_1_action(reg: &RegistryV2, game: &mut GameV2) -> u128 {
         } else {
             return bits;
         }
+    }
+    if game.state.is_terminal() {
+        0
+    } else {
+        game.legal_action_bits(reg)
+    }
+}
+
+/// Deterministic single-preset interior `RerollDice` resolver used ONLY during tree descent
+/// (`depth >= 1`, never at root!). Prevents the `16 x 16 = 256` un-deduplicated interior reroll
+/// explosion when `mg_round_cutoff == false` while keeping `RollPhase -> Action` intact.
+fn pick_interior_reroll_action(reg: &RegistryV2, game: &GameV2, bits: u128) -> Option<usize> {
+    let WaitingV2::RerollDice { who, .. } = game.state.waiting else {
+        return None;
+    };
+    let p = &game.state.players[(who & 1) as usize];
+    let obs_dice = p.dice;
+    // Prefer preset 1 (keep active-char elem + Omni), then 3 (active + team), then 15 (alive standby),
+    // scoring by retained Omni/aligned/active-element/pair count.
+    let active_elem = p
+        .characters
+        .iter()
+        .find(|c| c.uid == p.active_char_uid && c.alive)
+        .map_or(0usize, |c| {
+            tag_bit::element_from_tags(reg.characters[c.def_idx as usize].tags) as usize
+        });
+    let mut best_a: Option<usize> = None;
+    let mut best_score = i32::MIN;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        if !(IDX_REROLL_BASE..IDX_REROLL_BASE + NUM_REROLL_PRESETS).contains(&a) {
+            continue;
+        }
+        let preset = (a - IDX_REROLL_BASE) as u8;
+        let keep_mask = reroll_preset_to_keep_mask_v2(reg, &game.state, who, preset);
+        // `reroll_keep_mask_to_pool` returns dice TO BE REROLLED (and omits Omni); compute kept
+        // dice directly from `obs_dice` and `keep_mask` (bit `e - 1` = keep element `e`).
+        let omni = i32::from(obs_dice.count(DiceKind::OmniOrAligned));
+        let mut act_cnt = 0i32;
+        let mut pairs = 0i32;
+        let mut junk_singletons = 0i32;
+        for e in 1..=7usize {
+            if (keep_mask & (1u8 << (e - 1))) != 0 {
+                let c = i32::from(obs_dice.count(DiceKind::from_u8(e as u8)));
+                if e == active_elem {
+                    act_cnt += c;
+                } else {
+                    pairs += c / 2;
+                    junk_singletons += c % 2;
+                }
+            }
+        }
+        // Favor Omni > active element > pairs, penalizing kept off-element singletons.
+        let score = omni * 100 + act_cnt * 24 + pairs * 12 - junk_singletons * 4;
+        if score > best_score {
+            best_score = score;
+            best_a = Some(a);
+        }
+    }
+    best_a
+}
+
+#[inline]
+fn advance_interior_forced_and_reroll(reg: &RegistryV2, game: &mut GameV2) -> u128 {
+    for _ in 0..12 {
+        if game.state.is_terminal() {
+            return 0;
+        }
+        let bits = game.legal_action_bits(reg);
+        if bits.count_ones() == 1 {
+            let only = bits.trailing_zeros() as usize;
+            if let Some(a) = Action::from_index(only, game.state.waiting.is_choose_active()) {
+                game.step_rl(reg, a);
+                continue;
+            }
+            return bits;
+        }
+        if matches!(game.state.waiting, WaitingV2::RerollDice { .. })
+            && let Some(ra) = pick_interior_reroll_action(reg, game, bits)
+            && let Some(a) = Action::from_index(ra, false)
+        {
+            game.step_rl(reg, a);
+            continue;
+        }
+        return bits;
     }
     if game.state.is_terminal() {
         0
@@ -3908,6 +4041,7 @@ impl<'a> LethalSolverCtx<'a> {
 /// without ever reading raw hidden opponent dice lanes.
 /// Subtracts `pinned_counts` (`0=Omni, 1..=7=Cryo..=Dendro`) from `root_belief[..8] * 4.0`
 /// (`0..=6=Cryo..=Dendro, 7=Omni`) so already-pinned lanes are never double-counted.
+#[cfg_attr(not(test), allow(dead_code))]
 fn expected_dice_from_belief(
     total_dice: u8,
     root_belief: &[f32; PRIVILEGED_DIM],
@@ -4187,7 +4321,7 @@ fn find_defensive_opp_lethal_candidates_tracked(
     reg: &RegistryV2,
     game: &GameV2,
     observer: u8,
-    root_belief: &[f32; PRIVILEGED_DIM],
+    _root_belief: &[f32; PRIVILEGED_DIM],
     candidates: &[(usize, usize)],
     deadline: Option<Instant>,
     opp_evidence: Option<&OppDeckEvidence>,
@@ -4239,20 +4373,16 @@ fn find_defensive_opp_lethal_candidates_tracked(
         checked = checked.saturating_add(1);
         game.clone_into(&mut probe);
         // Strip hidden opponent hand/pile/initial_pile_defs and replace dice faces with
-        // pinned `min_known_dice` + belief expectation for remaining dice (zero hidden-info leak).
+        // STRICTLY confirmed `min_known_dice` ONLY (zero hallucinated belief dice in hard-veto!).
         let opp_dice_total = probe.state.players[opp as usize].dice.total();
         probe.state.players[opp as usize].hands.clear();
         probe.state.players[opp as usize].pile.clear();
         probe.state.players[opp as usize].initial_pile_defs.clear();
-        let (pinned_counts, pinned_total) = resolve_pinned_dice(
+        let (pinned_counts, _pinned_total) = resolve_pinned_dice(
             opp_evidence.map_or([0u8; 8], |ev| ev.min_known_dice),
             opp_dice_total,
         );
-        let mut opp_dice = expected_dice_from_belief(
-            opp_dice_total.saturating_sub(pinned_total),
-            root_belief,
-            pinned_counts,
-        );
+        let mut opp_dice = DicePoolV2::EMPTY;
         for (lane, &cnt) in pinned_counts.iter().enumerate() {
             if cnt > 0 {
                 opp_dice.add(dice_kind_for_lane(lane), cnt);
@@ -4501,7 +4631,7 @@ pub fn belief_puct_search_blind_detailed_with_eval<E: SearchEvaluator + ?Sized>(
     evidence: Option<&OppDeckEvidence>,
 ) -> SearchDecision {
     cfg.blind_opp_deck = true;
-    belief_puct_search_detailed_masked_with_evidence_eval(
+    belief_puct_search_detailed_masked_with_evidence_eval_cache(
         reg,
         game,
         eval,
@@ -4510,6 +4640,34 @@ pub fn belief_puct_search_blind_detailed_with_eval<E: SearchEvaluator + ?Sized>(
         deadline,
         root_mask_bits,
         evidence,
+        None,
+    )
+}
+
+/// Blind search variant reusing a match-scoped bounded [`MatchEvalCache`] (no `particles` reuse).
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_blind_detailed_with_eval_cache<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    mut cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+    cache: Option<&mut MatchEvalCache>,
+) -> SearchDecision {
+    cfg.blind_opp_deck = true;
+    belief_puct_search_detailed_masked_with_evidence_eval_cache(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+        cache,
     )
 }
 
@@ -4525,6 +4683,33 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     deadline: Option<Instant>,
     root_mask_bits: Option<u128>,
     evidence: Option<&OppDeckEvidence>,
+) -> SearchDecision {
+    belief_puct_search_detailed_masked_with_evidence_eval_cache(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+        None,
+    )
+}
+
+/// Generic core of Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS accepting an optional
+/// match-scoped bounded [`MatchEvalCache`].
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+    external_cache: Option<&mut MatchEvalCache>,
 ) -> SearchDecision {
     let mut root_bits = game.legal_action_bits(reg);
     if let Some(mb) = root_mask_bits {
@@ -4655,7 +4840,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     );
     let is_stochastic_root = is_mulligan || is_reroll;
     let raw_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
-    let total_budget = if is_stochastic_root {
+    let mut total_budget = if is_stochastic_root {
         raw_budget.min(1024)
     } else if is_init_active {
         raw_budget.min(1536)
@@ -4671,8 +4856,14 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
 
     // 2. Single Root Evaluation via `forward_search_with_belief`:
     //    obtains prior logits, zero-covariate-shift `V_pub`, AND opponent belief `[64]` in 1 pass!
-    let mut eval_cache: HashMap<u64, ([f32; ACTION_SPACE_SIZE], f32)> =
-        HashMap::with_capacity(total_budget + 16);
+    let mut local_cache_storage: MatchEvalCache;
+    let eval_cache: &mut MatchEvalCache = if let Some(ext) = external_cache {
+        ext
+    } else {
+        local_cache_storage = MatchEvalCache::with_capacity(total_budget + 16);
+        &mut local_cache_storage
+    };
+    let mut rpc_unique_evals: usize = 0;
     let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
     let mut root_belief = [0.0f32; PRIVILEGED_DIM];
     let root_v_pub: f32;
@@ -4736,6 +4927,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             stats.bel_dice_ent = ent;
         }
         eval_cache.insert(r_hash, (root_lp, root_v_pub));
+        rpc_unique_evals += 1;
     }
 
     // Initialize shared SO-ISMCTS tree & expand root semantically (summing duplicate unattached cards).
@@ -4815,7 +5007,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
             root_v_pub,
             best_q: root_v_pub,
             sims_used: 0,
-            unique_evals: eval_cache.len(),
+            unique_evals: rpc_unique_evals,
             used_lethal: false,
             top_candidates,
             top_len: 1,
@@ -4896,7 +5088,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                 root_v_pub,
                 best_q: root_v_pub,
                 sims_used: 0,
-                unique_evals: eval_cache.len(),
+                unique_evals: rpc_unique_evals,
                 used_lethal: false,
                 top_candidates,
                 top_len: 1,
@@ -4982,7 +5174,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     root_v_pub,
                     best_q: root_v_pub,
                     sims_used: 0,
-                    unique_evals: eval_cache.len(),
+                    unique_evals: rpc_unique_evals,
                     used_lethal: false,
                     top_candidates,
                     top_len: 1,
@@ -5146,6 +5338,8 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
     let mut last_finalist_pair: Option<(usize, usize)> = None;
     let mut final_phase_candidates: Vec<(usize, usize)> = Vec::new();
 
+    let mut wave_pids = [0u8; 32];
+    let mut wave_seeds = [0u32; 32];
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     'phase_loop: for phase in 0..num_phases {
         if candidates.len() <= 1 || sims_used >= total_budget {
@@ -5160,8 +5354,6 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         let phase_sims = sims_per_phase_budget.min(rem_budget);
         let visits_per_cand = (phase_sims / m_cur).max(1);
         let mut first_wave = phase == 0;
-        let mut wave_pids = [0u8; 8];
-        let mut wave_seeds = [0u32; 8];
 
         let mut cand_done = 0usize;
         while cand_done < visits_per_cand {
@@ -5174,9 +5366,32 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     2usize
                 } else if cand_done < 32 {
                     4usize
+                } else if m_cur == 2 {
+                    // Unlock wide B=64 waves strictly when all surviving finalists partition by
+                    // particle_id (combat/stochastic roots) to avoid 32x VL collapse on shared fast nodes.
+                    let all_partitioned = candidates.iter().all(|&(_, ei)| {
+                        let mut ci = tree.edges[ei].first_child;
+                        if ci < 0 {
+                            return false;
+                        }
+                        while ci >= 0 {
+                            let ch = &tree.children[ci as usize];
+                            if ch.node_idx >= 0
+                                && tree.nodes[ch.node_idx as usize].particle_id == SHARED_PARTICLE
+                            {
+                                return false;
+                            }
+                            ci = ch.next_child;
+                        }
+                        true
+                    });
+                    if all_partitioned {
+                        32.min(k_particles)
+                    } else {
+                        8
+                    }
                 } else {
                     match m_cur {
-                        2 => 8,
                         3 | 5 | 6 => 5,
                         _ => 4,
                     }
@@ -5238,9 +5453,16 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     if resample_rng_per_wave {
                         let mut local_rng = MinStdRng::new(task_seed);
                         det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
+                        det.search_round_rng_salt = None;
                         if is_mulligan {
                             shuffle_own_pile(det, observer, &mut local_rng);
                         }
+                    } else {
+                        // Cross-round Roll RNG CRN: every root candidate in particle `pid` rolls
+                        // bit-identical Round R+1 dice even if one branch consumes RNG first.
+                        let particle_salt = seed.wrapping_mul(0x9E37_79B1)
+                            ^ (u32::from(pid).wrapping_add(1).wrapping_mul(0x85EB_CA77));
+                        det.search_round_rng_salt = Some(particle_salt.max(1));
                     }
                 }
 
@@ -5487,6 +5709,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
                     };
                     batch_vals.push(v_clamped);
                     eval_cache.insert(h, (lp_arr, v_clamped));
+                    rpc_unique_evals += 1;
                 }
 
                 for p in &pending {
@@ -5678,6 +5901,30 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         }
         let keep = m_cur.div_ceil(2).max(1);
         candidates.truncate(keep);
+        // Floored deadband trim: ONLY when `|root_v_pub| >= 0.95`, more phases remain, AND after
+        // Phase 0 surviving best `|q0| >= 0.90` with the SAME sign as `root_v_pub`, cap total
+        // budget to >= 25% floor (never trims `|V_pub| < 0.90` or tactical sign flips).
+        if phase == 0
+            && phase + 1 < num_phases
+            && total_budget >= 32
+            && root_v_pub.abs() >= 0.95
+            && !candidates.is_empty()
+        {
+            let best_ei = candidates[0].1;
+            let best_e = &tree.edges[best_ei];
+            let best_q0 = if best_e.visits > 0 {
+                best_e.value_sum / (best_e.visits as f32)
+            } else {
+                root_v_pub
+            };
+            if best_q0.abs() >= 0.90 && root_v_pub * best_q0 > 0.0 {
+                let deadband_cap = (total_budget / 4).max(sims_used).max(2);
+                if deadband_cap < total_budget {
+                    total_budget = deadband_cap;
+                    stats.stop_reason = "deadband_trim";
+                }
+            }
+        }
     }
 
     // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
@@ -5889,7 +6136,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval<E: SearchEvaluator 
         root_v_pub,
         best_q,
         sims_used,
-        unique_evals: eval_cache.len(),
+        unique_evals: rpc_unique_evals,
         used_lethal: false,
         top_candidates,
         top_len,
@@ -9781,5 +10028,278 @@ mod tests {
         let bits = game.legal_action_bits(reg);
         assert_ne!((bits >> d_a3.action_idx) & 1, 0);
         assert!(d_a3.sims_used > 0);
+    }
+
+    #[test]
+    fn def_guard_ignores_unpinned_belief_dice() {
+        let reg = &retaim_core::REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1301, 1201, 1101],
+            &deck,
+            retaim_core::v2::state::GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.round = 2;
+        // Observer's active char is at 2 HP (lethal range if opponent had 3 Pyro/Omni dice).
+        game.state.players[0].characters[0].hp = 2;
+        game.state.players[0].characters[1].alive = false;
+        game.state.players[0].characters[1].hp = 0;
+        game.state.players[0].characters[2].alive = false;
+        game.state.players[0].characters[2].hp = 0;
+        // Give opponent 8 dice total, but 0 pinned in `min_known_dice`, while `root_belief`
+        // strongly suggests 100% Omni dice. Fixed def_guard must NOT hallucinate opp lethal.
+        game.state.players[1].dice = DicePoolV2::EMPTY;
+        game.state.players[1].dice.add(DiceKind::OmniOrAligned, 8);
+        let mut belief = [0.0f32; PRIVILEGED_DIM];
+        belief[7] = 1.0;
+        let ev_unpinned = OppDeckEvidence {
+            min_known_dice: [0u8; 8],
+            ..OppDeckEvidence::default()
+        };
+        let cands = [(IDX_DECLARE_END, 0usize)];
+        let (verdicts_unpinned, _, _) = find_defensive_opp_lethal_candidates_tracked(
+            reg,
+            &game,
+            0,
+            &belief,
+            &cands,
+            None,
+            Some(&ev_unpinned),
+        );
+        assert_ne!(
+            verdicts_unpinned[0],
+            DefGuardVerdict::OppLethal,
+            "unpinned belief dice must NOT trigger hard def_guard OppLethal veto"
+        );
+    }
+
+    #[test]
+    fn advance_interior_reroll_steps_to_action_phase() {
+        let reg = &retaim_core::REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            retaim_core::v2::state::GameConfigV2 {
+                always_omni: false,
+                ..retaim_core::v2::state::GameConfigV2::default()
+            },
+            99,
+        )
+        .unwrap();
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        assert!(matches!(game.state.waiting, WaitingV2::RerollDice { .. }));
+        let bits = advance_interior_forced_and_reroll(reg, &mut game);
+        assert!(
+            matches!(game.state.waiting, WaitingV2::Action { .. }),
+            "interior reroll resolver must land cleanly on Action phase, got {:?}",
+            game.state.waiting
+        );
+        assert!(bits != 0);
+    }
+
+    #[test]
+    fn pick_interior_reroll_keeps_active_elem_and_pairs() {
+        let reg = &retaim_core::REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            retaim_core::v2::state::GameConfigV2 {
+                always_omni: false,
+                ..retaim_core::v2::state::GameConfigV2::default()
+            },
+            99,
+        )
+        .unwrap();
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        let who = match game.state.waiting {
+            WaitingV2::RerollDice { who, .. } => who,
+            other => panic!("expected RerollDice, got {other:?}"),
+        };
+        let active_elem = {
+            let p = &game.state.players[who as usize];
+            let ac = p
+                .characters
+                .iter()
+                .find(|c| c.uid == p.active_char_uid && c.alive)
+                .unwrap();
+            tag_bit::element_from_tags(reg.characters[ac.def_idx as usize].tags) as usize
+        };
+        let pair_elem = ((active_elem % 7) + 1) as u8;
+        let mut pool = DicePoolV2::EMPTY;
+        pool.add(DiceKind::from_u8(active_elem as u8), 2);
+        pool.add(DiceKind::from_u8(pair_elem), 2);
+        let mut singles = 0u8;
+        for e in 1..=7u8 {
+            if usize::from(e) != active_elem && e != pair_elem && singles < 4 {
+                pool.add(DiceKind::from_u8(e), 1);
+                singles += 1;
+            }
+        }
+        game.state.players[who as usize].dice = pool;
+        let bits = game.legal_action_bits(reg);
+        let ra = pick_interior_reroll_action(reg, &game, bits).expect("reroll action");
+        let preset = (ra - IDX_REROLL_BASE) as u8;
+        let keep_mask = reroll_preset_to_keep_mask_v2(reg, &game.state, who, preset);
+        assert_ne!(
+            keep_mask & (1u8 << (active_elem - 1)),
+            0,
+            "interior reroll must KEEP active element {active_elem}, got keep_mask={keep_mask:#b}"
+        );
+        assert_ne!(
+            keep_mask & (1u8 << (pair_elem - 1)),
+            0,
+            "interior reroll must KEEP off-element pair {pair_elem}, got keep_mask={keep_mask:#b}"
+        );
+    }
+
+    #[test]
+    fn unique_evals_reports_per_rpc_not_cumulative_cache_len() {
+        struct DummyEval;
+        impl SearchEvaluator for DummyEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 {
+                        0.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                out[ACTION_SPACE_SIZE] = 0.1;
+                out
+            }
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let stride = ACTION_SPACE_SIZE + 1;
+                let mut out = vec![0.0f32; bsz * stride];
+                for b in 0..bsz {
+                    let row_m = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        out[b * stride + i] = if row_m[i] > 0.5 {
+                            0.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    out[b * stride + ACTION_SPACE_SIZE] = 0.1;
+                }
+                out
+            }
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_v: &[f32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let stride = ACTION_SPACE_SIZE + 2;
+                let mut out = vec![0.0f32; bsz * stride];
+                for b in 0..bsz {
+                    let row_m = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        out[b * stride + i] = if row_m[i] > 0.5 {
+                            0.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    out[b * stride + ACTION_SPACE_SIZE] = 0.1;
+                    out[b * stride + ACTION_SPACE_SIZE + 1] = 0.1;
+                }
+                out
+            }
+        }
+        let reg = &retaim_core::REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            retaim_core::v2::state::GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::SwitchHands(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        game.step_rl(reg, Action::ChooseActive(0));
+        let mut cache = MatchEvalCache::with_capacity(128);
+        let cfg = BeliefSearchConfig {
+            num_worlds: 2,
+            sims_per_world: 4,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+        let d1 = belief_puct_search_detailed_masked_with_evidence_eval_cache(
+            reg,
+            &game,
+            &DummyEval,
+            cfg.clone(),
+            1,
+            None,
+            None,
+            None,
+            Some(&mut cache),
+        );
+        let cache_len_after_1 = cache.len();
+        assert!(cache_len_after_1 >= 2);
+        assert_eq!(d1.unique_evals, cache_len_after_1);
+
+        let d2 = belief_puct_search_detailed_masked_with_evidence_eval_cache(
+            reg,
+            &game,
+            &DummyEval,
+            cfg,
+            1,
+            None,
+            None,
+            None,
+            Some(&mut cache),
+        );
+        assert_eq!(
+            d2.unique_evals,
+            1,
+            "second identical RPC hitting MatchEvalCache must report only root eval (1), not cumulative cache len ({})",
+            cache.len()
+        );
     }
 }

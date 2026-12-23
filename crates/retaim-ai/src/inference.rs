@@ -498,6 +498,8 @@ pub struct InferenceClient {
     worker_dead: Arc<AtomicBool>,
     use_gpu_buckets: bool,
     prefer_large_gpu_waves: bool,
+    /// Optional cap-based active-room count used to gate micro-coalescing on native Metal.
+    active_rooms: Arc<std::sync::atomic::AtomicUsize>,
     model_arch: String,
 }
 
@@ -510,6 +512,11 @@ impl InferenceClient {
     /// Returns the architecture label verified from the loaded in-memory model.
     pub fn model_arch(&self) -> &str {
         &self.model_arch
+    }
+
+    /// Update the active-room/worker count used to gate native Metal micro-coalescing.
+    pub fn set_active_rooms(&self, count: usize) {
+        self.active_rooms.store(count, Ordering::Relaxed);
     }
 
     fn send_msg(&self, msg: EvalMsg) -> Result<(), &'static str> {
@@ -714,6 +721,7 @@ impl InferenceServer {
             worker_dead,
             use_gpu_buckets: use_gpu,
             prefer_large_gpu_waves: use_gpu,
+            active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             model_arch,
         };
         Ok((
@@ -737,6 +745,8 @@ impl InferenceServer {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
+        let active_rooms = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let active_rooms_thread = Arc::clone(&active_rooms);
         let worker = thread::Builder::new()
             .name("retaim-native-metal".to_string())
             .spawn(move || {
@@ -756,7 +766,7 @@ impl InferenceServer {
                 };
                 warmup_native_metal(&eval, warm_oracle);
                 let _ = ready_tx.send(Ok(eval.metadata().arch.clone()));
-                let clean = worker_loop_native_metal(eval, rx, warm_oracle);
+                let clean = worker_loop_native_metal(eval, rx, warm_oracle, active_rooms_thread);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
@@ -771,6 +781,7 @@ impl InferenceServer {
             worker_dead,
             use_gpu_buckets: false,
             prefer_large_gpu_waves: true,
+            active_rooms,
             model_arch,
         };
         Ok((
@@ -1093,6 +1104,7 @@ fn process_leaves_batch_native_metal(
     rx: &Receiver<EvalMsg>,
     pending: &mut VecDeque<EvalMsg>,
     staging: &mut WorkerStagingBuf,
+    active_rooms: &std::sync::atomic::AtomicUsize,
 ) {
     let mut group = vec![first];
     let mut combined_bsz = group[0].bsz;
@@ -1110,6 +1122,32 @@ fn process_leaves_batch_native_metal(
                 other => {
                     pending.push_back(other);
                     break;
+                }
+            }
+        }
+        // Bounded 150 µs micro-coalesce window ONLY when >1 room/worker is active and batch < 32.
+        // Zero extra latency in single-room / 1-worker arena or eval mode.
+        let coalesce_target = 32usize;
+        if pending.is_empty()
+            && active_rooms.load(Ordering::Relaxed) > 1
+            && combined_bsz < coalesce_target
+        {
+            let deadline = Instant::now() + std::time::Duration::from_micros(150);
+            while combined_bsz < coalesce_target {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(rem) {
+                    Ok(EvalMsg::Leaves(req)) if combined_bsz + req.bsz <= MAX_COALESCE_BATCH => {
+                        combined_bsz += req.bsz;
+                        group.push(req);
+                    }
+                    Ok(other) => {
+                        pending.push_back(other);
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
         }
@@ -1151,6 +1189,7 @@ fn worker_loop_native_metal(
     mut eval: MetalBatchEvaluator,
     rx: Receiver<EvalMsg>,
     warm_oracle: bool,
+    active_rooms: Arc<std::sync::atomic::AtomicUsize>,
 ) -> bool {
     let mut pending: VecDeque<EvalMsg> = VecDeque::new();
     let mut staging = WorkerStagingBuf::with_capacity();
@@ -1191,7 +1230,14 @@ fn worker_loop_native_metal(
             }
             EvalMsg::Leaves(req) => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    process_leaves_batch_native_metal(&eval, req, &rx, &mut pending, &mut staging);
+                    process_leaves_batch_native_metal(
+                        &eval,
+                        req,
+                        &rx,
+                        &mut pending,
+                        &mut staging,
+                        &active_rooms,
+                    );
                 }));
                 if let Err(payload) = res {
                     eprintln!(
@@ -1558,6 +1604,7 @@ mod tests {
             worker_dead: dead,
             use_gpu_buckets: false,
             prefer_large_gpu_waves: false,
+            active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             model_arch: String::new(),
         };
         assert!(!client.is_alive());

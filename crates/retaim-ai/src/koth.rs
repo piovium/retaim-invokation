@@ -2759,6 +2759,7 @@ pub fn run_koth_server(args: &[String]) {
         .max_rooms
         .unwrap_or(cfg.slots.len())
         .min(cfg.slots.len());
+    infer_client.set_active_rooms(default_cap.max(1));
     let compact_tag = compact_version_tag(&model.tag);
     let mut cap_keys: Vec<String> = Vec::with_capacity(3);
     if let Some(ref inst) = cfg.instance {
@@ -2855,6 +2856,7 @@ pub fn run_koth_server(args: &[String]) {
                             cap_keys
                         );
                         let _ = std::io::stdout().flush();
+                        infer_client.set_active_rooms(clamped.max(1));
                         last_target = clamped;
                     }
                     last_caps_err_at = None;

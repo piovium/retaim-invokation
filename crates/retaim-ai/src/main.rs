@@ -43,7 +43,9 @@ use retaim_proto::client::{
 use retaim_proto::pb;
 use serde_json::json;
 
-use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena, run_arena_with_eval};
+use crate::arena::{
+    ArenaConfig, ArenaSideConfig, run_arena, run_arena_with_eval, run_arena_with_eval_mt,
+};
 use crate::checkpoint::{
     PresetConfig, ResolvedModelConfig, SavedArchCfg, evaluate_generalization_suite,
     evaluate_generalization_suite_eval, evaluate_net_with_pool, evaluate_net_with_pool_eval,
@@ -51,15 +53,15 @@ use crate::checkpoint::{
 };
 #[cfg(test)]
 use crate::inference::warmup_net;
-use crate::inference::{DirectEvaluator, SearchEvaluator, warmup_native_metal};
+use crate::inference::{DirectEvaluator, InferenceServer, SearchEvaluator, warmup_native_metal};
 use crate::model::{
     RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
 };
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::search_nn::{
-    BeliefSearchConfig, MAX_PARTICLES, OppDeckEvidence, belief_puct_search,
-    belief_puct_search_blind_detailed_with_eval,
+    BeliefSearchConfig, MAX_PARTICLES, MatchEvalCache, OppDeckEvidence, belief_puct_search,
+    belief_puct_search_blind_detailed_with_eval_cache,
     belief_puct_search_detailed_masked_with_evidence_eval,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
@@ -1136,6 +1138,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
     let last_my_who = std::cell::Cell::new(None::<usize>);
     let last_round = std::cell::Cell::new(None::<i32>);
     let session = std::cell::RefCell::new(ShadowSession::new(0, Some(cfg.deck.clone())));
+    let match_eval_cache = std::cell::RefCell::new(MatchEvalCache::with_capacity(2048));
     let logger = std::cell::RefCell::new(MatchThoughtLogger::new(cfg.log_dir, client.room_id()));
     let cur_room_id = client.room_id();
     let match_res = client.run_match_full_stoppable(
@@ -1236,7 +1239,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         min_known_dice,
                         legend_hint,
                     };
-                    let dec = belief_puct_search_blind_detailed_with_eval(
+                    let dec = belief_puct_search_blind_detailed_with_eval_cache(
                         &REGISTRY_V2,
                         shadow,
                         eval,
@@ -1245,6 +1248,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         deadline,
                         Some(view.mask_bits),
                         Some(&opp_evidence),
+                        Some(&mut *match_eval_cache.borrow_mut()),
                     );
                     if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
                         search_dec = Some(dec);
@@ -2778,6 +2782,7 @@ fn main() {
                 "--decks-a",
                 "--decks-b",
                 "--games",
+                "--workers",
                 "--seed",
                 "--precision",
                 "--c-puct",
@@ -2909,6 +2914,7 @@ fn main() {
                 mps_prior_path: arg_val(&args, "--mps-prior-path-b").filter(|s| !s.is_empty()),
             };
             let native_metal = args.iter().any(|a| a == "--native-metal");
+            let workers: usize = parse_arg(&args, "--workers").unwrap_or(1).max(1);
             let arena_cfg = ArenaConfig {
                 ckpt_a: ckpt_a.clone(),
                 ckpt_b: ckpt_b.clone(),
@@ -2920,34 +2926,78 @@ fn main() {
                 precision: precision_arg.clone(),
                 no_ledger: args.iter().any(|a| a == "--no-ledger"),
                 native_metal,
+                workers,
             };
             if native_metal {
-                let eval_a = MetalBatchEvaluator::from_file(&ckpt_a).unwrap_or_else(|e| {
-                    panic!("failed to load native Metal --ckpt-a {ckpt_a}: {e}")
-                });
-                warmup_native_metal(&eval_a, arena_cfg.side_a.use_opp_oracle_leaf);
-                if ckpt_a == ckpt_b {
-                    run_arena_with_eval(
-                        &arena_cfg,
-                        &eval_a,
-                        &eval_a,
-                        &deck_pool,
-                        deck_pool_a.as_ref(),
-                        deck_pool_b.as_ref(),
-                    );
-                } else {
-                    let eval_b = MetalBatchEvaluator::from_file(&ckpt_b).unwrap_or_else(|e| {
-                        panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
+                if workers > 1 {
+                    let (srv_a, cli_a) = InferenceServer::spawn_native_metal(
+                        ckpt_a.clone(),
+                        arena_cfg.side_a.use_opp_oracle_leaf,
+                        None,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!("failed to spawn native Metal --ckpt-a {ckpt_a}: {e}")
                     });
-                    warmup_native_metal(&eval_b, arena_cfg.side_b.use_opp_oracle_leaf);
-                    run_arena_with_eval(
-                        &arena_cfg,
-                        &eval_a,
-                        &eval_b,
-                        &deck_pool,
-                        deck_pool_a.as_ref(),
-                        deck_pool_b.as_ref(),
-                    );
+                    cli_a.set_active_rooms(workers);
+                    if ckpt_a == ckpt_b {
+                        run_arena_with_eval_mt(
+                            &arena_cfg,
+                            &cli_a,
+                            &cli_a,
+                            &deck_pool,
+                            deck_pool_a.as_ref(),
+                            deck_pool_b.as_ref(),
+                        );
+                        srv_a.shutdown();
+                    } else {
+                        let (srv_b, cli_b) = InferenceServer::spawn_native_metal(
+                            ckpt_b.clone(),
+                            arena_cfg.side_b.use_opp_oracle_leaf,
+                            None,
+                        )
+                        .unwrap_or_else(|e| {
+                            panic!("failed to spawn native Metal --ckpt-b {ckpt_b}: {e}")
+                        });
+                        cli_b.set_active_rooms(workers);
+                        run_arena_with_eval_mt(
+                            &arena_cfg,
+                            &cli_a,
+                            &cli_b,
+                            &deck_pool,
+                            deck_pool_a.as_ref(),
+                            deck_pool_b.as_ref(),
+                        );
+                        srv_a.shutdown();
+                        srv_b.shutdown();
+                    }
+                } else {
+                    let eval_a = MetalBatchEvaluator::from_file(&ckpt_a).unwrap_or_else(|e| {
+                        panic!("failed to load native Metal --ckpt-a {ckpt_a}: {e}")
+                    });
+                    warmup_native_metal(&eval_a, arena_cfg.side_a.use_opp_oracle_leaf);
+                    if ckpt_a == ckpt_b {
+                        run_arena_with_eval(
+                            &arena_cfg,
+                            &eval_a,
+                            &eval_a,
+                            &deck_pool,
+                            deck_pool_a.as_ref(),
+                            deck_pool_b.as_ref(),
+                        );
+                    } else {
+                        let eval_b = MetalBatchEvaluator::from_file(&ckpt_b).unwrap_or_else(|e| {
+                            panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
+                        });
+                        warmup_native_metal(&eval_b, arena_cfg.side_b.use_opp_oracle_leaf);
+                        run_arena_with_eval(
+                            &arena_cfg,
+                            &eval_a,
+                            &eval_b,
+                            &deck_pool,
+                            deck_pool_a.as_ref(),
+                            deck_pool_b.as_ref(),
+                        );
+                    }
                 }
             } else {
                 let device = init_optimal_device();
@@ -2985,8 +3035,16 @@ fn main() {
                     &device,
                     precision_arg.as_deref(),
                 );
+                let mut burn_cfg = arena_cfg.clone();
+                if burn_cfg.workers > 1 {
+                    eprintln!(
+                        "[Arena] WARN: --workers {} requires --native-metal; falling back to --workers 1 for Burn backend.",
+                        burn_cfg.workers
+                    );
+                    burn_cfg.workers = 1;
+                }
                 run_arena(
-                    &arena_cfg,
+                    &burn_cfg,
                     &net_a,
                     &net_b,
                     &device,

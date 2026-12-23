@@ -173,6 +173,10 @@ pub struct GameV2 {
     pub allow_tuning_any_dice: [bool; 2],
     /// Compact newest-first ring buffer of recent observable RL actions (not part of canonical state).
     pub history: super::rl::HistoryBuf,
+    /// Search-only round-keyed roll RNG salt (always `None` in real simulation/parity/RL env).
+    /// When `Some(salt)`, `enter_roll_phase` reseeds `state.rng` from `(salt, state.round)`
+    /// after `modifyRoll` (preserving `fixed_dice`) and before rolling the 16 random dice.
+    pub search_round_rng_salt: Option<u32>,
 }
 
 impl GameV2 {
@@ -345,6 +349,7 @@ impl GameV2 {
             always_omni_per_player: [config.always_omni; 2],
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
+            search_round_rng_salt: None,
         })
     }
 
@@ -360,6 +365,7 @@ impl GameV2 {
             always_omni_per_player: [always_omni; 2],
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
+            search_round_rng_salt: None,
         };
         match game.state.phase {
             PhaseKind::InitHands => {
@@ -443,6 +449,7 @@ impl GameV2 {
             always_omni_per_player: [always_omni; 2],
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
+            search_round_rng_salt: None,
         };
         game.state.waiting = waiting;
         match waiting {
@@ -799,6 +806,7 @@ impl GameV2 {
         dst.always_omni_per_player = self.always_omni_per_player;
         dst.allow_tuning_any_dice = self.allow_tuning_any_dice;
         dst.history = self.history;
+        dst.search_round_rng_salt = self.search_round_rng_salt;
     }
 
     /// Compute all legal actions for the active player when `self.state.waiting == WaitingV2::Action`,
@@ -1720,6 +1728,12 @@ impl GameV2 {
             for arg in &mut roll_args {
                 run_modify_roll(reg, &mut self.state, arg);
             }
+        }
+        if let Some(salt) = self.search_round_rng_salt {
+            let raw = salt.wrapping_mul(0x9E37_79B1)
+                ^ (u32::from(self.state.round).wrapping_mul(0x85EB_CA77));
+            let mixed = (raw % 2_147_483_646) + 1;
+            self.state.rng = RngV2::new_exact(mixed);
         }
         for who in 0..2u8 {
             let arg = &roll_args[who as usize];

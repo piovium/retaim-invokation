@@ -1,0 +1,99 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Unit tests for `retaim_train.health_gate` calibrated against historical runs."""
+
+from __future__ import annotations
+
+import unittest
+
+import torch
+
+from retaim_train.health_gate import HealthGateConfig, HealthGateState
+
+
+class TestHealthGate(unittest.TestCase):
+    def test_zero_grad_detects_missing_and_skips_legacy_dead_head(self) -> None:
+        gate = HealthGateState()
+        p_ok = torch.nn.Parameter(torch.ones(4))
+        p_ok.grad = torch.tensor([0.1, 0.0, 0.0, 0.0])
+        p_dead = torch.nn.Parameter(torch.ones(4))
+        p_dead.grad = None
+        p_legacy = torch.nn.Parameter(torch.ones(4))
+        p_legacy.grad = None
+
+        missing = gate.check_zero_grad(
+            [
+                ("trunk.weight", p_ok),
+                ("new_aux.weight", p_dead),
+                ("pmp_lambda_head.weight", p_legacy),
+            ]
+        )
+        self.assertEqual(missing, ["new_aux.weight"])
+
+    def test_lp_consistency_gate_triggers_on_mismatch(self) -> None:
+        gate = HealthGateState()
+        ok, _ = gate.check_lp_consistency(0.0005)
+        self.assertTrue(ok)
+        ok_bad, msg = gate.check_lp_consistency(0.015)
+        self.assertFalse(ok_bad)
+        self.assertIn("id_dropout", msg)
+
+    def test_pg_loss_window_catches_v7_s1_and_passes_clean_v6_s1(self) -> None:
+        # Clean v6_s1-like negative pg_loss passes with zero false positives.
+        clean = HealthGateState()
+        for u in range(50, 101):
+            errs = clean.check_update_metrics(u, {"pg_loss": -0.004})
+            self.assertEqual(errs, [])
+
+        # Broken v7_s1-like positive pg_loss triggers cleanly at u100.
+        broken = HealthGateState()
+        all_errs: list[str] = []
+        for u in range(50, 101):
+            all_errs.extend(broken.check_update_metrics(u, {"pg_loss": 0.0014}))
+        self.assertEqual(len(all_errs), 1)
+        self.assertIn("pg_loss", all_errs[0])
+
+    def test_sp_s0_wr_catches_rng_seat_bug(self) -> None:
+        gate = HealthGateState(HealthGateConfig())
+        # Too few games -> no false positive
+        self.assertEqual(
+            gate.check_update_metrics(25, {"sp_s0_wr": 0.25, "ep_sp_s0_done": 20}),
+            [],
+        )
+        # Healthy seat split -> passes
+        self.assertEqual(
+            gate.check_update_metrics(25, {"sp_s0_wr": 0.51, "ep_sp_s0_done": 250}),
+            [],
+        )
+        # Pre-fix MinStdRng bug (0.28) -> triggers immediately
+        errs = gate.check_update_metrics(25, {"sp_s0_wr": 0.28, "ep_sp_s0_done": 250})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("sp_s0_wr", errs[0])
+
+    def test_on_policy_markout_gate(self) -> None:
+        gate = HealthGateState()
+        self.assertEqual(gate.check_update_metrics(40, {"on_policy_q_minus_v": -0.09}), [])
+        self.assertEqual(gate.check_update_metrics(60, {"on_policy_q_minus_v": -0.015}), [])
+        errs = gate.check_update_metrics(60, {"on_policy_q_minus_v": -0.066})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("Q_1ply - V_pub", errs[0])
+
+    def test_lp_consistency_chosen_action_fallback(self) -> None:
+        # Simulate the train.py chosen-action fallback when all_old_lp is None (`tgt[:, 0]`).
+        new_lp = torch.tensor([[-0.5, -1.2, -2.0], [-0.1, -3.0, -4.0]])
+        act_idx = torch.tensor([1, 0])
+        old_lp_ok = torch.tensor([-1.2002, -0.1003])
+        diff_ok = float((new_lp.gather(1, act_idx.unsqueeze(1)).squeeze(1) - old_lp_ok).abs().mean().item())
+        gate_ok = HealthGateState()
+        self.assertTrue(gate_ok.check_lp_consistency(diff_ok)[0])
+
+        old_lp_bad = torch.tensor([-1.15, -0.15])
+        diff_bad = float((new_lp.gather(1, act_idx.unsqueeze(1)).squeeze(1) - old_lp_bad).abs().mean().item())
+        gate_bad = HealthGateState()
+        ok_bad, msg = gate_bad.check_lp_consistency(diff_bad)
+        self.assertFalse(ok_bad)
+        self.assertIn("mismatch", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()

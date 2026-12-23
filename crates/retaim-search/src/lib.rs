@@ -17,7 +17,9 @@ pub use evaluator::{
     LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator, eval_batch_bucket_gpu,
 };
 pub use search_nn::{
-    BeliefSearchConfig, MAX_PARTICLES, MAX_PV_LEN, MAX_REPORTED_CANDIDATES, OppDeckEvidence,
-    SearchCandidate, SearchDecision, SearchStats, belief_puct_search_blind_detailed_with_eval,
-    belief_puct_search_detailed_masked_with_evidence_eval, choose_raw_tactical_action,
+    BeliefSearchConfig, MATCH_EVAL_CACHE_CAP, MAX_PARTICLES, MAX_PV_LEN, MAX_REPORTED_CANDIDATES,
+    MatchEvalCache, OppDeckEvidence, SearchCandidate, SearchDecision, SearchStats,
+    belief_puct_search_blind_detailed_with_eval, belief_puct_search_blind_detailed_with_eval_cache,
+    belief_puct_search_detailed_masked_with_evidence_eval,
+    belief_puct_search_detailed_masked_with_evidence_eval_cache, choose_raw_tactical_action,
 };
