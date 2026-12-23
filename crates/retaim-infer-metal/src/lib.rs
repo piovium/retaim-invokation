@@ -8,6 +8,7 @@
 pub mod engine;
 pub mod error;
 pub mod model_v6;
+pub mod model_v7;
 pub mod weights;
 
 pub use engine::{
@@ -19,8 +20,10 @@ pub use error::MetalError;
 pub use model_v6::{
     MAX_METAL_BATCH, MetalBatchEvaluator, MetalForwardResult, MetalRetaimV6, layer_schedule,
 };
+pub use model_v7::MetalRetaimV7;
 pub use weights::{
-    CheckpointMetadata, MappedCheckpoint, MetalWeightStore, MetalWeightTensor, WeightDType,
+    ARCH_V7_NAME, CheckpointMetadata, MappedCheckpoint, MetalWeightStore, MetalWeightTensor,
+    V7Metadata, WeightDType,
 };
 
 #[cfg(test)]
@@ -107,6 +110,96 @@ mod tests {
             assert!(
                 CheckpointMetadata::validate_from_map(&missing).is_err(),
                 "expected failure when `{required_key}` is missing"
+            );
+        }
+    }
+
+    fn valid_v7_meta_map(
+        d_model: usize,
+        n_heads: usize,
+        n_layers: usize,
+    ) -> HashMap<String, String> {
+        HashMap::from([
+            ("arch".to_string(), ARCH_V7_NAME.to_string()),
+            (
+                "vocab_hash".to_string(),
+                CheckpointMetadata::expected_vocab_hash(),
+            ),
+            ("dims".to_string(), SAFETENSORS_DIMS_STR.to_string()),
+            ("d_model".to_string(), d_model.to_string()),
+            ("n_heads".to_string(), n_heads.to_string()),
+            ("n_layers".to_string(), n_layers.to_string()),
+            ("ffn_mult".to_string(), "2".to_string()),
+            ("use_relu_sq".to_string(), "true".to_string()),
+            ("actor_h3_blocks".to_string(), "0".to_string()),
+            ("critic_h3_blocks".to_string(), "1".to_string()),
+            ("use_sheaf_bus".to_string(), "true".to_string()),
+            ("use_r0_hypernet".to_string(), "true".to_string()),
+            ("use_sheaf_sdpa".to_string(), "false".to_string()),
+            ("use_mini_evoformer".to_string(), "false".to_string()),
+            ("use_adt_modes".to_string(), "true".to_string()),
+            ("use_structured_heads".to_string(), "true".to_string()),
+            ("bus_channels".to_string(), "32".to_string()),
+            ("r0_d_model".to_string(), "192".to_string()),
+            ("r0_n_heads".to_string(), "4".to_string()),
+            ("r0_n_layers".to_string(), "2".to_string()),
+            ("pair_dim".to_string(), "32".to_string()),
+            ("adt_num_modes".to_string(), "4".to_string()),
+        ])
+    }
+
+    #[test]
+    fn metadata_validation_v7_accepts_valid_and_rejects_mismatches() {
+        let meta = valid_v7_meta_map(384, 6, 6);
+        let parsed = CheckpointMetadata::validate_from_map(&meta).expect("valid v7 metadata");
+        assert!(parsed.is_v7());
+        let v7 = parsed.v7.as_ref().expect("v7 sub-metadata");
+        assert!(v7.use_sheaf_bus);
+        assert!(v7.use_r0_hypernet);
+        assert!(!v7.use_sheaf_sdpa);
+        assert!(!v7.use_mini_evoformer);
+        assert!(v7.use_adt_modes);
+        assert!(v7.use_structured_heads);
+        assert_eq!(v7.bus_channels, 32);
+        assert_eq!(v7.r0_d_model, 192);
+        assert_eq!(v7.r0_n_heads, 4);
+        assert_eq!(v7.r0_n_layers, 2);
+        assert_eq!(v7.adt_num_modes, 4);
+
+        for req_v7_key in [
+            "use_sheaf_bus",
+            "use_r0_hypernet",
+            "use_sheaf_sdpa",
+            "use_mini_evoformer",
+            "use_adt_modes",
+            "use_structured_heads",
+            "bus_channels",
+            "r0_d_model",
+            "r0_n_heads",
+            "r0_n_layers",
+            "pair_dim",
+            "adt_num_modes",
+        ] {
+            let mut missing = valid_v7_meta_map(384, 6, 6);
+            missing.remove(req_v7_key);
+            assert!(
+                CheckpointMetadata::validate_from_map(&missing).is_err(),
+                "expected failure when v7 key `{req_v7_key}` is missing"
+            );
+        }
+
+        for (k, v) in [
+            ("bus_channels", "0"),
+            ("r0_d_model", "193"),
+            ("r0_n_layers", "0"),
+            ("adt_num_modes", "0"),
+            ("use_adt_modes", "not_a_bool"),
+        ] {
+            let mut bad = valid_v7_meta_map(384, 6, 6);
+            bad.insert(k.to_string(), v.to_string());
+            assert!(
+                CheckpointMetadata::validate_from_map(&bad).is_err(),
+                "expected failure for {k}={v}"
             );
         }
     }
@@ -1542,6 +1635,605 @@ mod tests {
             );
             assert_eq!(oracle_out.len(), 8 * LEAVES_ORACLE_STRIDE);
             assert!(oracle_out.iter().all(|v| v.is_finite()));
+        }
+
+        fn build_synthetic_v7_locked_safetensors(
+            path: &std::path::Path,
+            d: usize,
+            h: usize,
+            layers: usize,
+            r0_d: usize,
+            r0_h: usize,
+            r0_layers: usize,
+            extra_meta: &[(&str, &str)],
+        ) {
+            let mut meta = valid_v7_meta_map(d, h, layers);
+            meta.insert("r0_d_model".into(), r0_d.to_string());
+            meta.insert("r0_n_heads".into(), r0_h.to_string());
+            meta.insert("r0_n_layers".into(), r0_layers.to_string());
+            for &(k, v) in extra_meta {
+                meta.insert(k.to_string(), v.to_string());
+            }
+
+            let mut owned: Vec<(String, Vec<usize>, Vec<u8>)> = Vec::new();
+            let mut seed_idx = 0usize;
+            let mut push_w = |name: &str, shape: Vec<usize>| {
+                let elems: usize = shape.iter().product();
+                let fan = (*shape.last().unwrap_or(&1)).max(1) as f32;
+                let scale = fan.sqrt().recip() * 0.25;
+                let phase = (seed_idx as f32) * 0.17 + 0.1;
+                seed_idx += 1;
+                let vals = deterministic_vec(elems, 0.073, phase, scale);
+                let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+                owned.push((name.to_string(), shape, bytes));
+            };
+
+            push_w("id_emb.weight", vec![8192, 32]);
+            push_w("equip_slot_emb.weight", vec![4, 32]);
+            push_w("sheaf_equip.w_r.weight", vec![d, d + 96]);
+            push_w("sheaf_equip.w_v.weight", vec![d, 96]);
+            let d_bus = (d / 2).max(16);
+            push_w("sheaf_bus.bus_in.weight", vec![d_bus, d]);
+            push_w("sheaf_bus.bus_out.weight", vec![d, d_bus]);
+            push_w("sheaf_bus.bus_gate.weight", vec![32, d]);
+            push_w("sheaf_bus.bus_gate.bias", vec![32]);
+
+            push_w("r0_hypernet.id_proj.weight", vec![r0_d, 32]);
+            push_w("r0_hypernet.sem_proj.weight", vec![r0_d, 64]);
+            push_w("r0_hypernet.char_pos_emb.weight", vec![6, r0_d]);
+            for i in 0..r0_layers {
+                push_w(
+                    &format!("r0_hypernet.blocks.{i}.qkv.weight"),
+                    vec![3 * r0_d, r0_d],
+                );
+                push_w(
+                    &format!("r0_hypernet.blocks.{i}.self_gate.weight"),
+                    vec![r0_h, r0_d],
+                );
+                push_w(
+                    &format!("r0_hypernet.blocks.{i}.o_proj.weight"),
+                    vec![r0_d, r0_d],
+                );
+                push_w(
+                    &format!("r0_hypernet.blocks.{i}.relu_fc1.weight"),
+                    vec![2 * r0_d, r0_d],
+                );
+                push_w(
+                    &format!("r0_hypernet.blocks.{i}.relu_fc2.weight"),
+                    vec![r0_d, 2 * r0_d],
+                );
+            }
+            push_w("r0_hypernet.out_char_proj.weight", vec![d, r0_d]);
+            push_w("r0_hypernet.out_matchup_proj.weight", vec![d, 2 * r0_d]);
+            push_w("r0_hypernet.out_matchup_proj.bias", vec![d]);
+
+            push_w("adt_mode_router.weight", vec![4, d]);
+            push_w("adt_mode_router.bias", vec![4]);
+            for i in 0..layers {
+                push_w(&format!("adt_mod.{i}.weight"), vec![d, 4]);
+            }
+
+            push_w("global_fc.weight", vec![d, 132]);
+            push_w("global_fc.bias", vec![d]);
+            push_w("token_fc.weight", vec![d, 120]);
+            push_w("core_pos_emb.weight", vec![32, d]);
+            push_w("ctx_pos_emb.weight", vec![64, d]);
+            push_w("cross_kv.weight", vec![2 * d, d]);
+
+            for i in 0..layers {
+                let (has_cross, has_self) = layer_schedule(i, layers);
+                if has_cross {
+                    push_w(&format!("blocks.{i}.cross_q.weight"), vec![d, d]);
+                    push_w(&format!("blocks.{i}.cross_gate.weight"), vec![h, d]);
+                    push_w(&format!("blocks.{i}.cross_o.weight"), vec![d, d]);
+                }
+                if has_self {
+                    push_w(&format!("blocks.{i}.qkv.weight"), vec![3 * d, d]);
+                    push_w(&format!("blocks.{i}.self_gate.weight"), vec![h, d]);
+                    push_w(&format!("blocks.{i}.o_proj.weight"), vec![d, d]);
+                }
+                push_w(&format!("blocks.{i}.relu_fc1.weight"), vec![2 * d, d]);
+                push_w(&format!("blocks.{i}.relu_fc2.weight"), vec![d, 2 * d]);
+            }
+
+            push_w("ptr_ctx_q.weight", vec![d, d]);
+            push_w("ptr_ctx_gate.weight", vec![h, d]);
+            push_w("ptr_ctx_o.weight", vec![d, d]);
+            push_w("ctx_fc.weight", vec![d, 3 * d]);
+            push_w("ctx_fc.bias", vec![d]);
+
+            for name in [
+                "ptr_card_q.weight",
+                "ptr_my_char_k.weight",
+                "ptr_opp_char_k.weight",
+                "ptr_my_supp_k.weight",
+                "ptr_my_summ_k.weight",
+                "ptr_opp_summ_k.weight",
+                "ptr_select_q.weight",
+                "ptr_select_k.weight",
+            ] {
+                push_w(name, vec![32, d]);
+            }
+            push_w("ptr_switch.weight", vec![1, d]);
+            push_w("ptr_skill.weight", vec![1, d]);
+            push_w("ptr_hand_scalars.weight", vec![2, d]);
+            push_w("ptr_mulligan.weight", vec![1, d]);
+            push_w("head_meta.weight", vec![23, d]);
+            push_w("head_meta.bias", vec![23]);
+
+            let d_pwin = d / 2;
+            push_w("pwin_fc1.weight", vec![d_pwin, d]);
+            push_w("pwin_fc1.bias", vec![d_pwin]);
+            push_w("pwin_fc2.weight", vec![1, d_pwin]);
+            push_w("pwin_fc2.bias", vec![1]);
+            push_w("belief_fc1.weight", vec![d, d]);
+            push_w("belief_fc1.bias", vec![d]);
+            push_w("belief_fc2.weight", vec![64, d]);
+            push_w("belief_fc2.bias", vec![64]);
+
+            push_w("critic_fc1.weight", vec![d, d + 64]);
+            push_w("critic_fc1.bias", vec![d]);
+            push_w("critic_h3.0.fc1.weight", vec![2 * d, d]);
+            push_w("critic_h3.0.fc2.weight", vec![d, 2 * d]);
+            push_w("critic_win.weight", vec![1, d]);
+            push_w("critic_win.bias", vec![1]);
+
+            let views: Vec<(String, TensorView<'_>)> = owned
+                .iter()
+                .map(|(name, shape, bytes)| {
+                    (
+                        name.clone(),
+                        TensorView::new(Dtype::F32, shape.clone(), bytes).unwrap(),
+                    )
+                })
+                .collect();
+            let payload = serialize(views, Some(meta)).unwrap();
+            std::fs::write(path, &payload).unwrap();
+        }
+
+        #[test]
+        fn v7_self_contained_end_to_end_and_auto_dispatch() {
+            use retaim_core::action::ACTION_SPACE_SIZE;
+            use retaim_core::encoder::{
+                ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+            };
+            use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
+            use retaim_search::evaluator::{
+                LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator,
+            };
+
+            let dir =
+                std::env::temp_dir().join(format!("retaim_metal_v7_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let ckpt = dir.join("v7_locked_tiny.safetensors");
+            build_synthetic_v7_locked_safetensors(&ckpt, 64, 4, 4, 64, 4, 2, &[]);
+
+            // MetalRetaimV6 must fail closed on a v7 checkpoint.
+            assert!(MetalRetaimV6::load(&ckpt).is_err());
+
+            // Unsupported v7 toggles (`use_sheaf_sdpa=true` / `use_mini_evoformer=true`) must fail closed.
+            let bad_sdpa = dir.join("v7_bad_sdpa.safetensors");
+            build_synthetic_v7_locked_safetensors(
+                &bad_sdpa,
+                64,
+                4,
+                4,
+                64,
+                4,
+                2,
+                &[("use_sheaf_sdpa", "true")],
+            );
+            assert!(MetalRetaimV7::load(&bad_sdpa).is_err());
+
+            let bad_evo = dir.join("v7_bad_evo.safetensors");
+            build_synthetic_v7_locked_safetensors(
+                &bad_evo,
+                64,
+                4,
+                4,
+                64,
+                4,
+                2,
+                &[("use_mini_evoformer", "true")],
+            );
+            assert!(MetalRetaimV7::load(&bad_evo).is_err());
+
+            let mut model = MetalRetaimV7::load(&ckpt).expect("load synthetic v7_locked");
+            assert!(model.metadata().is_v7());
+
+            let bsz = 8usize;
+            let mut env = RustBatchEnv::new(bsz, 202607, 0.01);
+            let mut step = StepBatchOut::new(bsz);
+            env.reset_all_into(&mut step);
+            let mut acts = vec![0usize; bsz];
+            for turn in 0..8usize {
+                for (i, slot) in acts.iter_mut().enumerate().take(bsz) {
+                    let mrow =
+                        &step.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
+                    *slot = mrow
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &m)| m > 0.5)
+                        .nth(turn % 3)
+                        .map_or(67, |(a, _)| a);
+                }
+                env.step_batch_into(&acts, &mut step);
+            }
+
+            // Build homogeneous-matchup batch to verify cached vs uncached R0-HyperNet parity (< 1e-4)
+            let mut tok_hom = step.token_ids.clone();
+            let key_chars: Vec<i32> = tok_hom[..6].to_vec();
+            for b in 1..bsz {
+                tok_hom[b * NUM_ENTITY_TOKENS..b * NUM_ENTITY_TOKENS + 6]
+                    .copy_from_slice(&key_chars);
+            }
+
+            model.set_r0_cache_enabled(false);
+            let uncached = model
+                .forward_search_with_belief(
+                    &step.actor_obs,
+                    &tok_hom,
+                    &step.char_equip_ids,
+                    &step.action_mask_f32,
+                    bsz,
+                )
+                .expect("uncached v7 forward");
+            assert_eq!(model.r0_cache_len(), 0);
+
+            model.set_r0_cache_enabled(true);
+            let cached_miss = model
+                .forward_search_with_belief(
+                    &step.actor_obs,
+                    &tok_hom,
+                    &step.char_equip_ids,
+                    &step.action_mask_f32,
+                    bsz,
+                )
+                .expect("cached miss v7 forward");
+            assert_eq!(model.r0_cache_len(), 1);
+            let cached_hit = model
+                .forward_search_with_belief(
+                    &step.actor_obs,
+                    &tok_hom,
+                    &step.char_equip_ids,
+                    &step.action_mask_f32,
+                    bsz,
+                )
+                .expect("cached hit v7 forward");
+            assert!(
+                cached_hit.timing.dispatches < uncached.timing.dispatches,
+                "cache hit must skip R0 dispatches ({} vs {})",
+                cached_hit.timing.dispatches,
+                uncached.timing.dispatches
+            );
+
+            let diff_pwin = max_abs_diff_f32(&cached_hit.p_win, &uncached.p_win);
+            let diff_bel = max_abs_diff_f32(
+                cached_hit.belief.as_ref().unwrap(),
+                uncached.belief.as_ref().unwrap(),
+            );
+            let mut diff_lp = 0.0f32;
+            for (i, &m) in step.action_mask_f32.iter().enumerate() {
+                if m > 0.5 {
+                    diff_lp = diff_lp.max((cached_hit.log_probs[i] - uncached.log_probs[i]).abs());
+                }
+            }
+            assert!(
+                diff_pwin < 1e-4,
+                "cached vs uncached p_win diff {diff_pwin}"
+            );
+            assert!(diff_bel < 1e-4, "cached vs uncached belief diff {diff_bel}");
+            assert!(
+                diff_lp < 1e-4,
+                "cached vs uncached log_probs diff {diff_lp}"
+            );
+            assert!(
+                max_abs_diff_f32(&cached_miss.p_win, &cached_hit.p_win) < 1e-6,
+                "cache miss vs cache hit should be identical"
+            );
+
+            // Verify unified `MetalBatchEvaluator::from_file` auto-dispatches v7 seamlessly.
+            let eval = MetalBatchEvaluator::from_file(&ckpt).expect("auto-dispatch v7");
+            assert!(eval.metadata().is_v7());
+            let root = eval.eval_root_with_belief(
+                &step.actor_obs[..ACTOR_OBS_DIM],
+                &step.token_ids[..NUM_ENTITY_TOKENS],
+                &step.char_equip_ids[..CHAR_EQUIP_SLOTS],
+                &step.action_mask_f32[..ACTION_SPACE_SIZE],
+            );
+            assert_eq!(root.len(), ROOT_BELIEF_STRIDE);
+            assert!(root.iter().all(|v| v.is_finite()));
+
+            let leaves = eval.eval_leaves(
+                &step.actor_obs,
+                &step.token_ids,
+                &step.char_equip_ids,
+                &step.action_mask_f32,
+                bsz,
+            );
+            assert_eq!(leaves.len(), bsz * LEAVES_STRIDE);
+            assert!(leaves.iter().all(|v| v.is_finite()));
+
+            let oracle = eval.eval_leaves_with_oracle(
+                &step.actor_obs,
+                &step.token_ids,
+                &step.char_equip_ids,
+                &step.critic_priv[..bsz * PRIVILEGED_DIM],
+                &step.action_mask_f32,
+                bsz,
+            );
+            assert_eq!(oracle.len(), bsz * LEAVES_ORACLE_STRIDE);
+            assert!(oracle.iter().all(|v| v.is_finite()));
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn parity_and_bench_v7_locked_d384_l6() {
+            use retaim_core::action::ACTION_SPACE_SIZE;
+            use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+            use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
+            use safetensors::SafeTensors;
+
+            let dir = std::path::PathBuf::from("/tmp/v7_metal_parity");
+            let ckpt_path = dir.join("v7_locked_d384_l6.safetensors");
+            let golden_path = dir.join("golden_b16.safetensors");
+            if !ckpt_path.exists() || !golden_path.exists() {
+                println!("[metal-v7-parity] skipping: /tmp/v7_metal_parity artifacts not present");
+                return;
+            }
+
+            let golden_bytes = std::fs::read(&golden_path).expect("read golden_b16.safetensors");
+            let st = SafeTensors::deserialize(&golden_bytes).expect("parse golden safetensors");
+            let read_f32 = |name: &str| -> Vec<f32> {
+                let v = st.tensor(name).unwrap();
+                v.data()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect()
+            };
+            let read_i32 = |name: &str| -> Vec<i32> {
+                let v = st.tensor(name).unwrap();
+                v.data()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| i32::from_le_bytes(*c))
+                    .collect()
+            };
+
+            let bsz = 16usize;
+            let obs = read_f32("actor_obs");
+            let tok = read_i32("token_ids");
+            let tok_hom = read_i32("token_ids_hom");
+            let eq = read_i32("char_equip_ids");
+            let priv_v = read_f32("critic_priv");
+            let mask = read_f32("action_mask");
+            let ref_lp = read_f32("ref_log_probs");
+            let ref_pwin = read_f32("ref_p_win");
+            let ref_bel = read_f32("ref_belief");
+            let ref_owin = read_f32("ref_oracle_win");
+            let ref_lp_hom = read_f32("ref_log_probs_hom");
+            let ref_pwin_hom = read_f32("ref_p_win_hom");
+            let ref_bel_hom = read_f32("ref_belief_hom");
+
+            let mut model = MetalRetaimV7::load(&ckpt_path).expect("load v7_locked d=384 L=6");
+            println!(
+                "[metal-v7-parity] loaded arch={} d={} h={} L={} on {}",
+                model.metadata().arch,
+                model.metadata().d_model,
+                model.metadata().heads,
+                model.metadata().layers,
+                model.device_name()
+            );
+
+            // 1. Heterogeneous B=16 parity against PyTorch FP32 reference
+            let res_bel = model
+                .forward_search_with_belief(&obs, &tok, &eq, &mask, bsz)
+                .expect("v7 forward_search_with_belief");
+            let res_ora = model
+                .forward_search_with_oracle(&obs, &tok, &eq, &priv_v, &mask, bsz)
+                .expect("v7 forward_search_with_oracle");
+
+            let diff_pwin = max_abs_diff_f32(&res_bel.p_win, &ref_pwin);
+            let diff_owin = max_abs_diff_f32(res_ora.oracle_win.as_ref().unwrap(), &ref_owin);
+            let diff_bel = max_abs_diff_f32(res_bel.belief.as_ref().unwrap(), &ref_bel);
+            let mut diff_lp_legal = 0.0f32;
+            let mut top1_matches = 0usize;
+            for b in 0..bsz {
+                let row_off = b * ACTION_SPACE_SIZE;
+                let mut best_ref_a = 0usize;
+                let mut best_ref_v = f32::NEG_INFINITY;
+                let mut best_got_a = 0usize;
+                let mut best_got_v = f32::NEG_INFINITY;
+                for a in 0..ACTION_SPACE_SIZE {
+                    if mask[row_off + a] > 0.5 {
+                        let rv = ref_lp[row_off + a];
+                        let gv = res_bel.log_probs[row_off + a];
+                        diff_lp_legal = diff_lp_legal.max((gv - rv).abs());
+                        if rv > best_ref_v {
+                            best_ref_v = rv;
+                            best_ref_a = a;
+                        }
+                        if gv > best_got_v {
+                            best_got_v = gv;
+                            best_got_a = a;
+                        }
+                    }
+                }
+                if best_ref_a == best_got_a {
+                    top1_matches += 1;
+                }
+            }
+            println!(
+                "[metal-v7-parity] HETEROGENEOUS B=16 vs PyTorch FP32: top1={top1_matches}/{bsz}, max_abs_diff(p_win)={diff_pwin:.3e}, oracle_win={diff_owin:.3e}, log_probs(legal)={diff_lp_legal:.3e}, belief={diff_bel:.3e}"
+            );
+            assert_eq!(top1_matches, bsz, "expected 16/16 Top-1 argmax match");
+            assert!(diff_pwin < 5e-3, "p_win diff {diff_pwin} >= 5e-3");
+            assert!(diff_owin < 5e-3, "oracle_win diff {diff_owin} >= 5e-3");
+            assert!(
+                diff_lp_legal < 2e-2,
+                "log_probs(legal) diff {diff_lp_legal} >= 2e-2"
+            );
+            assert!(diff_bel < 2e-2, "belief diff {diff_bel} >= 2e-2");
+
+            // 2. Homogeneous B=16 parity (cached vs uncached R0-HyperNet AND vs PyTorch FP32)
+            model.set_r0_cache_enabled(false);
+            let hom_uncached = model
+                .forward_search_with_belief(&obs, &tok_hom, &eq, &mask, bsz)
+                .expect("hom uncached");
+            model.set_r0_cache_enabled(true);
+            let _hom_miss = model
+                .forward_search_with_belief(&obs, &tok_hom, &eq, &mask, bsz)
+                .expect("hom cache miss");
+            let hom_cached = model
+                .forward_search_with_belief(&obs, &tok_hom, &eq, &mask, bsz)
+                .expect("hom cache hit");
+
+            let cu_pwin = max_abs_diff_f32(&hom_cached.p_win, &hom_uncached.p_win);
+            let cu_bel = max_abs_diff_f32(
+                hom_cached.belief.as_ref().unwrap(),
+                hom_uncached.belief.as_ref().unwrap(),
+            );
+            let mut cu_lp = 0.0f32;
+            let mut hom_ref_lp_diff = 0.0f32;
+            let mut hom_top1 = 0usize;
+            for b in 0..bsz {
+                let row_off = b * ACTION_SPACE_SIZE;
+                let mut br = (0usize, f32::NEG_INFINITY);
+                let mut bg = (0usize, f32::NEG_INFINITY);
+                for a in 0..ACTION_SPACE_SIZE {
+                    if mask[row_off + a] > 0.5 {
+                        cu_lp = cu_lp.max(
+                            (hom_cached.log_probs[row_off + a]
+                                - hom_uncached.log_probs[row_off + a])
+                                .abs(),
+                        );
+                        let rv = ref_lp_hom[row_off + a];
+                        let gv = hom_cached.log_probs[row_off + a];
+                        hom_ref_lp_diff = hom_ref_lp_diff.max((gv - rv).abs());
+                        if rv > br.1 {
+                            br = (a, rv);
+                        }
+                        if gv > bg.1 {
+                            bg = (a, gv);
+                        }
+                    }
+                }
+                if br.0 == bg.0 {
+                    hom_top1 += 1;
+                }
+            }
+            let hom_ref_pwin_diff = max_abs_diff_f32(&hom_cached.p_win, &ref_pwin_hom);
+            let hom_ref_bel_diff =
+                max_abs_diff_f32(hom_cached.belief.as_ref().unwrap(), &ref_bel_hom);
+            println!(
+                "[metal-v7-parity] CACHED vs UNCACHED R0 (B=16): p_win={cu_pwin:.3e}, log_probs(legal)={cu_lp:.3e}, belief={cu_bel:.3e} | dispatches: cached={} vs uncached={}",
+                hom_cached.timing.dispatches, hom_uncached.timing.dispatches
+            );
+            println!(
+                "[metal-v7-parity] HOMOGENEOUS CACHED B=16 vs PyTorch FP32: top1={hom_top1}/{bsz}, p_win={hom_ref_pwin_diff:.3e}, log_probs(legal)={hom_ref_lp_diff:.3e}, belief={hom_ref_bel_diff:.3e}"
+            );
+            assert!(cu_pwin < 1e-4, "cached vs uncached p_win {cu_pwin} >= 1e-4");
+            assert!(cu_lp < 1e-4, "cached vs uncached lp {cu_lp} >= 1e-4");
+            assert!(cu_bel < 1e-4, "cached vs uncached belief {cu_bel} >= 1e-4");
+            assert_eq!(hom_top1, bsz);
+            assert!(hom_ref_pwin_diff < 5e-3);
+            assert!(hom_ref_lp_diff < 2e-2);
+            assert!(hom_ref_bel_diff < 2e-2);
+
+            // 3. Real Apple M4 Latency Benchmark for B = 1, 8, 16, 32 (cached R0 matchup!)
+            let max_b = 32usize;
+            let mut env = RustBatchEnv::new(max_b, 202607, 0.01);
+            let mut step = StepBatchOut::new(max_b);
+            env.reset_all_into(&mut step);
+            let mut acts = vec![0usize; max_b];
+            for turn in 0..18usize {
+                for (i, slot) in acts.iter_mut().enumerate().take(max_b) {
+                    let mrow =
+                        &step.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
+                    let pick = (i + turn) % 7;
+                    let mut chosen = 67usize;
+                    let mut seen = 0usize;
+                    for (a, &m) in mrow.iter().enumerate() {
+                        if m > 0.5 {
+                            chosen = a;
+                            if seen == pick {
+                                break;
+                            }
+                            seen += 1;
+                        }
+                    }
+                    *slot = chosen;
+                }
+                env.step_batch_into(&acts, &mut step);
+            }
+            // Share one 6-char matchup across all 32 rows (matches MCTS leaf batches!).
+            let key_chars: Vec<i32> = step.token_ids[..6].to_vec();
+            for b in 1..max_b {
+                step.token_ids[b * NUM_ENTITY_TOKENS..b * NUM_ENTITY_TOKENS + 6]
+                    .copy_from_slice(&key_chars);
+            }
+
+            model.clear_r0_cache();
+            model.set_r0_cache_enabled(true);
+            for b in [1usize, 8, 16, 32] {
+                let b_obs = &step.actor_obs[..b * ACTOR_OBS_DIM];
+                let b_tok = &step.token_ids[..b * NUM_ENTITY_TOKENS];
+                let b_eq = &step.char_equip_ids[..b * CHAR_EQUIP_SLOTS];
+                let b_msk = &step.action_mask_f32[..b * ACTION_SPACE_SIZE];
+
+                // Warmup (populates R0 cache on iteration 0!)
+                for _ in 0..8 {
+                    let out = model
+                        .forward_search_with_belief(b_obs, b_tok, b_eq, b_msk, b)
+                        .expect("v7 warmup");
+                    assert!(out.p_win.iter().all(|v| v.is_finite()));
+                }
+
+                let iters = 30usize;
+                let mut bel_gpu = Vec::with_capacity(iters);
+                let mut bel_wall = Vec::with_capacity(iters);
+                let mut bel_disp = 0usize;
+                for _ in 0..iters {
+                    let out = model
+                        .forward_search_with_belief(b_obs, b_tok, b_eq, b_msk, b)
+                        .expect("v7 search+belief");
+                    bel_gpu.push(out.timing.gpu_ms);
+                    bel_wall.push(out.timing.wall_ms);
+                    bel_disp = out.timing.dispatches;
+                }
+                bel_gpu.sort_by(|x, y| x.total_cmp(y));
+                bel_wall.sort_by(|x, y| x.total_cmp(y));
+
+                let mut srch_gpu = Vec::with_capacity(iters);
+                let mut srch_wall = Vec::with_capacity(iters);
+                let mut srch_disp = 0usize;
+                for _ in 0..iters {
+                    let out = model
+                        .forward_search(b_obs, b_tok, b_eq, b_msk, b)
+                        .expect("v7 search");
+                    srch_gpu.push(out.timing.gpu_ms);
+                    srch_wall.push(out.timing.wall_ms);
+                    srch_disp = out.timing.dispatches;
+                }
+                srch_gpu.sort_by(|x, y| x.total_cmp(y));
+                srch_wall.sort_by(|x, y| x.total_cmp(y));
+
+                println!(
+                    "[metal-v7-bench] B={b:2} (cached R0) search+belief: gpu_p50={:.3} ms (min={:.3} ms) wall_p50={:.3} ms ({bel_disp} dispatches, 1 CB) | search: gpu_p50={:.3} ms (min={:.3} ms) wall_p50={:.3} ms ({srch_disp} dispatches)",
+                    bel_gpu[iters / 2],
+                    bel_gpu[0],
+                    bel_wall[iters / 2],
+                    srch_gpu[iters / 2],
+                    srch_gpu[0],
+                    srch_wall[iters / 2],
+                );
+            }
         }
     }
 }

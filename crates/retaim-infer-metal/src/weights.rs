@@ -17,11 +17,31 @@ use safetensors::{Dtype, SafeTensors};
 use crate::engine::{MetalEngine, SharedBuffer};
 use crate::error::MetalError;
 
+/// Architecture identifier string written by `train/retaim_train/model_v7.py` (`ARCH_V7_NAME`).
+pub const ARCH_V7_NAME: &str = "v7.0-sheaf-evoformer-hypernet-adt";
+
 /// Target floating-point representation for uploaded Metal weight buffers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeightDType {
     F16,
     F32,
+}
+
+/// Validated `RetaimNet-v7` modular architecture toggles & sub-module dimensions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V7Metadata {
+    pub use_sheaf_bus: bool,
+    pub use_r0_hypernet: bool,
+    pub use_sheaf_sdpa: bool,
+    pub use_mini_evoformer: bool,
+    pub use_adt_modes: bool,
+    pub use_structured_heads: bool,
+    pub bus_channels: usize,
+    pub r0_d_model: usize,
+    pub r0_n_heads: usize,
+    pub r0_n_layers: usize,
+    pub pair_dim: usize,
+    pub adt_num_modes: usize,
 }
 
 /// Validated `RetaimNet` checkpoint architecture metadata parsed from `.safetensors` `__metadata__`.
@@ -37,16 +57,23 @@ pub struct CheckpointMetadata {
     pub relu_sq: bool,
     pub actor_h3_blocks: usize,
     pub critic_h3_blocks: usize,
+    pub v7: Option<V7Metadata>,
 }
 
 impl CheckpointMetadata {
+    /// Returns `true` if this checkpoint uses the `RetaimNet-v7` architecture (`ARCH_V7_NAME`).
+    #[inline]
+    pub fn is_v7(&self) -> bool {
+        self.v7.is_some()
+    }
+
     /// Expected hex-formatted `VOCAB_HASH` matching the compiled `retaim-core` registry.
     pub fn expected_vocab_hash() -> String {
         format!("{VOCAB_HASH:#018x}")
     }
 
-    /// Fail-closed validation of `__metadata__` against current `ARCH_NAME`, `VOCAB_HASH`,
-    /// optional `dims` (`SAFETENSORS_DIMS_STR`), and required architecture dimensions.
+    /// Fail-closed validation of `__metadata__` against current `ARCH_NAME` (v6) or `ARCH_V7_NAME` (v7),
+    /// `VOCAB_HASH`, optional `dims` (`SAFETENSORS_DIMS_STR`), and required architecture dimensions.
     pub fn validate_from_map(meta: &HashMap<String, String>) -> Result<Self, MetalError> {
         let req = |key: &str| -> Result<&str, MetalError> {
             meta.get(key).map(String::as_str).ok_or_else(|| {
@@ -65,11 +92,15 @@ impl CheckpointMetadata {
         };
 
         let arch = req("arch")?;
-        if arch != ARCH_NAME {
+        let is_v7 = if arch == ARCH_NAME {
+            false
+        } else if arch == ARCH_V7_NAME {
+            true
+        } else {
             return Err(MetalError::MetadataValidation(format!(
-                "`arch` mismatch: saved=`{arch}` expected=`{ARCH_NAME}`"
+                "`arch` mismatch: saved=`{arch}` expected=`{ARCH_NAME}` or `{ARCH_V7_NAME}`"
             )));
-        }
+        };
 
         let vocab_hash = req("vocab_hash")?;
         let expected_hash = Self::expected_vocab_hash();
@@ -134,6 +165,60 @@ impl CheckpointMetadata {
             None => 1,
         };
 
+        let v7 = if is_v7 {
+            let use_sheaf_bus = parse_bool("use_sheaf_bus", req("use_sheaf_bus")?)?;
+            let use_r0_hypernet = parse_bool("use_r0_hypernet", req("use_r0_hypernet")?)?;
+            let use_sheaf_sdpa = parse_bool("use_sheaf_sdpa", req("use_sheaf_sdpa")?)?;
+            let use_mini_evoformer = parse_bool("use_mini_evoformer", req("use_mini_evoformer")?)?;
+            let use_adt_modes = parse_bool("use_adt_modes", req("use_adt_modes")?)?;
+            let use_structured_heads =
+                parse_bool("use_structured_heads", req("use_structured_heads")?)?;
+            let bus_channels = parse_usize("bus_channels", req("bus_channels")?)?;
+            let r0_d_model = parse_usize("r0_d_model", req("r0_d_model")?)?;
+            let r0_n_heads = parse_usize("r0_n_heads", req("r0_n_heads")?)?;
+            let r0_n_layers = parse_usize("r0_n_layers", req("r0_n_layers")?)?;
+            let pair_dim = parse_usize("pair_dim", req("pair_dim")?)?;
+            let adt_num_modes = parse_usize("adt_num_modes", req("adt_num_modes")?)?;
+
+            if use_sheaf_bus && bus_channels == 0 {
+                return Err(MetalError::MetadataValidation(
+                    "invalid `bus_channels`=0 when `use_sheaf_bus=true`".into(),
+                ));
+            }
+            if use_r0_hypernet
+                && (r0_d_model == 0
+                    || r0_n_heads == 0
+                    || !r0_d_model.is_multiple_of(r0_n_heads)
+                    || r0_n_layers == 0)
+            {
+                return Err(MetalError::MetadataValidation(format!(
+                    "invalid R0-HyperNet dims: r0_d_model={r0_d_model}, r0_n_heads={r0_n_heads}, r0_n_layers={r0_n_layers}"
+                )));
+            }
+            if use_adt_modes && adt_num_modes == 0 {
+                return Err(MetalError::MetadataValidation(
+                    "invalid `adt_num_modes`=0 when `use_adt_modes=true`".into(),
+                ));
+            }
+
+            Some(V7Metadata {
+                use_sheaf_bus,
+                use_r0_hypernet,
+                use_sheaf_sdpa,
+                use_mini_evoformer,
+                use_adt_modes,
+                use_structured_heads,
+                bus_channels,
+                r0_d_model,
+                r0_n_heads,
+                r0_n_layers,
+                pair_dim,
+                adt_num_modes,
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             arch: arch.to_string(),
             vocab_hash: vocab_hash.to_string(),
@@ -145,6 +230,7 @@ impl CheckpointMetadata {
             relu_sq,
             actor_h3_blocks,
             critic_h3_blocks,
+            v7,
         })
     }
 }

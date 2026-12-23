@@ -26,22 +26,23 @@ use crate::engine::{
     SdpaConfig, SdpaMaskMode, SharedBuffer,
 };
 use crate::error::MetalError;
+use crate::model_v7::MetalRetaimV7;
 use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType};
 
 /// Maximum batch size executed in a single Metal command buffer.
 /// Larger batches are transparently chunked into sub-batches of at most `MAX_METAL_BATCH`.
 pub const MAX_METAL_BATCH: usize = 64;
 
-const EMB_DIM: usize = 32;
-const PTR_DIM: usize = 32;
-const PTR_CTX_LEN: usize = 9;
-const TOTAL_CHARS_LEN: usize = 6;
-const MY_HANDS_LEN: usize = 10;
-const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 120
-const TOKEN_IN_PADDED_DIM: usize = 128; // padded for gemm_f16_simdgroup_64x64_fast (K % 16 == 0)
-const CHAR_EQUIP_IN_DIM: usize = EMB_DIM + STATIC_SEM_DIM; // 96
-const HEAD_META_DIM: usize = 23;
-const REGISTER_TOK_IDX: usize = CORE_TOKENS - 1; // 31
+pub(crate) const EMB_DIM: usize = 32;
+pub(crate) const PTR_DIM: usize = 32;
+pub(crate) const PTR_CTX_LEN: usize = 9;
+pub(crate) const TOTAL_CHARS_LEN: usize = 6;
+pub(crate) const MY_HANDS_LEN: usize = 10;
+pub(crate) const TOKEN_IN_DIM: usize = TOKEN_FEAT_DIM + EMB_DIM + STATIC_SEM_DIM; // 120
+pub(crate) const TOKEN_IN_PADDED_DIM: usize = 128; // padded for gemm_f16_simdgroup_64x64_fast (K % 16 == 0)
+pub(crate) const CHAR_EQUIP_IN_DIM: usize = EMB_DIM + STATIC_SEM_DIM; // 96
+pub(crate) const HEAD_META_DIM: usize = 23;
+pub(crate) const REGISTER_TOK_IDX: usize = CORE_TOKENS - 1; // 31
 
 const _: () = assert!(TOKEN_IN_DIM == 120);
 const _: () = assert!(TOKEN_IN_PADDED_DIM == 128);
@@ -67,25 +68,25 @@ pub const fn layer_schedule(layer: usize, n_layers: usize) -> (bool, bool) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ForwardMode {
+pub(crate) enum ForwardMode {
     Search,
     SearchWithBelief,
     SearchWithOracle,
 }
 
-struct CrossAttnWeights {
-    cross_q: SharedBuffer,
-    cross_gate: SharedBuffer,
-    cross_o: SharedBuffer,
+pub(crate) struct CrossAttnWeights {
+    pub(crate) cross_q: SharedBuffer,
+    pub(crate) cross_gate: SharedBuffer,
+    pub(crate) cross_o: SharedBuffer,
 }
 
-struct SelfAttnWeights {
-    qkv: SharedBuffer,
-    self_gate: SharedBuffer,
-    o_proj: SharedBuffer,
+pub(crate) struct SelfAttnWeights {
+    pub(crate) qkv: SharedBuffer,
+    pub(crate) self_gate: SharedBuffer,
+    pub(crate) o_proj: SharedBuffer,
 }
 
-enum FfnWeights {
+pub(crate) enum FfnWeights {
     ReLuSq {
         fc1: SharedBuffer,
         fc2: SharedBuffer,
@@ -98,23 +99,23 @@ enum FfnWeights {
     },
 }
 
-struct HybridBlockWeights {
-    cross: Option<CrossAttnWeights>,
-    self_attn: Option<SelfAttnWeights>,
-    ffn: FfnWeights,
+pub(crate) struct HybridBlockWeights {
+    pub(crate) cross: Option<CrossAttnWeights>,
+    pub(crate) self_attn: Option<SelfAttnWeights>,
+    pub(crate) ffn: FfnWeights,
 }
 
-struct ResReLuSqWeights {
-    fc1: SharedBuffer,
-    fc2: SharedBuffer,
+pub(crate) struct ResReLuSqWeights {
+    pub(crate) fc1: SharedBuffer,
+    pub(crate) fc2: SharedBuffer,
 }
 
-struct OracleCriticWeights {
-    critic_fc1_w: SharedBuffer,
-    critic_fc1_b: SharedBuffer,
-    critic_h3: Vec<ResReLuSqWeights>,
-    critic_win_w: SharedBuffer,
-    critic_win_b: SharedBuffer,
+pub(crate) struct OracleCriticWeights {
+    pub(crate) critic_fc1_w: SharedBuffer,
+    pub(crate) critic_fc1_b: SharedBuffer,
+    pub(crate) critic_h3: Vec<ResReLuSqWeights>,
+    pub(crate) critic_win_w: SharedBuffer,
+    pub(crate) critic_win_b: SharedBuffer,
 }
 
 struct V6Weights {
@@ -158,7 +159,7 @@ struct V6Weights {
     oracle: Option<OracleCriticWeights>,
 }
 
-fn take_tensor(
+pub(crate) fn take_tensor(
     store: &mut MetalWeightStore,
     name: &str,
     expected_shape: &[usize],
@@ -176,7 +177,7 @@ fn take_tensor(
     Ok(t.buffer)
 }
 
-fn take_tensor_any_rows(
+pub(crate) fn take_tensor_any_rows(
     store: &mut MetalWeightStore,
     name: &str,
     expected_cols: usize,
@@ -194,7 +195,7 @@ fn take_tensor_any_rows(
     Ok((t.shape[0], t.buffer))
 }
 
-fn pad_f16_rows(
+pub(crate) fn pad_f16_rows(
     engine: &MetalEngine,
     src: &SharedBuffer,
     rows: usize,
@@ -215,7 +216,7 @@ fn pad_f16_rows(
     Ok(dst)
 }
 
-fn concat_buffers(
+pub(crate) fn concat_buffers(
     engine: &MetalEngine,
     parts: &[&SharedBuffer],
 ) -> Result<SharedBuffer, MetalError> {
@@ -307,7 +308,18 @@ impl MetalRetaimV6 {
     /// onto Apple Silicon Metal Unified Memory (`FP16` weights + `FP32` output heads).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, MetalError> {
         let mapped = MappedCheckpoint::open(path)?;
+        Self::from_mapped(&mapped)
+    }
+
+    /// Construct a `MetalRetaimV6` directly from an already-opened [`MappedCheckpoint`].
+    pub(crate) fn from_mapped(mapped: &MappedCheckpoint) -> Result<Self, MetalError> {
         let meta = mapped.metadata().clone();
+        if meta.is_v7() {
+            return Err(MetalError::MetadataValidation(format!(
+                "MetalRetaimV6 cannot load v7 checkpoint (`arch={}`); use MetalRetaimV7 or MetalBatchEvaluator::from_file",
+                meta.arch
+            )));
+        }
 
         let d = meta.d_model;
         let h = meta.heads;
@@ -1688,23 +1700,127 @@ impl MetalRetaimV6 {
     }
 }
 
+enum MetalModel {
+    V6(Box<MetalRetaimV6>),
+    V7(Box<MetalRetaimV7>),
+}
+
+impl MetalModel {
+    fn metadata(&self) -> &CheckpointMetadata {
+        match self {
+            Self::V6(m) => m.metadata(),
+            Self::V7(m) => m.metadata(),
+        }
+    }
+
+    fn device_name(&self) -> String {
+        match self {
+            Self::V6(m) => m.device_name(),
+            Self::V7(m) => m.device_name(),
+        }
+    }
+
+    fn forward_search(
+        &mut self,
+        actor_obs: &[f32],
+        token_ids: &[i32],
+        char_equip_ids: &[i32],
+        action_mask: &[f32],
+        bsz: usize,
+    ) -> Result<MetalForwardResult, MetalError> {
+        match self {
+            Self::V6(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask, bsz),
+            Self::V7(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask, bsz),
+        }
+    }
+
+    fn forward_search_with_belief(
+        &mut self,
+        actor_obs: &[f32],
+        token_ids: &[i32],
+        char_equip_ids: &[i32],
+        action_mask: &[f32],
+        bsz: usize,
+    ) -> Result<MetalForwardResult, MetalError> {
+        match self {
+            Self::V6(m) => {
+                m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask, bsz)
+            }
+            Self::V7(m) => {
+                m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask, bsz)
+            }
+        }
+    }
+
+    fn forward_search_with_oracle(
+        &mut self,
+        actor_obs: &[f32],
+        token_ids: &[i32],
+        char_equip_ids: &[i32],
+        critic_priv: &[f32],
+        action_mask: &[f32],
+        bsz: usize,
+    ) -> Result<MetalForwardResult, MetalError> {
+        match self {
+            Self::V6(m) => m.forward_search_with_oracle(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                critic_priv,
+                action_mask,
+                bsz,
+            ),
+            Self::V7(m) => m.forward_search_with_oracle(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                critic_priv,
+                action_mask,
+                bsz,
+            ),
+        }
+    }
+}
+
 /// Zero-Burn native Apple Silicon Metal [`SearchEvaluator`] implementation ready for
 /// SO-ISMCTS search, Arena, Eval, and live Bot/KOTH serving.
+///
+/// Automatically dispatches `RetaimNet` v6 (`ARCH_NAME`) and `RetaimNet` v7 (`ARCH_V7_NAME`)
+/// checkpoints via [`MetalBatchEvaluator::from_file`] / [`MetalBatchEvaluator::load`].
 pub struct MetalBatchEvaluator {
-    model: RefCell<MetalRetaimV6>,
+    model: RefCell<MetalModel>,
 }
 
 impl MetalBatchEvaluator {
-    /// Load a PyTorch `.safetensors` `RetaimNet` v6 checkpoint onto native Metal.
+    /// Load a PyTorch `.safetensors` `RetaimNet` v6 or v7 checkpoint onto native Metal,
+    /// auto-dispatching based on the validated `"arch"` metadata header.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, MetalError> {
+        Self::from_file(path)
+    }
+
+    /// Inspect a `.safetensors` checkpoint's `"arch"` header and seamlessly wrap either
+    /// [`MetalRetaimV6`] (`v6`) or [`MetalRetaimV7`] (`v7`).
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, MetalError> {
+        let mapped = MappedCheckpoint::open(path)?;
+        let model = if mapped.metadata().is_v7() {
+            MetalModel::V7(Box::new(MetalRetaimV7::from_mapped(&mapped)?))
+        } else {
+            MetalModel::V6(Box::new(MetalRetaimV6::from_mapped(&mapped)?))
+        };
         Ok(Self {
-            model: RefCell::new(MetalRetaimV6::load(path)?),
+            model: RefCell::new(model),
         })
     }
 
     pub fn from_model(model: MetalRetaimV6) -> Self {
         Self {
-            model: RefCell::new(model),
+            model: RefCell::new(MetalModel::V6(Box::new(model))),
+        }
+    }
+
+    pub fn from_model_v7(model: MetalRetaimV7) -> Self {
+        Self {
+            model: RefCell::new(MetalModel::V7(Box::new(model))),
         }
     }
 
