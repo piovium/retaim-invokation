@@ -5488,6 +5488,7 @@ dependencies = [
  "retaim-build-info",
  "retaim-core",
  "retaim-env",
+ "retaim-infer-metal",
  "retaim-proto",
  "retaim-search",
  "serde_json",
@@ -5536,6 +5537,7 @@ dependencies = [
  "objc2-metal",
  "retaim-core",
  "retaim-env",
+ "retaim-search",
  "safetensors 0.8.0",
 ]
 

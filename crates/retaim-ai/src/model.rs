@@ -1622,6 +1622,7 @@ impl RetaimNet {
     }
 
     /// Masked policy log-probabilities `[B, 122]` and pooled context `[B, D]`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn forward_policy(
         &self,
         actor_obs: Tensor<2>,

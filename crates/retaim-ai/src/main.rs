@@ -42,14 +42,15 @@ use retaim_proto::client::{
 use retaim_proto::pb;
 use serde_json::json;
 
-use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena};
+use crate::arena::{ArenaConfig, ArenaSideConfig, run_arena, run_arena_with_eval};
 use crate::checkpoint::{
-    PresetConfig, SavedArchCfg, evaluate_generalization_suite, evaluate_net_with_pool,
-    load_checkpoint_for_inference, load_meta_net_cfg, resolve_deck_pool,
+    PresetConfig, SavedArchCfg, evaluate_generalization_suite, evaluate_generalization_suite_eval,
+    evaluate_net_with_pool, evaluate_net_with_pool_eval, load_checkpoint_for_inference,
+    load_meta_net_cfg, resolve_deck_pool,
 };
-use crate::inference::SearchEvaluator;
 #[cfg(test)]
 use crate::inference::warmup_net;
+use crate::inference::{SearchEvaluator, warmup_native_metal};
 use crate::model::{
     RetaimNet, RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
@@ -57,7 +58,9 @@ use crate::model::{
 use crate::search_nn::{
     BeliefSearchConfig, MAX_PARTICLES, OppDeckEvidence, belief_puct_search,
     belief_puct_search_blind_detailed_with_eval,
+    belief_puct_search_detailed_masked_with_evidence_eval,
 };
+use retaim_infer_metal::{MetalBatchEvaluator, MetalRetaimV6};
 use retaim_search::generated_cli;
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
@@ -1646,6 +1649,36 @@ fn run_neural_server_bot(
         device,
         search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
     );
+    let eval = crate::inference::DirectEvaluator(net, device);
+    run_neural_server_bot_with_eval(
+        &eval,
+        server_url,
+        room_id,
+        name,
+        deck,
+        search_cfg,
+        checkpoint,
+        is_private,
+        loop_rooms,
+        duration_mins,
+        log_dir,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_neural_server_bot_with_eval<E: SearchEvaluator>(
+    eval: &E,
+    server_url: &str,
+    room_id: Option<i64>,
+    name: &str,
+    deck: &DeckPayload,
+    search_cfg: Option<BeliefSearchConfig>,
+    checkpoint: Option<&str>,
+    is_private: bool,
+    loop_rooms: bool,
+    duration_mins: Option<u64>,
+    log_dir: Option<&Path>,
+) {
     let in_match = Arc::new(AtomicBool::new(false));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let active_room: Arc<Mutex<Option<RoomCleanupHandle>>> = Arc::new(Mutex::new(None));
@@ -1686,7 +1719,6 @@ fn run_neural_server_bot(
         deadline
     });
 
-    let eval = crate::inference::DirectEvaluator(net, device);
     let mut match_no = 0usize;
     loop {
         if shutdown_requested.load(Ordering::SeqCst) {
@@ -1713,7 +1745,7 @@ fn run_neural_server_bot(
             log_prefix: None,
         };
         let res = run_live_room_once(
-            &eval,
+            eval,
             &room_cfg,
             &in_match,
             &shutdown_requested,
@@ -1812,6 +1844,73 @@ fn evaluate_belief_puct_vs_search(
                         .wrapping_add(step_i)
                         .wrapping_add(1),
                 );
+                let bits = game.legal_action_bits(&REGISTRY_V2);
+                retaim_core::encoder::expand_bits_to_bool(bits, &mut mask);
+                let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
+                    idx
+                } else {
+                    mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END)
+                };
+                Action::from_index(safe_idx, game.state.waiting.is_choose_active())
+                    .unwrap_or(Action::DeclareEnd)
+            } else {
+                search_best_action(&REGISTRY_V2, &game, opp_depth).0
+            };
+            game.step_rl(&REGISTRY_V2, act);
+            step_i += 1;
+        }
+        if game.state.winner == model_seat {
+            wins += 1;
+        }
+    }
+    (wins as f32) / (num_games.max(1) as f32)
+}
+
+fn evaluate_belief_puct_vs_search_eval<E: SearchEvaluator>(
+    eval: &E,
+    scfg: BeliefSearchConfig,
+    num_games: usize,
+    opp_depth: u8,
+    deck_pool: &DeckPool,
+) -> f32 {
+    let mut wins = 0usize;
+    let mut mask = [false; ACTION_SPACE_SIZE];
+    for g in 0..num_games {
+        let pair_id = g / 2;
+        let d0 = &deck_pool.decks[pair_id % deck_pool.len()];
+        let d1 = &deck_pool.decks[(pair_id + 1) % deck_pool.len()];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2::default(),
+            (pair_id as u32).wrapping_mul(131).wrapping_add(7),
+        )
+        .expect("deck pool valid");
+        let model_seat = (g % 2) as u8;
+        let mut step_i = 0u32;
+        while !game.state.is_terminal() && step_i < 1200 {
+            let actor = game.state.current_actor().unwrap_or(0);
+            let act = if actor == model_seat {
+                let deadline = scfg
+                    .deadline_ms
+                    .map(|ms| Instant::now() + Duration::from_millis(ms));
+                let dec = belief_puct_search_detailed_masked_with_evidence_eval(
+                    &REGISTRY_V2,
+                    &game,
+                    eval,
+                    scfg.clone(),
+                    (g as u32)
+                        .wrapping_mul(1009)
+                        .wrapping_add(step_i)
+                        .wrapping_add(1),
+                    deadline,
+                    None,
+                    None,
+                );
+                let idx = dec.action_idx;
                 let bits = game.legal_action_bits(&REGISTRY_V2);
                 retaim_core::encoder::expand_bits_to_bool(bits, &mut mask);
                 let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
@@ -2206,7 +2305,6 @@ fn main() {
         eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
         std::process::exit(1);
     }
-    let device = init_optimal_device();
 
     let d_model_arg: Option<usize> = parse_arg(&args, "--d-model");
     let n_heads_arg: Option<usize> = parse_arg(&args, "--heads");
@@ -2232,7 +2330,7 @@ fn main() {
                 "--precision",
             ];
             val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS);
-            let mut bool_flags = vec!["--relu-sq"];
+            let mut bool_flags = vec!["--relu-sq", "--native-metal"];
             bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS);
             validate_cli_flags(
                 "eval",
@@ -2240,6 +2338,7 @@ fn main() {
                 &val_flags,
                 &bool_flags,
             );
+            let native_metal = args.iter().any(|a| a == "--native-metal");
             let preset_cfg = match arg_val(&args, "--preset").as_deref() {
                 Some(p) => PresetConfig::from_preset(p),
                 None => PresetConfig::default(),
@@ -2247,17 +2346,6 @@ fn main() {
             let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
             let ckpt =
                 arg_val(&args, "--checkpoint").unwrap_or_else(|| preset_cfg.save_path.clone());
-            let net_cfg = resolve_net_config(
-                &ckpt,
-                d_model_arg,
-                n_heads_arg,
-                n_layers_arg,
-                relu_sq_flag,
-                ffn_mult_arg,
-                actor_h3_arg,
-                critic_h3_arg,
-                &preset_cfg,
-            );
             let games: usize = parse_arg(&args, "--games").unwrap_or(32);
             let search_cfg_eval = parse_search_cfg_with_defaults(
                 args.get(2..).unwrap_or(&[]),
@@ -2268,20 +2356,62 @@ fn main() {
             );
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
-            let precision_arg = arg_val(&args, "--precision");
-            let net =
-                load_checkpoint_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
-            let gen_rep = evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
-            let wr_d2 = evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
-            if search_sims > 0 {
-                let wr_so = evaluate_belief_puct_vs_search(
-                    &net,
-                    &device,
-                    search_cfg_eval,
-                    games.min(16),
-                    2,
-                    &deck_pool,
+            let (gen_rep, wr_d2, wr_so_opt) = if native_metal {
+                let mut model = MetalRetaimV6::load(&ckpt).unwrap_or_else(|e| {
+                    panic!("failed to load native Metal checkpoint {ckpt}: {e}")
+                });
+                warmup_native_metal(&mut model, search_cfg_eval.use_opp_oracle_leaf);
+                let eval = MetalBatchEvaluator::from_model(model);
+                let gen_rep =
+                    evaluate_generalization_suite_eval(&eval, &deck_pool, games, false, 0);
+                let wr_d2 = evaluate_net_with_pool_eval(&eval, true, games.min(24), 2, &deck_pool);
+                let wr_so_opt = (search_sims > 0).then(|| {
+                    evaluate_belief_puct_vs_search_eval(
+                        &eval,
+                        search_cfg_eval,
+                        games.min(16),
+                        2,
+                        &deck_pool,
+                    )
+                });
+                (gen_rep, wr_d2, wr_so_opt)
+            } else {
+                let device = init_optimal_device();
+                let net_cfg = resolve_net_config(
+                    &ckpt,
+                    d_model_arg,
+                    n_heads_arg,
+                    n_layers_arg,
+                    relu_sq_flag,
+                    ffn_mult_arg,
+                    actor_h3_arg,
+                    critic_h3_arg,
+                    &preset_cfg,
                 );
+                let precision_arg = arg_val(&args, "--precision");
+                let net = load_checkpoint_for_inference(
+                    &net_cfg,
+                    &ckpt,
+                    &device,
+                    precision_arg.as_deref(),
+                );
+                let gen_rep =
+                    evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
+                let wr_d2 =
+                    evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
+                let wr_so_opt = (search_sims > 0).then(|| {
+                    evaluate_belief_puct_vs_search(
+                        &net,
+                        &device,
+                        search_cfg_eval,
+                        games.min(16),
+                        2,
+                        &deck_pool,
+                    )
+                });
+                (gen_rep, wr_d2, wr_so_opt)
+            };
+            if let Some(wr_so) = wr_so_opt {
                 println!(
                     "[RetaimAI Eval] ckpt={ckpt} decks={} | Policy vs Random (meta={:.1}% mut={:.1}% unseen={:.1}%) | Policy vs Search(d=2): {:.1}% | Gumbel-SO-ISMCTS({}x{}) vs Search(d=2): {:.1}%",
                     deck_pool.source,
@@ -2326,6 +2456,7 @@ fn main() {
             val_flags.extend_from_slice(generated_cli::SEARCH_VALUE_FLAGS);
             let mut bool_flags = vec![
                 "--relu-sq",
+                "--native-metal",
                 "--no-match-logs",
                 "--heuristic",
                 "--private",
@@ -2450,17 +2581,7 @@ fn main() {
                     save_official_game_log(&client, dir, &stem);
                 }
             } else {
-                let net_cfg = bot_net_cfg;
-                let precision_arg = arg_val(&args, "--precision");
-                let net = match ckpt_arg.as_deref() {
-                    Some(ckpt) => load_checkpoint_for_inference(
-                        &net_cfg,
-                        ckpt,
-                        &device,
-                        precision_arg.as_deref(),
-                    ),
-                    None => net_cfg.init(&device),
-                };
+                let native_metal = args.iter().any(|a| a == "--native-metal");
                 let parsed_bot_search = parse_search_cfg_with_defaults(
                     args.get(2..).unwrap_or(&[]),
                     BeliefSearchConfig {
@@ -2474,20 +2595,59 @@ fn main() {
                 let is_private = args.iter().any(|a| a == "--private");
                 let loop_rooms = args.iter().any(|a| a == "--loop");
                 let duration_mins: Option<u64> = parse_arg(&args, "--duration-mins");
-                run_neural_server_bot(
-                    &net,
-                    &device,
-                    &server,
-                    room_id,
-                    &name,
-                    &deck,
-                    search_cfg,
-                    ckpt_arg.as_deref(),
-                    is_private,
-                    loop_rooms,
-                    duration_mins,
-                    log_dir.as_deref(),
-                );
+                if native_metal {
+                    let ckpt = ckpt_arg
+                        .as_deref()
+                        .expect("bot --native-metal requires --checkpoint <model.safetensors>");
+                    let mut model = MetalRetaimV6::load(ckpt).unwrap_or_else(|e| {
+                        panic!("failed to load native Metal checkpoint {ckpt}: {e}")
+                    });
+                    warmup_native_metal(
+                        &mut model,
+                        search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
+                    );
+                    let eval = MetalBatchEvaluator::from_model(model);
+                    run_neural_server_bot_with_eval(
+                        &eval,
+                        &server,
+                        room_id,
+                        &name,
+                        &deck,
+                        search_cfg,
+                        ckpt_arg.as_deref(),
+                        is_private,
+                        loop_rooms,
+                        duration_mins,
+                        log_dir.as_deref(),
+                    );
+                } else {
+                    let device = init_optimal_device();
+                    let net_cfg = bot_net_cfg;
+                    let precision_arg = arg_val(&args, "--precision");
+                    let net = match ckpt_arg.as_deref() {
+                        Some(ckpt) => load_checkpoint_for_inference(
+                            &net_cfg,
+                            ckpt,
+                            &device,
+                            precision_arg.as_deref(),
+                        ),
+                        None => net_cfg.init(&device),
+                    };
+                    run_neural_server_bot(
+                        &net,
+                        &device,
+                        &server,
+                        room_id,
+                        &name,
+                        &deck,
+                        search_cfg,
+                        ckpt_arg.as_deref(),
+                        is_private,
+                        loop_rooms,
+                        duration_mins,
+                        log_dir.as_deref(),
+                    );
+                }
             }
         }
         "arena" => {
@@ -2525,6 +2685,7 @@ fn main() {
                 "--relu-sq-a",
                 "--relu-sq-b",
                 "--no-ledger",
+                "--native-metal",
             ];
             bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS_A);
             bool_flags.extend_from_slice(generated_cli::SEARCH_BOOL_FLAGS_B);
@@ -2628,60 +2789,95 @@ fn main() {
                     .clamp(0.0, 1.0),
                 mps_prior_path: arg_val(&args, "--mps-prior-path-b").filter(|s| !s.is_empty()),
             };
-            let net_cfg_a = resolve_net_config(
-                &ckpt_a,
-                parse_arg(&args, "--d-model-a"),
-                parse_arg(&args, "--heads-a"),
-                parse_arg(&args, "--layers-a"),
-                args.iter().any(|a| a == "--relu-sq-a"),
-                parse_arg(&args, "--ffn-mult-a"),
-                parse_arg(&args, "--actor-h3-blocks-a"),
-                parse_arg(&args, "--critic-h3-blocks-a"),
-                &preset_cfg,
-            );
-            let net_cfg_b = resolve_net_config(
-                &ckpt_b,
-                parse_arg(&args, "--d-model-b"),
-                parse_arg(&args, "--heads-b"),
-                parse_arg(&args, "--layers-b"),
-                args.iter().any(|a| a == "--relu-sq-b"),
-                parse_arg(&args, "--ffn-mult-b"),
-                parse_arg(&args, "--actor-h3-blocks-b"),
-                parse_arg(&args, "--critic-h3-blocks-b"),
-                &preset_cfg,
-            );
-            let net_a = load_checkpoint_for_inference(
-                &net_cfg_a,
-                &ckpt_a,
-                &device,
-                precision_arg.as_deref(),
-            );
-            let net_b = load_checkpoint_for_inference(
-                &net_cfg_b,
-                &ckpt_b,
-                &device,
-                precision_arg.as_deref(),
-            );
+            let native_metal = args.iter().any(|a| a == "--native-metal");
             let arena_cfg = ArenaConfig {
-                ckpt_a,
-                ckpt_b,
+                ckpt_a: ckpt_a.clone(),
+                ckpt_b: ckpt_b.clone(),
                 side_a,
                 side_b,
                 num_games,
                 seed,
                 out_path: arg_val(&args, "--out"),
-                precision: precision_arg,
+                precision: precision_arg.clone(),
                 no_ledger: args.iter().any(|a| a == "--no-ledger"),
+                native_metal,
             };
-            run_arena(
-                &arena_cfg,
-                &net_a,
-                &net_b,
-                &device,
-                &deck_pool,
-                deck_pool_a.as_ref(),
-                deck_pool_b.as_ref(),
-            );
+            if native_metal {
+                let mut model_a = MetalRetaimV6::load(&ckpt_a).unwrap_or_else(|e| {
+                    panic!("failed to load native Metal --ckpt-a {ckpt_a}: {e}")
+                });
+                warmup_native_metal(&mut model_a, arena_cfg.side_a.use_opp_oracle_leaf);
+                let eval_a = MetalBatchEvaluator::from_model(model_a);
+                if ckpt_a == ckpt_b {
+                    run_arena_with_eval(
+                        &arena_cfg,
+                        &eval_a,
+                        &eval_a,
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    );
+                } else {
+                    let mut model_b = MetalRetaimV6::load(&ckpt_b).unwrap_or_else(|e| {
+                        panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
+                    });
+                    warmup_native_metal(&mut model_b, arena_cfg.side_b.use_opp_oracle_leaf);
+                    let eval_b = MetalBatchEvaluator::from_model(model_b);
+                    run_arena_with_eval(
+                        &arena_cfg,
+                        &eval_a,
+                        &eval_b,
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    );
+                }
+            } else {
+                let device = init_optimal_device();
+                let net_cfg_a = resolve_net_config(
+                    &ckpt_a,
+                    parse_arg(&args, "--d-model-a"),
+                    parse_arg(&args, "--heads-a"),
+                    parse_arg(&args, "--layers-a"),
+                    args.iter().any(|a| a == "--relu-sq-a"),
+                    parse_arg(&args, "--ffn-mult-a"),
+                    parse_arg(&args, "--actor-h3-blocks-a"),
+                    parse_arg(&args, "--critic-h3-blocks-a"),
+                    &preset_cfg,
+                );
+                let net_cfg_b = resolve_net_config(
+                    &ckpt_b,
+                    parse_arg(&args, "--d-model-b"),
+                    parse_arg(&args, "--heads-b"),
+                    parse_arg(&args, "--layers-b"),
+                    args.iter().any(|a| a == "--relu-sq-b"),
+                    parse_arg(&args, "--ffn-mult-b"),
+                    parse_arg(&args, "--actor-h3-blocks-b"),
+                    parse_arg(&args, "--critic-h3-blocks-b"),
+                    &preset_cfg,
+                );
+                let net_a = load_checkpoint_for_inference(
+                    &net_cfg_a,
+                    &ckpt_a,
+                    &device,
+                    precision_arg.as_deref(),
+                );
+                let net_b = load_checkpoint_for_inference(
+                    &net_cfg_b,
+                    &ckpt_b,
+                    &device,
+                    precision_arg.as_deref(),
+                );
+                run_arena(
+                    &arena_cfg,
+                    &net_a,
+                    &net_b,
+                    &device,
+                    &deck_pool,
+                    deck_pool_a.as_ref(),
+                    deck_pool_b.as_ref(),
+                );
+            }
         }
         "verify-parity" => {
             validate_cli_flags(
@@ -3295,5 +3491,240 @@ mod tests {
         );
         assert_eq!(end_unk_ko["end_reason"], "normal");
         assert_eq!(end_unk_ko["opp_alive_chars"], 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_metal_matches_burn_on_real_v6_checkpoint() {
+        use std::path::{Path, PathBuf};
+
+        use burn::tensor::FloatDType;
+        use retaim_infer_metal::MetalRetaimV6;
+
+        let ckpt_path = {
+            const REL: &str = "checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors";
+            let mut found = None;
+            if let Ok(env_p) = std::env::var("RETAIM_TEST_CKPT") {
+                let p = PathBuf::from(env_p);
+                if p.exists() {
+                    found = Some(p);
+                }
+            }
+            if found.is_none()
+                && let Some(ws_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .and_then(|p| p.parent())
+            {
+                let direct = ws_root.join(REL);
+                if direct.exists() {
+                    found = Some(direct);
+                }
+            }
+            if found.is_none()
+                && let Ok(out) = std::process::Command::new("git")
+                    .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                    .output()
+                && out.status.success()
+            {
+                let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if let Some(repo_root) = Path::new(&common).parent() {
+                    let cand = repo_root.join(REL);
+                    if cand.exists() {
+                        found = Some(cand);
+                    }
+                }
+            }
+            match found {
+                Some(p) => p,
+                None => {
+                    println!(
+                        "[native-metal-parity] skipping: pt_bw_d384_l6_v6_final.ema.safetensors not found"
+                    );
+                    return;
+                }
+            }
+        };
+
+        let ckpt_str = ckpt_path.to_string_lossy().to_string();
+        let mut metal_net = MetalRetaimV6::load(&ckpt_path).expect("load MetalRetaimV6");
+        let meta = metal_net.metadata().clone();
+
+        let device = Device::default();
+        let burn_cfg = RetaimNetConfig::new()
+            .with_d_model(meta.d_model)
+            .with_n_heads(meta.heads)
+            .with_n_layers(meta.layers)
+            .with_use_relu_sq(meta.relu_sq)
+            .with_ffn_mult(meta.ffn_mult)
+            .with_actor_h3_blocks(meta.actor_h3_blocks)
+            .with_critic_h3_blocks(meta.critic_h3_blocks);
+        let burn_net = burn_cfg
+            .init(&device)
+            .load_safetensors(&ckpt_str, FloatDType::F32)
+            .expect("load Burn FP32 reference checkpoint");
+
+        // Collect B = 16 real encoded GameV2 states spanning Mulligan, Reroll, Action, Switch.
+        let bsz = 16usize;
+        let mut env = RustBatchEnv::new(bsz, 202612, 0.01);
+        let mut step = StepBatchOut::new(bsz);
+        env.reset_all_into(&mut step);
+        let mut acts = vec![0usize; bsz];
+        for turn in 0..24usize {
+            for (i, slot) in acts.iter_mut().enumerate().take(bsz) {
+                let mrow =
+                    &step.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
+                // Keep first 2 envs early, advance others deeper into mid-game Action turns.
+                if i < 2 && turn >= 2 {
+                    *slot = mrow
+                        .iter()
+                        .position(|&m| m > 0.5)
+                        .unwrap_or(IDX_DECLARE_END);
+                    continue;
+                }
+                let pick = (i * 3 + turn) % 9;
+                let mut chosen = IDX_DECLARE_END;
+                let mut seen = 0usize;
+                for (a, &m) in mrow.iter().enumerate() {
+                    if m > 0.5 {
+                        chosen = a;
+                        if seen == pick {
+                            break;
+                        }
+                        seen += 1;
+                    }
+                }
+                *slot = chosen;
+            }
+            env.step_batch_into(&acts, &mut step);
+        }
+
+        let obs_t = Tensor::<1>::from_data(step.actor_obs.as_slice(), &device)
+            .reshape([bsz, ACTOR_OBS_DIM]);
+        let tok_t = Tensor::<1, Int>::from_data(step.token_ids.as_slice(), &device)
+            .reshape([bsz, NUM_ENTITY_TOKENS]);
+        let eq_t = Tensor::<1, Int>::from_data(step.char_equip_ids.as_slice(), &device)
+            .reshape([bsz, CHAR_EQUIP_SLOTS]);
+        let priv_t = Tensor::<1>::from_data(step.critic_priv.as_slice(), &device)
+            .reshape([bsz, PRIVILEGED_DIM]);
+        let msk_t = Tensor::<1>::from_data(step.action_mask_f32.as_slice(), &device)
+            .reshape([bsz, ACTION_SPACE_SIZE]);
+
+        let (b_lp_t, b_val_t, b_bel_t) = burn_net.forward_search_with_belief(
+            obs_t.clone(),
+            tok_t.clone(),
+            eq_t.clone(),
+            msk_t.clone(),
+        );
+        let burn_lp: Vec<f32> = b_lp_t.into_data().try_to_vec().unwrap();
+        let burn_val: Vec<f32> = b_val_t.into_data().try_to_vec().unwrap();
+        let burn_bel: Vec<f32> = b_bel_t.into_data().try_to_vec().unwrap();
+
+        let (_, _, b_owin_t) =
+            burn_net.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let burn_owin: Vec<f32> = b_owin_t.into_data().try_to_vec().unwrap();
+
+        let metal_bel = metal_net
+            .forward_search_with_belief(
+                &step.actor_obs,
+                &step.token_ids,
+                &step.char_equip_ids,
+                &step.action_mask_f32,
+                bsz,
+            )
+            .expect("Metal forward_search_with_belief");
+        let metal_orc = metal_net
+            .forward_search_with_oracle(
+                &step.actor_obs,
+                &step.token_ids,
+                &step.char_equip_ids,
+                &step.critic_priv,
+                &step.action_mask_f32,
+                bsz,
+            )
+            .expect("Metal forward_search_with_oracle");
+
+        let mut argmax_matches = 0usize;
+        let mut max_lp_diff = 0.0f32;
+        for b in 0..bsz {
+            let mut m_best = (0usize, f32::NEG_INFINITY);
+            let mut b_best = (0usize, f32::NEG_INFINITY);
+            for a in 0..ACTION_SPACE_SIZE {
+                let idx = b * ACTION_SPACE_SIZE + a;
+                let legal = step.action_mask_f32[idx] > 0.5;
+                if legal {
+                    let ml = metal_bel.log_probs[idx];
+                    let bl = burn_lp[idx];
+                    assert!(ml.is_finite(), "non-finite Metal log_prob at ({b}, {a})");
+                    max_lp_diff = max_lp_diff.max((ml - bl).abs());
+                    if ml > m_best.1 {
+                        m_best = (a, ml);
+                    }
+                    if bl > b_best.1 {
+                        b_best = (a, bl);
+                    }
+                } else {
+                    assert!(
+                        metal_bel.log_probs[idx] < -1e6,
+                        "illegal move ({b}, {a}) not masked: {}",
+                        metal_bel.log_probs[idx]
+                    );
+                }
+            }
+            if m_best.0 == b_best.0 {
+                argmax_matches += 1;
+            } else {
+                eprintln!(
+                    "[native-metal-parity] argmax diff state={b}: metal={} ({:.4}) vs burn={} ({:.4})",
+                    m_best.0, m_best.1, b_best.0, b_best.1
+                );
+            }
+        }
+
+        let max_pwin_diff = metal_bel
+            .p_win
+            .iter()
+            .zip(burn_val.iter())
+            .map(|(m, b)| (m - b).abs())
+            .fold(0.0f32, f32::max);
+        let max_bel_diff = metal_bel
+            .belief
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip(burn_bel.iter())
+            .map(|(m, b)| (m - b).abs())
+            .fold(0.0f32, f32::max);
+        let max_owin_diff = metal_orc
+            .oracle_win
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip(burn_owin.iter())
+            .map(|(m, b)| (m - b).abs())
+            .fold(0.0f32, f32::max);
+
+        println!(
+            "[native-metal-parity] real ckpt B={bsz} | argmax={argmax_matches}/{bsz} | max_abs_diff: p_win={max_pwin_diff:.4e} log_probs={max_lp_diff:.4e} belief={max_bel_diff:.4e} oracle_win={max_owin_diff:.4e}"
+        );
+        assert_eq!(
+            argmax_matches, bsz,
+            "expected 100% top-1 argmax policy match ({argmax_matches}/{bsz})"
+        );
+        assert!(
+            max_pwin_diff < 5e-3,
+            "p_win max_abs_diff={max_pwin_diff:.4e} >= 5e-3"
+        );
+        assert!(
+            max_lp_diff < 2e-2,
+            "log_probs max_abs_diff={max_lp_diff:.4e} >= 2e-2"
+        );
+        assert!(
+            max_bel_diff < 2e-2,
+            "belief max_abs_diff={max_bel_diff:.4e} >= 2e-2"
+        );
+        assert!(
+            max_owin_diff < 5e-3,
+            "oracle_win max_abs_diff={max_owin_diff:.4e} >= 5e-3"
+        );
     }
 }

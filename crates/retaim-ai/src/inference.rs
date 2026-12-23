@@ -36,6 +36,7 @@ pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
 /// Maximum combined batch size for cross-room `Leaves` coalescing.
 pub const MAX_COALESCE_BATCH: usize = 64;
 
+use retaim_infer_metal::{MetalBatchEvaluator, MetalRetaimV6};
 #[cfg(test)]
 pub use retaim_search::evaluator::ROOT_BELIEF_STRIDE;
 pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEvaluator};
@@ -445,6 +446,7 @@ fn format_panic_payload(payload: Box<dyn std::any::Any + Send>) -> String {
 pub struct InferenceClient {
     tx: Arc<Mutex<Sender<EvalMsg>>>,
     worker_dead: Arc<AtomicBool>,
+    use_gpu_buckets: bool,
 }
 
 impl InferenceClient {
@@ -492,7 +494,7 @@ impl InferenceClient {
 impl SearchEvaluator for InferenceClient {
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
-        cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
+        self.use_gpu_buckets
     }
 
     fn eval_root_with_belief(
@@ -646,6 +648,61 @@ impl InferenceServer {
         let client = InferenceClient {
             tx: Arc::clone(&shared_tx),
             worker_dead,
+            use_gpu_buckets: cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")),
+        };
+        Ok((
+            Self {
+                tx: shared_tx,
+                worker: Some(worker),
+            },
+            client,
+        ))
+    }
+
+    /// Spawn a native Apple Silicon Metal (`MetalRetaimV6`) inference worker thread with
+    /// cross-room `Leaves` coalescing (unpadded `B = 1..=64`) and fail-closed hot-reload.
+    pub fn spawn_native_metal(
+        ckpt_path: String,
+        warm_oracle: bool,
+        on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<(Self, InferenceClient), String> {
+        let (tx, rx) = mpsc::channel::<EvalMsg>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let worker_dead = Arc::new(AtomicBool::new(false));
+        let worker_dead_thread = Arc::clone(&worker_dead);
+        let worker = thread::Builder::new()
+            .name("retaim-native-metal".to_string())
+            .spawn(move || {
+                let mut model = match MetalRetaimV6::load(&ckpt_path) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!(
+                            "failed to load native Metal checkpoint {ckpt_path}: {e}"
+                        )));
+                        return;
+                    }
+                };
+                let mut guard = WorkerDeathGuard {
+                    worker_dead: Arc::clone(&worker_dead_thread),
+                    on_fatal,
+                    clean_shutdown: false,
+                };
+                warmup_native_metal(&mut model, warm_oracle);
+                let _ = ready_tx.send(Ok(()));
+                let clean = worker_loop_native_metal(model, rx, warm_oracle);
+                guard.clean_shutdown = clean;
+            })
+            .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
+
+        ready_rx.recv().map_err(|_| {
+            "native Metal inference worker exited before reporting ready".to_string()
+        })??;
+
+        let shared_tx = Arc::new(Mutex::new(tx));
+        let client = InferenceClient {
+            tx: Arc::clone(&shared_tx),
+            worker_dead,
+            use_gpu_buckets: false,
         };
         Ok((
             Self {
@@ -936,6 +993,186 @@ fn worker_loop(
                     }
                 }
             }
+            EvalMsg::Shutdown => return true,
+        }
+    }
+}
+
+pub(crate) fn warmup_native_metal(model: &mut MetalRetaimV6, warm_oracle: bool) {
+    let t0 = Instant::now();
+    let obs = vec![0.0f32; ACTOR_OBS_DIM];
+    let tok = vec![0i32; NUM_ENTITY_TOKENS];
+    let eq = vec![0i32; CHAR_EQUIP_SLOTS];
+    let mask = vec![1.0f32; ACTION_SPACE_SIZE];
+    let _ = model.forward_search_with_belief(&obs, &tok, &eq, &mask, 1);
+    if warm_oracle {
+        let priv_v = vec![0.0f32; PRIVILEGED_DIM];
+        let _ = model.forward_search_with_oracle(&obs, &tok, &eq, &priv_v, &mask, 1);
+    }
+    println!(
+        "[RetaimAI] Native Metal ({}) warmup complete (oracle={warm_oracle}) in {}ms.",
+        model.device_name(),
+        t0.elapsed().as_millis()
+    );
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
+fn process_leaves_batch_native_metal(
+    eval: &MetalBatchEvaluator,
+    first: LeavesReq,
+    rx: &Receiver<EvalMsg>,
+    pending: &mut VecDeque<EvalMsg>,
+    staging: &mut WorkerStagingBuf,
+) {
+    let mut group = vec![first];
+    let mut combined_bsz = group[0].bsz;
+
+    if pending.is_empty() && combined_bsz < MAX_COALESCE_BATCH {
+        while let Ok(next) = rx.try_recv() {
+            match next {
+                EvalMsg::Leaves(req) if combined_bsz + req.bsz <= MAX_COALESCE_BATCH => {
+                    combined_bsz += req.bsz;
+                    group.push(req);
+                    if combined_bsz >= MAX_COALESCE_BATCH {
+                        break;
+                    }
+                }
+                other => {
+                    pending.push_back(other);
+                    break;
+                }
+            }
+        }
+    }
+
+    if group.len() == 1 {
+        let Some(req) = group.pop() else {
+            return;
+        };
+        let out = eval.eval_leaves(&req.obs, &req.tok, &req.eq, &req.mask, req.bsz);
+        let _ = req.reply.send(out);
+        return;
+    }
+
+    staging.clear();
+    for req in &group {
+        staging.obs.extend_from_slice(&req.obs);
+        staging.tok.extend_from_slice(&req.tok);
+        staging.eq.extend_from_slice(&req.eq);
+        staging.mask.extend_from_slice(&req.mask);
+    }
+    let packed = eval.eval_leaves(
+        &staging.obs,
+        &staging.tok,
+        &staging.eq,
+        &staging.mask,
+        combined_bsz,
+    );
+    let mut offset = 0usize;
+    for req in group {
+        let len = req.bsz * LEAVES_STRIDE;
+        let slice = packed[offset..offset + len].to_vec();
+        offset += len;
+        let _ = req.reply.send(slice);
+    }
+}
+
+fn worker_loop_native_metal(
+    model: MetalRetaimV6,
+    rx: Receiver<EvalMsg>,
+    warm_oracle: bool,
+) -> bool {
+    let mut eval = MetalBatchEvaluator::from_model(model);
+    let mut pending: VecDeque<EvalMsg> = VecDeque::new();
+    let mut staging = WorkerStagingBuf::with_capacity();
+    loop {
+        let msg = if let Some(queued) = pending.pop_front() {
+            queued
+        } else {
+            match rx.recv() {
+                Ok(m) => m,
+                Err(_) => return true,
+            }
+        };
+
+        match msg {
+            EvalMsg::RootWithBelief {
+                obs,
+                tok,
+                eq,
+                mask,
+                reply,
+            } => {
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    eval.eval_root_with_belief(&obs, &tok, &eq, &mask)
+                }));
+                match res {
+                    Ok(out) => {
+                        let _ = reply.send(out);
+                    }
+                    Err(payload) => {
+                        eprintln!(
+                            "[RetaimAI] FATAL: native Metal eval_root_with_belief failed: {}",
+                            format_panic_payload(payload)
+                        );
+                        let _ = std::io::Write::flush(&mut std::io::stderr());
+                        return false;
+                    }
+                }
+            }
+            EvalMsg::Leaves(req) => {
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    process_leaves_batch_native_metal(&eval, req, &rx, &mut pending, &mut staging);
+                }));
+                if let Err(payload) = res {
+                    eprintln!(
+                        "[RetaimAI] FATAL: native Metal eval_leaves failed: {}",
+                        format_panic_payload(payload)
+                    );
+                    let _ = std::io::Write::flush(&mut std::io::stderr());
+                    return false;
+                }
+            }
+            EvalMsg::LeavesWithOracle {
+                obs,
+                tok,
+                eq,
+                priv_v,
+                mask,
+                bsz,
+                reply,
+            } => {
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    eval.eval_leaves_with_oracle(&obs, &tok, &eq, &priv_v, &mask, bsz)
+                }));
+                match res {
+                    Ok(out) => {
+                        let _ = reply.send(out);
+                    }
+                    Err(payload) => {
+                        eprintln!(
+                            "[RetaimAI] FATAL: native Metal eval_leaves_with_oracle failed: {}",
+                            format_panic_payload(payload)
+                        );
+                        let _ = std::io::Write::flush(&mut std::io::stderr());
+                        return false;
+                    }
+                }
+            }
+            EvalMsg::Reload {
+                ckpt_path, reply, ..
+            } => match MetalRetaimV6::load(&ckpt_path) {
+                Ok(mut new_model) => {
+                    warmup_native_metal(&mut new_model, warm_oracle);
+                    eval = MetalBatchEvaluator::from_model(new_model);
+                    let _ = reply.send(Ok(()));
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!(
+                        "failed to reload native Metal checkpoint {ckpt_path}: {e}"
+                    )));
+                }
+            },
             EvalMsg::Shutdown => return true,
         }
     }
@@ -1250,6 +1487,7 @@ mod tests {
         let client = InferenceClient {
             tx: Arc::new(Mutex::new(tx)),
             worker_dead: dead,
+            use_gpu_buckets: false,
         };
         assert!(!client.is_alive());
         let err = client.reload_checkpoint("x", 32, 2, 1, false, Some("f32"));

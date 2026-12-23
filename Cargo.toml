@@ -33,6 +33,7 @@ correctness = { level = "deny", priority = -1 }
 retaim-build-info = { path = "crates/retaim-build-info" }
 retaim-core = { path = "crates/retaim-core" }
 retaim-env = { path = "crates/retaim-env" }
+retaim-infer-metal = { path = "crates/retaim-infer-metal" }
 retaim-search = { path = "crates/retaim-search" }
 retaim-proto = { path = "crates/retaim-proto" }
 rayon = "1.10"

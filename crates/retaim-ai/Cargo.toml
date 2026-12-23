@@ -14,11 +14,13 @@ amx = ["burn/flex", "burn/simd", "burn/rayon", "burn/apple-amx"]
 metal = ["burn/metal", "burn/fusion", "burn/persistence"]
 cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
 wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
+native-metal = []
 
 [dependencies]
 retaim-build-info = { workspace = true }
 retaim-core = { workspace = true }
 retaim-env = { workspace = true }
+retaim-infer-metal = { workspace = true }
 retaim-search = { workspace = true }
 retaim-proto = { workspace = true }
 rayon = { workspace = true }

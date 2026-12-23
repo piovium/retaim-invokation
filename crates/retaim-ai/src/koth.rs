@@ -1111,6 +1111,7 @@ struct KothConfig {
     search_max_actions: usize,
     preset: Option<String>,
     precision: Option<String>,
+    native_metal: bool,
     reveal_deck: bool,
     keep_forfeit: bool,
     opp_oracle_leaf: bool,
@@ -1152,6 +1153,7 @@ Options:
   --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
   --preset <name>              Optional preset fallback for model dims
   --precision <f16|bf16|f32>   Optional inference precision override
+  --native-metal               Use native Apple Silicon Metal engine (zero Burn dispatch overhead)
   --hide-deck                  Omit deck character names from public room title
   --reveal-deck                Include deck character names in public room title (default)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
@@ -1188,6 +1190,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         search_max_actions: 16,
         preset: None,
         precision: None,
+        native_metal: false,
         reveal_deck: true,
         keep_forfeit: false,
         opp_oracle_leaf: false,
@@ -1288,6 +1291,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 let parsed: crate::checkpoint::InferPrecision = raw.parse()?;
                 cfg.precision = Some(parsed.as_str().to_string());
             }
+            "--native-metal" => cfg.native_metal = true,
             "--hide-deck" => cfg.reveal_deck = false,
             "--reveal-deck" => cfg.reveal_deck = true,
             "--keep-forfeit" => cfg.keep_forfeit = true,
@@ -2306,27 +2310,40 @@ pub fn run_koth_server(args: &[String]) {
         fatal_shared.trigger_shutdown();
         fatal_shared.reclaim_idle_rooms("Fatal inference worker exit");
     });
-    let (infer_server, infer_client) = match InferenceServer::spawn_with_init_opts_and_fatal(
-        cfg.opp_oracle_leaf,
-        Some(on_fatal),
-        move || {
-            let device = init_optimal_device();
-            let net = try_load_checkpoint_on_device(
-                &init_ckpt,
-                init_arch.0,
-                init_arch.1,
-                init_arch.2,
-                init_arch.3,
-                init_prec.as_deref(),
-                &device,
-            )?;
-            Ok((device, net))
-        },
-    ) {
-        Ok(pair) => pair,
-        Err(e) => {
-            eprintln!("[RetaimAI koth] failed to start inference server: {e}");
-            std::process::exit(1);
+    let (infer_server, infer_client) = if cfg.native_metal {
+        println!(
+            "[RetaimAI koth] Using native Apple Silicon Metal backend (zero Burn dispatch overhead)."
+        );
+        match InferenceServer::spawn_native_metal(init_ckpt, cfg.opp_oracle_leaf, Some(on_fatal)) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("[RetaimAI koth] failed to start native Metal inference server: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        match InferenceServer::spawn_with_init_opts_and_fatal(
+            cfg.opp_oracle_leaf,
+            Some(on_fatal),
+            move || {
+                let device = init_optimal_device();
+                let net = try_load_checkpoint_on_device(
+                    &init_ckpt,
+                    init_arch.0,
+                    init_arch.1,
+                    init_arch.2,
+                    init_arch.3,
+                    init_prec.as_deref(),
+                    &device,
+                )?;
+                Ok((device, net))
+            },
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("[RetaimAI koth] failed to start inference server: {e}");
+                std::process::exit(1);
+            }
         }
     };
 

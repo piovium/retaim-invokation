@@ -25,8 +25,9 @@ use retaim_core::v2::state::GameConfigV2;
 use serde_json::json;
 
 use crate::checkpoint::argmax_masked;
+use crate::inference::{DirectEvaluator, SearchEvaluator};
 use crate::model::RetaimNet;
-use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence};
+use crate::search_nn::{BeliefSearchConfig, belief_puct_search_detailed_masked_with_evidence_eval};
 
 const MAX_STEPS_PER_GAME: u32 = 1200;
 const ECE_BINS: usize = 10;
@@ -188,6 +189,7 @@ pub struct ArenaConfig {
     pub out_path: Option<String>,
     pub precision: Option<String>,
     pub no_ledger: bool,
+    pub native_metal: bool,
 }
 
 fn compile_time_backend() -> &'static str {
@@ -448,10 +450,9 @@ impl MoveScratch {
 }
 
 /// Choose a strictly legal action and optional NN `p_win = 0.5 * (V_pub + 1)` prediction.
-fn choose_action(
+fn choose_action<E: SearchEvaluator>(
     game: &GameV2,
-    net: &RetaimNet,
-    device: &Device,
+    eval: &E,
     search_cfg: Option<&BeliefSearchConfig>,
     raw_tactical: bool,
     move_seed: u32,
@@ -461,11 +462,10 @@ fn choose_action(
         let deadline = scfg
             .deadline_ms
             .map(|ms| Instant::now() + Duration::from_millis(ms));
-        let dec = belief_puct_search_detailed_masked_with_evidence(
+        let dec = belief_puct_search_detailed_masked_with_evidence_eval(
             &REGISTRY_V2,
             game,
-            net,
-            device,
+            eval,
             scfg.clone(),
             move_seed,
             deadline,
@@ -499,24 +499,18 @@ fn choose_action(
             &mut scratch.char_equip_ids,
             &mut scratch.mask_f32,
         );
-        let obs_t = Tensor::<1>::from_data(scratch.actor_obs.as_slice(), device)
-            .reshape([1, ACTOR_OBS_DIM]);
-        let tok_t = Tensor::<1, Int>::from_data(scratch.token_ids.as_slice(), device)
-            .reshape([1, NUM_ENTITY_TOKENS]);
-        let eq_t = Tensor::<1, Int>::from_data(scratch.char_equip_ids.as_slice(), device)
-            .reshape([1, CHAR_EQUIP_SLOTS]);
-        let msk_t = Tensor::<1>::from_data(scratch.mask_f32.as_slice(), device)
-            .reshape([1, ACTION_SPACE_SIZE]);
-        let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
-        let lp_vec: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
-        let val_vec: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
+        let (lp_vec, v_pub) = eval.eval_policy_and_value(
+            &scratch.actor_obs,
+            &scratch.token_ids,
+            &scratch.char_equip_ids,
+            &scratch.mask_f32,
+        );
         let best = if raw_tactical {
             let actor = game.state.current_actor().unwrap_or(0);
             crate::search_nn::choose_raw_tactical_action(&REGISTRY_V2, game, actor, bits, &lp_vec).0
         } else {
             argmax_masked(&lp_vec, &scratch.mask_f32)
         };
-        let v_pub = val_vec[0];
         let p_win = (bits.count_ones() > 1 && v_pub.is_finite())
             .then(|| (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0));
         (best, p_win)
@@ -524,10 +518,9 @@ fn choose_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn play_single_game(
-    net_a: &RetaimNet,
-    net_b: &RetaimNet,
-    device: &Device,
+fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
+    eval_a: &EA,
+    eval_b: &EB,
     scfg_a: Option<&BeliefSearchConfig>,
     scfg_b: Option<&BeliefSearchConfig>,
     raw_tactical_a: bool,
@@ -569,25 +562,9 @@ fn play_single_game(
             .wrapping_add(1);
         let t0 = Instant::now();
         let (chosen_idx, p_win) = if is_a {
-            choose_action(
-                &game,
-                net_a,
-                device,
-                scfg_a,
-                raw_tactical_a,
-                move_seed,
-                scratch,
-            )
+            choose_action(&game, eval_a, scfg_a, raw_tactical_a, move_seed, scratch)
         } else {
-            choose_action(
-                &game,
-                net_b,
-                device,
-                scfg_b,
-                raw_tactical_b,
-                move_seed,
-                scratch,
-            )
+            choose_action(&game, eval_b, scfg_b, raw_tactical_b, move_seed, scratch)
         };
         let dt = t0.elapsed().as_nanos();
         if is_a {
@@ -631,6 +608,25 @@ pub fn run_arena(
     net_a: &RetaimNet,
     net_b: &RetaimNet,
     device: &Device,
+    deck_pool: &DeckPool,
+    deck_pool_a: Option<&DeckPool>,
+    deck_pool_b: Option<&DeckPool>,
+) -> ArenaReport {
+    run_arena_with_eval(
+        cfg,
+        &DirectEvaluator(net_a, device),
+        &DirectEvaluator(net_b, device),
+        deck_pool,
+        deck_pool_a,
+        deck_pool_b,
+    )
+}
+
+/// Backend-agnostic paired-mirror arena evaluation (supports Burn `DirectEvaluator` and native Metal `MetalBatchEvaluator`).
+pub fn run_arena_with_eval<EA: SearchEvaluator, EB: SearchEvaluator>(
+    cfg: &ArenaConfig,
+    eval_a: &EA,
+    eval_b: &EB,
     deck_pool: &DeckPool,
     deck_pool_a: Option<&DeckPool>,
     deck_pool_b: Option<&DeckPool>,
@@ -705,9 +701,8 @@ pub fn run_arena(
                 (da, db)
             };
             let (outcome, round, ma, mb, tna, tnb) = play_single_game(
-                net_a,
-                net_b,
-                device,
+                eval_a,
+                eval_b,
                 scfg_a.as_ref(),
                 scfg_b.as_ref(),
                 cfg.side_a.raw_tactical,
@@ -868,7 +863,7 @@ pub fn run_arena(
         "timestamp_utc_s": utc_epoch_secs(),
         "git_sha": retaim_build_info::git_sha(),
         "build_utc": retaim_build_info::build_utc(),
-        "backend": compile_time_backend(),
+        "backend": if cfg.native_metal { "native-metal" } else { compile_time_backend() },
         "precision": cfg.precision.as_deref().unwrap_or("default"),
         "schema_hash": format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH),
         "vocab_hash": format!("{:#018x}", retaim_core::encoder::VOCAB_HASH),

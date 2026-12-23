@@ -7,6 +7,7 @@
 
 pub mod engine;
 pub mod error;
+pub mod model_v6;
 pub mod weights;
 
 pub use engine::{
@@ -15,6 +16,9 @@ pub use engine::{
     SdpaMaskMode, SharedArena, SharedBuffer,
 };
 pub use error::MetalError;
+pub use model_v6::{
+    MAX_METAL_BATCH, MetalBatchEvaluator, MetalForwardResult, MetalRetaimV6, layer_schedule,
+};
 pub use weights::{
     CheckpointMetadata, MappedCheckpoint, MetalWeightStore, MetalWeightTensor, WeightDType,
 };
@@ -289,6 +293,7 @@ mod tests {
                     has_residual: true,
                     has_weight: true,
                     write_residual: true,
+                    apply_silu: false,
                 };
                 engine
                     .encode_batch(|b| {
@@ -1356,6 +1361,187 @@ mod tests {
                     "[metal-profile] gemm_1024x1024x1024: gpu_p50={us_p50:.1} us ({tflops_p50:.2} TFLOPS), min={us_min:.1} us ({tflops_max:.2} TFLOPS)"
                 );
             }
+        }
+
+        fn locate_real_v6_checkpoint() -> Option<std::path::PathBuf> {
+            const REL: &str = "checkpoints/pt_bw_d384_l6_v6_final.ema.safetensors";
+            if let Ok(env_p) = std::env::var("RETAIM_TEST_CKPT") {
+                let p = std::path::PathBuf::from(env_p);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            if let Some(ws_root) = manifest.parent().and_then(|p| p.parent()) {
+                let direct = ws_root.join(REL);
+                if direct.exists() {
+                    return Some(direct);
+                }
+            }
+            if let Ok(out) = std::process::Command::new("git")
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .output()
+                && out.status.success()
+            {
+                let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if let Some(repo_root) = std::path::Path::new(&common).parent() {
+                    let cand = repo_root.join(REL);
+                    if cand.exists() {
+                        return Some(cand);
+                    }
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn bench_real_v6_checkpoint_latency_b1_8_16_32() {
+            use retaim_core::action::ACTION_SPACE_SIZE;
+            use retaim_core::encoder::{
+                ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+            };
+            use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
+            use retaim_search::evaluator::{
+                LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator,
+            };
+
+            let Some(ckpt_path) = locate_real_v6_checkpoint() else {
+                println!(
+                    "[metal-v6-bench] skipping: pt_bw_d384_l6_v6_final.ema.safetensors not found"
+                );
+                return;
+            };
+
+            let mut model = MetalRetaimV6::load(&ckpt_path).expect("load real v6 checkpoint");
+            let meta = model.metadata().clone();
+            println!(
+                "[metal-v6-bench] loaded d={} h={} L={} ffn_mult={} relu_sq={} a_h3={} c_h3={} on {}",
+                meta.d_model,
+                meta.heads,
+                meta.layers,
+                meta.ffn_mult,
+                meta.relu_sq,
+                meta.actor_h3_blocks,
+                meta.critic_h3_blocks,
+                model.device_name()
+            );
+
+            // Generate 32 diverse real encoded GameV2 states across multiple game phases.
+            let max_b = 32usize;
+            let mut env = RustBatchEnv::new(max_b, 202604, 0.01);
+            let mut step = StepBatchOut::new(max_b);
+            env.reset_all_into(&mut step);
+            let mut acts = vec![0usize; max_b];
+            for turn in 0..18usize {
+                for (i, slot) in acts.iter_mut().enumerate().take(max_b) {
+                    let mrow =
+                        &step.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
+                    // Stagger step depths across envs so batch spans Mulligan/Reroll/Action/Switch.
+                    let pick = (i + turn) % 7;
+                    let mut chosen = 67usize;
+                    let mut seen = 0usize;
+                    for (a, &m) in mrow.iter().enumerate() {
+                        if m > 0.5 {
+                            chosen = a;
+                            if seen == pick {
+                                break;
+                            }
+                            seen += 1;
+                        }
+                    }
+                    *slot = chosen;
+                }
+                env.step_batch_into(&acts, &mut step);
+            }
+
+            // Benchmark real B = 1, 8, 16, 32 forward_search_with_belief & forward_search latency.
+            for bsz in [1usize, 8, 16, 32] {
+                let obs = &step.actor_obs[..bsz * ACTOR_OBS_DIM];
+                let tok = &step.token_ids[..bsz * NUM_ENTITY_TOKENS];
+                let eq = &step.char_equip_ids[..bsz * CHAR_EQUIP_SLOTS];
+                let msk = &step.action_mask_f32[..bsz * ACTION_SPACE_SIZE];
+
+                // Warmup
+                for _ in 0..5 {
+                    let out = model
+                        .forward_search_with_belief(obs, tok, eq, msk, bsz)
+                        .expect("warmup forward_search_with_belief");
+                    assert!(out.p_win.iter().all(|v| v.is_finite()));
+                    assert!(out.log_probs.iter().all(|v| v.is_finite()));
+                    assert!(out.belief.as_ref().unwrap().iter().all(|v| v.is_finite()));
+                }
+
+                let iters = 30usize;
+                let mut belief_gpu = Vec::with_capacity(iters);
+                let mut belief_wall = Vec::with_capacity(iters);
+                let mut belief_dispatches = 0usize;
+                for _ in 0..iters {
+                    let out = model
+                        .forward_search_with_belief(obs, tok, eq, msk, bsz)
+                        .expect("forward_search_with_belief");
+                    belief_gpu.push(out.timing.gpu_ms);
+                    belief_wall.push(out.timing.wall_ms);
+                    belief_dispatches = out.timing.dispatches;
+                }
+                belief_gpu.sort_by(|a, b| a.total_cmp(b));
+                belief_wall.sort_by(|a, b| a.total_cmp(b));
+
+                let mut leaf_gpu = Vec::with_capacity(iters);
+                let mut leaf_wall = Vec::with_capacity(iters);
+                let mut leaf_dispatches = 0usize;
+                for _ in 0..iters {
+                    let out = model
+                        .forward_search(obs, tok, eq, msk, bsz)
+                        .expect("forward_search");
+                    leaf_gpu.push(out.timing.gpu_ms);
+                    leaf_wall.push(out.timing.wall_ms);
+                    leaf_dispatches = out.timing.dispatches;
+                }
+                leaf_gpu.sort_by(|a, b| a.total_cmp(b));
+                leaf_wall.sort_by(|a, b| a.total_cmp(b));
+
+                println!(
+                    "[metal-v6-bench] B={bsz:2} search+belief: gpu_p50={:.3} ms (min={:.3} ms) wall_p50={:.3} ms ({belief_dispatches} dispatches, 1 CB) | search: gpu_p50={:.3} ms (min={:.3} ms) wall_p50={:.3} ms ({leaf_dispatches} dispatches)",
+                    belief_gpu[iters / 2],
+                    belief_gpu[0],
+                    belief_wall[iters / 2],
+                    leaf_gpu[iters / 2],
+                    leaf_gpu[0],
+                    leaf_wall[iters / 2],
+                );
+            }
+
+            // Exercise `SearchEvaluator` trait implementation end-to-end.
+            let eval = MetalBatchEvaluator::from_model(model);
+            let root_out = eval.eval_root_with_belief(
+                &step.actor_obs[..ACTOR_OBS_DIM],
+                &step.token_ids[..NUM_ENTITY_TOKENS],
+                &step.char_equip_ids[..CHAR_EQUIP_SLOTS],
+                &step.action_mask_f32[..ACTION_SPACE_SIZE],
+            );
+            assert_eq!(root_out.len(), ROOT_BELIEF_STRIDE);
+            assert!(root_out.iter().all(|v| v.is_finite()));
+
+            let leaves_out = eval.eval_leaves(
+                &step.actor_obs[..8 * ACTOR_OBS_DIM],
+                &step.token_ids[..8 * NUM_ENTITY_TOKENS],
+                &step.char_equip_ids[..8 * CHAR_EQUIP_SLOTS],
+                &step.action_mask_f32[..8 * ACTION_SPACE_SIZE],
+                8,
+            );
+            assert_eq!(leaves_out.len(), 8 * LEAVES_STRIDE);
+            assert!(leaves_out.iter().all(|v| v.is_finite()));
+
+            let oracle_out = eval.eval_leaves_with_oracle(
+                &step.actor_obs[..8 * ACTOR_OBS_DIM],
+                &step.token_ids[..8 * NUM_ENTITY_TOKENS],
+                &step.char_equip_ids[..8 * CHAR_EQUIP_SLOTS],
+                &step.critic_priv[..8 * PRIVILEGED_DIM],
+                &step.action_mask_f32[..8 * ACTION_SPACE_SIZE],
+                8,
+            );
+            assert_eq!(oracle_out.len(), 8 * LEAVES_ORACLE_STRIDE);
+            assert!(oracle_out.iter().all(|v| v.is_finite()));
         }
     }
 }

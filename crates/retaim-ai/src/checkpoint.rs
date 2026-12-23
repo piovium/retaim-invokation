@@ -18,7 +18,9 @@ use retaim_env::ARCH_NAME;
 pub use retaim_env::decks::resolve_deck_pool;
 use retaim_env::decks::{build_mutated_meta_pool, build_unseen_synergy_pool};
 use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
+use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 
+use crate::inference::DirectEvaluator;
 use crate::model::{RetaimNet, RetaimNetConfig, read_safetensors_header, safetensors_metadata};
 
 /// Architecture and default checkpoint stem presets shared across `eval`, `bot`, `arena`, and `koth`.
@@ -181,6 +183,22 @@ pub fn evaluate_net_with_pool(
     search_depth: u8,
     deck_pool: &DeckPool,
 ) -> f32 {
+    evaluate_net_with_pool_eval(
+        &DirectEvaluator(net, infer_device),
+        vs_search,
+        num_games,
+        search_depth,
+        deck_pool,
+    )
+}
+
+pub fn evaluate_net_with_pool_eval<E: SearchEvaluator>(
+    eval: &E,
+    vs_search: bool,
+    num_games: usize,
+    search_depth: u8,
+    deck_pool: &DeckPool,
+) -> f32 {
     if num_games == 0 {
         return 0.0;
     }
@@ -189,19 +207,11 @@ pub fn evaluate_net_with_pool(
         if vs_search { 99991 } else { 77773 },
         deck_pool.clone(),
     );
-    evaluate_net_with_env(
-        net,
-        infer_device,
-        vs_search,
-        num_games,
-        search_depth,
-        &mut env,
-    )
+    evaluate_net_with_env(eval, vs_search, num_games, search_depth, &mut env)
 }
 
-fn evaluate_net_with_env(
-    net: &RetaimNet,
-    infer_device: &Device,
+fn evaluate_net_with_env<E: SearchEvaluator>(
+    eval: &E,
     vs_search: bool,
     num_games: usize,
     search_depth: u8,
@@ -260,16 +270,7 @@ fn evaluate_net_with_env(
                     &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE],
                 );
             }
-            let obs_t = Tensor::<1>::from_data(compact_obs.as_slice(), infer_device)
-                .reshape([mb, ACTOR_OBS_DIM]);
-            let tok_t = Tensor::<1, Int>::from_data(compact_tok.as_slice(), infer_device)
-                .reshape([mb, NUM_ENTITY_TOKENS]);
-            let eq_t = Tensor::<1, Int>::from_data(compact_eq.as_slice(), infer_device)
-                .reshape([mb, CHAR_EQUIP_SLOTS]);
-            let msk_t = Tensor::<1>::from_data(compact_msk.as_slice(), infer_device)
-                .reshape([mb, ACTION_SPACE_SIZE]);
-            let (lp_t, _) = net.forward_policy(obs_t, tok_t, eq_t, msk_t);
-            lp_t.into_data().try_to_vec().unwrap()
+            eval.eval_leaves(&compact_obs, &compact_tok, &compact_eq, &compact_msk, mb)
         } else {
             Vec::new()
         };
@@ -290,8 +291,8 @@ fn evaluate_net_with_env(
             let mrow =
                 &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE];
             if step_out.next_actors[i] == model_seat {
-                let lrow =
-                    &lp_vec[model_pos * ACTION_SPACE_SIZE..(model_pos + 1) * ACTION_SPACE_SIZE];
+                let row_start = model_pos * LEAVES_STRIDE;
+                let lrow = &lp_vec[row_start..row_start + ACTION_SPACE_SIZE];
                 model_pos += 1;
                 *slot = argmax_masked(lrow, mrow);
             } else if vs_search {
@@ -355,29 +356,36 @@ pub fn evaluate_generalization_suite(
     vs_search: bool,
     search_depth: u8,
 ) -> GeneralizationReport {
+    evaluate_generalization_suite_eval(
+        &DirectEvaluator(net, infer_device),
+        deck_pool,
+        games_per_split,
+        vs_search,
+        search_depth,
+    )
+}
+
+pub fn evaluate_generalization_suite_eval<E: SearchEvaluator>(
+    eval: &E,
+    deck_pool: &DeckPool,
+    games_per_split: usize,
+    vs_search: bool,
+    search_depth: u8,
+) -> GeneralizationReport {
     let games = games_per_split.max(2) & !1; // even for paired-seat duplicates
     let mutated_pool = build_mutated_meta_pool(deck_pool, 314_159);
     let unseen_pool = build_unseen_synergy_pool(16, 271_828);
     GeneralizationReport {
-        meta_wr: evaluate_net_with_pool(
-            net,
-            infer_device,
-            vs_search,
-            games,
-            search_depth,
-            deck_pool,
-        ),
-        mutated_meta_wr: evaluate_net_with_pool(
-            net,
-            infer_device,
+        meta_wr: evaluate_net_with_pool_eval(eval, vs_search, games, search_depth, deck_pool),
+        mutated_meta_wr: evaluate_net_with_pool_eval(
+            eval,
             vs_search,
             games,
             search_depth,
             &mutated_pool,
         ),
-        unseen_synergy_wr: evaluate_net_with_pool(
-            net,
-            infer_device,
+        unseen_synergy_wr: evaluate_net_with_pool_eval(
+            eval,
             vs_search,
             games,
             search_depth,

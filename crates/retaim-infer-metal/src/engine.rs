@@ -27,6 +27,7 @@ pub struct RmsNormConfig {
     pub has_residual: bool,
     pub has_weight: bool,
     pub write_residual: bool,
+    pub apply_silu: bool,
 }
 
 impl RmsNormConfig {
@@ -39,6 +40,7 @@ impl RmsNormConfig {
             has_residual: false,
             has_weight: false,
             write_residual: false,
+            apply_silu: false,
         }
     }
 }
@@ -252,6 +254,69 @@ mod imp {
         flags: u32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PackTokensParamsRaw {
+        batch: u32,
+        dense_vocab_size: u32,
+        vocab_size: u32,
+        t_in_stride: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PackGlobalEquipParamsRaw {
+        batch: u32,
+        dense_vocab_size: u32,
+        vocab_size: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SplitFuseParamsRaw {
+        batch: u32,
+        d: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PoolCtxParamsRaw {
+        batch: u32,
+        d: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PolicyPtrProjParamsRaw {
+        batch: u32,
+        d: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PolicyAssembleParamsRaw {
+        batch: u32,
+        d: u32,
+        ptr_scale: f32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct LinearHeadF32ParamsRaw {
+        m: u32,
+        n: u32,
+        k: u32,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ConcatCtxPrivParamsRaw {
+        batch: u32,
+        d: u32,
+        priv_dim: u32,
+    }
+
     /// Unified Memory (`MTLResourceStorageModeShared`) Metal buffer.
     pub struct SharedBuffer {
         raw: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -434,6 +499,30 @@ mod imp {
             dst.copy_from_slice(&src[offset_bytes..end]);
             Ok(out)
         }
+
+        /// Copy `i32` elements directly into this shared buffer starting at `offset_bytes`.
+        #[allow(unsafe_code)]
+        pub fn write_i32_at(
+            &mut self,
+            offset_bytes: usize,
+            data: &[i32],
+        ) -> Result<(), MetalError> {
+            let byte_len = std::mem::size_of_val(data);
+            let dst = self.as_bytes_mut();
+            let end = offset_bytes.checked_add(byte_len).ok_or_else(|| {
+                MetalError::InvalidDimensions("write_i32_at offset overflow".into())
+            })?;
+            if end > dst.len() {
+                return Err(MetalError::InvalidDimensions(format!(
+                    "write_i32_at [{offset_bytes}..{end}) exceeds buffer len {}",
+                    dst.len()
+                )));
+            }
+            // SAFETY: `i32` is 4-byte POD.
+            let src = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), byte_len) };
+            dst[offset_bytes..end].copy_from_slice(src);
+            Ok(())
+        }
     }
 
     /// Persistent bump-allocated Unified Memory scratch buffer pool.
@@ -507,6 +596,14 @@ mod imp {
         }
 
         #[inline]
+        pub fn alloc_i32(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            let bytes = elems
+                .checked_mul(std::mem::size_of::<i32>())
+                .ok_or_else(|| MetalError::InvalidDimensions("alloc_i32 size overflow".into()))?;
+            self.alloc_bytes(bytes)
+        }
+
+        #[inline]
         pub fn view(&self, slice: ArenaSlice) -> BufferView<'_> {
             BufferView {
                 buffer: &self.buffer,
@@ -550,6 +647,10 @@ mod imp {
         pub fn read_f32(&self, slice: ArenaSlice, elems: usize) -> Result<Vec<f32>, MetalError> {
             self.buffer.read_f32_at(slice.offset_bytes, elems)
         }
+
+        pub fn write_i32(&mut self, slice: ArenaSlice, data: &[i32]) -> Result<(), MetalError> {
+            self.buffer.write_i32_at(slice.offset_bytes, data)
+        }
     }
 
     struct Pipelines {
@@ -567,6 +668,14 @@ mod imp {
         sdpa_qknorm_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         sdpa_qknorm_f16_mma: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         pointer_5bank_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pack_tokens_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pack_global_and_equip_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        split_fuse_core_ctx_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pool_ctx_cat_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        policy_ptr_proj32_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        policy_assemble_log_softmax_f32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        linear_f16_to_f32_head: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        concat_ctx_priv_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     }
 
     /// Native Apple Silicon Metal inference engine with cached compute pipelines and a
@@ -629,6 +738,14 @@ mod imp {
                 sdpa_qknorm_f16: make_pso("sdpa_qknorm_f16")?,
                 sdpa_qknorm_f16_mma: make_pso("sdpa_qknorm_f16_mma")?,
                 pointer_5bank_f16: make_pso("pointer_5bank_f16")?,
+                pack_tokens_f16: make_pso("pack_tokens_f16")?,
+                pack_global_and_equip_f16: make_pso("pack_global_and_equip_f16")?,
+                split_fuse_core_ctx_f16: make_pso("split_fuse_core_ctx_f16")?,
+                pool_ctx_cat_f16: make_pso("pool_ctx_cat_f16")?,
+                policy_ptr_proj32_f16: make_pso("policy_ptr_proj32_f16")?,
+                policy_assemble_log_softmax_f32: make_pso("policy_assemble_log_softmax_f32")?,
+                linear_f16_to_f32_head: make_pso("linear_f16_to_f32_head")?,
+                concat_ctx_priv_f16: make_pso("concat_ctx_priv_f16")?,
             };
 
             let arena_buf = Self::alloc_shared_on(&device, arena_bytes.max(ARENA_ALIGN_BYTES))?;
@@ -694,6 +811,13 @@ mod imp {
         pub fn upload_f32(&self, data: &[f32]) -> Result<SharedBuffer, MetalError> {
             let mut buf = self.alloc_shared(std::mem::size_of_val(data))?;
             buf.write_f32_at(0, data)?;
+            Ok(buf)
+        }
+
+        /// Upload an `i32` slice into a new `StorageModeShared` buffer.
+        pub fn upload_i32(&self, data: &[i32]) -> Result<SharedBuffer, MetalError> {
+            let mut buf = self.alloc_shared(std::mem::size_of_val(data))?;
+            buf.write_i32_at(0, data)?;
             Ok(buf)
         }
 
@@ -869,8 +993,10 @@ mod imp {
                 let has_res = cfg.has_residual && residual.is_some();
                 let has_w = cfg.has_weight && weight.is_some();
                 let write_res = has_res && cfg.write_residual && resid_out.is_some();
-                let flags =
-                    u32::from(has_res) | (u32::from(has_w) << 1) | (u32::from(write_res) << 2);
+                let flags = u32::from(has_res)
+                    | (u32::from(has_w) << 1)
+                    | (u32::from(write_res) << 2)
+                    | (u32::from(cfg.apply_silu) << 3);
                 let params = RmsNormParamsRaw {
                     rows: cfg.rows,
                     d: cfg.d,
@@ -954,7 +1080,10 @@ mod imp {
             let has_res = cfg.has_residual && residual.is_some();
             let has_w = cfg.has_weight && weight.is_some();
             let write_res = has_res && cfg.write_residual && resid_out.is_some();
-            let flags = u32::from(has_res) | (u32::from(has_w) << 1) | (u32::from(write_res) << 2);
+            let flags = u32::from(has_res)
+                | (u32::from(has_w) << 1)
+                | (u32::from(write_res) << 2)
+                | (u32::from(cfg.apply_silu) << 3);
             let params = RmsNormParamsRaw {
                 rows: cfg.rows,
                 d: cfg.d,
@@ -1425,6 +1554,355 @@ mod imp {
             self.dispatches += 1;
             Ok(())
         }
+
+        /// Encode `pack_tokens_f16`: packs `[B, 96, t_in_stride]` token inputs + `core_live` + `ctx_bias` + `hand_bank_oh`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_tokens_f16(
+            &mut self,
+            actor_obs: BufferView<'_>,
+            token_ids: BufferView<'_>,
+            dense_to_vocab: BufferView<'_>,
+            id_emb: BufferView<'_>,
+            static_sem: BufferView<'_>,
+            t_in: BufferView<'_>,
+            core_live: BufferView<'_>,
+            ctx_bias: BufferView<'_>,
+            hand_bank_oh: BufferView<'_>,
+            batch: u32,
+            dense_vocab_size: u32,
+            vocab_size: u32,
+            t_in_stride: u32,
+        ) -> Result<(), MetalError> {
+            let params = PackTokensParamsRaw {
+                batch,
+                dense_vocab_size,
+                vocab_size,
+                t_in_stride,
+            };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pack_tokens_f16);
+            self.bind_buffer(actor_obs, 0);
+            self.bind_buffer(token_ids, 1);
+            self.bind_buffer(dense_to_vocab, 2);
+            self.bind_buffer(id_emb, 3);
+            self.bind_buffer(static_sem, 4);
+            self.bind_buffer(t_in, 5);
+            self.bind_buffer(core_live, 6);
+            self.bind_buffer(ctx_bias, 7);
+            self.bind_buffer(hand_bank_oh, 8);
+            self.bind_bytes(&params, 9);
+            let grid = MTLSize {
+                width: 96,
+                height: batch as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `pack_global_and_equip_f16`: packs `g_feat [B, 132]` + `char_eq_in [B*6, 96]`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_global_and_equip_f16(
+            &mut self,
+            actor_obs: BufferView<'_>,
+            char_equip_ids: BufferView<'_>,
+            dense_to_vocab: BufferView<'_>,
+            id_emb: BufferView<'_>,
+            equip_slot_emb: BufferView<'_>,
+            static_sem: BufferView<'_>,
+            g_feat: BufferView<'_>,
+            char_eq_in: BufferView<'_>,
+            batch: u32,
+            dense_vocab_size: u32,
+            vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            let params = PackGlobalEquipParamsRaw {
+                batch,
+                dense_vocab_size,
+                vocab_size,
+            };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pack_global_and_equip_f16);
+            self.bind_buffer(actor_obs, 0);
+            self.bind_buffer(char_equip_ids, 1);
+            self.bind_buffer(dense_to_vocab, 2);
+            self.bind_buffer(id_emb, 3);
+            self.bind_buffer(equip_slot_emb, 4);
+            self.bind_buffer(static_sem, 5);
+            self.bind_buffer(g_feat, 6);
+            self.bind_buffer(char_eq_in, 7);
+            self.bind_bytes(&params, 8);
+            let grid = MTLSize {
+                width: 7,
+                height: batch as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `split_fuse_core_ctx_f16`: splits & fuses `e_tok_raw` into `core`, `ctx_tok`, `ptr_ctx_raw`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn split_fuse_core_ctx_f16(
+            &mut self,
+            e_tok_raw: BufferView<'_>,
+            char_eq_proj: BufferView<'_>,
+            g_proj: BufferView<'_>,
+            core_pos_emb: BufferView<'_>,
+            ctx_pos_emb: BufferView<'_>,
+            core_out: BufferView<'_>,
+            ctx_out: BufferView<'_>,
+            ptr_ctx_raw: BufferView<'_>,
+            batch: u32,
+            d: u32,
+        ) -> Result<(), MetalError> {
+            let params = SplitFuseParamsRaw { batch, d };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.split_fuse_core_ctx_f16);
+            self.bind_buffer(e_tok_raw, 0);
+            self.bind_buffer(char_eq_proj, 1);
+            self.bind_buffer(g_proj, 2);
+            self.bind_buffer(core_pos_emb, 3);
+            self.bind_buffer(ctx_pos_emb, 4);
+            self.bind_buffer(core_out, 5);
+            self.bind_buffer(ctx_out, 6);
+            self.bind_buffer(ptr_ctx_raw, 7);
+            self.bind_bytes(&params, 8);
+            let grid = MTLSize {
+                width: 96,
+                height: batch as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `pool_ctx_cat_f16`: pools `[cls_tok, masked_live_core_mean, g_proj]` -> `[B, 3*D]`.
+        pub fn pool_ctx_cat_f16(
+            &mut self,
+            core: BufferView<'_>,
+            core_live: BufferView<'_>,
+            g_proj: BufferView<'_>,
+            ctx_in: BufferView<'_>,
+            batch: u32,
+            d: u32,
+        ) -> Result<(), MetalError> {
+            let params = PoolCtxParamsRaw { batch, d };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pool_ctx_cat_f16);
+            self.bind_buffer(core, 0);
+            self.bind_buffer(core_live, 1);
+            self.bind_buffer(g_proj, 2);
+            self.bind_buffer(ctx_in, 3);
+            self.bind_bytes(&params, 4);
+            let grid = MTLSize {
+                width: batch as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `policy_ptr_proj32_f16`: projects all 32-dim card/target/select pointer vectors in 1 dispatch.
+        #[allow(clippy::too_many_arguments)]
+        pub fn policy_ptr_proj32_f16(
+            &mut self,
+            core: BufferView<'_>,
+            ptr_ctx: BufferView<'_>,
+            ctx_h3: BufferView<'_>,
+            ptr32_w: BufferView<'_>,
+            q_card: BufferView<'_>,
+            k_banks: BufferView<'_>,
+            sel_q: BufferView<'_>,
+            sel_k: BufferView<'_>,
+            batch: u32,
+            d: u32,
+        ) -> Result<(), MetalError> {
+            let params = PolicyPtrProjParamsRaw { batch, d };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.policy_ptr_proj32_f16);
+            self.bind_buffer(core, 0);
+            self.bind_buffer(ptr_ctx, 1);
+            self.bind_buffer(ctx_h3, 2);
+            self.bind_buffer(ptr32_w, 3);
+            self.bind_buffer(q_card, 4);
+            self.bind_buffer(k_banks, 5);
+            self.bind_buffer(sel_q, 6);
+            self.bind_buffer(sel_k, 7);
+            self.bind_bytes(&params, 8);
+            let grid = MTLSize {
+                width: 34 * 8,
+                height: batch as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `policy_assemble_log_softmax_f32`: scalar heads + mulligan + select + 122-action FP32 log_softmax.
+        #[allow(clippy::too_many_arguments)]
+        pub fn policy_assemble_log_softmax_f32(
+            &mut self,
+            core: BufferView<'_>,
+            ctx_h3: BufferView<'_>,
+            scalar_w: BufferView<'_>,
+            head_meta_bias: BufferView<'_>,
+            play_5bank: BufferView<'_>,
+            sel_q: BufferView<'_>,
+            sel_k: BufferView<'_>,
+            action_mask: BufferView<'_>,
+            out_log_probs: BufferView<'_>,
+            batch: u32,
+            d: u32,
+            ptr_scale: f32,
+        ) -> Result<(), MetalError> {
+            let params = PolicyAssembleParamsRaw {
+                batch,
+                d,
+                ptr_scale,
+            };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.policy_assemble_log_softmax_f32);
+            self.bind_buffer(core, 0);
+            self.bind_buffer(ctx_h3, 1);
+            self.bind_buffer(scalar_w, 2);
+            self.bind_buffer(head_meta_bias, 3);
+            self.bind_buffer(play_5bank, 4);
+            self.bind_buffer(sel_q, 5);
+            self.bind_buffer(sel_k, 6);
+            self.bind_buffer(action_mask, 7);
+            self.bind_buffer(out_log_probs, 8);
+            self.bind_bytes(&params, 9);
+            let grid = MTLSize {
+                width: batch as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `linear_f16_to_f32_head`: FP32 linear head with optional bias and `2*sigmoid(x)-1`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn linear_f16_to_f32_head(
+            &mut self,
+            a: BufferView<'_>,
+            b: BufferView<'_>,
+            bias: Option<BufferView<'_>>,
+            out: BufferView<'_>,
+            m: u32,
+            n: u32,
+            k: u32,
+            apply_2sigmoid_minus_1: bool,
+        ) -> Result<(), MetalError> {
+            let flags = u32::from(bias.is_some()) | (u32::from(apply_2sigmoid_minus_1) << 1);
+            let params = LinearHeadF32ParamsRaw { m, n, k, flags };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.linear_f16_to_f32_head);
+            self.bind_buffer(a, 0);
+            self.bind_buffer(b, 1);
+            self.bind_buffer(bias.unwrap_or(a), 2);
+            self.bind_buffer(out, 3);
+            self.bind_bytes(&params, 4);
+            let grid = MTLSize {
+                width: n as usize,
+                height: (m as usize).div_ceil(4),
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `concat_ctx_priv_f16`: concatenates `ctx [B, D]` (f16) and `priv_f32 [B, priv_dim]` (f32 -> f16).
+        pub fn concat_ctx_priv_f16(
+            &mut self,
+            ctx: BufferView<'_>,
+            priv_f32: BufferView<'_>,
+            out: BufferView<'_>,
+            batch: u32,
+            d: u32,
+            priv_dim: u32,
+        ) -> Result<(), MetalError> {
+            let params = ConcatCtxPrivParamsRaw { batch, d, priv_dim };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.concat_ctx_priv_f16);
+            self.bind_buffer(ctx, 0);
+            self.bind_buffer(priv_f32, 1);
+            self.bind_buffer(out, 2);
+            self.bind_bytes(&params, 3);
+            let grid = MTLSize {
+                width: batch as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
     }
 }
 
@@ -1529,6 +2007,14 @@ mod imp {
         ) -> Result<Vec<f32>, MetalError> {
             Err(MetalError::UnsupportedPlatform)
         }
+
+        pub fn write_i32_at(
+            &mut self,
+            _offset_bytes: usize,
+            _data: &[i32],
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
     }
 
     /// Non-macOS stub for [`SharedArena`].
@@ -1588,6 +2074,10 @@ mod imp {
             self.alloc_bytes(elems * std::mem::size_of::<f32>())
         }
 
+        pub fn alloc_i32(&mut self, elems: usize) -> Result<ArenaSlice, MetalError> {
+            self.alloc_bytes(elems * std::mem::size_of::<i32>())
+        }
+
         pub fn view(&self, slice: ArenaSlice) -> BufferView<'_> {
             BufferView {
                 buffer: &self.buffer,
@@ -1625,6 +2115,10 @@ mod imp {
         }
 
         pub fn read_f32(&self, _slice: ArenaSlice, _elems: usize) -> Result<Vec<f32>, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn write_i32(&mut self, _slice: ArenaSlice, _data: &[i32]) -> Result<(), MetalError> {
             Err(MetalError::UnsupportedPlatform)
         }
     }
@@ -1668,6 +2162,10 @@ mod imp {
         }
 
         pub fn upload_f32(&self, _data: &[f32]) -> Result<SharedBuffer, MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn upload_i32(&self, _data: &[i32]) -> Result<SharedBuffer, MetalError> {
             Err(MetalError::UnsupportedPlatform)
         }
 
@@ -1813,6 +2311,136 @@ mod imp {
             _play_notarget: Option<BufferView<'_>>,
             _out: BufferView<'_>,
             _cfg: Pointer5BankConfig,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_tokens_f16(
+            &mut self,
+            _actor_obs: BufferView<'_>,
+            _token_ids: BufferView<'_>,
+            _dense_to_vocab: BufferView<'_>,
+            _id_emb: BufferView<'_>,
+            _static_sem: BufferView<'_>,
+            _t_in: BufferView<'_>,
+            _core_live: BufferView<'_>,
+            _ctx_bias: BufferView<'_>,
+            _hand_bank_oh: BufferView<'_>,
+            _batch: u32,
+            _dense_vocab_size: u32,
+            _vocab_size: u32,
+            _t_in_stride: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_global_and_equip_f16(
+            &mut self,
+            _actor_obs: BufferView<'_>,
+            _char_equip_ids: BufferView<'_>,
+            _dense_to_vocab: BufferView<'_>,
+            _id_emb: BufferView<'_>,
+            _equip_slot_emb: BufferView<'_>,
+            _static_sem: BufferView<'_>,
+            _g_feat: BufferView<'_>,
+            _char_eq_in: BufferView<'_>,
+            _batch: u32,
+            _dense_vocab_size: u32,
+            _vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn split_fuse_core_ctx_f16(
+            &mut self,
+            _e_tok_raw: BufferView<'_>,
+            _char_eq_proj: BufferView<'_>,
+            _g_proj: BufferView<'_>,
+            _core_pos_emb: BufferView<'_>,
+            _ctx_pos_emb: BufferView<'_>,
+            _core_out: BufferView<'_>,
+            _ctx_out: BufferView<'_>,
+            _ptr_ctx_raw: BufferView<'_>,
+            _batch: u32,
+            _d: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn pool_ctx_cat_f16(
+            &mut self,
+            _core: BufferView<'_>,
+            _core_live: BufferView<'_>,
+            _g_proj: BufferView<'_>,
+            _ctx_in: BufferView<'_>,
+            _batch: u32,
+            _d: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn policy_ptr_proj32_f16(
+            &mut self,
+            _core: BufferView<'_>,
+            _ptr_ctx: BufferView<'_>,
+            _ctx_h3: BufferView<'_>,
+            _ptr32_w: BufferView<'_>,
+            _q_card: BufferView<'_>,
+            _k_banks: BufferView<'_>,
+            _sel_q: BufferView<'_>,
+            _sel_k: BufferView<'_>,
+            _batch: u32,
+            _d: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn policy_assemble_log_softmax_f32(
+            &mut self,
+            _core: BufferView<'_>,
+            _ctx_h3: BufferView<'_>,
+            _scalar_w: BufferView<'_>,
+            _head_meta_bias: BufferView<'_>,
+            _play_5bank: BufferView<'_>,
+            _sel_q: BufferView<'_>,
+            _sel_k: BufferView<'_>,
+            _action_mask: BufferView<'_>,
+            _out_log_probs: BufferView<'_>,
+            _batch: u32,
+            _d: u32,
+            _ptr_scale: f32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn linear_f16_to_f32_head(
+            &mut self,
+            _a: BufferView<'_>,
+            _b: BufferView<'_>,
+            _bias: Option<BufferView<'_>>,
+            _out: BufferView<'_>,
+            _m: u32,
+            _n: u32,
+            _k: u32,
+            _apply_2sigmoid_minus_1: bool,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        pub fn concat_ctx_priv_f16(
+            &mut self,
+            _ctx: BufferView<'_>,
+            _priv_f32: BufferView<'_>,
+            _out: BufferView<'_>,
+            _batch: u32,
+            _d: u32,
+            _priv_dim: u32,
         ) -> Result<(), MetalError> {
             Err(MetalError::UnsupportedPlatform)
         }
