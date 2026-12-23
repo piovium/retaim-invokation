@@ -13,7 +13,8 @@ use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, encode_observation_f32_mask,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, OPP_DECK_TOK_IDX,
+    PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
@@ -346,6 +347,133 @@ fn calc_char_alive_bits(state: &GameStateV2) -> u8 {
         }
     }
     bits
+}
+
+const OPP_DECK_PRESENT_OFFSET: usize = GLOBAL_FEAT_DIM + OPP_DECK_TOK_IDX * TOKEN_FEAT_DIM;
+
+thread_local! {
+    static EXPAND_SCRATCH: std::cell::RefCell<Option<Box<GameV2>>> = const { std::cell::RefCell::new(None) };
+}
+
+enum ProbeStepResult {
+    Pad,
+    Terminal { winner: u8 },
+    Live { legal_bits: u128 },
+}
+
+#[inline]
+fn step_probe_action(scratch: &mut GameV2, legal_bits: u128, act_raw: i64) -> ProbeStepResult {
+    if act_raw < 0 || scratch.state.is_terminal() {
+        return ProbeStepResult::Pad;
+    }
+    let act_idx = act_raw as usize;
+    if act_idx >= ACTION_SPACE_SIZE || ((legal_bits >> act_idx) & 1) == 0 {
+        return ProbeStepResult::Pad;
+    }
+    let is_choose = scratch.state.waiting.is_choose_active();
+    let Some(action) = Action::from_index(act_idx, is_choose) else {
+        return ProbeStepResult::Pad;
+    };
+    let mut outcome = scratch.step_rl(&REGISTRY_V2, action);
+    if !outcome.terminal {
+        let next_bits = advance_forced_states(scratch);
+        if scratch.state.is_terminal() {
+            outcome.terminal = true;
+            outcome.winner = scratch.state.winner;
+        } else if scratch.state.step_count >= 512 {
+            outcome.terminal = true;
+            outcome.winner = 255;
+        } else {
+            return ProbeStepResult::Live {
+                legal_bits: next_bits,
+            };
+        }
+    }
+    ProbeStepResult::Terminal {
+        winner: outcome.winner,
+    }
+}
+
+#[inline]
+fn fill_dummy_bf16(
+    a_dst: &mut [u16],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [u16],
+    m_out: &mut [f32],
+) {
+    a_dst.fill(0);
+    a_dst[OPP_DECK_PRESENT_OFFSET] = f32_to_bf16_bits(1.0);
+    t_out.fill(0);
+    eq_out.fill(0);
+    c_dst.fill(0);
+    m_out.fill(0.0);
+    m_out[0] = 1.0;
+}
+
+#[inline]
+fn fill_dummy_f32(
+    a_dst: &mut [f32],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [f32],
+    m_out: &mut [f32],
+) {
+    a_dst.fill(0.0);
+    a_dst[OPP_DECK_PRESENT_OFFSET] = 1.0;
+    t_out.fill(0);
+    eq_out.fill(0);
+    c_dst.fill(0.0);
+    m_out.fill(0.0);
+    m_out[0] = 1.0;
+}
+
+#[inline]
+fn encode_game_bf16(
+    game: &GameV2,
+    legal_bits: u128,
+    a_dst: &mut [u16],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [u16],
+    m_out: &mut [f32],
+) {
+    let mut a_tmp = [0.0f32; ACTOR_OBS_DIM];
+    let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
+    let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+        &REGISTRY_V2,
+        game,
+        legal_bits,
+        &mut a_tmp,
+        t_out.try_into().unwrap(),
+        eq_out.try_into().unwrap(),
+        &mut c_tmp,
+        m_out.try_into().unwrap(),
+    );
+    pack_f32_to_bf16_u16(&a_tmp, a_dst);
+    pack_f32_to_bf16_u16(&c_tmp, c_dst);
+}
+
+#[inline]
+fn encode_game_f32(
+    game: &GameV2,
+    legal_bits: u128,
+    a_dst: &mut [f32],
+    t_out: &mut [i32],
+    eq_out: &mut [i32],
+    c_dst: &mut [f32],
+    m_out: &mut [f32],
+) {
+    let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+        &REGISTRY_V2,
+        game,
+        legal_bits,
+        a_dst.try_into().unwrap(),
+        t_out.try_into().unwrap(),
+        eq_out.try_into().unwrap(),
+        c_dst.try_into().unwrap(),
+        m_out.try_into().unwrap(),
+    );
 }
 
 #[inline]
@@ -1314,6 +1442,445 @@ impl RustBatchEnv {
         self.step_range_into(0..self.envs.len(), actions, out);
     }
 
+    /// Pure non-mutating Rayon batched top-K lookahead probe into caller-owned slices.
+    ///
+    /// For each `(r, j)` with `r in 0..num_roots` and `j in 0..k`, clones `self.envs[r]` into a
+    /// thread-local scratch `GameV2` via `GameV2::clone_into` (zero per-call heap allocations),
+    /// steps `actions_i64[r * k + j]`, and encodes the resulting child state into slot `r * k + j`.
+    /// - Pad / illegal actions (`< 0` or not in `legal_bits`) set `dones = 2` and safe dummy tensors.
+    /// - Terminal children set `dones = 1`, `winners = outcome.winner`, and `rewards = ±1/0` from
+    ///   the root actor's perspective.
+    /// - Live children set `dones = 0`, `winners = 255`, `next_actors = child.current_actor()`, and
+    ///   write the exact child observation/privileged/token/equip/mask features.
+    pub fn expand_topk_into_slices(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions_i64: &[i64],
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        self.expand_topk_impl(num_roots, k, actions_i64, None, out);
+    }
+
+    /// Alias for [`Self::expand_topk_into_slices`] matching the `PyBatchEnv` entrypoint name.
+    #[inline]
+    pub fn expand_topk_into_ptrs(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions_i64: &[i64],
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        self.expand_topk_impl(num_roots, k, actions_i64, None, out);
+    }
+
+    /// Pure non-mutating Rayon batched 2-ply lookahead probe: steps `actions1_i64[idx]` then
+    /// `actions2_i64[idx]` from `self.envs[idx / k]` without mutating root states.
+    pub fn expand_topk_2ply_into_slices(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions1_i64: &[i64],
+        actions2_i64: &[i64],
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        self.expand_topk_impl(num_roots, k, actions1_i64, Some(actions2_i64), out);
+    }
+
+    fn expand_topk_impl(
+        &self,
+        num_roots: usize,
+        k: usize,
+        actions1_i64: &[i64],
+        actions2_i64: Option<&[i64]>,
+        out: &mut EnvStepSlices<'_>,
+    ) {
+        assert!((1..=16).contains(&k), "k must be in 1..=16, got {k}");
+        assert!(
+            num_roots <= self.envs.len(),
+            "num_roots ({num_roots}) > num_envs ({})",
+            self.envs.len()
+        );
+        let total = num_roots.checked_mul(k).expect("num_roots * k overflow");
+        assert_eq!(actions1_i64.len(), total);
+        if let Some(a2) = actions2_i64 {
+            assert_eq!(a2.len(), total);
+        }
+        assert_eq!(out.next_actors.len(), total);
+        if total == 0 {
+            return;
+        }
+
+        let envs = &self.envs[..num_roots];
+
+        #[allow(clippy::too_many_arguments)]
+        let write_pad = |root_actor: u8,
+                         root_round: u16,
+                         n_act: &mut u8,
+                         rew: &mut f32,
+                         done: &mut u8,
+                         win_out: &mut u8,
+                         fin_round: &mut u16,
+                         fin_focus: &mut u8,
+                         cr: &mut u16,
+                         chp: &mut i16,
+                         cal: &mut u8,
+                         fhp: &mut i16,
+                         fal: &mut u8| {
+            *n_act = root_actor;
+            *rew = 0.0;
+            *done = 2;
+            *win_out = 255;
+            *fin_round = 0;
+            *fin_focus = 255;
+            *cr = root_round;
+            *chp = 0;
+            *cal = 0;
+            *fhp = 0;
+            *fal = 0;
+        };
+
+        #[allow(clippy::too_many_arguments)]
+        let write_meta = |res: &ProbeStepResult,
+                          scratch: &GameV2,
+                          root_actor: u8,
+                          root_round: u16,
+                          focus_seat: u8,
+                          n_act: &mut u8,
+                          rew: &mut f32,
+                          done: &mut u8,
+                          win_out: &mut u8,
+                          fin_round: &mut u16,
+                          fin_focus: &mut u8,
+                          cr: &mut u16,
+                          chp: &mut i16,
+                          cal: &mut u8,
+                          fhp: &mut i16,
+                          fal: &mut u8| {
+            match *res {
+                ProbeStepResult::Pad => {
+                    write_pad(
+                        root_actor, root_round, n_act, rew, done, win_out, fin_round, fin_focus,
+                        cr, chp, cal, fhp, fal,
+                    );
+                }
+                ProbeStepResult::Terminal { winner } => {
+                    *done = 1;
+                    *win_out = winner;
+                    *n_act = scratch.state.current_actor().unwrap_or(0);
+                    *rew = if winner == root_actor {
+                        1.0
+                    } else if winner == (root_actor ^ 1) {
+                        -1.0
+                    } else {
+                        0.0
+                    };
+                    let hp_diff = calc_hp_diff(&scratch.state)[0];
+                    let alive = calc_char_alive_bits(&scratch.state);
+                    *fin_round = scratch.state.round;
+                    *fin_focus = focus_seat;
+                    *cr = scratch.state.round;
+                    *chp = hp_diff;
+                    *cal = alive;
+                    *fhp = hp_diff;
+                    *fal = alive;
+                }
+                ProbeStepResult::Live { .. } => {
+                    *done = 0;
+                    *win_out = 255;
+                    *n_act = scratch.state.current_actor().unwrap_or(0);
+                    *rew = 0.0;
+                    *fin_round = 0;
+                    *fin_focus = 255;
+                    *cr = scratch.state.round;
+                    *chp = calc_hp_diff(&scratch.state)[0];
+                    *cal = calc_char_alive_bits(&scratch.state);
+                    *fhp = 0;
+                    *fal = 0;
+                }
+            }
+        };
+
+        match &mut out.obs {
+            ObsOutSlices::Bf16 {
+                actor_obs,
+                critic_priv,
+            } => {
+                actions1_i64
+                    .par_iter()
+                    .enumerate()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.rewards.par_iter_mut())
+                    .zip(out.dones.par_iter_mut())
+                    .zip(out.winners.par_iter_mut())
+                    .zip(out.finished_rounds.par_iter_mut())
+                    .zip(out.finished_focus_seat.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .zip(out.finished_hp_diff_p0.par_iter_mut())
+                    .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    (
+                                        (
+                                            (
+                                                (
+                                                    (
+                                                        (
+                                                            (
+                                                                (
+                                                                    (
+                                                                        (
+                                                                            (
+                                                                                (
+                                                                                    (
+                                                                                        (
+                                                                                            idx,
+                                                                                            &a1_raw,
+                                                                                        ),
+                                                                                        a_out,
+                                                                                    ),
+                                                                                    t_out,
+                                                                                ),
+                                                                                eq_out,
+                                                                            ),
+                                                                            c_out,
+                                                                        ),
+                                                                        m_out,
+                                                                    ),
+                                                                    n_act,
+                                                                ),
+                                                                rew,
+                                                            ),
+                                                            done,
+                                                        ),
+                                                        win_out,
+                                                    ),
+                                                    fin_round,
+                                                ),
+                                                fin_focus,
+                                            ),
+                                            cr,
+                                        ),
+                                        chp,
+                                    ),
+                                    cal,
+                                ),
+                                fhp,
+                            ),
+                            fal,
+                        )| {
+                            let slot = &envs[idx / k];
+                            let root_actor = slot.game.state.current_actor().unwrap_or(0);
+                            let root_round = slot.game.state.round;
+                            if a1_raw < 0
+                                || slot.game.state.is_terminal()
+                                || (a1_raw as usize) >= ACTION_SPACE_SIZE
+                                || ((slot.legal_bits >> (a1_raw as usize)) & 1) == 0
+                            {
+                                write_pad(
+                                    root_actor, root_round, n_act, rew, done, win_out, fin_round,
+                                    fin_focus, cr, chp, cal, fhp, fal,
+                                );
+                                fill_dummy_bf16(a_out, t_out, eq_out, c_out, m_out);
+                                return;
+                            }
+                            EXPAND_SCRATCH.with(|cell| {
+                                let mut guard = cell.borrow_mut();
+                                let scratch: &mut GameV2 = match guard.as_mut() {
+                                    Some(b) => {
+                                        slot.game.clone_into(b);
+                                        b
+                                    }
+                                    None => guard.insert(Box::new(slot.game)),
+                                };
+                                let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
+                                if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
+                                    (&res, actions2_i64)
+                                {
+                                    res = step_probe_action(scratch, *legal_bits, a2_slice[idx]);
+                                }
+                                write_meta(
+                                    &res,
+                                    scratch,
+                                    root_actor,
+                                    root_round,
+                                    slot.focus_seat,
+                                    n_act,
+                                    rew,
+                                    done,
+                                    win_out,
+                                    fin_round,
+                                    fin_focus,
+                                    cr,
+                                    chp,
+                                    cal,
+                                    fhp,
+                                    fal,
+                                );
+                                match res {
+                                    ProbeStepResult::Live { legal_bits } => {
+                                        encode_game_bf16(
+                                            scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
+                                        );
+                                    }
+                                    ProbeStepResult::Pad | ProbeStepResult::Terminal { .. } => {
+                                        fill_dummy_bf16(a_out, t_out, eq_out, c_out, m_out);
+                                    }
+                                }
+                            });
+                        },
+                    );
+            }
+            ObsOutSlices::F32 {
+                actor_obs,
+                critic_priv,
+            } => {
+                actions1_i64
+                    .par_iter()
+                    .enumerate()
+                    .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
+                    .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
+                    .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
+                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
+                    .zip(out.next_actors.par_iter_mut())
+                    .zip(out.rewards.par_iter_mut())
+                    .zip(out.dones.par_iter_mut())
+                    .zip(out.winners.par_iter_mut())
+                    .zip(out.finished_rounds.par_iter_mut())
+                    .zip(out.finished_focus_seat.par_iter_mut())
+                    .zip(out.cur_rounds.par_iter_mut())
+                    .zip(out.cur_hp_diff_p0.par_iter_mut())
+                    .zip(out.cur_char_alive_bits.par_iter_mut())
+                    .zip(out.finished_hp_diff_p0.par_iter_mut())
+                    .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .for_each(
+                        |(
+                            (
+                                (
+                                    (
+                                        (
+                                            (
+                                                (
+                                                    (
+                                                        (
+                                                            (
+                                                                (
+                                                                    (
+                                                                        (
+                                                                            (
+                                                                                (
+                                                                                    (
+                                                                                        (
+                                                                                            idx,
+                                                                                            &a1_raw,
+                                                                                        ),
+                                                                                        a_out,
+                                                                                    ),
+                                                                                    t_out,
+                                                                                ),
+                                                                                eq_out,
+                                                                            ),
+                                                                            c_out,
+                                                                        ),
+                                                                        m_out,
+                                                                    ),
+                                                                    n_act,
+                                                                ),
+                                                                rew,
+                                                            ),
+                                                            done,
+                                                        ),
+                                                        win_out,
+                                                    ),
+                                                    fin_round,
+                                                ),
+                                                fin_focus,
+                                            ),
+                                            cr,
+                                        ),
+                                        chp,
+                                    ),
+                                    cal,
+                                ),
+                                fhp,
+                            ),
+                            fal,
+                        )| {
+                            let slot = &envs[idx / k];
+                            let root_actor = slot.game.state.current_actor().unwrap_or(0);
+                            let root_round = slot.game.state.round;
+                            if a1_raw < 0
+                                || slot.game.state.is_terminal()
+                                || (a1_raw as usize) >= ACTION_SPACE_SIZE
+                                || ((slot.legal_bits >> (a1_raw as usize)) & 1) == 0
+                            {
+                                write_pad(
+                                    root_actor, root_round, n_act, rew, done, win_out, fin_round,
+                                    fin_focus, cr, chp, cal, fhp, fal,
+                                );
+                                fill_dummy_f32(a_out, t_out, eq_out, c_out, m_out);
+                                return;
+                            }
+                            EXPAND_SCRATCH.with(|cell| {
+                                let mut guard = cell.borrow_mut();
+                                let scratch: &mut GameV2 = match guard.as_mut() {
+                                    Some(b) => {
+                                        slot.game.clone_into(b);
+                                        b
+                                    }
+                                    None => guard.insert(Box::new(slot.game)),
+                                };
+                                let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
+                                if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
+                                    (&res, actions2_i64)
+                                {
+                                    res = step_probe_action(scratch, *legal_bits, a2_slice[idx]);
+                                }
+                                write_meta(
+                                    &res,
+                                    scratch,
+                                    root_actor,
+                                    root_round,
+                                    slot.focus_seat,
+                                    n_act,
+                                    rew,
+                                    done,
+                                    win_out,
+                                    fin_round,
+                                    fin_focus,
+                                    cr,
+                                    chp,
+                                    cal,
+                                    fhp,
+                                    fal,
+                                );
+                                match res {
+                                    ProbeStepResult::Live { legal_bits } => {
+                                        encode_game_f32(
+                                            scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
+                                        );
+                                    }
+                                    ProbeStepResult::Pad | ProbeStepResult::Terminal { .. } => {
+                                        fill_dummy_f32(a_out, t_out, eq_out, c_out, m_out);
+                                    }
+                                }
+                            });
+                        },
+                    );
+            }
+        }
+    }
+
     /// Run Alpha-Beta search only on active environments where `run_mask[i]` is true.
     pub fn search_actions_masked(&self, depth: u8, run_mask: &[bool]) -> Vec<usize> {
         self.envs
@@ -1390,6 +1957,273 @@ mod tests {
         assert!(
             max_count <= 16,
             "expected max matchup share <= 25% (16/64), got {max_count}/64"
+        );
+    }
+
+    #[test]
+    fn expand_topk_into_ptrs_preserves_roots_matches_direct_clone_and_handles_terminals() {
+        let num_roots = 8usize;
+        let k = 4usize;
+        let mut env = RustBatchEnv::new(num_roots, 4242, 0.0);
+
+        // Advance a couple steps so roots span multiple phases (InitHands -> Action/Roll/etc.)
+        let mut step_out = StepBatchOut::new(num_roots);
+        env.encode_all_into(&mut step_out);
+        for _ in 0..3 {
+            let acts: Vec<usize> = env
+                .envs
+                .iter()
+                .map(|s| s.legal_bits.trailing_zeros() as usize)
+                .collect();
+            env.step_batch_into(&acts, &mut step_out);
+        }
+
+        // Snapshot all root games before expansion to verify bit-identical immutability.
+        let root_snapshots: Vec<(GameV2, u128)> =
+            env.envs.iter().map(|s| (s.game, s.legal_bits)).collect();
+
+        // Build actions_i64 [num_roots * k]: up to 3 legal actions + 1 pad (-1) or illegal action
+        let mut actions_i64 = vec![-1i64; num_roots * k];
+        for (r, slot) in env.envs.iter().enumerate() {
+            let mut bits = slot.legal_bits;
+            let mut j = 0usize;
+            while bits != 0 && j + 1 < k {
+                let a = bits.trailing_zeros() as usize;
+                actions_i64[r * k + j] = a as i64;
+                bits &= bits - 1;
+                j += 1;
+            }
+            // Last slot tests explicit pad (-1) on even roots and illegal action on odd roots
+            if r % 2 == 1 {
+                let illegal = (0..ACTION_SPACE_SIZE)
+                    .find(|&a| ((slot.legal_bits >> a) & 1) == 0)
+                    .map(|a| a as i64)
+                    .unwrap_or(-1);
+                actions_i64[r * k + (k - 1)] = illegal;
+            }
+        }
+
+        let total = num_roots * k;
+        let mut actor_obs = vec![f32::NAN; total * ACTOR_OBS_DIM];
+        let mut critic_priv = vec![f32::NAN; total * PRIVILEGED_DIM];
+        let mut token_ids = vec![-999i32; total * NUM_ENTITY_TOKENS];
+        let mut char_equip_ids = vec![-999i32; total * CHAR_EQUIP_SLOTS];
+        let mut action_mask_f32 = vec![f32::NAN; total * ACTION_SPACE_SIZE];
+        let mut next_actors = vec![99u8; total];
+        let mut rewards = vec![f32::NAN; total];
+        let mut dones = vec![99u8; total];
+        let mut winners = vec![99u8; total];
+        let mut finished_rounds = vec![0u16; total];
+        let mut finished_focus_seat = vec![0u8; total];
+        let mut cur_rounds = vec![0u16; total];
+        let mut cur_hp_diff_p0 = vec![0i16; total];
+        let mut cur_char_alive_bits = vec![0u8; total];
+        let mut finished_hp_diff_p0 = vec![0i16; total];
+        let mut finished_char_alive_bits = vec![0u8; total];
+
+        {
+            let mut slices = EnvStepSlices {
+                obs: ObsOutSlices::F32 {
+                    actor_obs: &mut actor_obs,
+                    critic_priv: &mut critic_priv,
+                },
+                token_ids: &mut token_ids,
+                char_equip_ids: &mut char_equip_ids,
+                action_mask_f32: &mut action_mask_f32,
+                next_actors: &mut next_actors,
+                rewards: &mut rewards,
+                dones: &mut dones,
+                winners: &mut winners,
+                finished_rounds: &mut finished_rounds,
+                finished_focus_seat: &mut finished_focus_seat,
+                cur_rounds: &mut cur_rounds,
+                cur_hp_diff_p0: &mut cur_hp_diff_p0,
+                cur_char_alive_bits: &mut cur_char_alive_bits,
+                finished_hp_diff_p0: &mut finished_hp_diff_p0,
+                finished_char_alive_bits: &mut finished_char_alive_bits,
+            };
+            env.expand_topk_into_ptrs(num_roots, k, &actions_i64, &mut slices);
+        }
+
+        // 1. Roots must be bit-identical after expand_topk_into_ptrs.
+        for (r, (snap_game, snap_bits)) in root_snapshots.iter().enumerate() {
+            assert_eq!(env.envs[r].game, *snap_game, "root {r} GameV2 mutated");
+            assert_eq!(
+                env.envs[r].legal_bits, *snap_bits,
+                "root {r} legal_bits mutated"
+            );
+        }
+
+        // 2. Verify every child slot matches stepping a directly cloned GameV2.
+        for (r, (snap_game, _)) in root_snapshots.iter().enumerate() {
+            for j in 0..k {
+                let idx = r * k + j;
+                let a_raw = actions_i64[idx];
+                let a_slice = &actor_obs[idx * ACTOR_OBS_DIM..(idx + 1) * ACTOR_OBS_DIM];
+                let c_slice = &critic_priv[idx * PRIVILEGED_DIM..(idx + 1) * PRIVILEGED_DIM];
+                let t_slice = &token_ids[idx * NUM_ENTITY_TOKENS..(idx + 1) * NUM_ENTITY_TOKENS];
+                let eq_slice =
+                    &char_equip_ids[idx * CHAR_EQUIP_SLOTS..(idx + 1) * CHAR_EQUIP_SLOTS];
+                let m_slice =
+                    &action_mask_f32[idx * ACTION_SPACE_SIZE..(idx + 1) * ACTION_SPACE_SIZE];
+
+                assert!(
+                    a_slice.iter().all(|v| v.is_finite()),
+                    "NaN in actor_obs[{idx}]"
+                );
+                assert!(
+                    c_slice.iter().all(|v| v.is_finite()),
+                    "NaN in critic_priv[{idx}]"
+                );
+                assert!(m_slice.iter().all(|v| v.is_finite()), "NaN in mask[{idx}]");
+
+                if j == k - 1 || a_raw < 0 {
+                    assert_eq!(dones[idx], 2, "expected pad sentinel dones=2 at ({r},{j})");
+                    assert_eq!(a_slice[OPP_DECK_PRESENT_OFFSET], 1.0);
+                    assert_eq!(m_slice[0], 1.0);
+                    continue;
+                }
+
+                let mut expected_game = *snap_game;
+                let is_choose = expected_game.state.waiting.is_choose_active();
+                let act = Action::from_index(a_raw as usize, is_choose).unwrap();
+                let mut outcome = expected_game.step_rl(&REGISTRY_V2, act);
+                let mut expected_bits = 0u128;
+                if !outcome.terminal {
+                    expected_bits = advance_forced_states(&mut expected_game);
+                    if expected_game.state.is_terminal() {
+                        outcome.terminal = true;
+                        outcome.winner = expected_game.state.winner;
+                    }
+                }
+                if outcome.terminal {
+                    assert_eq!(dones[idx], 1);
+                    assert_eq!(winners[idx], outcome.winner);
+                } else {
+                    assert_eq!(dones[idx], 0);
+                    assert_eq!(winners[idx], 255);
+                    assert_eq!(
+                        next_actors[idx],
+                        expected_game.state.current_actor().unwrap_or(0)
+                    );
+                    let mut exp_a = [0.0f32; ACTOR_OBS_DIM];
+                    let mut exp_c = [0.0f32; PRIVILEGED_DIM];
+                    let mut exp_t = [0i32; NUM_ENTITY_TOKENS];
+                    let mut exp_eq = [0i32; CHAR_EQUIP_SLOTS];
+                    let mut exp_m = [0.0f32; ACTION_SPACE_SIZE];
+                    let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+                        &REGISTRY_V2,
+                        &expected_game,
+                        expected_bits,
+                        &mut exp_a,
+                        &mut exp_t,
+                        &mut exp_eq,
+                        &mut exp_c,
+                        &mut exp_m,
+                    );
+                    assert_eq!(a_slice, &exp_a[..], "actor_obs mismatch at ({r},{j})");
+                    assert_eq!(c_slice, &exp_c[..], "critic_priv mismatch at ({r},{j})");
+                    assert_eq!(t_slice, &exp_t[..], "token_ids mismatch at ({r},{j})");
+                    assert_eq!(
+                        eq_slice,
+                        &exp_eq[..],
+                        "char_equip_ids mismatch at ({r},{j})"
+                    );
+                    assert_eq!(m_slice, &exp_m[..], "mask mismatch at ({r},{j})");
+                }
+            }
+        }
+
+        // 3. Test terminal kill handling: advance a single env until a legal move causes terminal win/loss,
+        //    or set up a 1-HP last-character kill scenario and verify dones=1 + exact winner + rewards=±1.
+        let mut term_env = RustBatchEnv::new(1, 7777, 0.0);
+        let mut single_out = StepBatchOut::new(1);
+        term_env.encode_all_into(&mut single_out);
+        let mut saw_terminal_probe = false;
+        for _ in 0..400 {
+            let slot = &term_env.envs[0];
+            let root_actor = slot.game.state.current_actor().unwrap_or(0);
+            let mut probe_acts = [-1i64; 16];
+            let mut bits = slot.legal_bits;
+            let mut cnt = 0usize;
+            while bits != 0 && cnt < 16 {
+                probe_acts[cnt] = bits.trailing_zeros() as i64;
+                bits &= bits - 1;
+                cnt += 1;
+            }
+            let mut a_b = vec![0u16; 16 * ACTOR_OBS_DIM];
+            let mut c_b = vec![0u16; 16 * PRIVILEGED_DIM];
+            let mut t_b = vec![0i32; 16 * NUM_ENTITY_TOKENS];
+            let mut eq_b = vec![0i32; 16 * CHAR_EQUIP_SLOTS];
+            let mut m_b = vec![0.0f32; 16 * ACTION_SPACE_SIZE];
+            let mut na_b = vec![0u8; 16];
+            let mut r_b = vec![0.0f32; 16];
+            let mut d_b = vec![0u8; 16];
+            let mut w_b = vec![255u8; 16];
+            let mut fr_b = vec![0u16; 16];
+            let mut ff_b = vec![255u8; 16];
+            let mut cr_b = vec![0u16; 16];
+            let mut chp_b = vec![0i16; 16];
+            let mut cal_b = vec![0u8; 16];
+            let mut fhp_b = vec![0i16; 16];
+            let mut fal_b = vec![0u8; 16];
+            {
+                let mut slices = EnvStepSlices {
+                    obs: ObsOutSlices::Bf16 {
+                        actor_obs: &mut a_b,
+                        critic_priv: &mut c_b,
+                    },
+                    token_ids: &mut t_b,
+                    char_equip_ids: &mut eq_b,
+                    action_mask_f32: &mut m_b,
+                    next_actors: &mut na_b,
+                    rewards: &mut r_b,
+                    dones: &mut d_b,
+                    winners: &mut w_b,
+                    finished_rounds: &mut fr_b,
+                    finished_focus_seat: &mut ff_b,
+                    cur_rounds: &mut cr_b,
+                    cur_hp_diff_p0: &mut chp_b,
+                    cur_char_alive_bits: &mut cal_b,
+                    finished_hp_diff_p0: &mut fhp_b,
+                    finished_char_alive_bits: &mut fal_b,
+                };
+                term_env.expand_topk_into_ptrs(1, 16, &probe_acts, &mut slices);
+            }
+            for j in 0..cnt {
+                if d_b[j] == 1 {
+                    let expected_rew = if w_b[j] == root_actor {
+                        1.0
+                    } else if w_b[j] == (root_actor ^ 1) {
+                        -1.0
+                    } else {
+                        0.0
+                    };
+                    assert_eq!(r_b[j], expected_rew);
+                    assert_eq!(
+                        a_b[j * ACTOR_OBS_DIM + OPP_DECK_PRESENT_OFFSET],
+                        f32_to_bf16_bits(1.0)
+                    );
+                    saw_terminal_probe = true;
+                    break;
+                }
+            }
+            if saw_terminal_probe {
+                break;
+            }
+            // Step forward with a skill-preferring action so the game finishes quickly
+            let bits_now = term_env.envs[0].legal_bits;
+            let next_act = (3..7)
+                .find(|&a| ((bits_now >> a) & 1) != 0)
+                .unwrap_or_else(|| bits_now.trailing_zeros() as usize);
+            term_env.step_batch_into(&[next_act], &mut single_out);
+            if single_out.dones[0] {
+                break;
+            }
+        }
+        assert!(
+            saw_terminal_probe,
+            "expected to encounter at least one terminal probe during greedy game"
         );
     }
 }

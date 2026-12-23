@@ -461,6 +461,86 @@ impl PyBatchEnv {
         Ok(())
     }
 
+    #[pyo3(signature = (num_roots, k, actions_ptr, out_ptrs))]
+    fn expand_topk_into_ptrs(
+        &self,
+        py: Python<'_>,
+        num_roots: usize,
+        k: usize,
+        actions_ptr: usize,
+        out_ptrs: &StepBufPtrs,
+    ) -> PyResult<()> {
+        if !(1..=16).contains(&k) {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk k must be in 1..=16, got {k}"
+            )));
+        }
+        if num_roots > self.inner.num_envs() {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk num_roots ({num_roots}) > num_envs ({})",
+                self.inner.num_envs()
+            )));
+        }
+        let total = num_roots
+            .checked_mul(k)
+            .ok_or_else(|| PyValueError::new_err("num_roots * k overflow"))?;
+        let sp = SendPtrs::from(out_ptrs);
+        if sp.count != total {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk out_ptrs count mismatch: buf={} expected={total} ({num_roots}*{k})",
+                sp.count
+            )));
+        }
+        let actions: &[i64] = unsafe { slice_from_ptr(actions_ptr, total, "actions_i64")? };
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &self.inner;
+        py.detach(move || {
+            inner.expand_topk_into_ptrs(num_roots, k, actions, &mut slices);
+        });
+        Ok(())
+    }
+
+    #[pyo3(signature = (num_roots, k, actions1_ptr, actions2_ptr, out_ptrs))]
+    fn expand_topk_2ply_into_ptrs(
+        &self,
+        py: Python<'_>,
+        num_roots: usize,
+        k: usize,
+        actions1_ptr: usize,
+        actions2_ptr: usize,
+        out_ptrs: &StepBufPtrs,
+    ) -> PyResult<()> {
+        if !(1..=16).contains(&k) {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk_2ply k must be in 1..=16, got {k}"
+            )));
+        }
+        if num_roots > self.inner.num_envs() {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk_2ply num_roots ({num_roots}) > num_envs ({})",
+                self.inner.num_envs()
+            )));
+        }
+        let total = num_roots
+            .checked_mul(k)
+            .ok_or_else(|| PyValueError::new_err("num_roots * k overflow"))?;
+        let sp = SendPtrs::from(out_ptrs);
+        if sp.count != total {
+            return Err(PyValueError::new_err(format!(
+                "expand_topk_2ply out_ptrs count mismatch: buf={} expected={total} ({num_roots}*{k})",
+                sp.count
+            )));
+        }
+        let actions1: &[i64] = unsafe { slice_from_ptr(actions1_ptr, total, "actions1_i64")? };
+        let actions2: &[i64] = unsafe { slice_from_ptr(actions2_ptr, total, "actions2_i64")? };
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &self.inner;
+        py.detach(move || {
+            inner.expand_topk_2ply_into_slices(num_roots, k, actions1, actions2, &mut slices);
+        });
+        Ok(())
+    }
+
     fn search_actions_masked(
         &self,
         py: Python<'_>,
