@@ -190,7 +190,7 @@ fn determinize_preserves_public_state_and_card_multisets() {
     orig_opp_defs.sort_unstable();
     det_opp_defs.sort_unstable();
     assert_eq!(orig_opp_defs, det_opp_defs);
-    const { assert!(TOTAL_LUT_BYTES <= 28 * 1024) };
+    const { assert!(TOTAL_LUT_BYTES <= 21 * 1024) };
 
     // Alpha-beta search works cleanly at opening state too
     let (best, val) = search_best_action(&REGISTRY_V2, &orig, 1);

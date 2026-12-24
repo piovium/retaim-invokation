@@ -352,6 +352,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_rmsnorm_f16_and_f32() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
             println!("[metal-parity] device = {}", engine.device_name());
@@ -454,6 +455,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_gemm_f16_simdgroup() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
             // Cover large-M (64x64), small-M (32x32), and non-aligned/odd tail dimensions
@@ -603,6 +605,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_ffn_gates_relu_sq_and_swiglu() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
             let rows = 64usize;
@@ -653,6 +656,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_sdpa_qknorm_f16() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
 
@@ -826,6 +830,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_pointer_5bank_f16() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
             let bsz = 16usize;
@@ -909,6 +914,7 @@ mod tests {
         /// `ffn_mult=2` + `ptr_ctx` + `pointer_5bank`) forward pass for `B=16` MCTS batch in a
         /// SINGLE Metal command buffer with ZERO per-inference buffer allocations!
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn bench_simulated_d384_l6_b16_single_command_buffer() {
             let mut engine = MetalEngine::new().expect("MetalEngine init");
 
@@ -1488,6 +1494,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn bench_real_v6_checkpoint_latency_b1_8_16_32() {
             use retaim_core::action::ACTION_SPACE_SIZE;
             use retaim_core::encoder::{
@@ -1792,6 +1799,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn v7_self_contained_end_to_end_and_auto_dispatch() {
             use retaim_core::action::ACTION_SPACE_SIZE;
             use retaim_core::encoder::{
@@ -1971,6 +1979,7 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
         fn parity_and_bench_v7_locked_d384_l6() {
             use retaim_core::action::ACTION_SPACE_SIZE;
             use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};

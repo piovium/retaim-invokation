@@ -16,6 +16,6 @@ run = "uv run python -m retaim_train.verify_parity --retaim-ai ../target/release
 [tasks.verify-py]
 description = "Lint and run Python unit tests (ruff + unittest)"
 run = [
-  "uv run ruff check retaim_train tests",
+  "uv run ruff check retaim_train scripts tests",
   "uv run python -m unittest discover -s tests -v",
 ]

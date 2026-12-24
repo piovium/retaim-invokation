@@ -25,6 +25,7 @@ import math
 import os
 import random
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -3610,6 +3611,9 @@ def run_training(cfg: TrainConfig) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Retaim Invokation SOTA Blackwell PyTorch RL Trainer")
     parser.add_argument(
         "--preset",

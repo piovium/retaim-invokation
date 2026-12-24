@@ -746,6 +746,7 @@ fn check_spdx(root: &Path) -> Result<(), String> {
         root.join("crates"),
         root.join("ts/src"),
         root.join("train/retaim_train"),
+        root.join("train/scripts"),
         root.join("train/tests"),
     ];
     let mut missing: Vec<String> = Vec::new();
@@ -831,6 +832,15 @@ fn run_verify(root: &Path) -> Result<(), String> {
     codegen::run_codegen(root, &["--check".to_string()])?;
     check_upstream(root)?;
     check_decks(root)?;
+    let agents_path = root.join("AGENTS.md");
+    if let Ok(meta) = fs::metadata(&agents_path)
+        && meta.len() > 20_000
+    {
+        eprintln!(
+            "[verify] WARNING: AGENTS.md is {} bytes (> 20,000 B); Antigravity <user_rules> silently truncates above ~23-24 KB",
+            meta.len()
+        );
+    }
     println!("[verify] ALL CHECKS PASSED");
     Ok(())
 }

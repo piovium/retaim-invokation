@@ -4,6 +4,7 @@
 #[allow(unsafe_code)]
 fn main() {
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc binary");
+    // SAFETY: single-threaded build script before prost_build spawns protoc.
     unsafe {
         std::env::set_var("PROTOC", protoc);
     }

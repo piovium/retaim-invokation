@@ -23,6 +23,7 @@ import argparse
 import copy
 import json
 import math
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -771,6 +772,9 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Blind SoTree Expert Iteration for RetaimNet (v6/v8)")
     parser.add_argument("--init-from", type=str, default=None)
     parser.add_argument("--out", type=str, default="../checkpoints/pt_bw_d384_l6_v8_blind_exit")

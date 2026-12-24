@@ -33,6 +33,8 @@ jobs:
         run: cargo check -p retaim-ai --no-default-features --features wgpu
       - name: Verify upstream metadata, schema codegen & decks
         run: |
+          cargo xtask check-spdx
+          cargo metadata --locked --manifest-path crates/retaim-py/Cargo.toml > /dev/null
           cargo xtask codegen --check
           cargo xtask check-upstream
           cargo xtask check-decks
@@ -81,7 +83,8 @@ jobs:
       - name: Lint and run Python unit tests
         working-directory: train
         run: |
-          .venv/bin/ruff check retaim_train tests
+          uv lock --check
+          .venv/bin/ruff check retaim_train scripts tests
           .venv/bin/python -m unittest discover -s tests -v
       - name: Build retaim-ai (release-fast flex)
         run: cargo build --profile release-fast -p retaim-ai --features flex
