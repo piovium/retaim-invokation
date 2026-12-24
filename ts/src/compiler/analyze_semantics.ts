@@ -439,9 +439,8 @@ function main(): void {
   }
 
   const ir = JSON.parse(fs.readFileSync(irPath, "utf-8")) as ExportedIr;
-  const vocab = JSON.parse(
-    fs.readFileSync(path.join(repoRoot, "vocab_registry.json"), "utf-8"),
-  ) as VocabRegistryJson;
+  const vocabPath = process.argv[5] ?? path.join(repoRoot, "vocab_registry.json");
+  const vocab = JSON.parse(fs.readFileSync(vocabPath, "utf-8")) as VocabRegistryJson;
 
   const allEntities: EntityIr[] = [
     ...ir.cards,
@@ -591,8 +590,15 @@ function main(): void {
     maybePopulateSkill(topSk.skill);
   }
 
-  // Load existing STATIC_SEM_V2 binary to measure V2 vs V3 (V2 + 2-hop bus) collision rate on obtainable action cards
-  const semBin = fs.readFileSync(path.join(repoRoot, "crates/retaim-core/src/v2/generated/static_sem.bin"));
+  // Load STATIC_SEM_V2 binary (prefer staged sibling next to sparse `gts_bus.bin` during `xtask sync`).
+  const sparseBinDir = path.dirname(
+    process.argv[4] ?? path.join(repoRoot, "crates/retaim-core/src/v2/generated/gts_bus.bin"),
+  );
+  const stagedSemPath = path.join(sparseBinDir, "static_sem.bin");
+  const semPath = fs.existsSync(stagedSemPath)
+    ? stagedSemPath
+    : path.join(repoRoot, "crates/retaim-core/src/v2/generated/static_sem.bin");
+  const semBin = fs.readFileSync(semPath);
   const semByVid = new Map<number, Float32Array>();
   const recBytes = 2 + 64 * 4;
   for (let off = 0; off + recBytes <= semBin.length; off += recBytes) {

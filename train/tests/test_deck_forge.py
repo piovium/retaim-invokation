@@ -230,7 +230,7 @@ class TestDeckForge(unittest.TestCase):
             df.refine_deck(None, torch.device("cpu"), multi_legend_code, Path("/nonexistent.toml"), [])
 
         # Mock eval_paired_share_codes to confirm multi-legend base runs & records base_is_strict_legal=False.
-        def _fake_eval(_net, _dev, code, _opp, n, _seed):
+        def _fake_eval(_net, _dev, code, _opp, n, _seed, *, step_cap=1200):
             wr = 0.50 if code == multi_legend_code else 0.625
             return {
                 "played": n,
@@ -269,7 +269,7 @@ class TestDeckForge(unittest.TestCase):
             candidate_pools=[opp_path],
             all_legal=False,
         )
-        def _fake_eval_strict(_net, _dev, code, _opp, n, _seed):
+        def _fake_eval_strict(_net, _dev, code, _opp, n, _seed, *, step_cap=1200):
             wr = 0.50 if code == strict_code else 0.625
             return {
                 "played": n,
@@ -298,6 +298,181 @@ class TestDeckForge(unittest.TestCase):
         self.assertTrue(res["base_is_strict_legal"])
         self.assertEqual(res["num_swaps_evaluated"], 2)
         self.assertIsNotNone(res["promoted"])
+
+    def test_legal_cards_weapon_filter(self) -> None:
+        # [1101 Ganyu (Bow), 1201 Barbara (Catalyst), 1301 Diluc (Claymore)]? Pick a 0-Claymore team!
+        # 1101 Ganyu (Bow), 1201 Barbara (Catalyst), 1401 Fischl (Bow) -> 0 Claymore users.
+        team = [1101, 1201, 1401]
+        filtered = set(native.legal_cards_for_team(team))
+        unfiltered = set(native.legal_cards_for_team(team, filter_weapons=False))
+        # 311301 (White Iron Greatsword) & 311303 (Wolf's Gravestone) are Claymores.
+        self.assertIn(311301, unfiltered)
+        self.assertIn(311303, unfiltered)
+        self.assertNotIn(311301, filtered)
+        self.assertNotIn(311303, filtered)
+        # 311101 (Magic Guide, Catalyst) and 311201 (Raven Bow, Bow) must remain legal.
+        self.assertIn(311101, filtered)
+        self.assertIn(311201, filtered)
+        self.assertTrue(filtered.issubset(unfiltered))
+
+    def test_paired_diff_stats_and_holdout_gate(self) -> None:
+        # Exact paired diff math: d = [+0.5, +0.5, +0.5, +0.5] -> +50.0 pp, SE=0.0.
+        st_const = df.paired_diff_stats_pp([0.0, 0.5, 0.0, 0.5], [0.5, 1.0, 0.5, 1.0])
+        self.assertEqual(st_const["n_pairs"], 4)
+        self.assertAlmostEqual(st_const["delta_pp"], 50.0, places=3)
+        self.assertAlmostEqual(st_const["se_pp"], 0.0, places=3)
+        self.assertEqual(st_const["ci_95_pp"], [50.0, 50.0])
+
+        # Fail-closed when < 2 valid pairs or mismatched lengths; CI clamped to [-100, 100].
+        st_one = df.paired_diff_stats_pp([0.5], [1.0])
+        self.assertEqual(st_one["ci_95_pp"], [-100.0, 100.0])
+        st_zero = df.paired_diff_stats_pp([None], [1.0])
+        self.assertEqual(st_zero["n_pairs"], 0)
+        self.assertEqual(st_zero["ci_95_pp"], [-100.0, 100.0])
+        with self.assertRaises(ValueError):
+            df.paired_diff_stats_pp([0.0, 0.5], [1.0, 1.0, 0.0])
+        st_clamp = df.paired_diff_stats_pp([0.0, 0.5], [1.0, 1.0])
+        self.assertLessEqual(st_clamp["ci_95_pp"][1], 100.0)
+        self.assertGreaterEqual(st_clamp["ci_95_pp"][0], -100.0)
+
+        # Heavy Blessing weight (331004) must still produce strict-legal seeds with <= 1 Blessing.
+        blessing_pool = sorted(set(df.build_candidate_cards((1101, 1201, 1401), all_legal=False)) | {331004, 331005})
+        heavy_weights = {c: (100.0 if c in (331004, 331005) else 1.0) for c in blessing_pool}
+        b_seeds = df.generate_from_scratch_seeds(
+            (1101, 1201, 1401), blessing_pool, heavy_weights, num_seeds=8, seed=99
+        )
+        self.assertEqual(len(b_seeds), 8)
+        for sc in b_seeds:
+            ch_s, ca_s = native.decode_share_code_full(sc)
+            native.encode_share_code_strict(list(ch_s), list(ca_s))
+            blessing_cnt = sum(1 for c in ca_s if 331_004 <= int(c) <= 331_014)
+            self.assertLessEqual(blessing_cnt, 1)
+
+        # Stage-2 fresh-seed holdout gate: reject Winner's-Curse mirage, accept confirmed swap.
+        mirage = [
+            {
+                "label": "-2x1+2x2",
+                "win_rate": 0.62,
+                "played": 512,
+                "share_code": "MIRAGE",
+                "holdout": {
+                    "played": 2048,
+                    "delta_pp": 0.8,
+                    "paired_diff_ci_95_pp": [-1.1, 2.7],
+                },
+            }
+        ]
+        self.assertIsNone(
+            df.select_promoted_swap(0.50, mirage, min_delta_pp=3.0, require_holdout=True)
+        )
+        # Fails closed when holdout dict is missing or played == 0.
+        self.assertIsNone(
+            df.select_promoted_swap(
+                0.50,
+                [{"label": "x", "win_rate": 0.65, "played": 512, "share_code": "X"}],
+                min_delta_pp=3.0,
+                require_holdout=True,
+            )
+        )
+        confirmed = [
+            {
+                "label": "-2x1+2x2",
+                "win_rate": 0.58,
+                "played": 512,
+                "share_code": "REAL",
+                "holdout": {
+                    "played": 2048,
+                    "delta_pp": 4.2,
+                    "paired_diff_ci_95_pp": [1.8, 6.6],
+                },
+            }
+        ]
+        got = df.select_promoted_swap(0.50, confirmed, min_delta_pp=3.0, require_holdout=True)
+        self.assertIsNotNone(got)
+        self.assertEqual(got["share_code"], "REAL")
+
+    def test_build_deck_from_scratch_cpu_smoke_and_chs_dossier(self) -> None:
+        opp_path = REPO_ROOT / "decks" / "meta.toml"
+        chars = (1101, 1201, 1401)
+        cand_pool = df.build_candidate_cards(chars, candidate_pools=[opp_path], all_legal=False)
+        self.assertNotIn(311301, cand_pool)
+        weights = df.build_card_weights(cand_pool, [opp_path])
+
+        def _fake_eval(_net, _dev, code, _opp, n, _seed, *, step_cap=1200):
+            self.assertEqual(step_cap, 1200)
+            _, k = native.decode_share_code_full(code)
+            score = 0.5 + 0.01 * (sum(int(c) % 7 for c in k) % 10)
+            pairs = [score if (i % 2 == 0) else 0.5 for i in range(n // 2)]
+            return {
+                "played": n,
+                "unfinished": 0,
+                "wins": int(score * n),
+                "losses": int((1.0 - score) * n),
+                "draws": 0,
+                "win_rate": round(score, 6),
+                "paired_score_ci_95": [0.4, 0.7],
+                "elo_delta": 0.0,
+                "paired_elo_ci_95": [0.0, 0.0],
+                "_pair_means": pairs,
+            }
+
+        with mock.patch.object(df, "eval_paired_share_codes", side_effect=_fake_eval):
+            res = df.build_deck(
+                None,
+                torch.device("cpu"),
+                chars,
+                opp_path,
+                cand_pool,
+                weights,
+                num_seeds=4,
+                games=8,
+                build_rounds=1,
+                max_swaps_per_round=4,
+                holdout_games=8,
+                seed=11,
+            )
+        self.assertEqual(res["mode"], "build")
+        self.assertEqual(len(res["built_cards"]), 30)
+        # Re-verify strict legality and zero Claymores on 0-Claymore team.
+        native.encode_share_code_strict(list(chars), res["built_cards"])
+        self.assertNotIn(311301, res["built_cards"])
+        self.assertNotIn(311303, res["built_cards"])
+        self.assertFalse(res["search_verified"])
+
+        # Real CHS/names.json rendering.
+        chs = df.load_chs_names()
+        self.assertGreater(len(chs), 1000)
+        md = df.render_chs_dossier(res, chs)
+        self.assertIn("甘雨", md)
+        self.assertIn("芭芭拉", md)
+        self.assertIn("菲谢尔", md)
+        self.assertIn(res["built_share_code"], md)
+        self.assertIn("SO-ISMCTS", md)
+
+        # Refine dossier renders Chinese card names cleanly (no raw -2x332004).
+        fake_refine = {
+            "mode": "refine",
+            "characters": list(chars),
+            "base_share_code": res["built_share_code"],
+            "promoted_share_code": None,
+            "verdict": "no_promotion_base_near_optimal",
+            "search_verified": False,
+            "base_stats": {"win_rate": 0.5, "played": 512},
+            "num_swaps_evaluated": 20,
+            "top_swaps": [
+                {
+                    "remove": [332004, 332004],
+                    "add": [331101, 331101],
+                    "delta_pp": 2.1,
+                    "paired_diff_ci_95_pp": [-0.5, 4.7],
+                    "share_code": res["built_share_code"],
+                }
+            ],
+            "matchups": [],
+        }
+        md_ref = df.render_chs_dossier(fake_refine, chs)
+        self.assertIn("运筹帷幄", md_ref)
+        self.assertIn("元素共鸣：交织之冰", md_ref)
 
 
 if __name__ == "__main__":

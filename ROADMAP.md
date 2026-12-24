@@ -14,6 +14,7 @@
 > - Every milestone, diagnosis, numeric gate, and rejected trap in this document (including Section 6) is a **falsifiable working hypothesis**, not a fixed prescription.
 > - **Empirical results always override this roadmap**: live human match logs (`runs/matches/`), paired Arena Elo / BayesElo deltas, `RETAIM_PROFILE=1` measurements, and new GI patch behavior take precedence over any written assumption.
 > - **Challenge before executing**: future agents and contributors should re-verify the current code, hardware/framework capabilities (e.g., Burn/CubeCL updates), and actual failure modes before building a phase — and should freely drop planned items, change ordering, or revive ideas from Section 6 whenever new evidence supports it.
+> - **Top community resource (`顶尖群友`)**: we have direct access to elite Genius Invokation TCG players for fast, zero-homework feedback. All future subagents and Red-Teams should factor in this asset via the lean Round-1 loop: (1) search-verified Chinese Deck PR diff critiques (incl. optional 1 from-scratch AI brew), (2) Patch Day-1 share-code drops into `RETAIM_LIVE_META_OVERLAY` (capped `<= 2` lists/team/person, atomic validation), and (3) opportunistic 4–7 ply `puzzle-mine` missed-lethal stumpers — avoid long surveys, weekly KPI grind, or claiming small-N live games adjudicate `±3 pp` deck deltas.
 > - **Close the loop**: update checkboxes and append a short note to the [Revision Log](#revision-log) whenever experiments confirm, falsify, or reprioritize a hypothesis.
 
 ---

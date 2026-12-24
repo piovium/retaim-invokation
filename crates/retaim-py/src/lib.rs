@@ -779,7 +779,8 @@ fn encode_share_code_strict(characters: [u32; 3], cards: [u32; 30]) -> PyResult<
 }
 
 #[pyfunction]
-fn legal_cards_for_team(characters: [u32; 3]) -> PyResult<Vec<u32>> {
+#[pyo3(signature = (characters, filter_weapons = true))]
+fn legal_cards_for_team(characters: [u32; 3], filter_weapons: bool) -> PyResult<Vec<u32>> {
     use retaim_core::deck_pool::{
         card_required_char_tag, card_required_element, is_obtainable_action_card,
         talent_required_char_id,
@@ -790,6 +791,7 @@ fn legal_cards_for_team(characters: [u32; 3]) -> PyResult<Vec<u32>> {
     let reg = &retaim_core::v2::generated::registry::REGISTRY_V2;
     let mut team_elems = [DiceType::Unspecified; 3];
     let mut team_tags = [0u64; 3];
+    let mut team_weapon_mask = 0u64;
     for (slot, &cid) in characters.iter().enumerate() {
         if characters[..slot].contains(&cid) {
             return Err(PyValueError::new_err(format!(
@@ -809,11 +811,18 @@ fn legal_cards_for_team(characters: [u32; 3]) -> PyResult<Vec<u32>> {
         let ch = &reg.characters[idx as usize];
         team_elems[slot] = DiceType::from_u8(tag_bit::element_from_tags(ch.tags) as u8);
         team_tags[slot] = ch.tags;
+        team_weapon_mask |= ch.tags & tag_bit::WEAPON_MASK;
     }
 
     let mut out = Vec::new();
     for ed in reg.entities {
         if !is_obtainable_action_card(ed) {
+            continue;
+        }
+        if filter_weapons
+            && (ed.tags & tag_bit::WEAPON) != 0
+            && (ed.tags & tag_bit::WEAPON_MASK & team_weapon_mask) == 0
+        {
             continue;
         }
         if let Some(req_char) = talent_required_char_id(ed)

@@ -1001,9 +1001,25 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             &vocab_staging_str,
         ],
     )?;
+    let dense_bus_path = root.join("target/gts_bus_tables_v7.bin");
+    let sparse_bus_path = staging_dir.join("gts_bus.bin");
+    let dense_bus_str = dense_bus_path.to_string_lossy().to_string();
+    let sparse_bus_str = sparse_bus_path.to_string_lossy().to_string();
+    run_step(
+        root,
+        "node",
+        &[
+            "ts/src/compiler/analyze_semantics.ts",
+            &ir_str,
+            &dense_bus_str,
+            &sparse_bus_str,
+            &vocab_staging_str,
+        ],
+    )?;
     for (label, path) in [
         ("registry.rs", staging_dir.join("registry.rs")),
         ("vocab.rs", staging_dir.join("vocab.rs")),
+        ("gts_bus.bin", sparse_bus_path),
         ("vocab_registry.json", vocab_staging_path.clone()),
     ] {
         let meta = fs::metadata(&path)
