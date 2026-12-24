@@ -14,7 +14,7 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - uses: jdx/mise-action@v5
@@ -38,11 +38,15 @@ jobs:
           cargo xtask codegen --check
           cargo xtask check-upstream
           cargo xtask check-decks
+      - name: Supply-chain & license audit (cargo-deny)
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise x cargo-deny@0.22.3 -- cargo-deny --locked check
 
   ts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - uses: jdx/mise-action@v5
@@ -58,7 +62,7 @@ jobs:
   python-parity:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - uses: jdx/mise-action@v5
@@ -67,10 +71,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ci-v2-x86-64-v2
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
+          cache-dependency-glob: "train/uv.lock"
       - name: Install CPU-only PyTorch trainer env & build retaim-py
         working-directory: train
         run: |
@@ -78,7 +83,7 @@ jobs:
           uv pip install --python .venv/bin/python \
             --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple \
-            "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff>=0.11" "maturin>=1.7,<2.0"
+            "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff==0.17.8" "maturin>=1.7,<2.0"
           VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release
       - name: Lint and run Python unit tests
         working-directory: train

@@ -16,8 +16,6 @@ allow = [
     "MPL-2.0",
     "CDLA-Permissive-2.0",
     "AGPL-3.0-or-later",
-    "GPL-3.0-or-later",
-    "CC0-1.0",
     "Unlicense",
 ]
 confidence-threshold = 0.8
@@ -25,6 +23,7 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "allow"
 wildcards = "warn"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

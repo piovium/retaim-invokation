@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             artifact: retaim-ai-macos-arm64-amx
             features: "--no-default-features --features amx"
             rustflags: "-C target-cpu=apple-m1"
@@ -42,7 +42,7 @@ jobs:
             codegen_units: "4"
             archive: tar.gz
             bin: retaim-ai
-          - os: macos-latest
+          - os: macos-15
             artifact: retaim-ai-macos-arm64-metal
             features: "--no-default-features --features metal"
             rustflags: "-C target-cpu=apple-m1"
@@ -50,13 +50,13 @@ jobs:
             codegen_units: "4"
             archive: tar.gz
             bin: retaim-ai
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             artifact: retaim-ai-linux-x86_64-flex
             features: "--no-default-features --features flex"
             rustflags: "-C target-cpu=x86-64-v2"
             archive: tar.gz
             bin: retaim-ai
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             artifact: retaim-ai-linux-x86_64-wgpu
             features: "--no-default-features --features wgpu"
             rustflags: "-C target-cpu=x86-64-v2"
@@ -77,7 +77,7 @@ jobs:
 
     steps:
       - name: Checkout repository with pinned submodule
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: true
           ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref || inputs.tag) || github.ref }}
@@ -89,7 +89,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.artifact }}
+          key: release-v2-${{ matrix.os }}-${{ matrix.artifact }}
 
       - name: Build retaim-ai (release)
         env:
@@ -115,7 +115,7 @@ jobs:
           Compress-Archive -Path "stage/*" -DestinationPath "dist/${{ matrix.artifact }}.zip" -Force
 
       - name: Upload built archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}.${{ matrix.archive }}
@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
