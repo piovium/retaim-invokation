@@ -19,10 +19,10 @@ use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
     threat_bucket_for_def,
 };
-use retaim_core::v2::defs::RegistryV2;
+use retaim_core::v2::defs::{RegistryV2, target_bank};
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::primitives::is_core_char_var_name;
-use retaim_core::v2::resolver::ContStack;
+use retaim_core::v2::resolver::{ContStack, initiative_skills_of_player};
 use retaim_core::v2::state::{
     AttachmentInst, CardInst, CharEntityInst, CharInst, CombatStatusInst, ExtensionsState,
     GameConfigV2, GameStateV2, MAX_ATTACHMENTS_PER_PLAYER, MAX_CHAR_ENTITIES, MAX_CHARS,
@@ -31,7 +31,8 @@ use retaim_core::v2::state::{
     WaitingV2,
 };
 use retaim_core::v2::types::{
-    AuraKind, DefIdx, DiceKind, EntryStatusKind, PhaseKind, PlungingKind, Uid, VarConfig,
+    AuraKind, DefIdx, DiceKind, EntryStatusKind, PhaseKind, PlungingKind, SkillKind, Uid,
+    VarConfig, tag_bit,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
 use retaim_search::{SearchEvaluator, find_forced_lethal_line};
@@ -1435,6 +1436,9 @@ impl AnalyzeReport {
     }
 }
 
+const DEFAULT_CHS_NAMES_JSON: &str =
+    "vendor/genius-invokation/packages/assets-manager/src/data/CHS/names.json";
+
 struct PuzzleRow {
     puzzle_id: String,
     source_hash: String,
@@ -1444,6 +1448,8 @@ struct PuzzleRow {
     plies: usize,
     solution_actions: Vec<usize>,
     solution_names: Vec<String>,
+    solution_steps_chs: Vec<String>,
+    opp_declared_end: bool,
     missed_in_game: bool,
     chars_me: [u32; 3],
     chars_opp: [u32; 3],
@@ -1464,6 +1470,8 @@ impl PuzzleRow {
             "plies": self.plies,
             "solution_actions": self.solution_actions,
             "solution_names": self.solution_names,
+            "solution_steps_chs": self.solution_steps_chs,
+            "opp_declared_end": self.opp_declared_end,
             "missed_in_game": self.missed_in_game,
             "chars_me": self.chars_me,
             "chars_opp": self.chars_opp,
@@ -1473,6 +1481,485 @@ impl PuzzleRow {
             "hand_oids": self.hand_oids,
         })
     }
+}
+
+fn load_chs_names_u32(path: Option<&Path>) -> HashMap<u32, String> {
+    let target = path.unwrap_or_else(|| Path::new(DEFAULT_CHS_NAMES_JSON));
+    crate::koth::load_names_map(target)
+        .into_iter()
+        .filter_map(|(k, v)| k.parse::<u32>().ok().map(|id| (id, v)))
+        .collect()
+}
+
+fn chs_name_or_id(names: &HashMap<u32, String>, oid: u32) -> String {
+    names
+        .get(&oid)
+        .cloned()
+        .unwrap_or_else(|| format!("卡牌#{oid}"))
+}
+
+fn dice_kind_chs(d: u8) -> &'static str {
+    match d {
+        1 => "冰",
+        2 => "水",
+        3 => "火",
+        4 => "雷",
+        5 => "风",
+        6 => "岩",
+        7 => "草",
+        8 => "万能",
+        _ => "未知",
+    }
+}
+
+fn format_dice_chs(dice: &[u8]) -> String {
+    if dice.is_empty() {
+        return "无".to_string();
+    }
+    let mut counts = [0u8; 9];
+    for &d in dice {
+        if (d as usize) < counts.len() {
+            counts[d as usize] = counts[d as usize].saturating_add(1);
+        }
+    }
+    let order = [8u8, 1, 2, 3, 4, 5, 6, 7];
+    let mut parts = Vec::new();
+    for k in order {
+        let c = counts[k as usize];
+        if c > 0 {
+            parts.push(format!("{c}{}", dice_kind_chs(k)));
+        }
+    }
+    if parts.is_empty() {
+        "无".to_string()
+    } else {
+        parts.join(" + ")
+    }
+}
+
+fn aura_chs(aura: AuraKind) -> Option<&'static str> {
+    match aura {
+        AuraKind::None => None,
+        AuraKind::Cryo => Some("冰附着"),
+        AuraKind::Hydro => Some("水附着"),
+        AuraKind::Pyro => Some("火附着"),
+        AuraKind::Electro => Some("雷附着"),
+        AuraKind::Dendro => Some("草附着"),
+        AuraKind::CryoDendro => Some("冰+草附着"),
+    }
+}
+
+fn describe_entity_chs(
+    reg: &RegistryV2,
+    def_idx: DefIdx,
+    vars: &[i32],
+    names: &HashMap<u32, String>,
+) -> String {
+    let Some(ed) = reg.entities.get(def_idx as usize) else {
+        return "「未知」".to_string();
+    };
+    let label = chs_name_or_id(names, ed.official_id);
+    let vis_val = if ed.visible_var != u8::MAX {
+        ed.var_configs
+            .iter()
+            .position(|vc| vc.var_id == ed.visible_var)
+            .and_then(|slot| vars.get(slot).copied())
+    } else {
+        None
+    };
+    if let Some(v) = vis_val
+        && v > 0
+    {
+        format!("「{label}({v})」")
+    } else {
+        format!("「{label}」")
+    }
+}
+
+fn render_side_board_chs(
+    reg: &RegistryV2,
+    p: &PlayerStateV2,
+    is_me: bool,
+    names: &HashMap<u32, String>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (slot, ch) in p.characters.iter().enumerate() {
+        let ch_oid = reg
+            .characters
+            .get(ch.def_idx as usize)
+            .map(|c| c.official_id)
+            .unwrap_or(0);
+        let ch_name = chs_name_or_id(names, ch_oid);
+        let marker = if ch.uid == p.active_char_uid && ch.alive {
+            "【出战】"
+        } else if !ch.alive {
+            "【倒下】"
+        } else {
+            ""
+        };
+        let mut extras = Vec::new();
+        if let Some(a) = aura_chs(ch.aura) {
+            extras.push(a.to_string());
+        }
+        if !ch.entities.is_empty() {
+            let ents: Vec<String> = ch
+                .entities
+                .as_slice()
+                .iter()
+                .map(|e| describe_entity_chs(reg, e.def_idx, &e.vars, names))
+                .collect();
+            extras.push(format!("状态/装备：{}", ents.join("、")));
+        }
+        let extra_s = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" | {}", extras.join(" | "))
+        };
+        lines.push(format!(
+            "  - {}号位 {}{}：{}/{} 血量 | 充能 {}/{}{}",
+            slot + 1,
+            marker,
+            ch_name,
+            ch.hp,
+            ch.max_hp,
+            ch.energy,
+            ch.max_energy,
+            extra_s
+        ));
+    }
+    if !p.summons.is_empty() {
+        let s: Vec<String> = p
+            .summons
+            .as_slice()
+            .iter()
+            .map(|e| describe_entity_chs(reg, e.def_idx, &e.vars, names))
+            .collect();
+        lines.push(format!("  - 召唤物：{}", s.join("、")));
+    } else {
+        lines.push("  - 召唤物：无".to_string());
+    }
+    if !p.supports.is_empty() {
+        let s: Vec<String> = p
+            .supports
+            .as_slice()
+            .iter()
+            .map(|e| describe_entity_chs(reg, e.def_idx, &e.vars, names))
+            .collect();
+        lines.push(format!("  - 支援区：{}", s.join("、")));
+    } else {
+        lines.push("  - 支援区：无".to_string());
+    }
+    if !p.combat_statuses.is_empty() {
+        let s: Vec<String> = p
+            .combat_statuses
+            .as_slice()
+            .iter()
+            .map(|e| describe_entity_chs(reg, e.def_idx, &e.vars, names))
+            .collect();
+        lines.push(format!("  - 出战状态：{}", s.join("、")));
+    }
+    let end_s = if p.declared_end {
+        "已宣布结束回合"
+    } else {
+        "未结束回合"
+    };
+    if is_me {
+        let sorted_dice: Vec<u8> = p
+            .dice
+            .to_sorted_vec(p.useful_elem_mask(reg))
+            .as_slice()
+            .iter()
+            .map(|d| *d as u8)
+            .collect();
+        lines.push(format!(
+            "  - 元素骰（{} 颗）：{}",
+            sorted_dice.len(),
+            format_dice_chs(&sorted_dice)
+        ));
+        if p.hands.is_empty() {
+            lines.push("  - 手牌（0 张）：无".to_string());
+        } else {
+            let h: Vec<String> = p
+                .hands
+                .as_slice()
+                .iter()
+                .map(|c| {
+                    let oid = reg
+                        .entities
+                        .get(c.def_idx as usize)
+                        .map(|e| e.official_id)
+                        .unwrap_or(0);
+                    format!("「{}」", chs_name_or_id(names, oid))
+                })
+                .collect();
+            lines.push(format!("  - 手牌（{} 张）：{}", h.len(), h.join("、")));
+        }
+        lines.push(format!("  - 回合状态：{end_s}"));
+    } else {
+        // Strict zero-hidden-info invariant: never reveal opponent hidden hand cards.
+        lines.push(format!(
+            "  - 公开信息：剩余元素骰 {} 颗 | 手牌 {} 张 | {end_s}",
+            p.dice.total(),
+            p.hands.len()
+        ));
+    }
+    lines
+}
+
+fn describe_skill_chs(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    who: u8,
+    want_tech: bool,
+    want_slot: u8,
+    names: &HashMap<u32, String>,
+) -> String {
+    let p = &state.players[who as usize];
+    let active_ch = p.active_slot().map(|s| &p.characters[s]);
+    let ch_name = active_ch
+        .and_then(|c| reg.characters.get(c.def_idx as usize))
+        .map(|cd| chs_name_or_id(names, cd.official_id))
+        .unwrap_or_else(|| "当前角色".to_string());
+
+    let mut tech_slot = 0u8;
+    let mut innate_slot = 0u8;
+    let skills = initiative_skills_of_player(reg, state, who, false);
+    for &(_caller_uid, caller_def_idx, skill_idx, is_technique) in skills.iter() {
+        let slot = if is_technique {
+            let s = tech_slot;
+            tech_slot += 1;
+            s
+        } else {
+            let s = innate_slot;
+            innate_slot += 1;
+            s
+        };
+        if is_technique != want_tech || (!want_tech && slot != want_slot) {
+            continue;
+        }
+        if let Some(sk) = reg.skills.get(skill_idx as usize) {
+            let fallback_kind = match sk.skill_kind {
+                SkillKind::Normal => "普通攻击",
+                SkillKind::Elemental => "元素战技",
+                SkillKind::Burst => "元素爆发",
+                SkillKind::Technique => "特技",
+                _ => "技能",
+            };
+            let sk_name = names
+                .get(&sk.official_id)
+                .cloned()
+                .or_else(|| {
+                    if is_technique {
+                        reg.entities
+                            .get(caller_def_idx as usize)
+                            .and_then(|e| names.get(&e.official_id))
+                            .cloned()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| fallback_kind.to_string());
+            return if is_technique {
+                format!("「{ch_name}」释放特技「{sk_name}」")
+            } else {
+                format!("「{ch_name}」释放{fallback_kind}「{sk_name}」")
+            };
+        }
+    }
+    if want_tech {
+        format!("「{ch_name}」释放特技")
+    } else {
+        let kind_s = match want_slot {
+            0 => "普通攻击",
+            1 => "元素战技",
+            2 => "元素爆发",
+            _ => "技能",
+        };
+        format!("「{ch_name}」释放{kind_s}")
+    }
+}
+
+fn describe_action_chs(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    actor: u8,
+    act: Action,
+    names: &HashMap<u32, String>,
+) -> String {
+    let p_me = &state.players[actor as usize];
+    match act {
+        Action::SwitchActive(slot) | Action::ChooseActive(slot) => {
+            let ch_name = p_me
+                .characters
+                .get(slot as usize)
+                .and_then(|c| reg.characters.get(c.def_idx as usize))
+                .map(|cd| chs_name_or_id(names, cd.official_id))
+                .unwrap_or_else(|| format!("{}号位角色", slot + 1));
+            format!("切换出战至「{ch_name}」")
+        }
+        Action::UseSkill(s) => {
+            if s == 4 {
+                describe_skill_chs(reg, state, actor, true, 0, names)
+            } else {
+                describe_skill_chs(reg, state, actor, false, s, names)
+            }
+        }
+        Action::PlayCard {
+            hand_idx,
+            target_slot,
+        } => {
+            let card_opt = p_me
+                .hands
+                .get(hand_idx as usize)
+                .and_then(|c| reg.entities.get(c.def_idx as usize));
+            let card_name = card_opt
+                .map(|ed| chs_name_or_id(names, ed.official_id))
+                .unwrap_or_else(|| format!("手牌第{}张", hand_idx + 1));
+            if target_slot > 0 {
+                let is_equip = card_opt.is_some_and(|ed| {
+                    (ed.tags
+                        & (tag_bit::WEAPON
+                            | tag_bit::ARTIFACT
+                            | tag_bit::TALENT
+                            | tag_bit::TECHNIQUE))
+                        != 0
+                });
+                let verb = if is_equip { "装备给" } else { "目标" };
+                let p_opp = &state.players[(actor ^ 1) as usize];
+                let slot_idx = (target_slot - 1) as usize;
+                let tgt_opt = match card_opt
+                    .map(|ed| ed.target_bank)
+                    .unwrap_or(target_bank::NONE)
+                {
+                    target_bank::MY_CHARS => p_me
+                        .characters
+                        .get(slot_idx)
+                        .and_then(|c| reg.characters.get(c.def_idx as usize))
+                        .map(|cd| format!("我方「{}」", chs_name_or_id(names, cd.official_id))),
+                    target_bank::OPP_CHARS => p_opp
+                        .characters
+                        .get(slot_idx)
+                        .and_then(|c| reg.characters.get(c.def_idx as usize))
+                        .map(|cd| format!("对手「{}」", chs_name_or_id(names, cd.official_id))),
+                    target_bank::MY_SUPPORTS => p_me
+                        .supports
+                        .get(slot_idx)
+                        .and_then(|s| reg.entities.get(s.def_idx as usize))
+                        .map(|ed| format!("我方支援「{}」", chs_name_or_id(names, ed.official_id))),
+                    target_bank::MY_SUMMONS => p_me
+                        .summons
+                        .get(slot_idx)
+                        .and_then(|s| reg.entities.get(s.def_idx as usize))
+                        .map(|ed| {
+                            format!("我方召唤物「{}」", chs_name_or_id(names, ed.official_id))
+                        }),
+                    target_bank::OPP_SUMMONS => p_opp
+                        .summons
+                        .get(slot_idx)
+                        .and_then(|s| reg.entities.get(s.def_idx as usize))
+                        .map(|ed| {
+                            format!("对手召唤物「{}」", chs_name_or_id(names, ed.official_id))
+                        }),
+                    _ => None,
+                };
+                if let Some(tgt) = tgt_opt {
+                    format!("打出「{card_name}」（{verb}：{tgt}）")
+                } else {
+                    format!("打出「{card_name}」（选第 {target_slot} 号目标）")
+                }
+            } else {
+                format!("打出「{card_name}」")
+            }
+        }
+        Action::ElementalTuning { hand_idx, .. } => {
+            let card_name = p_me
+                .hands
+                .get(hand_idx as usize)
+                .and_then(|c| reg.entities.get(c.def_idx as usize))
+                .map(|ed| chs_name_or_id(names, ed.official_id))
+                .unwrap_or_else(|| format!("手牌第{}张", hand_idx + 1));
+            format!("元素调和「{card_name}」")
+        }
+        Action::DeclareEnd => "宣布结束回合".to_string(),
+        Action::SelectChoice(idx) => format!("选择第 {} 项", idx + 1),
+        Action::SwitchHands(_) => "重抽起始手牌".to_string(),
+        Action::RerollPreset(_) | Action::RerollKeepMask(_) => "重投元素骰".to_string(),
+    }
+}
+
+fn replay_pv_steps_chs(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor: u8,
+    pv: &[usize],
+    names: &HashMap<u32, String>,
+) -> Vec<String> {
+    let mut sim = *game;
+    let mut steps = Vec::with_capacity(pv.len());
+    for &act_idx in pv {
+        let is_choose = matches!(sim.state.waiting, WaitingV2::ChooseActive { .. });
+        let cur_who = match sim.state.waiting {
+            WaitingV2::Action { who }
+            | WaitingV2::ChooseActive { who, .. }
+            | WaitingV2::SelectCard { who, .. }
+            | WaitingV2::SelectOption { who, .. } => who,
+            _ => actor,
+        };
+        if cur_who != actor {
+            break;
+        }
+        let Some(act) = Action::from_index(act_idx, is_choose) else {
+            steps.push("执行后续动作".to_string());
+            break;
+        };
+        steps.push(describe_action_chs(reg, &sim.state, cur_who, act, names));
+        if matches!(sim.state.waiting, WaitingV2::GameOver) {
+            break;
+        }
+        let outcome = sim.step_rl(reg, act);
+        if outcome.terminal {
+            break;
+        }
+    }
+    steps
+}
+
+fn render_puzzle_card_md(
+    num: usize,
+    row: &PuzzleRow,
+    me_lines: &[String],
+    opp_lines: &[String],
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "### 残局题 #{num}（第 {} 回合 · {} 步必杀）\n\n",
+        row.round, row.plies
+    ));
+    out.push_str("- **我方盘面**：\n");
+    for line in me_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("- **对手盘面**：\n");
+    for line in opp_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    let summary = if row.solution_steps_chs.len() != row.plies {
+        format!(
+            "参考解法（搜索深度 {} 步，我方动作 {} 手）",
+            row.plies,
+            row.solution_steps_chs.len()
+        )
+    } else {
+        format!("参考解法（{} 步必杀）", row.plies)
+    };
+    out.push_str(&format!("\n<details>\n<summary>{summary}</summary>\n\n"));
+    for (i, step) in row.solution_steps_chs.iter().enumerate() {
+        out.push_str(&format!("{}. {step}\n", i + 1));
+    }
+    out.push_str("\n</details>\n");
+    out
 }
 
 enum AnalyzeEval {
@@ -1756,11 +2243,18 @@ fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
 }
 
 pub fn run_puzzle_mine_cli(args: &[String]) {
-    let value_flags = ["--min-plies", "--max-plies", "--max-files", "--out"];
+    let value_flags = [
+        "--min-plies",
+        "--max-plies",
+        "--max-files",
+        "--out",
+        "--md-out",
+        "--names-json",
+    ];
     let bool_flags = ["--missed-only"];
     let (target_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
         eprintln!(
-            "Usage: retaim-ai puzzle-mine <file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>]\nError: {e}"
+            "Usage: retaim-ai puzzle-mine <file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>] [--md-out <md>] [--names-json <path>]\nError: {e}"
         );
         std::process::exit(1);
     });
@@ -1775,6 +2269,9 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
     let max_files: usize = parse_arg(&full_args, "--max-files").unwrap_or(200);
     let missed_only = flag_args.iter().any(|a| a == "--missed-only");
     let out_path = arg_val(&full_args, "--out").map(PathBuf::from);
+    let md_out_path = arg_val(&full_args, "--md-out").map(PathBuf::from);
+    let names_json_path = arg_val(&full_args, "--names-json").map(PathBuf::from);
+    let chs_names = load_chs_names_u32(names_json_path.as_deref());
 
     let files = collect_json_files(&target, max_files);
     let mut writer = out_path.as_ref().map(|op| {
@@ -1784,6 +2281,18 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
             fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
         }
         BufWriter::new(File::create(op).unwrap_or_else(|e| panic!("create failed: {e}")))
+    });
+    let mut md_writer = md_out_path.as_ref().map(|mp| {
+        if let Some(parent) = mp.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+        }
+        let mut w =
+            BufWriter::new(File::create(mp).unwrap_or_else(|e| panic!("create failed: {e}")));
+        writeln!(w, "# 七圣召唤必杀残局题库（确定性验证，零个人信息）\n")
+            .unwrap_or_else(|e| panic!("write failed: {e}"));
+        w
     });
 
     let mut seen_hashes = HashSet::new();
@@ -1838,6 +2347,8 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
                 REGISTRY_V2.characters[p_opp.characters[1].def_idx as usize].official_id,
                 REGISTRY_V2.characters[p_opp.characters[2].def_idx as usize].official_id,
             ];
+            let solution_steps_chs =
+                replay_pv_steps_chs(&REGISTRY_V2, &turn.game, turn.actor, &pv, &chs_names);
             let row = PuzzleRow {
                 puzzle_id: format!("{phash:016x}"),
                 source_hash: replay.source_hash.clone(),
@@ -1846,6 +2357,8 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
                 actor: turn.actor,
                 plies,
                 solution_names: pv.iter().map(|&a| action_label(a)).collect(),
+                solution_steps_chs,
+                opp_declared_end: p_opp.declared_end,
                 solution_actions: pv,
                 missed_in_game,
                 chars_me,
@@ -1877,14 +2390,23 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
             let line = serde_json::to_string(&row.to_json()).expect("serialize puzzle row");
             if let Some(w) = writer.as_mut() {
                 writeln!(w, "{line}").unwrap_or_else(|e| panic!("write failed: {e}"));
-            } else {
+            } else if md_writer.is_none() {
                 println!("{line}");
+            }
+            if let Some(mw) = md_writer.as_mut() {
+                let me_lines = render_side_board_chs(&REGISTRY_V2, p_me, true, &chs_names);
+                let opp_lines = render_side_board_chs(&REGISTRY_V2, p_opp, false, &chs_names);
+                let card = render_puzzle_card_md(puzzles + 1, &row, &me_lines, &opp_lines);
+                writeln!(mw, "{card}").unwrap_or_else(|e| panic!("write failed: {e}"));
             }
             puzzles += 1;
         }
     }
     if let Some(mut w) = writer {
         w.flush().unwrap_or_else(|e| panic!("flush failed: {e}"));
+    }
+    if let Some(mut mw) = md_writer {
+        mw.flush().unwrap_or_else(|e| panic!("flush failed: {e}"));
     }
     println!(
         "[PuzzleMine] scanned={} skipped_non_log={} hydrated_turns={} puzzles={}",
@@ -2417,5 +2939,160 @@ mod tests {
         assert_eq!(js["inferred_actions"], 3);
         assert!((js["top1_agreement"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
         assert!((js["top3_agreement"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn puzzle_mine_chs_renderer_has_no_raw_enums_or_opp_hand_leak() {
+        let mut names = HashMap::new();
+        names.insert(1101, "甘雨".to_string());
+        names.insert(11012, "山泽麟迹".to_string());
+        names.insert(1201, "芭芭拉".to_string());
+        names.insert(1401, "菲谢尔".to_string());
+        names.insert(332004, "运筹帷幄".to_string());
+        names.insert(331101, "元素共鸣：交织之冰".to_string());
+
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            &REGISTRY_V2,
+            [1101, 1201, 1401],
+            &deck,
+            [1401, 1101, 1201],
+            &deck,
+            GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[1].declared_end = true;
+        game.state.players[0].dice = retaim_core::v2::state::DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::Geo, 1);
+        game.state.players[0].dice.add(DiceKind::Cryo, 1);
+        game.state.players[0].dice.add(DiceKind::Anemo, 1);
+        game.state.players[0].invalidate_listen();
+        // Ensure opponent has a hidden hand card whose name must NEVER appear in opponent board.
+        let secret_def = REGISTRY_V2.find_entity(331101).expect("331101");
+        game.state.players[1].hands.clear();
+        game.state.players[1].hands.push(CardInst {
+            uid: Uid(60_001),
+            def_idx: secret_def,
+            entry_status: EntryStatusKind::Settled,
+            not_initial: false,
+            uninit_vars: false,
+            is_revealed: false,
+            vars: [0; 4],
+        });
+        let me_def = REGISTRY_V2.find_entity(332004).expect("332004");
+        game.state.players[0].hands.clear();
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(60_002),
+            def_idx: me_def,
+            entry_status: EntryStatusKind::Settled,
+            not_initial: false,
+            uninit_vars: false,
+            is_revealed: false,
+            vars: [0; 4],
+        });
+
+        let pv = vec![Action::UseSkill(1).to_index().unwrap(), IDX_DECLARE_END];
+        let steps = replay_pv_steps_chs(&REGISTRY_V2, &game, 0, &pv, &names);
+        assert_eq!(steps.len(), 2);
+        let row = PuzzleRow {
+            puzzle_id: "0123456789abcdef".to_string(),
+            source_hash: "deadbeef".to_string(),
+            log_idx: 0,
+            round: 3,
+            actor: 0,
+            plies: 2,
+            solution_actions: pv,
+            solution_names: vec!["UseSkill(1)".to_string(), "DeclareEnd".to_string()],
+            solution_steps_chs: steps,
+            opp_declared_end: false,
+            missed_in_game: true,
+            chars_me: [1101, 1201, 1401],
+            chars_opp: [1401, 1101, 1201],
+            hp_me: [10, 10, 10],
+            hp_opp: [10, 10, 10],
+            dice_me: vec![6, 1, 5],
+            hand_oids: vec![332004],
+        };
+        let me_lines = render_side_board_chs(&REGISTRY_V2, &game.state.players[0], true, &names);
+        let opp_lines = render_side_board_chs(&REGISTRY_V2, &game.state.players[1], false, &names);
+        let md = render_puzzle_card_md(1, &row, &me_lines, &opp_lines);
+
+        assert!(
+            md.contains("1冰 + 1风 + 1岩"),
+            "expected Chinese dice in: {md}"
+        );
+        assert!(md.contains("甘雨"), "expected Chinese char name in: {md}");
+        assert!(
+            md.contains("运筹帷幄"),
+            "expected own hand card name in: {md}"
+        );
+        assert!(
+            md.contains("宣布结束回合"),
+            "expected Chinese DeclareEnd in: {md}"
+        );
+        assert!(
+            !md.contains("元素共鸣：交织之冰"),
+            "opponent hidden hand card leaked! {md}"
+        );
+        assert!(!md.contains("UseSkill("));
+        assert!(!md.contains("SwitchActive("));
+        assert!(!md.contains("PlayCard {"));
+        assert!(!md.contains("ElementalTuning {"));
+        assert!(!md.contains("[6, 1, 5]"));
+
+        // Verify visible_var lookup: 111011 (冰灵珠) has hintIcon at vars[0]=1 and usage at vars[1]=2;
+        // 211031 (冷血之剑) has visible_var=255 and internal usagePerRound at vars[0]=1.
+        names.insert(111011, "冰灵珠".to_string());
+        names.insert(211031, "冷血之剑".to_string());
+        let orb_def = REGISTRY_V2.find_entity(111011).expect("111011");
+        assert_eq!(
+            describe_entity_chs(&REGISTRY_V2, orb_def, &[1, 2, 0, 0], &names),
+            "「冰灵珠(2)」"
+        );
+        let sword_def = REGISTRY_V2.find_entity(211031).expect("211031");
+        assert_eq!(
+            describe_entity_chs(&REGISTRY_V2, sword_def, &[1, 0, 0], &names),
+            "「冷血之剑」"
+        );
+
+        // Verify non-equip target_bank resolution: 332012 (快快缝补术, MY_SUMMONS).
+        names.insert(332012, "快快缝补术".to_string());
+        let knit_def = REGISTRY_V2.find_entity(332012).expect("332012");
+        game.state.players[0].summons.clear();
+        game.state.players[0].summons.push(SummonInst {
+            uid: Uid(60_003),
+            def_idx: orb_def,
+            entry_status: EntryStatusKind::Settled,
+            vars: [1, 2, 0, 0],
+        });
+        game.state.players[0].hands.clear();
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(60_004),
+            def_idx: knit_def,
+            entry_status: EntryStatusKind::Settled,
+            not_initial: false,
+            uninit_vars: false,
+            is_revealed: false,
+            vars: [0; 4],
+        });
+        let knit_desc = describe_action_chs(
+            &REGISTRY_V2,
+            &game.state,
+            0,
+            Action::PlayCard {
+                hand_idx: 0,
+                target_slot: 1,
+            },
+            &names,
+        );
+        assert_eq!(
+            knit_desc,
+            "打出「快快缝补术」（目标：我方召唤物「冰灵珠」）"
+        );
     }
 }
