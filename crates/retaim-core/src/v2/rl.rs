@@ -13,6 +13,7 @@ use crate::rng::MinStdRng;
 
 use super::defs::RegistryV2;
 use super::game::{GameV2, LegalActionV2};
+use super::generated::hooks::{DEFAULT_FAST_OP_NUMS, FastOpNums};
 use super::state::{CoreActionV2, DicePoolV2, GameStateV2, MAX_HANDS, MAX_PILE, WaitingV2};
 use super::types::{DiceKind, INVALID_DEF, Uid, tag_bit};
 
@@ -235,6 +236,11 @@ pub fn legal_action_v2_to_rl_index(
 impl GameV2 {
     /// Compact `u128` legal RL action bitmask (`bits >> idx & 1 == 1` iff RL index `idx` is legal).
     pub fn legal_action_bits(&self, reg: &RegistryV2) -> u128 {
+        self.legal_action_bits_with_nums(reg, &DEFAULT_FAST_OP_NUMS)
+    }
+
+    /// Compact `u128` legal RL action bitmask evaluated under a caller-supplied `FastOpNums` override table.
+    pub fn legal_action_bits_with_nums(&self, reg: &RegistryV2, nums: &FastOpNums) -> u128 {
         match self.state.waiting {
             WaitingV2::GameOver => 0,
             WaitingV2::SwitchHands { who } => {
@@ -259,7 +265,7 @@ impl GameV2 {
             WaitingV2::Action { who } => {
                 let mut bits = 0u128;
                 let mut legal = FixedVec::<LegalActionV2, 128>::new();
-                self.legal_actions_into(reg, &mut legal);
+                self.legal_actions_into_with_nums(reg, nums, &mut legal);
                 for la in legal.as_slice() {
                     if let Some(idx) = legal_action_v2_to_rl_index(&self.state, who, la) {
                         bits |= 1u128 << idx;
@@ -298,6 +304,16 @@ impl GameV2 {
     /// Step the match using a unified RL `Action`, recording observable action history and
     /// guaranteeing safe fallback to a legal action if an out-of-mask action is passed.
     pub fn step_rl(&mut self, reg: &RegistryV2, action: Action) -> StepOutcome {
+        self.step_rl_with_nums(reg, &DEFAULT_FAST_OP_NUMS, action)
+    }
+
+    /// Step the match using a unified RL `Action` under a caller-supplied `FastOpNums` override table.
+    pub fn step_rl_with_nums(
+        &mut self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        action: Action,
+    ) -> StepOutcome {
         if self.state.is_terminal() {
             return StepOutcome {
                 terminal: true,
@@ -370,21 +386,21 @@ impl GameV2 {
                     CoreActionV2::DeclareEnd
                 } else {
                     let target_idx = action.to_index().unwrap_or(IDX_DECLARE_END);
-                    let chosen =
-                        self.resolve_single_rl_action(reg, who, target_idx)
-                            .or_else(|| {
-                                let mut legal = FixedVec::<LegalActionV2, 128>::new();
-                                self.legal_actions_into(reg, &mut legal);
-                                legal
-                                    .as_slice()
-                                    .iter()
-                                    .find(|la| {
-                                        legal_action_v2_to_rl_index(&self.state, who, la)
-                                            == Some(target_idx)
-                                    })
-                                    .or_else(|| legal.as_slice().last())
-                                    .copied()
-                            });
+                    let chosen = self
+                        .resolve_single_rl_action_with_nums(reg, nums, who, target_idx)
+                        .or_else(|| {
+                            let mut legal = FixedVec::<LegalActionV2, 128>::new();
+                            self.legal_actions_into_with_nums(reg, nums, &mut legal);
+                            legal
+                                .as_slice()
+                                .iter()
+                                .find(|la| {
+                                    legal_action_v2_to_rl_index(&self.state, who, la)
+                                        == Some(target_idx)
+                                })
+                                .or_else(|| legal.as_slice().last())
+                                .copied()
+                        });
                     match chosen {
                         Some(LegalActionV2::UseSkill {
                             is_technique,
@@ -514,10 +530,10 @@ impl GameV2 {
             }
         };
 
-        let res = self.step(reg, core_action);
+        let res = self.step_with_nums(reg, nums, core_action);
         debug_assert!(res.is_ok(), "step_rl internal error: {res:?}");
         if res.is_err() && matches!(self.state.waiting, WaitingV2::Action { .. }) {
-            let _ = self.step(reg, CoreActionV2::DeclareEnd);
+            let _ = self.step_with_nums(reg, nums, CoreActionV2::DeclareEnd);
         }
         StepOutcome {
             terminal: self.state.is_terminal(),

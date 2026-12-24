@@ -163,8 +163,8 @@ impl HVal {
 }
 
 /// Convert `tag_bit` bitmask to upstream tag string list.
-pub fn tags_to_hval_list(tags: u64) -> HVal {
-    const ALL_TAGS: &[(u64, &str)] = &[
+pub fn tags_to_hval_list(tags: u128) -> HVal {
+    const ALL_TAGS: &[(u128, &str)] = &[
         (tag_bit::ABYSS, "abyss"),
         (tag_bit::ACTION, "action"),
         (tag_bit::ADVENTURE_SPOT, "adventureSpot"),
@@ -227,7 +227,7 @@ pub fn tags_to_hval_list(tags: u64) -> HVal {
     HVal::List(out)
 }
 
-pub fn tag_str_to_bit(s: &str) -> u64 {
+pub fn tag_str_to_bit(s: &str) -> u128 {
     match s {
         "abyss" => tag_bit::ABYSS,
         "action" => tag_bit::ACTION,
@@ -3037,7 +3037,7 @@ pub fn h_draw_cards(ctx: &mut EngineCtx<'_>, count_or_card: &HVal, opt: &HVal) -
             });
             let with_one_of_tag = opt.get_obj_field("withOneOfTag").and_then(|v| match v {
                 HVal::List(xs) => {
-                    let mut mask = 0u64;
+                    let mut mask = 0u128;
                     for x in xs {
                         mask |= tag_str_to_bit(x.as_str());
                     }

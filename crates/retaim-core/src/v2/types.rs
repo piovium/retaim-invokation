@@ -925,68 +925,68 @@ impl ExactCost {
     }
 }
 
-/// All 52 unique tags across GI v7.3.0 packed into a single 64-bit bitmask!
+/// All 52 unique tags across GI v7.3.0 packed into a single 128-bit bitmask (76 bits headroom!).
 pub mod tag_bit {
-    pub const ABYSS: u64 = 1 << 0;
-    pub const ACTION: u64 = 1 << 1;
-    pub const ADVENTURE_SPOT: u64 = 1 << 2;
-    pub const ALLY: u64 = 1 << 3;
-    pub const ANEMO: u64 = 1 << 4;
-    pub const ARTIFACT: u64 = 1 << 5;
-    pub const BARRIER: u64 = 1 << 6;
-    pub const BLESSING: u64 = 1 << 7;
-    pub const BOND_OF_LIFE: u64 = 1 << 8;
-    pub const BOW: u64 = 1 << 9;
-    pub const CALAMITY: u64 = 1 << 10;
-    pub const CATALYST: u64 = 1 << 11;
-    pub const CLAYMORE: u64 = 1 << 12;
-    pub const CONDUCTIVE: u64 = 1 << 13;
-    pub const CRYO: u64 = 1 << 14;
-    pub const DENDRO: u64 = 1 << 15;
-    pub const DISABLE_SKILL: u64 = 1 << 16;
-    pub const ELECTRO: u64 = 1 << 17;
-    pub const EREMITE: u64 = 1 << 18;
-    pub const EVENT_EFFECTLESS: u64 = 1 << 19;
-    pub const FATUI: u64 = 1 << 20;
-    pub const FONTAINE: u64 = 1 << 21;
-    pub const FOOD: u64 = 1 << 22;
-    pub const GEO: u64 = 1 << 23;
-    pub const HEXENZIRKEL: u64 = 1 << 24;
-    pub const HILICHURL: u64 = 1 << 25;
-    pub const HYDRO: u64 = 1 << 26;
-    pub const IMMUNE_CONTROL: u64 = 1 << 27;
-    pub const INAZUMA: u64 = 1 << 28;
-    pub const ITEM: u64 = 1 << 29;
-    pub const LEGEND: u64 = 1 << 30;
-    pub const LIYUE: u64 = 1 << 31;
-    pub const MONDSTADT: u64 = 1 << 32;
-    pub const MONSTER: u64 = 1 << 33;
-    pub const NATLAN: u64 = 1 << 34;
-    pub const NIGHTSOULS_BLESSING: u64 = 1 << 35;
-    pub const NODKRAI: u64 = 1 << 36;
-    pub const NORMAL_AS_PLUNGING: u64 = 1 << 37;
-    pub const OUSIA: u64 = 1 << 38;
-    pub const PLACE: u64 = 1 << 39;
-    pub const PNEUMA: u64 = 1 << 40;
-    pub const POLE: u64 = 1 << 41;
-    pub const PREPARING_SKILL: u64 = 1 << 42;
-    pub const PYRO: u64 = 1 << 43;
-    pub const RESONANCE: u64 = 1 << 44;
-    pub const SACREAD: u64 = 1 << 45;
-    pub const SHIELD: u64 = 1 << 46;
-    pub const SUMERU: u64 = 1 << 47;
-    pub const SWORD: u64 = 1 << 48;
-    pub const TALENT: u64 = 1 << 49;
-    pub const TECHNIQUE: u64 = 1 << 50;
-    pub const WEAPON: u64 = 1 << 51;
+    pub const ABYSS: u128 = 1 << 0;
+    pub const ACTION: u128 = 1 << 1;
+    pub const ADVENTURE_SPOT: u128 = 1 << 2;
+    pub const ALLY: u128 = 1 << 3;
+    pub const ANEMO: u128 = 1 << 4;
+    pub const ARTIFACT: u128 = 1 << 5;
+    pub const BARRIER: u128 = 1 << 6;
+    pub const BLESSING: u128 = 1 << 7;
+    pub const BOND_OF_LIFE: u128 = 1 << 8;
+    pub const BOW: u128 = 1 << 9;
+    pub const CALAMITY: u128 = 1 << 10;
+    pub const CATALYST: u128 = 1 << 11;
+    pub const CLAYMORE: u128 = 1 << 12;
+    pub const CONDUCTIVE: u128 = 1 << 13;
+    pub const CRYO: u128 = 1 << 14;
+    pub const DENDRO: u128 = 1 << 15;
+    pub const DISABLE_SKILL: u128 = 1 << 16;
+    pub const ELECTRO: u128 = 1 << 17;
+    pub const EREMITE: u128 = 1 << 18;
+    pub const EVENT_EFFECTLESS: u128 = 1 << 19;
+    pub const FATUI: u128 = 1 << 20;
+    pub const FONTAINE: u128 = 1 << 21;
+    pub const FOOD: u128 = 1 << 22;
+    pub const GEO: u128 = 1 << 23;
+    pub const HEXENZIRKEL: u128 = 1 << 24;
+    pub const HILICHURL: u128 = 1 << 25;
+    pub const HYDRO: u128 = 1 << 26;
+    pub const IMMUNE_CONTROL: u128 = 1 << 27;
+    pub const INAZUMA: u128 = 1 << 28;
+    pub const ITEM: u128 = 1 << 29;
+    pub const LEGEND: u128 = 1 << 30;
+    pub const LIYUE: u128 = 1 << 31;
+    pub const MONDSTADT: u128 = 1 << 32;
+    pub const MONSTER: u128 = 1 << 33;
+    pub const NATLAN: u128 = 1 << 34;
+    pub const NIGHTSOULS_BLESSING: u128 = 1 << 35;
+    pub const NODKRAI: u128 = 1 << 36;
+    pub const NORMAL_AS_PLUNGING: u128 = 1 << 37;
+    pub const OUSIA: u128 = 1 << 38;
+    pub const PLACE: u128 = 1 << 39;
+    pub const PNEUMA: u128 = 1 << 40;
+    pub const POLE: u128 = 1 << 41;
+    pub const PREPARING_SKILL: u128 = 1 << 42;
+    pub const PYRO: u128 = 1 << 43;
+    pub const RESONANCE: u128 = 1 << 44;
+    pub const SACREAD: u128 = 1 << 45;
+    pub const SHIELD: u128 = 1 << 46;
+    pub const SUMERU: u128 = 1 << 47;
+    pub const SWORD: u128 = 1 << 48;
+    pub const TALENT: u128 = 1 << 49;
+    pub const TECHNIQUE: u128 = 1 << 50;
+    pub const WEAPON: u128 = 1 << 51;
 
-    pub const ELEMENT_MASK: u64 = CRYO | HYDRO | PYRO | ELECTRO | ANEMO | GEO | DENDRO;
-    pub const WEAPON_MASK: u64 = BOW | CATALYST | CLAYMORE | POLE | SWORD;
-    pub const EQUIP_SLOT_MASK: u64 = WEAPON | ARTIFACT | TALENT | TECHNIQUE;
-    pub const SUPPORT_KIND_MASK: u64 = PLACE | ALLY | ITEM;
+    pub const ELEMENT_MASK: u128 = CRYO | HYDRO | PYRO | ELECTRO | ANEMO | GEO | DENDRO;
+    pub const WEAPON_MASK: u128 = BOW | CATALYST | CLAYMORE | POLE | SWORD;
+    pub const EQUIP_SLOT_MASK: u128 = WEAPON | ARTIFACT | TALENT | TECHNIQUE;
+    pub const SUPPORT_KIND_MASK: u128 = PLACE | ALLY | ITEM;
 
     #[inline(always)]
-    pub const fn element_from_tags(tags: u64) -> super::DiceKind {
+    pub const fn element_from_tags(tags: u128) -> super::DiceKind {
         if (tags & CRYO) != 0 {
             super::DiceKind::Cryo
         } else if (tags & HYDRO) != 0 {

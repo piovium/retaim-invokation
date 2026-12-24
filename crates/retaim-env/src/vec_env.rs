@@ -14,12 +14,13 @@ use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, OPP_DECK_TOK_IDX,
-    OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask,
+    OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask_with_bits,
     encode_opp_hand_ids,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::v2::game::GameV2;
+use retaim_core::v2::generated::hooks::{DEFAULT_FAST_OP_NUMS, FAST_OP_NUMS_LEN, FastOpNums};
 use retaim_core::v2::state::{GameConfigV2, GameStateV2};
 
 /// Convert an IEEE-754 `f32` to `bfloat16` bits using round-to-nearest-even (preserving quiet NaN).
@@ -215,6 +216,7 @@ impl EnvSlot {
 
     fn reset(
         &mut self,
+        nums: &FastOpNums,
         pool: &DeckPool,
         mix_random: f32,
         mutate_ratio: f32,
@@ -234,7 +236,7 @@ impl EnvSlot {
         );
         self.game = game;
         self.focus_seat = focus_seat;
-        self.legal_bits = advance_forced_states(&mut self.game);
+        self.legal_bits = advance_forced_states_with_nums(&mut self.game, nums);
     }
 }
 
@@ -243,17 +245,22 @@ impl EnvSlot {
 /// non-trivial decision state (or 0 if terminal).
 #[inline]
 fn advance_forced_states(game: &mut GameV2) -> u128 {
+    advance_forced_states_with_nums(game, &DEFAULT_FAST_OP_NUMS)
+}
+
+#[inline]
+fn advance_forced_states_with_nums(game: &mut GameV2, nums: &FastOpNums) -> u128 {
     for _ in 0..16 {
         if game.state.is_terminal() {
             return 0;
         }
-        let bits = game.legal_action_bits(&REGISTRY_V2);
+        let bits = game.legal_action_bits_with_nums(&REGISTRY_V2, nums);
         if bits.count_ones() != 1 {
             return bits;
         }
         let only_idx = bits.trailing_zeros() as usize;
         if let Some(act) = Action::from_index(only_idx, game.state.waiting.is_choose_active()) {
-            game.step_rl(&REGISTRY_V2, act);
+            game.step_rl_with_nums(&REGISTRY_V2, nums, act);
         } else {
             return bits;
         }
@@ -261,7 +268,7 @@ fn advance_forced_states(game: &mut GameV2) -> u128 {
     if game.state.is_terminal() {
         0
     } else {
-        game.legal_action_bits(&REGISTRY_V2)
+        game.legal_action_bits_with_nums(&REGISTRY_V2, nums)
     }
 }
 
@@ -377,7 +384,12 @@ enum ProbeStepResult {
 }
 
 #[inline]
-fn step_probe_action(scratch: &mut GameV2, legal_bits: u128, act_raw: i64) -> ProbeStepResult {
+fn step_probe_action(
+    scratch: &mut GameV2,
+    nums: &FastOpNums,
+    legal_bits: u128,
+    act_raw: i64,
+) -> ProbeStepResult {
     if act_raw < 0 || scratch.state.is_terminal() {
         return ProbeStepResult::Pad;
     }
@@ -389,9 +401,9 @@ fn step_probe_action(scratch: &mut GameV2, legal_bits: u128, act_raw: i64) -> Pr
     let Some(action) = Action::from_index(act_idx, is_choose) else {
         return ProbeStepResult::Pad;
     };
-    let mut outcome = scratch.step_rl(&REGISTRY_V2, action);
+    let mut outcome = scratch.step_rl_with_nums(&REGISTRY_V2, nums, action);
     if !outcome.terminal {
-        let next_bits = advance_forced_states(scratch);
+        let next_bits = advance_forced_states_with_nums(scratch, nums);
         if scratch.state.is_terminal() {
             outcome.terminal = true;
             outcome.winner = scratch.state.winner;
@@ -546,6 +558,7 @@ pub struct RustBatchEnv {
     mutate_ratio: f32,
     focus_pool: Option<DeckPool>,
     focus_ratio: f32,
+    fast_op_nums: Box<FastOpNums>,
 }
 
 impl RustBatchEnv {
@@ -596,6 +609,7 @@ impl RustBatchEnv {
             mutate_ratio: 0.0,
             focus_pool,
             focus_ratio: f_ratio,
+            fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
         }
     }
 
@@ -646,6 +660,7 @@ impl RustBatchEnv {
             mutate_ratio: 0.0,
             focus_pool: None,
             focus_ratio: 0.0,
+            fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
         }
     }
 
@@ -704,6 +719,7 @@ impl RustBatchEnv {
             mutate_ratio: 0.0,
             focus_pool: Some(focus_pool.clone()),
             focus_ratio: 1.0,
+            fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
         }
     }
 
@@ -720,6 +736,50 @@ impl RustBatchEnv {
     #[inline]
     pub fn set_mutate_ratio(&mut self, mutate_ratio: f32) {
         self.mutate_ratio = mutate_ratio.clamp(0.0, 1.0);
+    }
+
+    /// Replace the lifted `FastOpNums` scalar override table and refresh all slots' `legal_bits`.
+    pub fn set_fast_op_nums(&mut self, values: &[i32]) -> Result<(), String> {
+        if values.len() != FAST_OP_NUMS_LEN {
+            return Err(format!(
+                "expected {FAST_OP_NUMS_LEN} FastOpNums entries, got {}",
+                values.len()
+            ));
+        }
+        self.fast_op_nums.copy_from_slice(values);
+        let nums = &*self.fast_op_nums;
+        for slot in &mut self.envs {
+            slot.legal_bits = slot.game.legal_action_bits_with_nums(&REGISTRY_V2, nums);
+        }
+        Ok(())
+    }
+
+    /// Atomically patch selected `(slot_idx, value)` entries in `fast_op_nums` and refresh `legal_bits`.
+    pub fn patch_fast_op_nums(&mut self, patches: &[(usize, i32)]) -> Result<(), String> {
+        for &(idx, _) in patches {
+            if idx >= FAST_OP_NUMS_LEN {
+                return Err(format!(
+                    "FastOpNums patch index {idx} out of range (len={FAST_OP_NUMS_LEN})"
+                ));
+            }
+        }
+        for &(idx, val) in patches {
+            self.fast_op_nums[idx] = val;
+        }
+        let nums = &*self.fast_op_nums;
+        for slot in &mut self.envs {
+            slot.legal_bits = slot.game.legal_action_bits_with_nums(&REGISTRY_V2, nums);
+        }
+        Ok(())
+    }
+
+    /// Reset `fast_op_nums` back to `DEFAULT_FAST_OP_NUMS` and refresh all slots' `legal_bits`.
+    pub fn reset_fast_op_nums(&mut self) {
+        *self.fast_op_nums = DEFAULT_FAST_OP_NUMS;
+        let nums = &*self.fast_op_nums;
+        for slot in &mut self.envs {
+            slot.legal_bits = slot.game.legal_action_bits_with_nums(&REGISTRY_V2, nums);
+        }
     }
 
     #[inline]
@@ -833,6 +893,7 @@ impl RustBatchEnv {
         let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
+        let nums = &*self.fast_op_nums;
 
         let mut range_c = range.clone();
         match &mut out.obs {
@@ -862,7 +923,7 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -897,7 +958,7 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -931,6 +992,7 @@ impl RustBatchEnv {
         let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
+        let nums = &*self.fast_op_nums;
 
         let step_logic = |slot: &mut EnvSlot,
                           act_idx: usize,
@@ -962,9 +1024,9 @@ impl RustBatchEnv {
                 };
             let action = Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
 
-            let mut outcome = slot.game.step_rl(&REGISTRY_V2, action);
+            let mut outcome = slot.game.step_rl_with_nums(&REGISTRY_V2, nums, action);
             if !outcome.terminal {
-                slot.legal_bits = advance_forced_states(&mut slot.game);
+                slot.legal_bits = advance_forced_states_with_nums(&mut slot.game, nums);
                 if slot.game.state.is_terminal() {
                     outcome.terminal = true;
                     outcome.winner = slot.game.state.winner;
@@ -992,7 +1054,7 @@ impl RustBatchEnv {
                     0.0
                 };
                 *rew = term_r - phi_t;
-                slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
             } else {
                 let f_t = if shaping != 0.0 {
                     let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -1223,9 +1285,10 @@ impl RustBatchEnv {
                     *cr = slot.game.state.round;
                     *chp = calc_hp_diff(&slot.game.state)[0];
                     *cal = calc_char_alive_bits(&slot.game.state);
-                    slot.legal_bits = encode_observation_f32_mask(
+                    slot.legal_bits = encode_observation_f32_mask_with_bits(
                         &REGISTRY_V2,
                         &slot.game,
+                        slot.legal_bits,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
                         eq_out.try_into().unwrap(),
@@ -1252,6 +1315,7 @@ impl RustBatchEnv {
         let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
+        let nums = &*self.fast_op_nums;
 
         self.envs[range]
             .par_iter_mut()
@@ -1269,14 +1333,15 @@ impl RustBatchEnv {
                     ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
                     cal,
                 )| {
-                    slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                    slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     *cr = slot.game.state.round;
                     *chp = calc_hp_diff(&slot.game.state)[0];
                     *cal = calc_char_alive_bits(&slot.game.state);
-                    slot.legal_bits = encode_observation_f32_mask(
+                    slot.legal_bits = encode_observation_f32_mask_with_bits(
                         &REGISTRY_V2,
                         &slot.game,
+                        slot.legal_bits,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
                         eq_out.try_into().unwrap(),
@@ -1310,6 +1375,7 @@ impl RustBatchEnv {
         let mutate = self.mutate_ratio;
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
+        let nums = &*self.fast_op_nums;
 
         self.envs[range]
             .par_iter_mut()
@@ -1399,9 +1465,9 @@ impl RustBatchEnv {
                     let action =
                         Action::from_index(valid_idx, is_choose).unwrap_or(Action::DeclareEnd);
 
-                    let mut outcome = slot.game.step_rl(&REGISTRY_V2, action);
+                    let mut outcome = slot.game.step_rl_with_nums(&REGISTRY_V2, nums, action);
                     if !outcome.terminal {
-                        let _ = advance_forced_states(&mut slot.game);
+                        slot.legal_bits = advance_forced_states_with_nums(&mut slot.game, nums);
                         if slot.game.state.is_terminal() {
                             outcome.terminal = true;
                             outcome.winner = slot.game.state.winner;
@@ -1424,7 +1490,7 @@ impl RustBatchEnv {
                         };
                         // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
                         *rew = term_r - phi_t;
-                        slot.reset(pool, mix, mutate, focus_pool, focus_ratio);
+                        slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
                     } else {
                         let f_t = if shaping != 0.0 {
                             let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -1448,9 +1514,10 @@ impl RustBatchEnv {
                     *cr = slot.game.state.round;
                     *chp = calc_hp_diff(&slot.game.state)[0];
                     *cal = calc_char_alive_bits(&slot.game.state);
-                    slot.legal_bits = encode_observation_f32_mask(
+                    slot.legal_bits = encode_observation_f32_mask_with_bits(
                         &REGISTRY_V2,
                         &slot.game,
+                        slot.legal_bits,
                         a_out.try_into().unwrap(),
                         t_out.try_into().unwrap(),
                         eq_out.try_into().unwrap(),
@@ -1584,6 +1651,7 @@ impl RustBatchEnv {
         }
 
         let envs = &self.envs[..num_roots];
+        let nums = &*self.fast_op_nums;
 
         #[allow(clippy::too_many_arguments)]
         let write_pad = |root_actor: u8,
@@ -1786,11 +1854,17 @@ impl RustBatchEnv {
                                     let mut det_rng = MinStdRng::new(det_u32);
                                     scratch.determinize_for_observer(root_actor, &mut det_rng);
                                 }
-                                let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
+                                let mut res =
+                                    step_probe_action(scratch, nums, slot.legal_bits, a1_raw);
                                 if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
                                     (&res, actions2_i64)
                                 {
-                                    res = step_probe_action(scratch, *legal_bits, a2_slice[idx]);
+                                    res = step_probe_action(
+                                        scratch,
+                                        nums,
+                                        *legal_bits,
+                                        a2_slice[idx],
+                                    );
                                 }
                                 write_meta(
                                     &res,
@@ -1933,11 +2007,17 @@ impl RustBatchEnv {
                                     let mut det_rng = MinStdRng::new(det_u32);
                                     scratch.determinize_for_observer(root_actor, &mut det_rng);
                                 }
-                                let mut res = step_probe_action(scratch, slot.legal_bits, a1_raw);
+                                let mut res =
+                                    step_probe_action(scratch, nums, slot.legal_bits, a1_raw);
                                 if let (ProbeStepResult::Live { legal_bits }, Some(a2_slice)) =
                                     (&res, actions2_i64)
                                 {
-                                    res = step_probe_action(scratch, *legal_bits, a2_slice[idx]);
+                                    res = step_probe_action(
+                                        scratch,
+                                        nums,
+                                        *legal_bits,
+                                        a2_slice[idx],
+                                    );
                                 }
                                 write_meta(
                                     &res,

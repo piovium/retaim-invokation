@@ -155,7 +155,7 @@ pub mod skill_flag {
 #[derive(Clone, Copy, Debug)]
 pub struct CharDefV2 {
     pub official_id: OfficialId,
-    pub tags: u64,
+    pub tags: u128,
     pub max_health: i32,
     pub max_energy: i32,
     pub enabled_lunar_mask: u8,
@@ -180,14 +180,17 @@ pub struct CharDefV2 {
 pub struct EntityDefV2 {
     pub official_id: OfficialId,
     pub kind: EntityKind,
-    pub tags: u64,
+    pub tags: u128,
     pub listen_mask: u64,
     pub hand_listen_mask: u64,
     pub pile_listen_mask: u64,
-    pub flags: u8, // bit0=obtainable, bit1=disable_tuning, bit2=dispose_usage_zero, bit3=dispose_master_defeated, bit4=only_self_hci
+    pub flags: u8, // bit0=obtainable, bit1=disable_tuning, bit2=dispose_usage_zero, bit3=dispose_master_defeated, bit4=only_self_hci, bit7=deck_legal
     pub target_bank: u8,
     pub visible_var: VarId,
     pub associated_ext_idx: u8,
+    /// Compile-time `Constant-Q` 32 threat bucket (`0..32` for `DECK_LEGAL` cards, `255` otherwise).
+    /// Fits in existing struct alignment padding (zero size growth).
+    pub threat_bucket: u8,
     pub conflict_with: &'static [DefIdx],
     pub var_configs: &'static [VarConfig],
     pub skills: &'static [SkillIdx],
@@ -217,6 +220,8 @@ pub mod ent_flag {
     pub const CONFLICT_CROSS_CHAR: u8 = 1 << 5;
     /// Play-card target query targets an opponent zone (e.g., Send Off, Aedon).
     pub const OPP_TARGET: u8 = 1 << 6;
+    /// Share-code deck-legal action card (`493` cards in GI v7.3.0; distinct from `OBTAINABLE`).
+    pub const DECK_LEGAL: u8 = 1 << 7;
 }
 
 /// Static definition for the 12 global Extensions.

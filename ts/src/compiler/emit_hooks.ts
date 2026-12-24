@@ -653,12 +653,61 @@ function escapeRustStr(s: unknown): string {
   return JSON.stringify(String(s));
 }
 
+interface FastOpNumSlotMeta {
+  readonly ownerId: number;
+  readonly skillId: number;
+  readonly subId: number;
+  readonly hookIdx: number;
+  readonly opIdx: number;
+  readonly opName: string;
+  readonly defaultVal: number;
+}
+
+interface FastOpNumRecorder {
+  slots: FastOpNumSlotMeta[];
+  ownerId: number;
+  skillId: number;
+  subId: number;
+  hookIdx: number;
+  opIdx: number;
+  record(opName: string, rawVal: number): number;
+}
+
 /**
  * Compile a single FastOp instruction directly into zero-alloc Rust `ctx.*` calls!
+ * Scalar numeric magnitude/count literals are lifted into `FAST_OP_NUMS` for zero-recompile
+ * Suite 3 mock balance-patch evaluation (enum args stay static).
  */
-function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
+function compileFastOp(
+  opObj: FastOpIr,
+  tables: EmitTables,
+  numRec?: FastOpNumRecorder,
+  pureSlotsOut?: { op: string; slot: number }[],
+): string {
   const { op, args } = opObj;
   const { entIdToDef, customEventNameToId, varNameToId } = tables;
+
+  const liftI32 = (raw: number, opName = op): string => {
+    const val = Math.trunc(raw);
+    if (!numRec) return `${val}i32`;
+    const slot = numRec.record(opName, val);
+    pureSlotsOut?.push({ op: opName, slot });
+    return `ctx.fast_op_nums[${slot}]`;
+  };
+  const liftU8 = (raw: number, opName = op): string => {
+    const val = Math.trunc(raw);
+    if (!numRec) return `${val}u8`;
+    const slot = numRec.record(opName, val);
+    pureSlotsOut?.push({ op: opName, slot });
+    return `(ctx.fast_op_nums[${slot}].clamp(0, 255) as u8)`;
+  };
+  const liftUsize = (raw: number, opName = op): string => {
+    const val = Math.trunc(raw);
+    if (!numRec) return `${val}usize`;
+    const slot = numRec.record(opName, val);
+    pureSlotsOut?.push({ op: opName, slot });
+    return `(ctx.fast_op_nums[${slot}].max(0) as usize)`;
+  };
 
   const compileOptOverrides = (opt: unknown): string => {
     if (!isRecord(opt) || !isRecord(opt.overrideVariables)) {
@@ -668,7 +717,7 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
     for (const [k, v] of Object.entries(opt.overrideVariables)) {
       const vid = varNameToId.get(k);
       if (vid !== undefined && typeof v === "number") {
-        pairs.push(`(${vid}u8, ${Math.trunc(v)}i32)`);
+        pairs.push(`(${vid}u8, ${liftI32(v, `${op}:var:${k}`)})`);
       }
     }
     return pairs.length > 0 ? `&[${pairs.join(", ")}]` : "&[]";
@@ -722,14 +771,14 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
   switch (op) {
     case ":damage": {
       const dt = `DamageKind::from_u8(${Number(args[0]) || 0}u8)`;
-      const val = `${Math.trunc(Number(args[1]) || 0)}i32`;
+      const val = liftI32(Number(args[1]) || 0);
       if (args.length < 3 || args[2] === null || args[2] === undefined) {
         return `ctx.damage_default(${dt}, ${val});`;
       }
       return `{ let ts = ${compileTargetList(args[2])}; ctx.damage_targets(${dt}, ${val}, ts.as_slice()); }`;
     }
     case ":heal": {
-      const val = `${Math.trunc(Number(args[0]) || 0)}i32`;
+      const val = liftI32(Number(args[0]) || 0);
       const hk =
         isRecord(args[2]) && args[2].kind === "revive"
           ? "HealKind::Revive"
@@ -783,13 +832,13 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
     }
     case ":createPileCards": {
       const didx = resolveDef(args[0]);
-      const cnt = `${Math.trunc(Number(args[1]) || 1)}usize`;
+      const cnt = liftUsize(Number(args[1]) || 1);
       const strat = escapeRustStr(args[2] || "random");
       const who = compileWho(args[3]);
       return `ctx.create_pile_cards(${who}, ${didx}, ${cnt}, ${strat});`;
     }
     case ":drawCards": {
-      const cnt = `${Math.trunc(Number(args[0]) || 1)}usize`;
+      const cntRaw = Number(args[0]) || 1;
       const opt = args[1];
       if (isRecord(opt)) {
         const hasFilter =
@@ -821,14 +870,15 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
           if (opt.withAttachment != null) {
             pairs.push(`("withAttachment", HVal::Def(${Number(opt.withAttachment) || 0}u32))`);
           }
-          return `let _ = h_draw_cards(ctx, &HVal::Int(${Math.trunc(Number(args[0]) || 1)}i32), &HVal::Obj(vec![${pairs.join(", ")}]));`;
+          return `let _ = h_draw_cards(ctx, &HVal::Int(${liftI32(cntRaw)}), &HVal::Obj(vec![${pairs.join(", ")}]));`;
         }
       }
+      const cnt = liftUsize(cntRaw);
       const who = compileWho(opt);
       return `ctx.draw_cards(${who}, ${cnt});`;
     }
     case ":discardMaxCostHands": {
-      const cnt = `${Math.trunc(Number(args[0]) || 1)}usize`;
+      const cnt = liftUsize(Number(args[0]) || 1);
       const who = compileWho(args[1]);
       return `ctx.discard_max_cost_hands(${who}, ${cnt});`;
     }
@@ -839,18 +889,18 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
       return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.dispose(u, DisposeReason::Generic, false); } }`;
     }
     case ":consumeUsage": {
-      const amt = args.length > 0 ? Math.trunc(Number(args[0]) || 1) : 1;
-      return `ctx.consume_usage(ctx.self_uid, ${amt}i32);`;
+      const amt = liftI32(args.length > 0 ? Number(args[0]) || 1 : 1);
+      return `ctx.consume_usage(ctx.self_uid, ${amt});`;
     }
     case ":gainEnergy": {
-      const amt = `${Math.trunc(Number(args[0]) || 1)}i32`;
+      const amt = liftI32(Number(args[0]) || 1);
       if (args.length < 2 || !args[1]) {
         return `{ let act = ctx.state.players[ctx.self_who as usize].active_char_uid; ctx.gain_energy(act, ${amt}); }`;
       }
       return `{ let ts = ${compileTargetList(args[1])}; for &u in ts.iter() { ctx.gain_energy(u, ${amt}); } }`;
     }
     case ":increaseMaxHealth": {
-      const amt = `${Math.trunc(Number(args[0]) || 1)}i32`;
+      const amt = liftI32(Number(args[0]) || 1);
       if (args.length < 2 || !args[1]) {
         return `{ let act = ctx.state.players[ctx.self_who as usize].active_char_uid; ctx.increase_max_health(act, ${amt}); }`;
       }
@@ -876,7 +926,7 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
       return `{ let ts = ${compileTargetList(args[0])}; if let Some(&u) = ts.as_slice().first() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.switch_active(w, u, None, None, true); } } }`;
     }
     case ":generateDice": {
-      const cnt = `${Math.trunc(Number(args[1]) || 1)}u8`;
+      const cnt = liftU8(Number(args[1]) || 1);
       const who = compileWho(args[2]);
       if (args[0] === "randomElement") {
         const incOmni = Boolean(isRecord(args[2]) && args[2].randomIncludeOmni);
@@ -890,21 +940,21 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
     }
     case ":convertDice": {
       const dk = `DiceKind::from_u8(${Number(args[0]) || 8}u8)`;
-      const cnt = args[1] === "all" ? "u8::MAX" : `${Math.trunc(Number(args[1]) || 1)}u8`;
+      const cnt = args[1] === "all" ? "u8::MAX" : liftU8(Number(args[1]) || 1);
       const who = compileWho(args[2]);
       return `ctx.convert_dice(${who}, ${dk}, ${cnt});`;
     }
     case ":gainNightsoul": {
-      const amt = args.length >= 2 ? Math.trunc(Number(args[1]) || 1) : 1;
-      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.gain_nightsoul(u, ${amt}i32); } }`;
+      const amt = liftI32(args.length >= 2 ? Number(args[1]) || 1 : 1);
+      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.gain_nightsoul(u, ${amt}); } }`;
     }
     case ":consumeNightsoul": {
-      const amt = args.length >= 2 ? Math.trunc(Number(args[1]) || 1) : 1;
-      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.consume_nightsoul(u, ${amt}i32); } }`;
+      const amt = liftI32(args.length >= 2 ? Number(args[1]) || 1 : 1);
+      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.consume_nightsoul(u, ${amt}); } }`;
     }
     case ":attachCostReduction": {
-      const amt = args.length >= 2 ? Math.trunc(Number(args[1]) || 1) : 1;
-      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.attach_cost_reduction(u, ${amt}i32); } }`;
+      const amt = liftI32(args.length >= 2 ? Number(args[1]) || 1 : 1);
+      return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.attach_cost_reduction(u, ${amt}); } }`;
     }
     case ":selectAndCreateHandCard": {
       const defs = Array.isArray(args[0]) ? args[0].map((x) => `${Number(x)}u32`).join(", ") : "";
@@ -940,13 +990,13 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
     case ":triggerEndPhaseSkill":
       return `{ let ts = ${compileTargetList(args[0])}; for &u in ts.iter() { ctx.enqueue_trigger_end_phase_skill(u); } }`;
     case ":rerollDice":
-      return `ctx.enqueue_reroll(ctx.self_who, ${Math.trunc(Number(args[0]) || 1)}u8);`;
+      return `ctx.enqueue_reroll(ctx.self_who, ${liftU8(Number(args[0]) || 1)});`;
     case ":switchCards":
       return `ctx.enqueue_switch_hands(ctx.self_who);`;
     case ":eventBoundary":
       return `ctx.settle_boundary();`;
     case ":immune":
-      return `ctx.immune(${Math.trunc(Number(args[0]) || 1)}i32);`;
+      return `ctx.immune(${liftI32(Number(args[0]) || 1)});`;
     case ":abortPreview":
       return `ctx.abort_preview();`;
     case ":continueNextTurn":
@@ -962,13 +1012,13 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
       return `ctx.handle_custom_event_inline(${cid}u8, ctx.self_uid, CustomArgV2::None);`;
     }
     case ":e.increaseDamage":
-      return `ctx.e_increase_damage(${Math.trunc(Number(args[0]) || 0)}i32);`;
+      return `ctx.e_increase_damage(${liftI32(Number(args[0]) || 0)});`;
     case ":e.decreaseDamage":
-      return `ctx.e_decrease_damage(${Math.trunc(Number(args[0]) || 0)}i32);`;
+      return `ctx.e_decrease_damage(${liftI32(Number(args[0]) || 0)});`;
     case ":e.multiplyDamage":
-      return `ctx.e_multiply_damage(${Math.trunc(Number(args[0]) || 2)}i32);`;
+      return `ctx.e_multiply_damage(${liftI32(Number(args[0]) || 2)});`;
     case ":e.divideDamage":
-      return `ctx.e_divide_damage(${Math.trunc(Number(args[0]) || 2)}i32);`;
+      return `ctx.e_divide_damage(${liftI32(Number(args[0]) || 2)});`;
     case ":e.changeDamageType":
       return `ctx.e_change_damage_type(DamageKind::from_u8(${Number(args[0]) || 0}u8));`;
     case ":e.cancel":
@@ -980,17 +1030,17 @@ function compileFastOp(opObj: FastOpIr, tables: EmitTables): string {
     case ":e.setFastAction":
       return `ctx.e_set_fast_action();`;
     case ":e.deductOmniCost":
-      return `ctx.e_deduct_omni_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+      return `ctx.e_deduct_omni_cost(${liftU8(Number(args[0]) || 1)});`;
     case ":e.deductVoidCost":
-      return `ctx.e_deduct_void_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+      return `ctx.e_deduct_void_cost(${liftU8(Number(args[0]) || 1)});`;
     case ":e.deductCost":
-      return `ctx.e_deduct_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+      return `ctx.e_deduct_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${liftU8(Number(args[1]) || 1)});`;
     case ":e.addCost":
-      return `ctx.e_add_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+      return `ctx.e_add_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${liftU8(Number(args[1]) || 1)});`;
     case ":e.fixDice":
-      return `ctx.e_fix_dice(DiceKind::from_u8(${Number(args[0]) || 8}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+      return `ctx.e_fix_dice(DiceKind::from_u8(${Number(args[0]) || 8}u8), ${liftU8(Number(args[1]) || 1)});`;
     case ":e.addRerollCount":
-      return `ctx.e_add_reroll_count(${Math.trunc(Number(args[0]) || 1)}u8);`;
+      return `ctx.e_add_reroll_count(${liftU8(Number(args[0]) || 1)});`;
     default:
       throw new Error(`Unhandled FastOp: ${op}`);
   }
@@ -3014,6 +3064,28 @@ export function emitHooksAndFilters(
   const stagedHooksByEntId = new Map<number, number[]>();
   const pureRoModifySkillKeys = new Set<string>();
   const pureModifyByBody = new Map<string, number[]>();
+  const pureModifyIndividualArms: string[] = [];
+  const numRec: FastOpNumRecorder = {
+    slots: [],
+    ownerId: 0,
+    skillId: 0,
+    subId: 0,
+    hookIdx: 0,
+    opIdx: 0,
+    record(opName: string, rawVal: number): number {
+      const slot = this.slots.length;
+      this.slots.push({
+        ownerId: this.ownerId,
+        skillId: this.skillId,
+        subId: this.subId,
+        hookIdx: this.hookIdx,
+        opIdx: this.opIdx,
+        opName,
+        defaultVal: rawVal,
+      });
+      return slot;
+    },
+  };
 
   const MODIFY_ACTION_TRIGGERS = new Set<string>([
     "modifyAction0",
@@ -3023,32 +3095,55 @@ export function emitHooksAndFilters(
     "modifyAction4",
   ]);
 
-  const compilePureModifyOp = (opObj: FastOpIr): string | null => {
+  const compilePureModifyOp = (opObj: FastOpIr, numSlot?: number): string | null => {
     const { op, args } = opObj;
+    const u8Expr = (fallback: number): string =>
+      numSlot !== undefined
+        ? `(nums[${numSlot}].clamp(0, 255) as u8)`
+        : `${Math.trunc(fallback)}u8`;
     switch (op) {
       case ":e.setFastAction":
         return `arg.set_fast_action();`;
       case ":e.deductOmniCost":
-        return `arg.deduct_omni_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+        return `arg.deduct_omni_cost(${u8Expr(Number(args[0]) || 1)});`;
       case ":e.deductVoidCost":
-        return `arg.deduct_void_cost(${Math.trunc(Number(args[0]) || 1)}u8);`;
+        return `arg.deduct_void_cost(${u8Expr(Number(args[0]) || 1)});`;
       case ":e.deductCost":
-        return `arg.deduct_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+        return `arg.deduct_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${u8Expr(Number(args[1]) || 1)});`;
       case ":e.addCost":
-        return `arg.add_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${Math.trunc(Number(args[1]) || 1)}u8);`;
+        return `arg.add_cost(DiceKind::from_u8(${Number(args[0]) || 0}u8), ${u8Expr(Number(args[1]) || 1)});`;
       default:
         return null;
     }
   };
 
-  const compileHookObj = (hook: HookIr, ownerId: number, isExtMutate = false): number => {
+  const compileHookObj = (
+    hook: HookIr,
+    ownerId: number,
+    isExtMutate = false,
+    skillId = 0,
+    subId = 0,
+  ): { idx: number; pureSlotsByOp: (number | undefined)[] } => {
     const idx = hookEntries.length;
     const ownerExtIdx = extIdxByOwnerId.get(ownerId) ?? 255;
     const ownerSnippetId = snippetIdByOwnerId.get(ownerId) ?? 65535;
+    const pureSlotsByOp: (number | undefined)[] = [];
 
     let bodyCode = "";
     if (hook.classification === "FastOp" && Array.isArray(hook.ops)) {
-      bodyCode = hook.ops.map((o) => compileFastOp(o, tables)).join("\n    ");
+      numRec.ownerId = ownerId;
+      numRec.skillId = skillId;
+      numRec.subId = subId;
+      numRec.hookIdx = idx;
+      bodyCode = hook.ops
+        .map((o, opIdx) => {
+          numRec.opIdx = opIdx;
+          const recorded: { op: string; slot: number }[] = [];
+          const stmt = compileFastOp(o, tables, numRec, recorded);
+          pureSlotsByOp.push(recorded[0]?.slot);
+          return stmt;
+        })
+        .join("\n    ");
     } else if (hook.ast) {
       let astNode: AstNode | AstNode[] = hook.ast;
       let extParamName: string | null = null;
@@ -3081,7 +3176,7 @@ export function emitHooksAndFilters(
       }
     }
     hookEntries.push({ idx, bodyCode });
-    return idx;
+    return { idx, pureSlotsByOp };
   };
 
   for (const sk of skills) {
@@ -3089,7 +3184,13 @@ export function emitHooksAndFilters(
       continue;
     }
     const isExtMut = sk.origin?.astKind === "extensionMutate";
-    const hidx = compileHookObj(sk.hook, sk.mainId, isExtMut);
+    const { idx: hidx, pureSlotsByOp } = compileHookObj(
+      sk.hook,
+      sk.mainId,
+      isExtMut,
+      sk.mainId,
+      sk.subId,
+    );
     const skKey = `${sk.mainId}.${sk.subId}`;
     hookIdxBySkillKey.set(skKey, hidx);
 
@@ -3102,15 +3203,24 @@ export function emitHooksAndFilters(
       Array.isArray(sk.hook.ops) &&
       sk.hook.ops.length > 0
     ) {
-      const pureStmts = sk.hook.ops.map(compilePureModifyOp);
+      const pureStmts = sk.hook.ops.map((o, opIdx) =>
+        compilePureModifyOp(o, pureSlotsByOp[opIdx]),
+      );
       if (pureStmts.every((s): s is string => s !== null)) {
         const body = pureStmts.join(" ");
         pureRoModifySkillKeys.add(skKey);
-        const list = pureModifyByBody.get(body);
-        if (list) {
-          list.push(hidx);
+        const hasNumSlot = pureSlotsByOp.some((s) => s !== undefined);
+        if (hasNumSlot) {
+          // NEVER merge numeric pure-RO ModifyAction hooks into one arm: each hook references
+          // its own `nums[SLOT]` so Suite 3 mock patches mutate ONLY the targeted card/skill!
+          pureModifyIndividualArms.push(`        ${hidx} => { ${body} true }`);
         } else {
-          pureModifyByBody.set(body, [hidx]);
+          const list = pureModifyByBody.get(body);
+          if (list) {
+            list.push(hidx);
+          } else {
+            pureModifyByBody.set(body, [hidx]);
+          }
         }
       }
     }
@@ -3118,7 +3228,7 @@ export function emitHooksAndFilters(
 
   for (const e of allEnts) {
     if (e.stagedHooks && e.stagedHooks.length > 0) {
-      const idxs = e.stagedHooks.map((sh) => compileHookObj(sh, e.id, false));
+      const idxs = e.stagedHooks.map((sh) => compileHookObj(sh, e.id, false, e.id, 0).idx);
       stagedHooksByEntId.set(e.id, idxs);
     }
   }
@@ -3182,8 +3292,24 @@ export function emitHooksAndFilters(
     (sn) => `        ${sn.id} => snippet_${sn.id}(ctx),`,
   );
 
-  const pureModifyArms = [...pureModifyByBody.entries()].map(
-    ([body, idxs]) => `        ${idxs.join(" | ")} => { ${body} true }`,
+  const pureModifyArms = [
+    ...pureModifyIndividualArms,
+    ...[...pureModifyByBody.entries()].map(
+      ([body, idxs]) => `        ${idxs.join(" | ")} => { ${body} true }`,
+    ),
+  ];
+
+  const defaultFastOpNumLines: string[] = [];
+  for (let i = 0; i < numRec.slots.length; i += 16) {
+    const chunk = numRec.slots
+      .slice(i, i + 16)
+      .map((s) => `${s.defaultVal}`)
+      .join(", ");
+    defaultFastOpNumLines.push(`    ${chunk},`);
+  }
+  const fastOpMetaLines = numRec.slots.map(
+    (s) =>
+      `    FastOpNumSlot { owner_id: ${s.ownerId}, skill_id: ${s.skillId}, sub_id: ${s.subId}, hook_idx: ${s.hookIdx}, op_idx: ${s.opIdx}, op_name: ${escapeRustStr(s.opName)}, default_val: ${s.defaultVal} },`,
   );
 
   const hooksIndexLines = [
@@ -3198,6 +3324,28 @@ export function emitHooksAndFilters(
     `use crate::v2::query_rt::*;`,
     `use crate::v2::types::*;`,
     "",
+    `pub const FAST_OP_NUMS_LEN: usize = ${numRec.slots.length};`,
+    `pub type FastOpNums = [i32; FAST_OP_NUMS_LEN];`,
+    "",
+    `#[derive(Clone, Copy, Debug, PartialEq, Eq)]`,
+    `pub struct FastOpNumSlot {`,
+    `    pub owner_id: OfficialId,`,
+    `    pub skill_id: OfficialId,`,
+    `    pub sub_id: u8,`,
+    `    pub hook_idx: HookIdx,`,
+    `    pub op_idx: u8,`,
+    `    pub op_name: &'static str,`,
+    `    pub default_val: i32,`,
+    `}`,
+    "",
+    `pub static DEFAULT_FAST_OP_NUMS: FastOpNums = [`,
+    ...defaultFastOpNumLines,
+    `];`,
+    "",
+    `pub static FAST_OP_NUM_SLOTS: &[FastOpNumSlot] = &[`,
+    ...fastOpMetaLines,
+    `];`,
+    "",
     `pub fn run_compiled_hook(ctx: &mut EngineCtx<'_>, hook_idx: HookIdx) {`,
     `    match hook_idx {`,
     ...hookDispatchArms,
@@ -3207,7 +3355,7 @@ export function emitHooksAndFilters(
     "",
     `/// AOT-verified zero-copy fast path for pure-RO \`ModifyAction\` hooks (mutates \`arg\` only).`,
     `#[inline]`,
-    `pub fn run_pure_modify_action(hook_idx: HookIdx, arg: &mut ModifyActionArg) -> bool {`,
+    `pub fn run_pure_modify_action(hook_idx: HookIdx, nums: &FastOpNums, arg: &mut ModifyActionArg) -> bool {`,
     `    match hook_idx {`,
     ...pureModifyArms,
     `        _ => false,`,
@@ -3227,7 +3375,7 @@ export function emitHooksAndFilters(
   fs.writeFileSync(path.join(outDir, "hooks.rs"), hooksIndexLines.join("\n"));
 
   console.log(
-    `Emitted AOT filters & hooks: ${filterFns.length} filters, ${hookEntries.length} hooks across ${NUM_SHARDS} shards (${pureRoModifySkillKeys.size} pure-RO ModifyAction), ${snippets.length} snippets, ${constFns.length} constants.`,
+    `Emitted AOT filters & hooks: ${filterFns.length} filters, ${hookEntries.length} hooks across ${NUM_SHARDS} shards (${pureRoModifySkillKeys.size} pure-RO ModifyAction, ${numRec.slots.length} FAST_OP_NUMS slots = ${(numRec.slots.length * 4 / 1024).toFixed(2)} KiB), ${snippets.length} snippets, ${constFns.length} constants.`,
   );
 
   return { filterIdxBySkillKey, hookIdxBySkillKey, stagedHooksByEntId, pureRoModifySkillKeys };

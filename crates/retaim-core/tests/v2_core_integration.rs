@@ -291,6 +291,7 @@ fn swap_player_hand_cards_keeps_pile_attachments_with_owner() {
     let mut batch = EventBatchV2::default();
     let mut ctx = EngineCtx {
         reg,
+        fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
         state: &mut g.state,
         batch: &mut batch,
         skill_ref: SkillRef::default(),
@@ -407,6 +408,7 @@ fn azhdaha_first_swirlable_type_and_flying_squad_dispose_area_work() {
     };
     let mut ctx = EngineCtx {
         reg,
+        fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
         state: &mut g.state,
         batch: &mut batch,
         skill_ref: SkillRef::default(),
@@ -626,4 +628,165 @@ fn from_shadow_init_actives_who1_prompts_p0_without_slot0_hardcode() {
     assert_eq!(g_known.state.phase, PhaseKind::Roll);
     assert_eq!(g_known.state.players[0].active_slot(), Some(2));
     assert_eq!(g_known.state.players[1].active_slot(), Some(1));
+}
+
+#[test]
+fn m2_1_deck_legal_constant_q_pk8_vocab_prefix_and_fast_op_nums() {
+    use retaim_core::deck_pool::is_obtainable_action_card;
+    use retaim_core::encoder::{
+        PK8_IS_ZERO_VAR_STATIC_EQUIP, TOTAL_LUT_BYTES, VOCAB_ACTIVE_LEN, VOCAB_PREFIX_HASH,
+        compute_vocab_prefix_hash, entity_pk8, threat_bucket_for_def,
+    };
+    use retaim_core::generated_share_ids::official_to_share_id;
+    use retaim_core::v2::defs::ent_flag;
+    use retaim_core::v2::generated::hooks::{DEFAULT_FAST_OP_NUMS, FAST_OP_NUM_SLOTS};
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_core::v2::types::{DiceKind, EntityKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    assert_eq!(TOTAL_LUT_BYTES, 20_805);
+
+    // 1. DECK_LEGAL exact count == 493 and matches share_id.json for action cards.
+    let mut deck_legal_count = 0usize;
+    let mut bucket_counts = [0usize; 32];
+    let mut zero_var_equip_count = 0usize;
+    for (didx, ed) in reg.entities.iter().enumerate() {
+        let is_legal = (ed.flags & ent_flag::DECK_LEGAL) != 0;
+        let is_share_action = matches!(
+            ed.kind,
+            EntityKind::EventCard | EntityKind::Support | EntityKind::Equipment
+        ) && official_to_share_id(ed.official_id).is_some();
+        assert_eq!(
+            is_legal, is_share_action,
+            "DECK_LEGAL mismatch for entity {}",
+            ed.official_id
+        );
+        assert_eq!(is_obtainable_action_card(ed), is_legal);
+
+        let tb = threat_bucket_for_def(reg, didx as u16);
+        if is_legal {
+            deck_legal_count += 1;
+            assert!(
+                ed.threat_bucket < 32,
+                "deck-legal entity {} missing threat_bucket",
+                ed.official_id
+            );
+            assert_eq!(tb, Some(usize::from(ed.threat_bucket)));
+            bucket_counts[usize::from(ed.threat_bucket)] += 1;
+        } else {
+            assert_eq!(
+                tb, None,
+                "non-deck-legal {} must return None",
+                ed.official_id
+            );
+        }
+
+        if (entity_pk8(reg, didx as u16) & PK8_IS_ZERO_VAR_STATIC_EQUIP) != 0 {
+            zero_var_equip_count += 1;
+        }
+    }
+    assert_eq!(deck_legal_count, 493);
+    assert_eq!(zero_var_equip_count, 118);
+
+    // 2. Constant-Q 32 buckets: 0 dead buckets and Shannon entropy >= 4.7 bits.
+    let dead = bucket_counts.iter().filter(|&&c| c == 0).count();
+    assert_eq!(
+        dead, 0,
+        "expected 0 dead Constant-Q buckets: {bucket_counts:?}"
+    );
+    let total = deck_legal_count as f64;
+    let entropy: f64 = bucket_counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = (c as f64) / total;
+            -p * p.log2()
+        })
+        .sum();
+    assert!(
+        entropy >= 4.7,
+        "expected Constant-Q Shannon entropy >= 4.7, got {entropy:.4}"
+    );
+
+    // 3. vocab_prefix_hash matches embedded constant.
+    assert_eq!(
+        compute_vocab_prefix_hash(reg, VOCAB_ACTIVE_LEN),
+        Some(VOCAB_PREFIX_HASH)
+    );
+
+    // 4. Live FastOpNums override changes skill :damage by exactly +3 HP.
+    let slot_idx = FAST_OP_NUM_SLOTS
+        .iter()
+        .position(|s| s.skill_id == 13011 && s.op_name == ":damage" && s.sub_id == 0)
+        .expect("Diluc normal attack 13011 :damage FastOpNumSlot");
+    let skill_id = FAST_OP_NUM_SLOTS[slot_idx].skill_id;
+    let skill_pos = reg.characters[reg.find_char(1301).expect("Diluc") as usize]
+        .all_skills
+        .iter()
+        .enumerate()
+        .find(|&(_, &si)| reg.skills[usize::from(si)].official_id == skill_id)
+        .map(|(idx, _)| idx as u8)
+        .expect("skill slot index on Diluc");
+
+    let cards = [332001u32; 30];
+    let cfg = GameConfigV2 {
+        host_who: 0,
+        ..GameConfigV2::default()
+    };
+    let mut base_g = GameV2::new_game(
+        reg,
+        [1301, 1103, 1501],
+        &cards,
+        [1201, 1401, 1601],
+        &cards,
+        cfg,
+        77,
+    )
+    .expect("game");
+    base_g.step_rl(reg, Action::SwitchHands(0));
+    base_g.step_rl(reg, Action::SwitchHands(0));
+    base_g.step_rl(reg, Action::ChooseActive(0));
+    base_g.step_rl(reg, Action::ChooseActive(0));
+    base_g.step_rl(reg, Action::RerollPreset(0));
+    base_g.step_rl(reg, Action::RerollPreset(0));
+    assert_eq!(base_g.state.waiting, WaitingV2::Action { who: 0 });
+    base_g.state.players[0].dice = retaim_core::v2::state::DicePoolV2::EMPTY;
+    base_g.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    base_g.state.players[0].characters[0].energy = 3;
+
+    let mut patched_nums = DEFAULT_FAST_OP_NUMS;
+    patched_nums[slot_idx] += 3;
+    let mut patched_g = base_g;
+    let opp_hp_before = base_g.state.players[1].characters[0].hp;
+
+    base_g
+        .step_with_nums(
+            reg,
+            &DEFAULT_FAST_OP_NUMS,
+            retaim_core::v2::state::CoreActionV2::UseSkill {
+                skill_slot: skill_pos,
+                target_uid: Uid::NONE,
+                used_dice: None,
+            },
+        )
+        .expect("base skill");
+    patched_g
+        .step_with_nums(
+            reg,
+            &patched_nums,
+            retaim_core::v2::state::CoreActionV2::UseSkill {
+                skill_slot: skill_pos,
+                target_uid: Uid::NONE,
+                used_dice: None,
+            },
+        )
+        .expect("patched skill");
+
+    let base_dmg = opp_hp_before - base_g.state.players[1].characters[0].hp;
+    let patched_dmg = opp_hp_before - patched_g.state.players[1].characters[0].hp;
+    assert_eq!(
+        patched_dmg - base_dmg,
+        3,
+        "FastOpNums override must increase skill damage by +3 (base={base_dmg}, patched={patched_dmg})"
+    );
 }

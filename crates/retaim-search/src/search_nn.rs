@@ -1896,8 +1896,8 @@ impl OppLegalCardPool {
 
         let mut team_char_ids = [0u32; 3];
         let mut elem_counts = [0u8; 8];
-        let mut weapon_mask = 0u64;
-        let mut team_tags = [0u64; 3];
+        let mut weapon_mask = 0u128;
+        let mut team_tags = [0u128; 3];
         for (i, ch) in p_opp.characters.iter().enumerate() {
             // Prefer immutable starting character official ID (preserved across mid-game form
             // changes such as Furina/Skirk/Signora/Azhdaha) so deck-legality & template lookup
@@ -3802,7 +3802,7 @@ fn perm_fodder_fudge_key(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     hc: &CardInst,
-) -> Option<(u8, u64, u8, bool)> {
+) -> Option<(u8, u128, u8, bool)> {
     if SemanticMoveKey::hand_card_att_sig(p, hc.uid) != 0 {
         return None;
     }
@@ -4199,7 +4199,7 @@ impl<'a> LethalSolverCtx<'a> {
         // consecutive pure-tune POR (`>= prev`) 100% monotone and sound.
         let mut tune_cands: [(usize, DefIdx, u16, usize); MAX_HANDS] = [(0, 0, 0, 0); MAX_HANDS];
         let mut n_tune_cands = 0usize;
-        let mut seen_fodder: [(u8, u64, u8, bool); MAX_HANDS] = [(0, 0, 0, false); MAX_HANDS];
+        let mut seen_fodder: [(u8, u128, u8, bool); MAX_HANDS] = [(0, 0, 0, false); MAX_HANDS];
         let mut n_seen_fodder = 0usize;
         let mut por_pruned = false;
         let mut local_hit_depth_limit = false;

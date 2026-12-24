@@ -16,7 +16,7 @@ use crate::v2::types::*;
 
 #[inline(never)]
 pub fn hook_0(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(2i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[0]);
     ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
@@ -29,12 +29,12 @@ pub fn hook_16(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_24(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[9]);
 }
 #[inline(never)]
 pub fn hook_32(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 1i32, ts.as_slice()); }
-    ctx.damage_default(DamageKind::from_u8(1u8), 2i32);
+    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[16], ts.as_slice()); }
+    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[17]);
     ctx.insert_entity_on_stage(33u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
@@ -87,21 +87,21 @@ let _ = { let us = (HVal::Uid(ctx.self_uid)).to_uids(); for u in us { ctx.gain_e
 }
 #[inline(never)]
 pub fn hook_56(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[31]);
 }
 #[inline(never)]
 pub fn hook_64(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(1u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[39]);
     ctx.insert_entity_on_stage(58u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_72(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(1u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[42]);
     ctx.insert_entity_on_stage(62u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_80(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[46]);
 }
 #[inline(never)]
 pub fn hook_88(ctx: &mut EngineCtx<'_>) {
@@ -109,7 +109,7 @@ pub fn hook_88(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_96(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(52, &[]); ctx.heal_targets(4i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(52, &[]); ctx.heal_targets(ctx.fast_op_nums[56], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_104(ctx: &mut EngineCtx<'_>) {
@@ -134,7 +134,7 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_112(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[63]);
 }
 #[inline(never)]
 pub fn hook_120(ctx: &mut EngineCtx<'_>) {
@@ -168,9 +168,9 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_128(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 1i32, ts.as_slice()); }
-    ctx.damage_default(DamageKind::from_u8(2u8), 2i32);
-    ctx.insert_entity_on_stage(110u16, ctx.self_who, Uid::NONE, &[(129u8, 2i32)], false);
+    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[73], ts.as_slice()); }
+    ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[74]);
+    ctx.insert_entity_on_stage(110u16, ctx.self_who, Uid::NONE, &[(129u8, ctx.fast_op_nums[75])], false);
 }
 #[inline(never)]
 pub fn hook_136(ctx: &mut EngineCtx<'_>) {
@@ -210,7 +210,7 @@ let _ = { let _dt = DamageKind::from_u8((HVal::Int(2i32)).as_i32() as u8); let _
 }
 #[inline(never)]
 pub fn hook_160(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[91]);
 }
 #[inline(never)]
 pub fn hook_168(ctx: &mut EngineCtx<'_>) {
@@ -258,7 +258,7 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_184(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[108]);
 }
 #[inline(never)]
 pub fn hook_192(ctx: &mut EngineCtx<'_>) {
@@ -325,7 +325,7 @@ let _ = { let us = ({ let l = ctx.query(158, &[]); l.as_slice().first().copied()
 }
 #[inline(never)]
 pub fn hook_232(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[130]);
 }
 #[inline(never)]
 pub fn hook_240(ctx: &mut EngineCtx<'_>) {
@@ -335,12 +335,12 @@ pub fn hook_240(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_248(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[141]);
     ctx.insert_entity_on_stage(196u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_256(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[144]);
     { let ts = ctx.query(181, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(203u16, w, u, &[], false); } } }
 }
 #[inline(never)]
@@ -350,7 +350,7 @@ pub fn hook_264(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_272(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[151]);
 }
 #[inline(never)]
 pub fn hook_280(ctx: &mut EngineCtx<'_>) {
@@ -371,17 +371,17 @@ pub fn hook_288(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_296(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 2i32, ts.as_slice()); }
-    ctx.damage_default(DamageKind::from_u8(4u8), 6i32);
+    { let ts = ctx.query(184, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[161], ts.as_slice()); }
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[162]);
 }
 #[inline(never)]
 pub fn hook_304(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 3i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[167]);
     { let ts = ctx.query(182, &[]); if let Some(&u) = ts.as_slice().first() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.switch_active(w, u, None, None, true); } } }
 }
 #[inline(never)]
 pub fn hook_312(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[173]);
 }
 #[inline(never)]
 pub fn hook_320(ctx: &mut EngineCtx<'_>) {
@@ -459,30 +459,30 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_336(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[190]);
 }
 #[inline(never)]
 pub fn hook_344(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[194]);
 }
 #[inline(never)]
 pub fn hook_352(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 3i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[199]);
     ctx.insert_entity_on_stage(288u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_360(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(6u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(6u8), ctx.fast_op_nums[203]);
 }
 #[inline(never)]
 pub fn hook_368(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(6u8), 3i32);
+    ctx.damage_default(DamageKind::from_u8(6u8), ctx.fast_op_nums[210]);
     ctx.insert_entity_on_stage(301u16, ctx.self_who, Uid::NONE, &[], false);
     ctx.insert_entity_on_stage(302u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_376(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[216]);
 }
 #[inline(never)]
 pub fn hook_384(ctx: &mut EngineCtx<'_>) {
@@ -490,24 +490,24 @@ pub fn hook_384(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_392(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[228]);
 }
 #[inline(never)]
 pub fn hook_400(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[230]);
 }
 #[inline(never)]
 pub fn hook_408(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[238]);
 }
 #[inline(never)]
 pub fn hook_416(ctx: &mut EngineCtx<'_>) {
     { let ts = ctx.query(167, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(353u16, w, u, &[], false); } } }
-    ctx.damage_default(DamageKind::from_u8(7u8), 3i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[245]);
 }
 #[inline(never)]
 pub fn hook_424(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[250]);
 }
 #[inline(never)]
 pub fn hook_432(ctx: &mut EngineCtx<'_>) {
@@ -534,11 +534,11 @@ pub fn hook_432(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_440(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[261]);
 }
 #[inline(never)]
 pub fn hook_448(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 4i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[263]);
 }
 #[inline(never)]
 pub fn hook_456(ctx: &mut EngineCtx<'_>) {
@@ -651,7 +651,7 @@ pub fn hook_480(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_488(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(2u8), 4i32);
+    ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[286]);
     ctx.create_hand_card(ctx.self_who, 414u16, false);
 }
 #[inline(never)]
@@ -707,15 +707,15 @@ pub fn hook_520(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_528(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[304]);
 }
 #[inline(never)]
 pub fn hook_536(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[306]);
 }
 #[inline(never)]
 pub fn hook_544(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[312]);
     ctx.insert_entity_on_stage(446u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
@@ -739,17 +739,17 @@ let _ = { let r = { let l = ctx.query(48, &[]); l.as_slice().first().copied().ma
 }
 #[inline(never)]
 pub fn hook_568(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[326]);
     { let ts = ctx.query(181, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(461u16, w, u, &[], false); } } }
 }
 #[inline(never)]
 pub fn hook_576(ctx: &mut EngineCtx<'_>) {
-    ctx.create_pile_cards(ctx.self_who, 453u16, 6usize, "spaceAround");
+    ctx.create_pile_cards(ctx.self_who, 453u16, (ctx.fast_op_nums[332].max(0) as usize), "spaceAround");
 }
 #[inline(never)]
 pub fn hook_584(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 3i32);
-    ctx.discard_max_cost_hands(ctx.self_who, 1usize);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[340]);
+    ctx.discard_max_cost_hands(ctx.self_who, (ctx.fast_op_nums[341].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_592(ctx: &mut EngineCtx<'_>) {
@@ -793,7 +793,7 @@ pub fn hook_608(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_616(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 4i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[370]);
 }
 #[inline(never)]
 pub fn hook_624(ctx: &mut EngineCtx<'_>) {
@@ -803,20 +803,20 @@ pub fn hook_624(ctx: &mut EngineCtx<'_>) {
 #[inline(never)]
 pub fn hook_632(ctx: &mut EngineCtx<'_>) {
     { let ts = ctx.query(181, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(496u16, w, u, &[], false); } } }
-    ctx.damage_default(DamageKind::from_u8(3u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(3u8), ctx.fast_op_nums[381]);
 }
 #[inline(never)]
 pub fn hook_640(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(1u8), 1i32);
-    { let ts = ctx.query(146, &[]); ctx.heal_targets(2i32, ts.as_slice(), HealKind::Normal); }
+    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[390]);
+    { let ts = ctx.query(146, &[]); ctx.heal_targets(ctx.fast_op_nums[391], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_648(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[395]);
 }
 #[inline(never)]
 pub fn hook_656(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(1u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[399]);
 }
 #[inline(never)]
 pub fn hook_664(ctx: &mut EngineCtx<'_>) {
@@ -844,11 +844,11 @@ let _ = { ctx.dispose(ctx.self_uid, DisposeReason::Generic, false); HVal::Null }
 }
 #[inline(never)]
 pub fn hook_680(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(210, &[]); ctx.damage_targets(DamageKind::from_u8(1u8), 1i32, ts.as_slice()); }
+    { let ts = ctx.query(210, &[]); ctx.damage_targets(DamageKind::from_u8(1u8), ctx.fast_op_nums[413], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_688(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[419].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_696(ctx: &mut EngineCtx<'_>) {
@@ -861,20 +861,20 @@ pub fn hook_696(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_704(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(2i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[425]);
 }
 #[inline(never)]
 pub fn hook_712(ctx: &mut EngineCtx<'_>) {
-    ctx.e_multiply_damage(2i32);
+    ctx.e_multiply_damage(ctx.fast_op_nums[432]);
     ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_720(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(52, &[]); ctx.heal_targets(1i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(52, &[]); ctx.heal_targets(ctx.fast_op_nums[436], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_728(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(2u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[440]);
 }
 #[inline(never)]
 pub fn hook_736(ctx: &mut EngineCtx<'_>) {
@@ -932,8 +932,8 @@ let _ = { let u_ent = (l_summon.clone()).as_uid(); let nv = HVal::Int(2i32); if 
 }
 #[inline(never)]
 pub fn hook_752(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(146, &[]); ctx.damage_targets(DamageKind::from_u8(2u8), 2i32, ts.as_slice()); }
-    ctx.create_pile_cards((ctx.self_who ^ 1), 121u16, 1usize, "top");
+    { let ts = ctx.query(146, &[]); ctx.damage_targets(DamageKind::from_u8(2u8), ctx.fast_op_nums[450], ts.as_slice()); }
+    ctx.create_pile_cards((ctx.self_who ^ 1), 121u16, (ctx.fast_op_nums[451].max(0) as usize), "top");
 }
 #[inline(never)]
 pub fn hook_760(ctx: &mut EngineCtx<'_>) {
@@ -957,11 +957,11 @@ let _ = { let _dt = DamageKind::from_u8((HVal::Int(6i32)).as_i32() as u8); let _
 }
 #[inline(never)]
 pub fn hook_776(ctx: &mut EngineCtx<'_>) {
-    ctx.e_decrease_damage(2i32);
+    ctx.e_decrease_damage(ctx.fast_op_nums[463]);
 }
 #[inline(never)]
 pub fn hook_784(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(3u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(3u8), ctx.fast_op_nums[469]);
 }
 #[inline(never)]
 pub fn hook_792(ctx: &mut EngineCtx<'_>) {
@@ -973,20 +973,20 @@ pub fn hook_800(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_808(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(181, &[]); ctx.damage_targets(DamageKind::from_u8(3u8), 1i32, ts.as_slice()); }
+    { let ts = ctx.query(181, &[]); ctx.damage_targets(DamageKind::from_u8(3u8), ctx.fast_op_nums[482], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_816(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(26, &[]); for &u in ts.iter() { ctx.consume_nightsoul(u, 1i32); } }
-    ctx.damage_default(DamageKind::from_u8(3u8), 1i32);
+    { let ts = ctx.query(26, &[]); for &u in ts.iter() { ctx.consume_nightsoul(u, ctx.fast_op_nums[486]); } }
+    ctx.damage_default(DamageKind::from_u8(3u8), ctx.fast_op_nums[487]);
 }
 #[inline(never)]
 pub fn hook_824(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[493]);
 }
 #[inline(never)]
 pub fn hook_832(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 2i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[502]);
 }
 #[inline(never)]
 pub fn hook_840(ctx: &mut EngineCtx<'_>) {
@@ -994,7 +994,7 @@ pub fn hook_840(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_848(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[511]);
 }
 #[inline(never)]
 pub fn hook_856(ctx: &mut EngineCtx<'_>) {
@@ -1003,7 +1003,7 @@ pub fn hook_856(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_864(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_void_cost(1u8);
+    ctx.e_deduct_void_cost((ctx.fast_op_nums[520].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_872(ctx: &mut EngineCtx<'_>) {
@@ -1069,7 +1069,7 @@ pub fn hook_928(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_936(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[554]);
 }
 #[inline(never)]
 pub fn hook_944(ctx: &mut EngineCtx<'_>) {
@@ -1104,7 +1104,7 @@ pub fn hook_976(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_984(ctx: &mut EngineCtx<'_>) {
-    ctx.e_decrease_damage(1i32);
+    ctx.e_decrease_damage(ctx.fast_op_nums[583]);
 }
 #[inline(never)]
 pub fn hook_992(ctx: &mut EngineCtx<'_>) {
@@ -1122,12 +1122,12 @@ let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, 
 }
 #[inline(never)]
 pub fn hook_1008(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(6u8), 1i32);
-    let _ = h_draw_cards(ctx, &HVal::Int(1i32), &HVal::Obj(vec![("withDefinition", HVal::Def(116081u32))]));
+    ctx.damage_default(DamageKind::from_u8(6u8), ctx.fast_op_nums[599]);
+    let _ = h_draw_cards(ctx, &HVal::Int(ctx.fast_op_nums[600]), &HVal::Obj(vec![("withDefinition", HVal::Def(116081u32))]));
 }
 #[inline(never)]
 pub fn hook_1016(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(6u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(6u8), ctx.fast_op_nums[604]);
 }
 #[inline(never)]
 pub fn hook_1024(ctx: &mut EngineCtx<'_>) {
@@ -1166,12 +1166,12 @@ pub fn hook_1072(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1080(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 1i32);
-    { let ts = ctx.query(182, &[]); ctx.damage_targets(DamageKind::from_u8(7u8), 1i32, ts.as_slice()); }
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[635]);
+    { let ts = ctx.query(182, &[]); ctx.damage_targets(DamageKind::from_u8(7u8), ctx.fast_op_nums[636], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_1088(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[639]);
 }
 #[inline(never)]
 pub fn hook_1096(ctx: &mut EngineCtx<'_>) {
@@ -1252,11 +1252,11 @@ let _ = { let us = (l_maxCostHand.clone()).to_uids(); for u in us { ctx.attach_c
 }
 #[inline(never)]
 pub fn hook_1112(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(2u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[645]);
 }
 #[inline(never)]
 pub fn hook_1120(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[653]);
 }
 #[inline(never)]
 pub fn hook_1128(ctx: &mut EngineCtx<'_>) {
@@ -1276,7 +1276,7 @@ let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 54u8, nv.as_i32())
 }
 #[inline(never)]
 pub fn hook_1136(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(33, &[]); ctx.heal_targets(2i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(33, &[]); ctx.heal_targets(ctx.fast_op_nums[658], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_1144(ctx: &mut EngineCtx<'_>) {
@@ -1302,15 +1302,15 @@ let _ = { let _dt = DamageKind::from_u8((HVal::Int(2i32)).as_i32() as u8); let _
 }
 #[inline(never)]
 pub fn hook_1152(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(167, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 1i32, ts.as_slice()); }
+    { let ts = ctx.query(167, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[676], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_1160(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[679]);
 }
 #[inline(never)]
 pub fn hook_1168(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(4u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(4u8), ctx.fast_op_nums[682]);
 }
 #[inline(never)]
 pub fn hook_1176(ctx: &mut EngineCtx<'_>) {
@@ -1324,11 +1324,11 @@ let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 98u8))).as_i32
 }
 #[inline(never)]
 pub fn hook_1184(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(5u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(5u8), ctx.fast_op_nums[688]);
 }
 #[inline(never)]
 pub fn hook_1192(ctx: &mut EngineCtx<'_>) {
-    ctx.consume_usage(ctx.self_uid, 1i32);
+    ctx.consume_usage(ctx.self_uid, ctx.fast_op_nums[694]);
 }
 #[inline(never)]
 pub fn hook_1200(ctx: &mut EngineCtx<'_>) {
@@ -1353,11 +1353,11 @@ let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, 
 }
 #[inline(never)]
 pub fn hook_1208(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[700]);
 }
 #[inline(never)]
 pub fn hook_1216(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(7u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(7u8), ctx.fast_op_nums[706]);
 }
 #[inline(never)]
 pub fn hook_1224(ctx: &mut EngineCtx<'_>) {
@@ -1365,7 +1365,7 @@ pub fn hook_1224(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1232(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(181, &[]); ctx.damage_targets(DamageKind::from_u8(1u8), 1i32, ts.as_slice()); }
+    { let ts = ctx.query(181, &[]); ctx.damage_targets(DamageKind::from_u8(1u8), ctx.fast_op_nums[714], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_1240(ctx: &mut EngineCtx<'_>) {
@@ -1402,7 +1402,7 @@ let _ = { let us = (l_hand.clone()).to_uids(); let ov = Vec::new(); if let Some(
 }
 #[inline(never)]
 pub fn hook_1256(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(2i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[726]);
 }
 #[inline(never)]
 pub fn hook_1264(ctx: &mut EngineCtx<'_>) {
@@ -1464,15 +1464,15 @@ pub fn hook_1288(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1296(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_void_cost(1u8);
+    ctx.e_deduct_void_cost((ctx.fast_op_nums[742].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1304(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[748]);
 }
 #[inline(never)]
 pub fn hook_1312(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_void_cost(1u8);
+    ctx.e_deduct_void_cost((ctx.fast_op_nums[754].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1320(ctx: &mut EngineCtx<'_>) {
@@ -1511,11 +1511,11 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_1328(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(203, &[]); ctx.heal_targets(1i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(203, &[]); ctx.heal_targets(ctx.fast_op_nums[759], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_1336(ctx: &mut EngineCtx<'_>) {
-    ctx.draw_cards(ctx.self_who, 1usize);
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[763].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_1344(ctx: &mut EngineCtx<'_>) {
@@ -1534,8 +1534,8 @@ pub fn hook_1360(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1368(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(146, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 1i32, ts.as_slice()); }
-    ctx.draw_cards(ctx.self_who, 1usize);
+    { let ts = ctx.query(146, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[773], ts.as_slice()); }
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[774].max(0) as usize));
     ctx.insert_entity_on_stage(687u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
@@ -1597,7 +1597,7 @@ pub fn hook_1400(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1408(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[794].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1416(ctx: &mut EngineCtx<'_>) {
@@ -1606,7 +1606,7 @@ pub fn hook_1416(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1424(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(3u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[805].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1432(ctx: &mut EngineCtx<'_>) {
@@ -1717,7 +1717,7 @@ let _ = { let us = (l_lepine.clone()).to_uids(); for u in us { ctx.dispose(u, Di
 }
 #[inline(never)]
 pub fn hook_1456(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(212, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), 1i32, ts.as_slice()); }
+    { let ts = ctx.query(212, &[]); ctx.damage_targets(DamageKind::from_u8(8u8), ctx.fast_op_nums[812], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_1464(ctx: &mut EngineCtx<'_>) {
@@ -1754,7 +1754,7 @@ let _ = { let _w = l_aura.clone(); let _what = match _w { HVal::Str("all") | HVa
 }
 #[inline(never)]
 pub fn hook_1480(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(210, &[]); ctx.damage_targets(DamageKind::from_u8(5u8), 2i32, ts.as_slice()); }
+    { let ts = ctx.query(210, &[]); ctx.damage_targets(DamageKind::from_u8(5u8), ctx.fast_op_nums[844], ts.as_slice()); }
 }
 #[inline(never)]
 pub fn hook_1488(ctx: &mut EngineCtx<'_>) {
@@ -1789,21 +1789,21 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_1496(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[860].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1504(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(2u8), 2u8);
-    ctx.e_fix_dice(DiceKind::from_u8(1u8), 2u8);
+    ctx.e_fix_dice(DiceKind::from_u8(2u8), (ctx.fast_op_nums[864].clamp(0, 255) as u8));
+    ctx.e_fix_dice(DiceKind::from_u8(1u8), (ctx.fast_op_nums[865].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1512(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(8u8), 3u8);
-    ctx.draw_cards(ctx.self_who, 1usize);
+    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[869].clamp(0, 255) as u8));
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[870].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_1520(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(3u8), 1i32);
+    ctx.damage_default(DamageKind::from_u8(3u8), ctx.fast_op_nums[874]);
 }
 #[inline(never)]
 pub fn hook_1528(ctx: &mut EngineCtx<'_>) {
@@ -1854,23 +1854,23 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_1544(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[889].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1552(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[895]);
 }
 #[inline(never)]
 pub fn hook_1560(ctx: &mut EngineCtx<'_>) {
-    ctx.e_decrease_damage(2i32);
+    ctx.e_decrease_damage(ctx.fast_op_nums[902]);
 }
 #[inline(never)]
 pub fn hook_1568(ctx: &mut EngineCtx<'_>) {
-    ctx.e_decrease_damage(2i32);
+    ctx.e_decrease_damage(ctx.fast_op_nums[907]);
 }
 #[inline(never)]
 pub fn hook_1576(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[912]);
 }
 #[inline(never)]
 pub fn hook_1584(ctx: &mut EngineCtx<'_>) {
@@ -1894,7 +1894,7 @@ pub fn hook_1592(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1600(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[925]);
 }
 #[inline(never)]
 pub fn hook_1608(ctx: &mut EngineCtx<'_>) {
@@ -1904,7 +1904,7 @@ pub fn hook_1608(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1616(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[935]);
 }
 #[inline(never)]
 pub fn hook_1624(ctx: &mut EngineCtx<'_>) {
@@ -1912,7 +1912,7 @@ pub fn hook_1624(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1632(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[943]);
 }
 #[inline(never)]
 pub fn hook_1640(ctx: &mut EngineCtx<'_>) {
@@ -1920,11 +1920,11 @@ pub fn hook_1640(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1648(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[951]);
 }
 #[inline(never)]
 pub fn hook_1656(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(1i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[956]);
 }
 #[inline(never)]
 pub fn hook_1664(ctx: &mut EngineCtx<'_>) {
@@ -1932,15 +1932,15 @@ pub fn hook_1664(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1672(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(2i32);
+    ctx.e_increase_damage(ctx.fast_op_nums[963]);
 }
 #[inline(never)]
 pub fn hook_1680(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[967].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1688(ctx: &mut EngineCtx<'_>) {
-    ctx.draw_cards(ctx.self_who, 1usize);
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[971].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_1696(ctx: &mut EngineCtx<'_>) {
@@ -1952,8 +1952,8 @@ pub fn hook_1704(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1712(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(201, &[]); for &u in ts.iter() { ctx.gain_energy(u, 1i32); } }
-    { let ts = ctx.query(201, &[]); for &u in ts.iter() { ctx.gain_energy(u, 1i32); } }
+    { let ts = ctx.query(201, &[]); for &u in ts.iter() { ctx.gain_energy(u, ctx.fast_op_nums[980]); } }
+    { let ts = ctx.query(201, &[]); for &u in ts.iter() { ctx.gain_energy(u, ctx.fast_op_nums[981]); } }
 }
 #[inline(never)]
 pub fn hook_1720(ctx: &mut EngineCtx<'_>) {
@@ -1970,19 +1970,19 @@ let _ = { let _val = (l_healValue.clone()).as_i32(); let _kind = HealKind::Norma
 }
 #[inline(never)]
 pub fn hook_1736(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_cost(DiceKind::from_u8(2u8), 1u8);
+    ctx.e_deduct_cost(DiceKind::from_u8(2u8), (ctx.fast_op_nums[993].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1744(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_cost(DiceKind::from_u8(5u8), 1u8);
+    ctx.e_deduct_cost(DiceKind::from_u8(5u8), (ctx.fast_op_nums[1001].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1752(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(7u8), 2u8);
+    ctx.e_fix_dice(DiceKind::from_u8(7u8), (ctx.fast_op_nums[1009].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1760(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1014].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1768(ctx: &mut EngineCtx<'_>) {
@@ -2057,7 +2057,7 @@ pub fn hook_1792(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1800(ctx: &mut EngineCtx<'_>) {
-    ctx.convert_dice(ctx.self_who, DiceKind::from_u8(8u8), 1u8);
+    ctx.convert_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[1029].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1808(ctx: &mut EngineCtx<'_>) {
@@ -2093,7 +2093,7 @@ let _ = { let us = (l_card.clone()).to_uids(); let ov = Vec::new(); if let Some(
 }
 #[inline(never)]
 pub fn hook_1816(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(203, &[]); ctx.heal_targets(1i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(203, &[]); ctx.heal_targets(ctx.fast_op_nums[1036], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_1824(ctx: &mut EngineCtx<'_>) {
@@ -2102,11 +2102,11 @@ pub fn hook_1824(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1832(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost(1u8);
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1041].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1840(ctx: &mut EngineCtx<'_>) {
-    let _ = h_draw_cards(ctx, &HVal::Int(1i32), &HVal::Obj(vec![("withTag", HVal::Str("ally"))]));
+    let _ = h_draw_cards(ctx, &HVal::Int(ctx.fast_op_nums[1047]), &HVal::Obj(vec![("withTag", HVal::Str("ally"))]));
 }
 #[inline(never)]
 pub fn hook_1848(ctx: &mut EngineCtx<'_>) {
@@ -2220,26 +2220,26 @@ let _ = { let us = (l_target.clone()).to_uids(); for u in us { ctx.attach_cost_r
 }
 #[inline(never)]
 pub fn hook_1896(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(2u8), 2u8);
-    ctx.e_fix_dice(DiceKind::from_u8(3u8), 2u8);
+    ctx.e_fix_dice(DiceKind::from_u8(2u8), (ctx.fast_op_nums[1063].clamp(0, 255) as u8));
+    ctx.e_fix_dice(DiceKind::from_u8(3u8), (ctx.fast_op_nums[1064].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1904(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(4u8), 2u8);
-    ctx.e_fix_dice(DiceKind::from_u8(5u8), 2u8);
+    ctx.e_fix_dice(DiceKind::from_u8(4u8), (ctx.fast_op_nums[1071].clamp(0, 255) as u8));
+    ctx.e_fix_dice(DiceKind::from_u8(5u8), (ctx.fast_op_nums[1072].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1912(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(3u8), 2u8);
-    ctx.e_fix_dice(DiceKind::from_u8(7u8), 2u8);
+    ctx.e_fix_dice(DiceKind::from_u8(3u8), (ctx.fast_op_nums[1079].clamp(0, 255) as u8));
+    ctx.e_fix_dice(DiceKind::from_u8(7u8), (ctx.fast_op_nums[1080].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1920(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(3u8), 1u8);
+    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(3u8), (ctx.fast_op_nums[1087].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1928(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(7u8), 1u8);
+    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(7u8), (ctx.fast_op_nums[1093].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1936(ctx: &mut EngineCtx<'_>) {
@@ -2297,7 +2297,7 @@ pub fn hook_1960(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1968(ctx: &mut EngineCtx<'_>) {
-    ctx.create_pile_cards(ctx.self_who, 827u16, 6usize, "random");
+    ctx.create_pile_cards(ctx.self_who, 827u16, (ctx.fast_op_nums[1103].max(0) as usize), "random");
 }
 #[inline(never)]
 pub fn hook_1976(ctx: &mut EngineCtx<'_>) {
@@ -2419,7 +2419,7 @@ pub fn hook_2032(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_2040(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; ctx.heal_targets(1i32, ts.as_slice(), HealKind::Normal); }
+    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; ctx.heal_targets(ctx.fast_op_nums[1127], ts.as_slice(), HealKind::Normal); }
     { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(865u16, w, u, &[], false); } } }
 }
 #[inline(never)]
@@ -2509,7 +2509,7 @@ pub fn hook_2120(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_2128(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(6u16, w, u, &[(129u8, 3i32)], false); } } }
+    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(6u16, w, u, &[(129u8, ctx.fast_op_nums[1138])], false); } } }
 }
 #[inline(never)]
 pub fn hook_2136(ctx: &mut EngineCtx<'_>) {
@@ -2614,7 +2614,7 @@ pub fn hook_2240(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_2248(ctx: &mut EngineCtx<'_>) {
-    ctx.convert_dice(ctx.self_who, DiceKind::from_u8(8u8), 1u8);
+    ctx.convert_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[1152].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_2256(ctx: &mut EngineCtx<'_>) {

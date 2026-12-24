@@ -51,7 +51,8 @@ pub use crate::generated_schema::{
     REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, TOKEN_FEAT_DIM,
 };
 pub use crate::v2::generated::vocab::{
-    STATIC_SEM_DIM, VOCAB_HASH, VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
+    STATIC_SEM_DIM, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH, VOCAB_SIZE,
+    build_dense_to_vocab_lut, build_static_sem_table, compute_vocab_prefix_hash,
 };
 
 const MODIFY_DAMAGE_BITS: u64 = TriggerOn::ModifyDamage0.bit()
@@ -155,6 +156,16 @@ const LF_HAS_DURATION: u8 = 1 << 7;
 const KIND_MASK: u8 = 0x0F;
 const BANK_SHIFT: u8 = 4;
 
+// Reclaimed packed entity metadata bits (`ENTITY_PACKED_LUT[i][8]`)
+pub const PK8_IS_ZERO_VAR_STATIC_EQUIP: u8 = 1 << 0;
+pub const PK8_DECK_LEGAL: u8 = 1 << 1;
+pub const PK8_IS_WEAPON: u8 = 1 << 2;
+pub const PK8_IS_ARTIFACT: u8 = 1 << 3;
+pub const PK8_IS_TALENT: u8 = 1 << 4;
+pub const PK8_IS_TECHNIQUE: u8 = 1 << 5;
+pub const PK8_IS_BLESSING: u8 = 1 << 6;
+pub const PK8_IS_RESONANCE: u8 = 1 << 7;
+
 // Extra packed bits in upper nibble of `ENTITY_PACKED_LUT[i][5]` (low nibble = elem 0..=8)
 const EF2_ELEM_MASK: u8 = 0x0F;
 const EF2_OPP_TARGET: u8 = 1 << 4;
@@ -168,99 +179,17 @@ const SKF_FAST: u8 = 1 << 3;
 const SKF_ALWAYS_CHARGED: u8 = 1 << 4;
 const SKF_ALWAYS_PLUNGING: u8 = 1 << 5;
 
-/// Deterministic universal functional threat bucket (`0..32`) derived strictly from `EntityDefV2`
-/// metadata/tags (zero hardcoded per-card IDs).
-const fn functional_threat_bucket_const(
-    ed: &EntityDefV2,
-    dice_total: u8,
-    flags: u8,
-    lf: u8,
-    bank: u8,
-) -> u8 {
-    if (ed.flags & ent_flag::OBTAINABLE) == 0 {
-        return 255;
-    }
-    match ed.kind {
-        EntityKind::EventCard => {
-            if (flags & EF_LEGEND) != 0 {
-                return if dice_total == 0 { 5 } else { 6 };
-            }
-            if (ed.tags & tag_bit::RESONANCE) != 0 {
-                return if dice_total == 0 { 7 } else { 8 };
-            }
-            if (flags & EF_FOOD) != 0 {
-                return if (flags & EF_SHIELD) != 0 {
-                    2
-                } else if (flags & (EF_DMG_MOD | EF_COST_MOD)) != 0 {
-                    3
-                } else {
-                    4
-                };
-            }
-            if bank == target_bank::OPP_CHARS || bank == target_bank::OPP_SUMMONS {
-                return 9;
-            }
-            if bank == target_bank::MY_SUMMONS || bank == target_bank::MY_SUPPORTS {
-                return 10;
-            }
-            if (lf & LF_SWITCH_MOD) != 0 {
-                return 11;
-            }
-            if (flags & EF_SHIELD) != 0 {
-                return 12;
-            }
-            if (flags & EF_DMG_MOD) != 0 {
-                return 13;
-            }
-            if (flags & EF_COST_MOD) != 0 {
-                return 14;
-            }
-            if (lf & LF_ONGOING) != 0 {
-                return 15;
-            }
-            if dice_total == 0 {
-                return 0;
-            }
-            if (flags & EF_FAST) != 0 {
-                return 1;
-            }
-            if dice_total <= 1 { 16 } else { 17 }
-        }
-        EntityKind::Equipment => {
-            if (ed.tags & tag_bit::WEAPON) != 0 {
-                return if dice_total <= 2 { 18 } else { 19 };
-            }
-            if (ed.tags & tag_bit::ARTIFACT) != 0 {
-                return if dice_total <= 1 {
-                    20
-                } else if dice_total == 2 {
-                    21
-                } else {
-                    22
-                };
-            }
-            if (ed.tags & tag_bit::TECHNIQUE) != 0 {
-                return 25;
-            }
-            if (flags & EF_FAST) != 0 || dice_total <= 1 {
-                23
-            } else {
-                24
-            }
-        }
-        EntityKind::Support => {
-            if (lf & LF_IS_PLACE) != 0 {
-                return if dice_total <= 1 { 26 } else { 27 };
-            }
-            if (flags & EF_COST_MOD) != 0 || (lf & LF_SWITCH_MOD) != 0 {
-                return 28;
-            }
-            if (flags & EF_END_PHASE) != 0 || (lf & LF_ONGOING) != 0 {
-                return 29;
-            }
-            30
-        }
-        _ => 31,
+/// Return packed `pk[8]` metadata byte (`PK8_*`) for entity `def_idx`.
+#[inline]
+pub fn entity_pk8(reg: &RegistryV2, def_idx: u16) -> u8 {
+    if core::ptr::eq(reg.entities, REGISTRY_V2.entities) {
+        ENTITY_PACKED_LUT
+            .get(def_idx as usize)
+            .map_or(0, |pk| pk[8])
+    } else {
+        reg.entities
+            .get(def_idx as usize)
+            .map_or(0, |ed| pack_entity_const(reg, ed)[8])
     }
 }
 
@@ -288,7 +217,7 @@ pub fn entity_target_bank(reg: &RegistryV2, def_idx: u16) -> u8 {
     if core::ptr::eq(reg.entities, REGISTRY_V2.entities) {
         ENTITY_PACKED_LUT
             .get(def_idx as usize)
-            .map_or(target_bank::NONE, |pk| pk[4] >> BANK_SHIFT)
+            .map_or(target_bank::NONE, |pk| (pk[4] >> BANK_SHIFT) & 0x07)
     } else {
         reg.entities
             .get(def_idx as usize)
@@ -372,21 +301,12 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
         lf |= LF_IS_PLACE;
     }
 
-    let mut init_val = 0u8;
     let mut vis_slot = 255u8;
     let mut vi = 0;
     while vi < ed.var_configs.len() {
         let vc = ed.var_configs[vi];
         if vc.var_id == ed.visible_var && ed.visible_var != u8::MAX && vis_slot == 255 {
             vis_slot = vi as u8;
-            let v = if vc.initial < 0 {
-                0
-            } else if vc.initial > 255 {
-                255
-            } else {
-                vc.initial
-            };
-            init_val = v as u8;
         }
         if vc.var_id == VAR_USAGE || vc.var_id == VAR_SHIELD {
             lf |= LF_HAS_USAGE;
@@ -430,7 +350,36 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
     if (ed.flags & ent_flag::DISABLE_TUNING) != 0 {
         elem_and_ext |= EF2_DISABLE_TUNING;
     }
-    let threat_bucket = functional_threat_bucket_const(ed, dice_total, flags, lf, bank);
+    let threat_bucket = if (ed.flags & ent_flag::DECK_LEGAL) != 0 {
+        ed.threat_bucket
+    } else {
+        255
+    };
+    let mut pk8 = 0u8;
+    if matches!(ed.kind, EntityKind::Equipment) && ed.var_configs.is_empty() {
+        pk8 |= PK8_IS_ZERO_VAR_STATIC_EQUIP;
+    }
+    if (ed.flags & ent_flag::DECK_LEGAL) != 0 {
+        pk8 |= PK8_DECK_LEGAL;
+    }
+    if (ed.tags & tag_bit::WEAPON) != 0 {
+        pk8 |= PK8_IS_WEAPON;
+    }
+    if (ed.tags & tag_bit::ARTIFACT) != 0 {
+        pk8 |= PK8_IS_ARTIFACT;
+    }
+    if (ed.tags & tag_bit::TALENT) != 0 {
+        pk8 |= PK8_IS_TALENT;
+    }
+    if (ed.tags & tag_bit::TECHNIQUE) != 0 {
+        pk8 |= PK8_IS_TECHNIQUE;
+    }
+    if (ed.tags & tag_bit::BLESSING) != 0 {
+        pk8 |= PK8_IS_BLESSING;
+    }
+    if (ed.tags & tag_bit::RESONANCE) != 0 {
+        pk8 |= PK8_IS_RESONANCE;
+    }
 
     [
         dice_total,
@@ -441,7 +390,7 @@ const fn pack_entity_const(reg: &RegistryV2, ed: &EntityDefV2) -> [u8; 10] {
         elem_and_ext,
         lf,
         threat_bucket,
-        init_val,
+        pk8,
         vis_slot,
     ]
 }
@@ -1097,7 +1046,7 @@ pub fn encode_actor_features(
         let pk = entity_packed(reg, is_v2_reg, hc.def_idx);
         let flags = pk[3];
         let kind_bucket = pk[4] & KIND_MASK;
-        let bank = pk[4] >> BANK_SHIFT;
+        let bank = (pk[4] >> BANK_SHIFT) & 0x07;
         let (cost_delta, no_tune, conductive, att_effectless, is_empowered) = if !has_attachments {
             (0i32, (pk[5] & EF2_DISABLE_TUNING) != 0, 0i32, false, false)
         } else {
@@ -1853,7 +1802,7 @@ fn encode_select_candidates(
         let pk = entity_packed(reg, is_v2_reg, def_idx);
         let flags = pk[3];
         let kind_bucket = pk[4] & KIND_MASK;
-        let bank = pk[4] >> BANK_SHIFT;
+        let bank = (pk[4] >> BANK_SHIFT) & 0x07;
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             pk[0] as f32 * INV_5,
@@ -2162,7 +2111,7 @@ fn encode_opp_known_hand(
         let pk = entity_packed(reg, is_v2_reg, hc.def_idx);
         let flags = pk[3];
         let kind_bucket = pk[4] & KIND_MASK;
-        let bank = pk[4] >> BANK_SHIFT;
+        let bank = (pk[4] >> BANK_SHIFT) & 0x07;
         let lf = pk[6];
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
@@ -2255,7 +2204,7 @@ fn encode_deck_summary(
             if (reg.entities[pc.def_idx as usize].tags & tag_bit::RESONANCE) != 0 {
                 p_res += 1;
             }
-            let bank = pk[4] >> BANK_SHIFT;
+            let bank = (pk[4] >> BANK_SHIFT) & 0x07;
             if bank == target_bank::OPP_CHARS || bank == target_bank::OPP_SUMMONS {
                 p_opp_tgt += 1;
             }
@@ -2947,6 +2896,7 @@ mod tests {
             pile_listen_mask: 0,
             flags: 0,
             target_bank: target_bank::NONE,
+            threat_bucket: 255,
             visible_var: VAR_DURATION,
             associated_ext_idx: 255,
             conflict_with: &[],

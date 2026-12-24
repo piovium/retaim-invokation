@@ -20,7 +20,12 @@ use retaim_core::encoder::{
     REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE,
     build_dense_to_vocab_lut, build_static_sem_table,
 };
-use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_core::v2::generated::hooks::{
+    DEFAULT_FAST_OP_NUMS, FAST_OP_NUM_SLOTS, FAST_OP_NUMS_LEN,
+};
+use retaim_core::v2::generated::vocab::{
+    VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH, compute_vocab_prefix_hash,
+};
 use retaim_env::decks::{
     build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
 };
@@ -419,6 +424,22 @@ impl PyBatchEnv {
         self.inner.set_gamma(gamma);
     }
 
+    fn set_fast_op_nums(&mut self, values: Vec<i32>) -> PyResult<()> {
+        self.inner
+            .set_fast_op_nums(&values)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn patch_fast_op_nums(&mut self, patches: Vec<(usize, i32)>) -> PyResult<()> {
+        self.inner
+            .patch_fast_op_nums(&patches)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn reset_fast_op_nums(&mut self) {
+        self.inner.reset_fast_op_nums();
+    }
+
     fn num_envs(&self) -> usize {
         self.inner.num_envs()
     }
@@ -798,8 +819,8 @@ fn legal_cards_for_team(characters: [u32; 3], filter_weapons: bool) -> PyResult<
 
     let reg = &retaim_core::v2::generated::registry::REGISTRY_V2;
     let mut team_elems = [DiceType::Unspecified; 3];
-    let mut team_tags = [0u64; 3];
-    let mut team_weapon_mask = 0u64;
+    let mut team_tags = [0u128; 3];
+    let mut team_weapon_mask = 0u128;
     for (slot, &cid) in characters.iter().enumerate() {
         if characters[..slot].contains(&cid) {
             return Err(PyValueError::new_err(format!(
@@ -882,12 +903,63 @@ fn singleton_card_ids() -> (Vec<u32>, Vec<u32>) {
     (legends, blessings)
 }
 
+/// Return raw embedded `gts_ir_tokens.bin` bytes for `GTS-IR-Net` initialization.
+#[pyfunction]
+fn gts_ir_tokens_bytes<'py>(py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
+    pyo3::types::PyBytes::new(py, retaim_core::v2::gts_ir::gts_ir_raw_bytes())
+}
+
+/// Return per-row 64-bit FNV-1a GTS-IR structural hashes (`len == v_act`, index 0 = PAD = 0).
+#[pyfunction]
+fn gts_ir_row_hashes() -> Vec<u64> {
+    retaim_core::v2::gts_ir::gts_ir_row_hashes()
+}
+
+/// Compute prefix FNV-1a 64-bit hash over `vocab_id 1..=prefix_len` on `REGISTRY_V2`.
+#[pyfunction]
+fn vocab_prefix_hash(prefix_len: usize) -> Option<u64> {
+    compute_vocab_prefix_hash(&retaim_core::REGISTRY_V2, prefix_len)
+}
+
+/// Return default lifted `FastOpNums` scalar literals table (`len == FAST_OP_NUMS_LEN`).
+#[pyfunction]
+fn default_fast_op_nums() -> Vec<i32> {
+    DEFAULT_FAST_OP_NUMS.to_vec()
+}
+
+/// Return metadata tuples for every lifted `FastOpNumSlot`:
+/// `(owner_id, skill_id, sub_id, hook_idx, op_idx, op_name, default_val)`.
+#[pyfunction]
+fn fast_op_num_slots() -> Vec<(u32, u32, u8, u16, u8, &'static str, i32)> {
+    FAST_OP_NUM_SLOTS
+        .iter()
+        .map(|s| {
+            (
+                s.owner_id,
+                s.skill_id,
+                s.sub_id,
+                s.hook_idx,
+                s.op_idx,
+                s.op_name,
+                s.default_val,
+            )
+        })
+        .collect()
+}
+
 #[pymodule(gil_used = true)]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
     m.add("SCHEMA_HASH", retaim_core::generated_schema::SCHEMA_HASH)?;
     m.add("SAFETENSORS_DIMS_STR", SAFETENSORS_DIMS_STR)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
+    m.add("VOCAB_ACTIVE_LEN", VOCAB_ACTIVE_LEN)?;
+    m.add("VOCAB_PREFIX_HASH_HEX", format!("{VOCAB_PREFIX_HASH:#018x}"))?;
+    m.add(
+        "GTS_IR_SCHEMA_HASH_HEX",
+        format!("{:#018x}", retaim_core::v2::gts_ir::gts_ir_schema_hash()),
+    )?;
+    m.add("FAST_OP_NUMS_LEN", FAST_OP_NUMS_LEN)?;
     m.add("ACTOR_OBS_DIM", ACTOR_OBS_DIM)?;
     m.add("GLOBAL_FEAT_DIM", GLOBAL_FEAT_DIM)?;
     m.add("NUM_ENTITY_TOKENS", NUM_ENTITY_TOKENS)?;
@@ -944,5 +1016,10 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_share_code_strict, m)?)?;
     m.add_function(wrap_pyfunction!(legal_cards_for_team, m)?)?;
     m.add_function(wrap_pyfunction!(singleton_card_ids, m)?)?;
+    m.add_function(wrap_pyfunction!(gts_ir_tokens_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(gts_ir_row_hashes, m)?)?;
+    m.add_function(wrap_pyfunction!(vocab_prefix_hash, m)?)?;
+    m.add_function(wrap_pyfunction!(default_fast_op_nums, m)?)?;
+    m.add_function(wrap_pyfunction!(fast_op_num_slots, m)?)?;
     Ok(())
 }

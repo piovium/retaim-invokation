@@ -7016,6 +7016,7 @@ fn v6_final_regression_plunging_uninit_overflow_round_first_and_steal_swap() {
     let mut batch = retaim_core::v2::events::EventBatchV2::default();
     let mut ctx = retaim_core::v2::context::EngineCtx {
         reg,
+        fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
         state: &mut g.state,
         batch: &mut batch,
         skill_ref: retaim_core::v2::events::SkillRef::default(),

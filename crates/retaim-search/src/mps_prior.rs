@@ -631,7 +631,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
     pub fn team_features(mut team_char_ids: [OfficialId; 3]) -> [f32; MPS_TEAM_FEAT_DIM] {
         team_char_ids.sort_unstable();
         let sem_table = char_unit_sem_table();
-        let mut tags = [0u64; 3];
+        let mut tags = [0u128; 3];
         let mut hps = [0i32; 3];
         let mut ens = [0i32; 3];
         let mut lunars = [0u8; 3];
@@ -652,7 +652,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         let mut off = 0usize;
 
         // 1. Element counts (7) + >=2 indicators (7)
-        const ELEM_TAGS: [u64; 7] = [
+        const ELEM_TAGS: [u128; 7] = [
             tag_bit::CRYO,
             tag_bit::HYDRO,
             tag_bit::PYRO,
@@ -686,7 +686,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         }
 
         // 3. Faction counts (12) + >=2 indicators (12), interleaved
-        const FACTION_TAGS: [u64; 12] = [
+        const FACTION_TAGS: [u128; 12] = [
             tag_bit::MONDSTADT,
             tag_bit::LIYUE,
             tag_bit::INAZUMA,
@@ -709,7 +709,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         }
 
         // 4. Weapon counts (5) + presence (5), interleaved
-        const WEAPON_TAGS: [u64; 5] = [
+        const WEAPON_TAGS: [u128; 5] = [
             tag_bit::BOW,
             tag_bit::CATALYST,
             tag_bit::CLAYMORE,
@@ -855,8 +855,8 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
     /// talent, elemental resonance, faction resonance, and weapon-type legality).
     pub fn legal_mask_for_team(&self, team_char_ids: [OfficialId; 3]) -> Vec<bool> {
         let mut elem_counts = [0u8; 8];
-        let mut team_tags = [0u64; 3];
-        let mut weapon_mask = 0u64;
+        let mut team_tags = [0u128; 3];
+        let mut weapon_mask = 0u128;
         for (i, &cid) in team_char_ids.iter().enumerate() {
             if let Some(ci) = REGISTRY_V2.find_char(cid) {
                 let cdef = &REGISTRY_V2.characters[usize::from(ci)];

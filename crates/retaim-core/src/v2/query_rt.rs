@@ -15,7 +15,7 @@ pub struct EntityInfo {
     pub area: EntityArea,
     pub def_idx: DefIdx,
     pub kind: EntityKind,
-    pub tags: u64,
+    pub tags: u128,
     pub alive: bool,
     pub not_initial: bool,
     pub entry_status: EntryStatusKind,

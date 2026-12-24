@@ -13,7 +13,7 @@ import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { VOCAB_SIZE } from "./generated_schema.ts";
 
 const BUS_DIM = 32;
@@ -75,6 +75,7 @@ interface EntityIr {
   tags?: string[];
   obtainable?: boolean;
   varConfigs?: Record<string, unknown>;
+  stagedHooks?: HookIr[];
   skills?: SkillIr[];
 }
 
@@ -342,10 +343,14 @@ function entropyBits(counts: number[]): number {
 }
 
 /** Deterministic capacity-balanced k-means ("Constant-Q" 32 buckets) over feature vectors. */
-function fitConstantQBuckets(vecs: Float32Array[], k: number): { assign: number[]; counts: number[]; entropy: number } {
+export function fitConstantQBuckets(
+  vecs: readonly Float32Array[],
+  k: number,
+  maxCapMult = 1.25,
+): { assign: number[]; counts: number[]; entropy: number } {
   const n = vecs.length;
   const dim = vecs[0]?.length ?? 0;
-  const maxCap = Math.ceil((n / k) * 1.25);
+  const maxCap = Math.ceil((n / k) * maxCapMult);
 
   // Deterministic k-means++ farthest-point seeding
   const centers: Float32Array[] = [];
@@ -428,20 +433,16 @@ function fitConstantQBuckets(vecs: Float32Array[], k: number): { assign: number[
   return { assign, counts, entropy: entropyBits(counts) };
 }
 
-function main(): void {
-  const __dirname = path.dirname(fileURLToPath(import.meta.url));
-  const repoRoot = path.resolve(__dirname, "../../..");
-  const irPath = process.argv[2] ?? "/tmp/gts_ir_analyze.json";
-  const outBinPath = process.argv[3] ?? path.join(repoRoot, "runs/gts_bus_tables_v7.bin");
-
-  if (!fs.existsSync(irPath)) {
-    throw new Error(`Missing IR JSON at ${irPath}. Run: npm --prefix ts run export-ir -- --out ${irPath}`);
-  }
-
-  const ir = JSON.parse(fs.readFileSync(irPath, "utf-8")) as ExportedIr;
-  const vocabPath = process.argv[5] ?? path.join(repoRoot, "vocab_registry.json");
-  const vocab = JSON.parse(fs.readFileSync(vocabPath, "utf-8")) as VocabRegistryJson;
-
+export function computeGtsBusTables(
+  ir: ExportedIr,
+  vocabEntries: Readonly<Record<string, number>>,
+): {
+  prodTable: Float32Array;
+  consTable: Float32Array;
+  entProd2: Map<number, Float32Array>;
+  entCons2: Map<number, Float32Array>;
+  populated: number;
+} {
   const allEntities: EntityIr[] = [
     ...ir.cards,
     ...ir.summons,
@@ -450,7 +451,7 @@ function main(): void {
     ...ir.attachments,
   ];
 
-  // Pass 1: 1-hop per-entity bus features + spawn graph
+  // Pass 1: 1-hop per-entity bus features (including all 182 `stagedHooks`!) + spawn graph
   const entProd = new Map<number, Float32Array>();
   const entCons = new Map<number, Float32Array>();
   const entSpawns = new Map<number, Set<number>>();
@@ -467,6 +468,9 @@ function main(): void {
     }
     for (const sk of e.skills ?? []) {
       analyzeSkill(sk, p, c, sp);
+    }
+    for (const sh of e.stagedHooks ?? []) {
+      analyzeSkill({ id: e.id, triggerOn: "onAction", hook: sh }, p, c, sp);
     }
     entProd.set(e.id, p);
     entCons.set(e.id, c);
@@ -511,7 +515,7 @@ function main(): void {
   let populated = 0;
 
   for (const ch of ir.characters) {
-    const vid = vocab.entries[`c:${ch.id}`];
+    const vid = vocabEntries[`c:${ch.id}`];
     if (vid === undefined || vid >= VOCAB_SIZE) continue;
     const p = new Float32Array(BUS_DIM);
     const c = new Float32Array(BUS_DIM);
@@ -536,7 +540,7 @@ function main(): void {
   }
 
   for (const e of allEntities) {
-    const vid = vocab.entries[`e:${e.id}`];
+    const vid = vocabEntries[`e:${e.id}`];
     if (vid === undefined || vid >= VOCAB_SIZE) continue;
     prodTable.set(entProd2.get(e.id)!, vid * BUS_DIM);
     consTable.set(entCons2.get(e.id)!, vid * BUS_DIM);
@@ -550,7 +554,7 @@ function main(): void {
   };
 
   const populateSkillRow = (sk: SkillIr): void => {
-    const vid = vocab.entries[skillVocabKey(sk.id)];
+    const vid = vocabEntries[skillVocabKey(sk.id)];
     if (vid === undefined || vid >= VOCAB_SIZE) return;
     const p = new Float32Array(BUS_DIM);
     const c = new Float32Array(BUS_DIM);
@@ -574,7 +578,7 @@ function main(): void {
   const seenSkillVids = new Set<number>();
   const maybePopulateSkill = (sk: SkillIr | undefined): void => {
     if (!sk || typeof sk.id !== "number") return;
-    const vid = vocab.entries[skillVocabKey(sk.id)];
+    const vid = vocabEntries[skillVocabKey(sk.id)];
     if (vid === undefined || seenSkillVids.has(vid)) return;
     seenSkillVids.add(vid);
     populateSkillRow(sk);
@@ -589,6 +593,33 @@ function main(): void {
   for (const topSk of ir.skills) {
     maybePopulateSkill(topSk.skill);
   }
+  return { prodTable, consTable, entProd2, entCons2, populated };
+}
+
+function main(): void {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const irPath = process.argv[2] ?? "/tmp/gts_ir_analyze.json";
+  const outBinPath = process.argv[3] ?? path.join(repoRoot, "runs/gts_bus_tables_v7.bin");
+
+  if (!fs.existsSync(irPath)) {
+    throw new Error(`Missing IR JSON at ${irPath}. Run: npm --prefix ts run export-ir -- --out ${irPath}`);
+  }
+
+  const ir = JSON.parse(fs.readFileSync(irPath, "utf-8")) as ExportedIr;
+  const vocabPath = process.argv[5] ?? path.join(repoRoot, "vocab_registry.json");
+  const vocab = JSON.parse(fs.readFileSync(vocabPath, "utf-8")) as VocabRegistryJson;
+  const sharePath = path.join(repoRoot, "vendor/genius-invokation/packages/assets-manager/src/data/share_id.json");
+  const shareIds = new Set<number>(
+    fs.existsSync(sharePath)
+      ? Object.values(JSON.parse(fs.readFileSync(sharePath, "utf-8")) as Record<string, number>).map(Number)
+      : [],
+  );
+
+  const { prodTable, consTable, entProd2, entCons2, populated } = computeGtsBusTables(
+    ir,
+    vocab.entries,
+  );
 
   // Load STATIC_SEM_V2 binary (prefer staged sibling next to sparse `gts_bus.bin` during `xtask sync`).
   const sparseBinDir = path.dirname(
@@ -609,7 +640,9 @@ function main(): void {
   }
 
   const obtainable = ir.cards.filter(
-    (e) => e.obtainable !== false && vocab.entries[`e:${e.id}`] !== undefined,
+    (e) =>
+      (shareIds.size > 0 ? shareIds.has(e.id) : e.obtainable !== false) &&
+      vocab.entries[`e:${e.id}`] !== undefined,
   );
 
   const v2Sigs = new Set<string>();
@@ -683,4 +716,9 @@ function main(): void {
   );
 }
 
-main();
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+  main();
+}

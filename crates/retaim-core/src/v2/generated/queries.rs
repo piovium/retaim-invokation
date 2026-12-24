@@ -475,7 +475,7 @@ fn query_1(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params: &[i32]) ->
 #[allow(unused_variables)]
 fn query_2(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params: &[i32]) -> EntityList {
     list_exclude(&({
-    let sub_1_0: u64 = ({
+    let sub_1_0: u128 = ({
     
     let mut out = EntityList::new();
     for_each_live_entity_info(reg, state, |info| {
@@ -484,7 +484,7 @@ fn query_2(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params: &[i32]) ->
       }
     });
     out
-  }).iter().fold(0u64, |acc, &u| acc | find_entity_info(reg, state, u).map_or(0, |ci| ci.tags & tag_bit::WEAPON_MASK));
+  }).iter().fold(0u128, |acc, &u| acc | find_entity_info(reg, state, u).map_or(0, |ci| ci.tags & tag_bit::WEAPON_MASK));
     let mut out = EntityList::new();
     for_each_live_entity_info(reg, state, |info| {
       if (info.alive && info.area.who == my_who && (info.area.kind == AreaKind::Characters && info.area.host_uid.is_none()) && (info.tags & sub_1_0) != 0) {

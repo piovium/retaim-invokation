@@ -13,12 +13,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
+import { computeGtsBusTables, fitConstantQBuckets } from "./analyze_semantics.ts";
 import { emitHooksAndFilters } from "./emit_hooks.ts";
 import type {
   AstNode,
   CharacterIr,
   EntityIr,
   GtsIr,
+  HookIr,
   QueryIr,
   QuerySExpr,
   RegisteredSkillIr,
@@ -511,7 +513,7 @@ function compileQueryExpr(
       const t = String(nargs[0]);
       if (t.startsWith("$param:")) {
         const pi = Number(t.slice(7));
-        return `(info.tags & (1u64 << (params[${pi}] as u32 & 63))) != 0`;
+        return `(info.tags & (1u128 << (params[${pi}] as u32 & 127))) != 0`;
       }
       const tb = TAG_MAP[t];
       if (!tb) {
@@ -580,7 +582,7 @@ function compileQueryExpr(
       const subName = `sub_${depth}_${subCounter++}`;
       const subCode = compileQueryExpr(targetQ as QuerySExpr, varNameToId, charIdToDef, entIdToDef, depth + 1);
       preBindings.push(
-        `let ${subName}: u64 = (${subCode}).iter().fold(0u64, |acc, &u| acc | find_entity_info(reg, state, u).map_or(0, |ci| ci.tags & ${maskConst}));`,
+        `let ${subName}: u128 = (${subCode}).iter().fold(0u128, |acc, &u| acc | find_entity_info(reg, state, u).map_or(0, |ci| ci.tags & ${maskConst}));`,
       );
       return `(info.tags & ${subName}) != 0`;
     }
@@ -908,13 +910,31 @@ function fnv1a64SortedEntries(sortedPairs: readonly [string, number][]): bigint 
   return hash;
 }
 
+function fnv1a64PrefixEntries(entriesByVid: readonly [string, number][]): bigint {
+  const offsetBasis = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  let hash = offsetBasis;
+  for (const [key, id] of entriesByVid) {
+    const bytes = Buffer.from(`${id}:${key}\n`, "utf8");
+    for (const byte of bytes) {
+      hash ^= BigInt(byte);
+      hash = (hash * prime) & mask;
+    }
+  }
+  return hash;
+}
+
 function updateVocabRegistry(
   vocabRegistryPath: string,
   desiredKeys: readonly string[],
 ): {
   entries: Map<string, number>;
+  entriesObj: Record<string, number>;
   sortedPairs: [string, number][];
   vocabHashHex: string;
+  vocabPrefixHashHex: string;
+  vocabActiveLen: number;
   addedCount: number;
 } {
   const entriesObj: Record<string, number> = {};
@@ -990,10 +1010,16 @@ function updateVocabRegistry(
 
   const hash = fnv1a64SortedEntries(sortedPairs);
   const vocabHashHex = `0x${hash.toString(16).padStart(16, "0")}u64`;
+  const entriesByVid = [...sortedPairs].sort((a, b) => a[1] - b[1]);
+  const prefixHash = fnv1a64PrefixEntries(entriesByVid);
+  const vocabPrefixHashHex = `0x${prefixHash.toString(16).padStart(16, "0")}u64`;
   return {
     entries: new Map(sortedPairs),
+    entriesObj: orderedEntries,
     sortedPairs,
     vocabHashHex,
+    vocabPrefixHashHex,
+    vocabActiveLen: entriesByVid.length,
     addedCount: newKeys.length,
   };
 }
@@ -1064,6 +1090,13 @@ interface SemAccum {
   hookFilterCount: number;
   astNodeCount: number;
   varConfigCount: number;
+  stagedHookCount: number;
+  detEvHash: number;
+  listenToNum: number;
+  builtinCode: number;
+  attModMask: number;
+  filterFlags: number;
+  queryFlags: number;
   spawnedEntIds: Set<number>;
 }
 
@@ -1153,8 +1186,253 @@ function newSemAccum(): SemAccum {
     hookFilterCount: 0,
     astNodeCount: 0,
     varConfigCount: 0,
+    stagedHookCount: 0,
+    detEvHash: 0,
+    listenToNum: 0,
+    builtinCode: 0,
+    attModMask: 0,
+    filterFlags: 0,
+    queryFlags: 0,
     spawnedEntIds: new Set<number>(),
   };
+}
+
+const BUILTIN_TO_NUM: Readonly<Record<string, number>> = {
+  disposeOnMasterDefeated: 1,
+  roundEndCleanup: 2,
+  playCardEquipment: 3,
+  playCardSupport: 4,
+  shield: 5,
+  prepareReplace: 6,
+  prepareSwitch: 7,
+  elementalBlessingAutoPlay: 8,
+  selfDiscardEqualsPlay: 9,
+  techniqueNightsoulDispose: 10,
+  techniqueNightsoulSelfDispose: 11,
+  nightsoulAutoDispose: 12,
+  hintSwirled: 13,
+  hintChpeDamaged: 14,
+};
+
+const LISTEN_TO_NUM: Readonly<Record<string, number>> = {
+  myself: 1,
+  sameArea: 2,
+  samePlayer: 3,
+  all: 4,
+};
+
+function detEventCodeNorm(det: string | undefined): number {
+  if (!det) return 0;
+  let h = 2166136261;
+  for (let i = 0; i < det.length; i++) {
+    h ^= det.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return ((h % 97) + 1) / 97.0;
+}
+
+function scanQueryFlagsInto(
+  sexpr: unknown,
+  acc: SemAccum,
+  entById: Map<number, EntityIr>,
+): void {
+  if (!Array.isArray(sexpr) || sexpr.length === 0) return;
+  const op = String(sexpr[0]);
+  if (op === "who") {
+    if (sexpr[1] === "my") acc.queryFlags |= 1 << 0;
+    else if (sexpr[1] === "opp") acc.queryFlags |= 1 << 1;
+  } else if (op === "area") {
+    const a = String(sexpr[1]);
+    if (a === "characters") acc.queryFlags |= 1 << 2;
+    else if (a === "summons") acc.queryFlags |= 1 << 3;
+    else if (a === "supports") acc.queryFlags |= 1 << 4;
+    else if (a === "combatStatuses") acc.queryFlags |= 1 << 5;
+    else if (a === "hands" || a === "pile") acc.queryFlags |= 1 << 6;
+  } else if (op === "position") {
+    acc.queryFlags |= sexpr[1] === "active" ? 1 << 7 : 1 << 8;
+  } else if (op === "tag" || op === "tagOf") {
+    acc.queryFlags |= 1 << 9;
+  } else if (op === "variables" || op === "orderBy") {
+    acc.queryFlags |= 1 << 10;
+  } else if (op === "has" || op === "at" || op === "with" || op === "on") {
+    acc.queryFlags |= 1 << 11;
+  } else if (op === "exclude" || op === "not" || op === "defeated") {
+    acc.queryFlags |= 1 << 12;
+  } else if (op === "definition") {
+    acc.queryFlags |= 1 << 13;
+    if (typeof sexpr[1] === "number" && entById.has(sexpr[1])) {
+      acc.spawnedEntIds.add(sexpr[1]);
+    }
+  }
+  for (let i = 1; i < sexpr.length; i++) {
+    scanQueryFlagsInto(sexpr[i], acc, entById);
+  }
+}
+
+function scanFiltersForSem(
+  filters: readonly { source?: string; ast?: AstNode | null }[] | undefined,
+  acc: SemAccum,
+  isReactionSkill: boolean,
+  entById: Map<number, EntityIr>,
+): void {
+  if (!filters || filters.length === 0) return;
+  for (const f of filters) {
+    const src = f.source ?? "";
+    if (/isMyTurn|who\s*===|myTurn/.test(src)) acc.filterFlags |= 1 << 0;
+    if (/isCharged|isPlunging|charged|plunging/i.test(src)) acc.filterFlags |= 1 << 1;
+    if (/hasPhaseDamage/.test(src)) acc.filterFlags |= 1 << 2;
+    if (/hasPhaseReaction/.test(src)) acc.filterFlags |= 1 << 3;
+    if (/damageType|element|Element\./i.test(src)) acc.filterFlags |= 1 << 4;
+    if (/reaction/i.test(src)) acc.filterFlags |= 1 << 5;
+    if (/skillType|SkillType/i.test(src)) acc.filterFlags |= 1 << 6;
+    if (/tag|equipment|card|artifact|weapon|talent|food/i.test(src)) acc.filterFlags |= 1 << 7;
+    if (/variables|health|hp|energy/i.test(src)) acc.filterFlags |= 1 << 8;
+    if (/usage|perRound/i.test(src)) acc.filterFlags |= 1 << 9;
+    if (/active|standby|position/i.test(src)) acc.filterFlags |= 1 << 10;
+    if (/hasStatus|hasEquipment|hasCombatStatus|hasSummon/i.test(src)) acc.filterFlags |= 1 << 11;
+    if (/query|length|count/i.test(src)) acc.filterFlags |= 1 << 12;
+    if (/initialPile|notInitial|initial/i.test(src)) acc.filterFlags |= 1 << 13;
+    if (/extension|extState/i.test(src)) acc.filterFlags |= 1 << 14;
+    if (/round|phase|dice/i.test(src)) acc.filterFlags |= 1 << 15;
+    if (f.ast) {
+      scanAstForSem(f.ast, acc, isReactionSkill, entById);
+    }
+  }
+}
+
+function scanHookOpsForSem(
+  hook: HookIr | null | undefined,
+  acc: SemAccum,
+  isReactionSkill: boolean,
+  entById: Map<number, EntityIr>,
+  queryById?: Map<number, QueryIr>,
+): void {
+  if (!hook) return;
+  acc.hookOpCount += (hook.ops || []).length;
+  acc.hookFilterCount += (hook.filters || []).length;
+  scanFiltersForSem(hook.filters, acc, isReactionSkill, entById);
+  if (queryById && hook.queries) {
+    for (const qref of hook.queries) {
+      if (typeof qref.queryId === "number") {
+        const qdef = queryById.get(qref.queryId);
+        if (qdef?.sexpr) {
+          scanQueryFlagsInto(qdef.sexpr, acc, entById);
+        }
+      }
+    }
+  }
+  if (hook.referencedSymbols) {
+    for (const [k, v] of Object.entries(hook.referencedSymbols)) {
+      if (/lunar/i.test(k) || (typeof v === "string" && /lunar/i.test(v))) {
+        acc.hasLunar = true;
+      }
+      if (isReactionSkill && (v === 3001 || v === 3002 || v === 3003)) {
+        acc.hasLunar = true;
+      }
+      if (typeof v === "number" && entById.has(v)) {
+        acc.spawnedEntIds.add(v);
+      }
+    }
+  }
+  for (const op of hook.ops || []) {
+    const args = op.args || [];
+    const numAt = (idx: number): number | null =>
+      typeof args[idx] === "number" && Number.isFinite(args[idx]) ? Math.abs(args[idx]) : null;
+    if (op.op === ":damage") {
+      acc.opDamage = true;
+      acc.dmgOpCount += 1;
+      recordDmgElem(numAt(0), acc);
+      const amt = numAt(1);
+      if (amt !== null && amt > acc.maxDamageArg) acc.maxDamageArg = amt;
+    } else if (op.op === ":e.increaseDamage" || op.op === ":e.multiplyDamage") {
+      acc.opDamage = true;
+      const amt = numAt(0);
+      if (amt !== null) {
+        if (amt > acc.maxHealOrModArg) acc.maxHealOrModArg = amt;
+        if (amt > acc.maxIncreaseDmgArg) acc.maxIncreaseDmgArg = amt;
+      }
+    } else if (op.op === ":heal" || op.op === ":increaseMaxHealth") {
+      acc.opHeal = true;
+      const amt = numAt(0);
+      if (amt !== null) {
+        if (amt > acc.maxHealOrModArg) acc.maxHealOrModArg = amt;
+        if (amt > acc.maxHealArg) acc.maxHealArg = amt;
+      }
+    } else if (op.op === ":drawCards") {
+      acc.opDraw = true;
+      const amt = numAt(0) ?? 1;
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+      if (amt > acc.maxDrawArg) acc.maxDrawArg = amt;
+    } else if (
+      op.op === ":createHandCard" ||
+      op.op === ":createPileCards" ||
+      op.op === ":selectAndCreateHandCard"
+    ) {
+      acc.opDraw = true;
+      if (1 > acc.maxResourceArg) acc.maxResourceArg = 1;
+      if (1 > acc.maxDrawArg) acc.maxDrawArg = 1;
+      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
+    } else if (op.op === ":generateDice") {
+      acc.opDiceGen = true;
+      const diceElem = numAt(0);
+      if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
+        acc.elementNum = Math.trunc(diceElem);
+      }
+      const amt = numAt(1) ?? numAt(0) ?? 1;
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+      if (amt > acc.maxDiceGenArg) acc.maxDiceGenArg = amt;
+    } else if (
+      op.op === ":convertDice" ||
+      op.op === ":e.fixDice" ||
+      op.op === ":e.deductOmniCost" ||
+      op.op === ":e.deductCost" ||
+      op.op === ":e.deductVoidCost" ||
+      op.op === ":attachCostReduction" ||
+      op.op === ":e.addRerollCount"
+    ) {
+      acc.opDiceGen = true;
+      if (op.op === ":e.deductCost" || op.op === ":e.fixDice") {
+        const diceElem = numAt(0);
+        if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
+          acc.elementNum = Math.trunc(diceElem);
+        }
+      }
+      const amt = op.op === ":e.deductCost" ? (numAt(1) ?? 1) : (numAt(0) ?? 1);
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+      if (amt > acc.maxDiceGenArg) acc.maxDiceGenArg = amt;
+    } else if (op.op === ":summon") {
+      acc.opSummon = true;
+      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
+    } else if (op.op === ":e.decreaseDamage" || op.op === ":immune") {
+      acc.opShield = true;
+      const amt = numAt(0);
+      if (amt !== null) {
+        if (amt > acc.maxHealOrModArg) acc.maxHealOrModArg = amt;
+        if (amt > acc.maxDecreaseDmgArg) acc.maxDecreaseDmgArg = amt;
+      }
+    } else if (op.op === ":switchActive") {
+      acc.opSwitch = true;
+    } else if (op.op === ":characterStatus" || op.op === ":combatStatus") {
+      acc.opStatus = true;
+      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
+    } else if (op.op === ":createEntity") {
+      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
+      if (args.length > 1) addSpawnRefValue(args[1], entById, acc.spawnedEntIds);
+    } else if (op.op === ":cleanAura") {
+      acc.opReaction = true;
+    } else if (op.op === ":discardMaxCostHands") {
+      acc.opDiscard = true;
+      const amt = numAt(0) ?? 1;
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+    } else if (op.op === ":gainEnergy") {
+      acc.opEnergyGain = true;
+      const amt = numAt(0) ?? 1;
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+    } else if (op.op === ":consumeNightsoul" || op.op === ":gainNightsoul") {
+      acc.hasNightsoul = true;
+    }
+  }
+  scanAstForSem(hook.ast, acc, isReactionSkill, entById);
 }
 
 function recordDmgElem(elemRaw: number | null, acc: SemAccum): void {
@@ -1792,6 +2070,7 @@ function scanSkillForSem(
   entById: Map<number, EntityIr>,
   skillByMainId?: Map<number, RegisteredSkillIr>,
   allowSkillHop = true,
+  queryById?: Map<number, QueryIr>,
 ): void {
   const o = sk.origin || {};
   const st = sk.skillType || o.asSkillType;
@@ -1804,6 +2083,20 @@ function scanSkillForSem(
   if (allowSkillHop) {
     applyTriggerToSem(sk.triggerOn, acc);
   }
+  const det = o.detailedEvent || sk.detailedEvent;
+  if (det) {
+    const dh = detEventCodeNorm(det);
+    if (dh > acc.detEvHash) acc.detEvHash = dh;
+  }
+  const listenKey = o.listenTo || sk.listenTo;
+  if (listenKey) {
+    const ln = LISTEN_TO_NUM[listenKey] ?? 0;
+    if (ln > acc.listenToNum) acc.listenToNum = ln;
+  }
+  if (o.builtin) {
+    const bc = BUILTIN_TO_NUM[o.builtin] ?? 0;
+    if (bc > acc.builtinCode) acc.builtinCode = bc;
+  }
   const isReactionSkill =
     sk.triggerOn === "onReaction" ||
     sk.triggerOn === "modifyReaction" ||
@@ -1813,7 +2106,6 @@ function scanSkillForSem(
   if (isReactionSkill || o.builtin === "hintSwirled") {
     acc.opReaction = true;
   }
-  const det = o.detailedEvent || sk.detailedEvent;
   if (det === "discard" || det === "discardOrTuneCard" || det === "selfDiscard") {
     acc.opDiscard = true;
   }
@@ -1831,7 +2123,7 @@ function scanSkillForSem(
   if (allowSkillHop && typeof o.params?.skill === "number" && skillByMainId) {
     const targetSk = skillByMainId.get(Math.floor(o.params.skill + 1e-6));
     if (targetSk && targetSk.id !== sk.id) {
-      scanSkillForSem(targetSk, acc, entById, undefined, false);
+      scanSkillForSem(targetSk, acc, entById, undefined, false, queryById);
     }
   }
   if (sk.customEventName && /lunar/i.test(sk.customEventName)) {
@@ -1842,6 +2134,16 @@ function scanSkillForSem(
   }
   if (sk.initiativeConfig) {
     applyCostToSem(sk.initiativeConfig.requiredCost, acc);
+    if (queryById && sk.initiativeConfig.targetQueries) {
+      for (const tq of sk.initiativeConfig.targetQueries) {
+        if (typeof tq === "object" && tq !== null && typeof tq.queryId === "number") {
+          const qdef = queryById.get(tq.queryId);
+          if (qdef?.sexpr) {
+            scanQueryFlagsInto(qdef.sexpr, acc, entById);
+          }
+        }
+      }
+    }
     if (sk.initiativeConfig.shouldFast) {
       acc.shouldFast = true;
     }
@@ -1855,160 +2157,7 @@ function scanSkillForSem(
       }
     }
   }
-  const hook = sk.hook;
-  if (!hook) {
-    return;
-  }
-  acc.hookOpCount += (hook.ops || []).length;
-  acc.hookFilterCount += (hook.filters || []).length;
-  if (hook.referencedSymbols) {
-    for (const [k, v] of Object.entries(hook.referencedSymbols)) {
-      if (/lunar/i.test(k) || (typeof v === "string" && /lunar/i.test(v))) {
-        acc.hasLunar = true;
-      }
-      if (isReactionSkill && (v === 3001 || v === 3002 || v === 3003)) {
-        acc.hasLunar = true;
-      }
-      if (typeof v === "number" && entById.has(v)) {
-        acc.spawnedEntIds.add(v);
-      }
-    }
-  }
-  for (const op of hook.ops || []) {
-    const args = op.args || [];
-    const numAt = (idx: number): number | null =>
-      typeof args[idx] === "number" && Number.isFinite(args[idx]) ? Math.abs(args[idx]) : null;
-    if (op.op === ":damage") {
-      acc.opDamage = true;
-      acc.dmgOpCount += 1;
-      recordDmgElem(numAt(0), acc);
-      const amt = numAt(1);
-      if (amt !== null && amt > acc.maxDamageArg) {
-        acc.maxDamageArg = amt;
-      }
-    } else if (op.op === ":e.increaseDamage" || op.op === ":e.multiplyDamage") {
-      acc.opDamage = true;
-      const amt = numAt(0);
-      if (amt !== null) {
-        if (amt > acc.maxHealOrModArg) {
-          acc.maxHealOrModArg = amt;
-        }
-        if (amt > acc.maxIncreaseDmgArg) {
-          acc.maxIncreaseDmgArg = amt;
-        }
-      }
-    } else if (op.op === ":heal" || op.op === ":increaseMaxHealth") {
-      acc.opHeal = true;
-      const amt = numAt(0);
-      if (amt !== null) {
-        if (amt > acc.maxHealOrModArg) {
-          acc.maxHealOrModArg = amt;
-        }
-        if (amt > acc.maxHealArg) {
-          acc.maxHealArg = amt;
-        }
-      }
-    } else if (op.op === ":drawCards") {
-      acc.opDraw = true;
-      const amt = numAt(0) ?? 1;
-      if (amt > acc.maxResourceArg) {
-        acc.maxResourceArg = amt;
-      }
-      if (amt > acc.maxDrawArg) {
-        acc.maxDrawArg = amt;
-      }
-    } else if (
-      op.op === ":createHandCard" ||
-      op.op === ":createPileCards" ||
-      op.op === ":selectAndCreateHandCard"
-    ) {
-      acc.opDraw = true;
-      if (1 > acc.maxResourceArg) {
-        acc.maxResourceArg = 1;
-      }
-      if (1 > acc.maxDrawArg) {
-        acc.maxDrawArg = 1;
-      }
-      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
-    } else if (op.op === ":generateDice") {
-      acc.opDiceGen = true;
-      const diceElem = numAt(0);
-      if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
-        acc.elementNum = Math.trunc(diceElem);
-      }
-      const amt = numAt(1) ?? numAt(0) ?? 1;
-      if (amt > acc.maxResourceArg) {
-        acc.maxResourceArg = amt;
-      }
-      if (amt > acc.maxDiceGenArg) {
-        acc.maxDiceGenArg = amt;
-      }
-    } else if (
-      op.op === ":convertDice" ||
-      op.op === ":e.fixDice" ||
-      op.op === ":e.deductOmniCost" ||
-      op.op === ":e.deductCost" ||
-      op.op === ":e.deductVoidCost" ||
-      op.op === ":attachCostReduction" ||
-      op.op === ":e.addRerollCount"
-    ) {
-      acc.opDiceGen = true;
-      if (op.op === ":e.deductCost" || op.op === ":e.fixDice") {
-        const diceElem = numAt(0);
-        if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
-          acc.elementNum = Math.trunc(diceElem);
-        }
-      }
-      const amt = op.op === ":e.deductCost" ? (numAt(1) ?? 1) : (numAt(0) ?? 1);
-      if (amt > acc.maxResourceArg) {
-        acc.maxResourceArg = amt;
-      }
-      if (amt > acc.maxDiceGenArg) {
-        acc.maxDiceGenArg = amt;
-      }
-    } else if (op.op === ":summon") {
-      acc.opSummon = true;
-      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
-    } else if (op.op === ":e.decreaseDamage" || op.op === ":immune") {
-      acc.opShield = true;
-      const amt = numAt(0);
-      if (amt !== null) {
-        if (amt > acc.maxHealOrModArg) {
-          acc.maxHealOrModArg = amt;
-        }
-        if (amt > acc.maxDecreaseDmgArg) {
-          acc.maxDecreaseDmgArg = amt;
-        }
-      }
-    } else if (op.op === ":switchActive") {
-      acc.opSwitch = true;
-    } else if (op.op === ":characterStatus" || op.op === ":combatStatus") {
-      acc.opStatus = true;
-      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
-    } else if (op.op === ":createEntity") {
-      addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
-      if (args.length > 1) {
-        addSpawnRefValue(args[1], entById, acc.spawnedEntIds);
-      }
-    } else if (op.op === ":cleanAura") {
-      acc.opReaction = true;
-    } else if (op.op === ":discardMaxCostHands") {
-      acc.opDiscard = true;
-      const amt = numAt(0) ?? 1;
-      if (amt > acc.maxResourceArg) {
-        acc.maxResourceArg = amt;
-      }
-    } else if (op.op === ":gainEnergy") {
-      acc.opEnergyGain = true;
-      const amt = numAt(0) ?? 1;
-      if (amt > acc.maxResourceArg) {
-        acc.maxResourceArg = amt;
-      }
-    } else if (op.op === ":consumeNightsoul" || op.op === ":gainNightsoul") {
-      acc.hasNightsoul = true;
-    }
-  }
-  scanAstForSem(hook.ast, acc, isReactionSkill, entById);
+  scanHookOpsForSem(sk.hook, acc, isReactionSkill, entById, queryById);
 }
 
 function finalizeSemVector(
@@ -2079,23 +2228,23 @@ function finalizeSemVector(
     clamp01(acc.maxDamageArg / 8.0),
     clamp01(healMod / 6.0),
     clamp01(resArg / 5.0),
-    // Dims 32..64 (v6.0-final STATIC_SEM_V2: exact MY_HANDS listen_mask flags, cost, target bank, triggers, subtypes, magnitudes, 1-hop spawn fold)
-    // dim 32: EF_END_PHASE (exact listen_mask & OnEndPhase); replaces elemOrAlignedCost (99.9% derivable from dim 14 - dim 33)
+    // Dims 32..64 (v9 STATIC_SEM_V3: exact MY_HANDS listen_mask flags 32/34/41/61 preserved,
+    // plus stagedHooks, filters, $ query scopes, builtins, attachment mods, detailedEvent & listenTo)
     acc.hasEndPhase ? 1.0 : 0.0,
     clamp01(acc.voidCost / 5.0),
-    // dim 34: EF_DMG_MOD (exact listen_mask & MODIFY_DAMAGE_BITS); replaces specialCost (99.3% identical to dim 16 energy)
     acc.hasDmgMod ? 1.0 : 0.0,
     acc.targetBankNum / 5.0,
     skillOrCountNorm,
-    acc.trigPhase,
-    acc.trigCombat,
-    acc.trigAction,
-    acc.trigLifecycle,
-    // dim 41: LF_SWITCH_MOD (exact listen_mask & OnSwitchActive); replaces fastChargedPlunge (r=0.94 with dim 17 fastOrDur)
+    acc.detEvHash > 0 ? Math.min(1.0, acc.trigPhase * 0.5 + acc.detEvHash * 0.5) : acc.trigPhase,
+    acc.listenToNum > 0 ? Math.min(1.0, acc.trigCombat * 0.5 + (acc.listenToNum / 4.0) * 0.5) : acc.trigCombat,
+    acc.builtinCode > 0 ? Math.min(1.0, acc.trigAction * 0.5 + (acc.builtinCode / 14.0) * 0.5) : acc.trigAction,
+    acc.stagedHookCount > 0 || acc.attModMask > 0
+      ? Math.min(1.0, acc.trigLifecycle * 0.5 + (Math.min(acc.stagedHookCount, 4) / 8.0) + (acc.attModMask / 64.0) * 0.5)
+      : acc.trigLifecycle,
     acc.hasSwitchMod ? 1.0 : 0.0,
     equipOrWeaponNorm,
     supOrRegionNorm,
-    clamp01(acc.usagePerRoundCount / 2.0),
+    clamp01((acc.usagePerRoundCount + (acc.filterFlags & 0xff) / 255.0) / 3.0),
     varLifecycle,
     acc.dmgElemCode / 10.0,
     pierceOrMulti,
@@ -2109,10 +2258,9 @@ function finalizeSemVector(
     clamp01(spawn.kindPriority / 4.0),
     clamp01(spawn.maxDamageArg / 6.0),
     clamp01(Math.max(spawn.maxHealArg, spawn.maxDecreaseDmgArg, spawn.shieldInit) / 6.0),
-    spawnDrawDice,
+    acc.queryFlags > 0 ? Math.min(1.0, spawnDrawDice * 0.35 + ((acc.queryFlags & 0xffff) / 65535.0) * 0.65) : spawnDrawDice,
     clamp01(Math.max(spawn.usageInit, spawn.durationInit) / 4.0),
-    spawnEnergySwitch,
-    // dim 61: LF_ONGOING (exact listen_mask != 0); replaces spawnReactionPierce (13/1220 ents, dENT=0 dSKILL=0)
+    acc.filterFlags > 0 ? Math.min(1.0, spawnEnergySwitch * 0.35 + (((acc.filterFlags >>> 8) & 0xff) / 255.0) * 0.65) : spawnEnergySwitch,
     acc.hasOngoing ? 1.0 : 0.0,
     spawnElemAndBuff,
     complexity,
@@ -2127,6 +2275,7 @@ function buildCharBaseSem(
   c: CharacterIr,
   entById: Map<number, EntityIr>,
   skillByMainId: Map<number, RegisteredSkillIr>,
+  queryById?: Map<number, QueryIr>,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(c.tags, acc);
@@ -2144,7 +2293,7 @@ function buildCharBaseSem(
     }
   }
   for (const sk of c.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
   }
   return acc;
 }
@@ -2154,8 +2303,9 @@ function buildCharSemVec(
   entById: Map<number, EntityIr>,
   entBaseSem: Map<number, SemAccum>,
   skillByMainId: Map<number, RegisteredSkillIr>,
+  queryById?: Map<number, QueryIr>,
 ): number[] {
-  const acc = buildCharBaseSem(c, entById, skillByMainId);
+  const acc = buildCharBaseSem(c, entById, skillByMainId, queryById);
   const spawn = summarizeSpawnedEnts(acc.spawnedEntIds, undefined, entById, entBaseSem);
   return finalizeSemVector([1.0, 0.0, 0.0, 0.0, 0.0], acc, spawn, true, false);
 }
@@ -2166,6 +2316,7 @@ function buildEntityBaseSem(
   charById: Map<number, CharacterIr>,
   skillByMainId: Map<number, RegisteredSkillIr>,
   targetBank: TargetBankName,
+  queryById?: Map<number, QueryIr>,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(e.tags, acc);
@@ -2184,8 +2335,23 @@ function buildEntityBaseSem(
   if (e.name && /lunar/i.test(e.name)) {
     acc.hasLunar = true;
   }
+  for (const mod of e.modifications || []) {
+    if (mod.type === "increaseCardCost") acc.attModMask |= 1 << 0;
+    else if (mod.type === "decreaseCardCost") acc.attModMask |= 1 << 1;
+    else if (mod.type === "changeCardCostType") acc.attModMask |= 1 << 2;
+    else if (mod.type === "changeCardTuningTarget") acc.attModMask |= 1 << 3;
+    else if (mod.type === "disableCardTuning") acc.attModMask |= 1 << 4;
+    else if (mod.type === "makeEffectless") acc.attModMask |= 1 << 5;
+  }
+  for (const sh of e.stagedHooks || []) {
+    acc.stagedHookCount += 1;
+    scanHookOpsForSem(sh, acc, false, entById, queryById);
+  }
+  for (const sn of e.snippets || []) {
+    scanHookOpsForSem(sn.hook, acc, false, entById, queryById);
+  }
   for (const sk of e.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
   }
   return acc;
 }
@@ -2225,6 +2391,7 @@ function buildSkillSemVec(
   entBaseSem: Map<number, SemAccum>,
   skillByMainId: Map<number, RegisteredSkillIr>,
   charById: Map<number, CharacterIr>,
+  queryById?: Map<number, QueryIr>,
 ): number[] {
   const acc = newSemAccum();
   if (ownerChar) {
@@ -2247,7 +2414,7 @@ function buildSkillSemVec(
       }
     }
   }
-  scanSkillForSem(sk, acc, entById, skillByMainId);
+  scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
   const st = sk.skillType || sk.origin?.asSkillType;
   const skillWeight =
     st === "normal" || st === "elemental" || st === "burst" || st === "technique"
@@ -2569,11 +2736,79 @@ export async function emitRegistryAndQueries(
   ]);
   const observedCheckedBanks = new Map<number, TargetBankName>();
 
+  // Precompute target banks, STATIC_SEM_V3 rows, and Constant-Q 32 threat buckets over
+  // the 493 DECK_LEGAL cards BEFORE emitting `registry.rs` (`EntityDefV2.threat_bucket`).
+  const preEntTargetBank = new Map<number, TargetBankName>();
+  for (const e of allEnts) {
+    const playCardSk = (e.skills || []).find((s) => s.skillType === "playCard");
+    const playTargetQueries = playCardSk?.initiativeConfig?.targetQueries || [];
+    preEntTargetBank.set(e.id, classifyTargetBank(e, playTargetQueries, queryById));
+  }
+  const skillByMainIdPre = new Map<number, RegisteredSkillIr>();
+  for (const s of skills) {
+    if (!skillByMainIdPre.has(s.mainId)) {
+      skillByMainIdPre.set(s.mainId, s);
+    }
+  }
+  const entBaseSemPre = new Map<number, SemAccum>();
+  for (const e of allEnts) {
+    entBaseSemPre.set(
+      e.id,
+      buildEntityBaseSem(
+        e,
+        entById,
+        charById,
+        skillByMainIdPre,
+        preEntTargetBank.get(e.id) ?? "NONE",
+        queryById,
+      ),
+    );
+  }
+  const entSemV3ById = new Map<number, number[]>();
+  for (const e of allEnts) {
+    const base = entBaseSemPre.get(e.id);
+    if (base) {
+      entSemV3ById.set(e.id, buildEntitySemVec(e, base, entById, entBaseSemPre));
+    }
+  }
+  const busPre = computeGtsBusTables(ir as unknown as Parameters<typeof computeGtsBusTables>[0], vocabState.entriesObj);
+  const deckLegalEnts = allEnts.filter(
+    (e) =>
+      (e.type === "eventCard" || e.type === "equipment" || e.type === "support") &&
+      shareCharIds.has(e.id),
+  );
+  const cqVecs = deckLegalEnts.map((e) => {
+    const v = new Float32Array(STATIC_SEM_DIM + 64);
+    const semRow = entSemV3ById.get(e.id) ?? [];
+    for (let d = 0; d < STATIC_SEM_DIM; d++) v[d] = semRow[d] ?? 0;
+    const p = busPre.entProd2.get(e.id);
+    const c = busPre.entCons2.get(e.id);
+    if (p) v.set(p, STATIC_SEM_DIM);
+    if (c) v.set(c, STATIC_SEM_DIM + 32);
+    return v;
+  });
+  const cqRes = fitConstantQBuckets(cqVecs, 32, 1.25);
+  const entThreatBucket = new Map<number, number>();
+  for (let i = 0; i < deckLegalEnts.length; i++) {
+    const e = deckLegalEnts[i];
+    if (e) entThreatBucket.set(e.id, cqRes.assign[i] ?? 0);
+  }
+  const cqDead = cqRes.counts.filter((x) => x === 0).length;
+  console.log(
+    `[constant-q] deck_legal=${deckLegalEnts.length} buckets=32 dead=${cqDead}/32 entropy=${cqRes.entropy.toFixed(3)}/5.000 min=${Math.min(...cqRes.counts)} max=${Math.max(...cqRes.counts)}`,
+  );
+
   const entRust = allEnts.map((e) => {
     const kind = ENTITY_KIND_MAP[e.type];
     let flags = 0;
     if (e.obtainable) {
       flags |= 1;
+    }
+    if (
+      (e.type === "eventCard" || e.type === "equipment" || e.type === "support") &&
+      shareCharIds.has(e.id)
+    ) {
+      flags |= 128; // ent_flag::DECK_LEGAL
     }
     if (e.disableTuning) {
       flags |= 2;
@@ -2745,6 +2980,7 @@ export async function emitRegistryAndQueries(
         target_bank: target_bank::${targetBank},
         visible_var: ${visVar},
         associated_ext_idx: ${extIdx},
+        threat_bucket: ${entThreatBucket.get(e.id) ?? 255},
         conflict_with: &[${conflicts.join(", ")}],
         var_configs: ${encodeVarConfigs(e.varConfigs, varNameToId)},
         skills: &[${skIdxs.join(", ")}],
@@ -3575,41 +3811,35 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     "",
   ];
 
-  // Emit vocab.rs (append-only vocab mapping + dense->vocab LUT + 64-dim STATIC_SEM_V2 prior)
-  // Precompute skill mainId lookup (for 1-hop prepared-skill resolution) and 0-hop entity accumulators.
-  const skillByMainId = new Map<number, RegisteredSkillIr>();
-  for (const s of skills) {
-    if (!skillByMainId.has(s.mainId)) {
-      skillByMainId.set(s.mainId, s);
-    }
-  }
-  const entBaseSem = new Map<number, SemAccum>();
-  for (const e of allEnts) {
-    entBaseSem.set(
-      e.id,
-      buildEntityBaseSem(e, entById, charById, skillByMainId, entTargetBank.get(e.id) ?? "NONE"),
-    );
-  }
+  // Emit vocab.rs (append-only vocab mapping + dense->vocab LUT + 64-dim STATIC_SEM_V3 prior)
   const staticSemEntries: { vocabId: number; row: number[] }[] = [];
+  const allSigs = new Set<string>();
+  const entSigs = new Set<string>();
+  const deckLegalSigs = new Set<string>();
+  const skillSigs = new Set<string>();
+  const initSkillSigs = new Set<string>();
+  let initSkillCount = 0;
+  const sigOf = (row: readonly number[]): string =>
+    row.map((x) => Math.round(x * 1000)).join(",");
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i];
     const vid = charVocabIds[i];
     if (c && vid !== undefined) {
-      staticSemEntries.push({
-        vocabId: vid,
-        row: buildCharSemVec(c, entById, entBaseSem, skillByMainId),
-      });
+      const row = buildCharSemVec(c, entById, entBaseSemPre, skillByMainIdPre, queryById);
+      staticSemEntries.push({ vocabId: vid, row });
+      allSigs.add(sigOf(row));
     }
   }
   for (let i = 0; i < allEnts.length; i++) {
     const e = allEnts[i];
     const vid = entVocabIds[i];
-    const base = e ? entBaseSem.get(e.id) : undefined;
-    if (e && vid !== undefined && base) {
-      staticSemEntries.push({
-        vocabId: vid,
-        row: buildEntitySemVec(e, base, entById, entBaseSem),
-      });
+    const row = e ? entSemV3ById.get(e.id) : undefined;
+    if (e && vid !== undefined && row) {
+      staticSemEntries.push({ vocabId: vid, row });
+      const sg = sigOf(row);
+      allSigs.add(sg);
+      entSigs.add(sg);
+      if (entThreatBucket.has(e.id)) deckLegalSigs.add(sg);
     }
   }
   for (let i = 0; i < skills.length; i++) {
@@ -3621,27 +3851,38 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
         entById.get(s.mainId) ??
         skillOwnerEnt.get(`${s.mainId}.${s.subId}`) ??
         entById.get(Math.floor(s.mainId / 10));
-      staticSemEntries.push({
-        vocabId: vid,
-        row: buildSkillSemVec(
-          s,
-          ownerChar,
-          ownerEnt,
-          ownerEnt ? entTargetBank.get(ownerEnt.id) : undefined,
-          entById,
-          entBaseSem,
-          skillByMainId,
-          charById,
-        ),
-      });
+      const row = buildSkillSemVec(
+        s,
+        ownerChar,
+        ownerEnt,
+        ownerEnt ? preEntTargetBank.get(ownerEnt.id) : undefined,
+        entById,
+        entBaseSemPre,
+        skillByMainIdPre,
+        charById,
+        queryById,
+      );
+      staticSemEntries.push({ vocabId: vid, row });
+      const sg = sigOf(row);
+      allSigs.add(sg);
+      skillSigs.add(sg);
+      if (s.triggerOn === "initiative") {
+        initSkillCount += 1;
+        initSkillSigs.add(sg);
+      }
     }
   }
   staticSemEntries.sort((a, b) => a.vocabId - b.vocabId);
+  console.log(
+    `[STATIC_SEM_V3] collisions: all=${((1 - allSigs.size / Math.max(1, staticSemEntries.length)) * 100).toFixed(1)}% (${allSigs.size}/${staticSemEntries.length}), ents=${((1 - entSigs.size / Math.max(1, allEnts.length)) * 100).toFixed(1)}% (${entSigs.size}/${allEnts.length}), deck_legal=${((1 - deckLegalSigs.size / Math.max(1, deckLegalEnts.length)) * 100).toFixed(1)}% (${deckLegalSigs.size}/${deckLegalEnts.length}), skills=${((1 - skillSigs.size / Math.max(1, skills.length)) * 100).toFixed(1)}% (${skillSigs.size}/${skills.length}), init_skills=${((1 - initSkillSigs.size / Math.max(1, initSkillCount)) * 100).toFixed(1)}% (${initSkillSigs.size}/${initSkillCount})`,
+  );
 
   const vocabLines = [
     HEADER,
     `pub const VOCAB_SIZE: usize = ${VOCAB_SIZE};`,
     `pub const VOCAB_HASH: u64 = ${vocabState.vocabHashHex};`,
+    `pub const VOCAB_ACTIVE_LEN: usize = ${vocabState.vocabActiveLen};`,
+    `pub const VOCAB_PREFIX_HASH: u64 = ${vocabState.vocabPrefixHashHex};`,
     `pub const STATIC_SEM_DIM: usize = ${STATIC_SEM_DIM};`,
     `pub const DENSE_CHAR_ID_BASE: usize = ${DENSE_CHAR_ID_BASE};`,
     `pub const DENSE_ENTITY_ID_BASE: usize = ${DENSE_ENTITY_ID_BASE};`,
@@ -3666,6 +3907,44 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     "",
     `static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");`,
     `const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;`,
+    "",
+    `/// Compute append-only FNV-1a-64 prefix hash over ascending \`vocab_id = 1..=prefix_len\`.`,
+    `/// Returns \`None\` if \`prefix_len\` exceeds the populated vocabulary or contains a gap.`,
+    `pub fn compute_vocab_prefix_hash(reg: &crate::v2::defs::RegistryV2, prefix_len: usize) -> Option<u64> {`,
+    `    if prefix_len == 0 || prefix_len >= VOCAB_SIZE {`,
+    `        return None;`,
+    `    }`,
+    `    let mut keys: Vec<Option<String>> = vec![None; prefix_len + 1];`,
+    `    for (i, &vid) in CHAR_VOCAB_ID.iter().enumerate() {`,
+    `        let v = usize::from(vid);`,
+    `        if v >= 1 && v <= prefix_len {`,
+    `            keys[v] = Some(format!("c:{}", reg.characters[i].official_id));`,
+    `        }`,
+    `    }`,
+    `    for (i, &vid) in ENTITY_VOCAB_ID.iter().enumerate() {`,
+    `        let v = usize::from(vid);`,
+    `        if v >= 1 && v <= prefix_len {`,
+    `            keys[v] = Some(format!("e:{}", reg.entities[i].official_id));`,
+    `        }`,
+    `    }`,
+    `    for (i, &vid) in SKILL_VOCAB_ID.iter().enumerate() {`,
+    `        let v = usize::from(vid);`,
+    `        if v >= 1 && v <= prefix_len {`,
+    `            let s = &reg.skills[i];`,
+    `            keys[v] = Some(format!("s:{}.{}", s.official_id, s.sub_id));`,
+    `        }`,
+    `    }`,
+    `    let mut hash = 0xcbf2_9ce4_8422_2325_u64;`,
+    `    for (vid, key_opt) in keys.iter().enumerate().skip(1) {`,
+    `        let key = key_opt.as_deref()?;`,
+    `        let line = format!("{vid}:{key}\\n");`,
+    `        for &b in line.as_bytes() {`,
+    `            hash ^= u64::from(b);`,
+    `            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);`,
+    `        }`,
+    `    }`,
+    `    Some(hash)`,
+    `}`,
     "",
     `/// Build a \`DENSE_VOCAB_SIZE\` lookup table mapping dense encoder IDs to append-only \`vocab_id\`s.`,
     `pub fn build_dense_to_vocab_lut() -> Vec<i32> {`,

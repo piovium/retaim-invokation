@@ -915,6 +915,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
              node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging\n\
              node ts/src/compiler/analyze_semantics.ts target/gts_ir.json target/gts_bus_tables_v7.bin target/v2_generated_staging/gts_bus.bin target/vocab_registry.json.staging\n\
+             node ts/src/compiler/emit_gts_ir_tokens.ts target/gts_ir.json target/v2_generated_staging/gts_ir_tokens.bin target/vocab_registry.json.staging\n\
              # Swap staged generated files & vocab_registry.json atomically\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
@@ -1046,11 +1047,24 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             &vocab_staging_str,
         ],
     )?;
+    let gts_ir_tokens_path = staging_dir.join("gts_ir_tokens.bin");
+    let gts_ir_tokens_str = gts_ir_tokens_path.to_string_lossy().to_string();
+    run_step(
+        root,
+        "node",
+        &[
+            "ts/src/compiler/emit_gts_ir_tokens.ts",
+            &ir_str,
+            &gts_ir_tokens_str,
+            &vocab_staging_str,
+        ],
+    )?;
     for (label, path) in [
         ("registry.rs", staging_dir.join("registry.rs")),
         ("vocab.rs", staging_dir.join("vocab.rs")),
         ("static_sem.bin", staging_dir.join("static_sem.bin")),
         ("gts_bus.bin", sparse_bus_path),
+        ("gts_ir_tokens.bin", gts_ir_tokens_path),
         ("vocab_registry.json", vocab_staging_path.clone()),
     ] {
         let meta = fs::metadata(&path)

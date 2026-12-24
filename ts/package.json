@@ -10,6 +10,8 @@
     "typecheck": "../vendor/genius-invokation/node_modules/.bin/tsc --noEmit",
     "export-ir": "node src/compiler/export_gts_ir.ts",
     "emit-registry": "node src/compiler/emit_registry.ts",
+    "analyze-semantics": "node src/compiler/analyze_semantics.ts",
+    "emit-gts-ir": "node src/compiler/emit_gts_ir_tokens.ts",
     "capture": "node src/capture/run_capture.ts",
     "oracle": "node src/oracle/worker.ts"
   }

@@ -17,7 +17,7 @@ use super::events::{
     ContFrame, EventBatchV2, ModifyActionArg, ModifyRollArg, QueuedEventV2, SkillRef,
 };
 use super::generated::filters::run_compiled_filter;
-use super::generated::hooks::run_pure_modify_action;
+use super::generated::hooks::{DEFAULT_FAST_OP_NUMS, FastOpNums, run_pure_modify_action};
 use super::primitives::{
     compute_inserted_vars, effective_card_cost, ensure_listen_masks, get_var_raw,
     is_core_char_var_id, remove_entity_to_graveyard, strip_card_attachments, write_var_raw,
@@ -407,15 +407,15 @@ impl GameV2 {
             }
             PhaseKind::Roll => {
                 game.enter_roll_phase(reg);
-                game.drive(reg);
+                game.drive_with_nums(reg, &DEFAULT_FAST_OP_NUMS);
             }
             PhaseKind::Action => {
-                game.enter_action_phase(reg);
-                game.drive(reg);
+                game.enter_action_phase_with_nums(reg, &DEFAULT_FAST_OP_NUMS);
+                game.drive_with_nums(reg, &DEFAULT_FAST_OP_NUMS);
             }
             PhaseKind::End => {
                 game.stack.push_frame(ContFrame::EndPhase { step: 0 });
-                game.drive(reg);
+                game.drive_with_nums(reg, &DEFAULT_FAST_OP_NUMS);
             }
             PhaseKind::GameEnd => {
                 game.state.waiting = WaitingV2::GameOver;
@@ -542,6 +542,16 @@ impl GameV2 {
 
     /// Advance the game by applying one player action corresponding to `self.state.waiting`.
     pub fn step(&mut self, reg: &RegistryV2, action: CoreActionV2) -> Result<(), &'static str> {
+        self.step_with_nums(reg, &DEFAULT_FAST_OP_NUMS, action)
+    }
+
+    /// Advance the game by applying one player action under a caller-supplied `FastOpNums` override table.
+    pub fn step_with_nums(
+        &mut self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        action: CoreActionV2,
+    ) -> Result<(), &'static str> {
         if self.state.is_terminal() {
             return Err("game has ended");
         }
@@ -558,7 +568,7 @@ impl GameV2 {
                     }
                     self.stack.pending_request = None;
                     perform_switch_hands(&mut self.state, who, mask, true);
-                    self.drive(reg);
+                    self.drive_with_nums(reg, nums);
                     return Ok(());
                 }
                 perform_switch_hands(&mut self.state, who, mask, false);
@@ -643,6 +653,7 @@ impl GameV2 {
                             let mut batch: Option<EventBatchV2> = None;
                             run_switch_active_immediate(
                                 reg,
+                                nums,
                                 &mut self.state,
                                 &mut self.stack,
                                 &mut batch,
@@ -650,7 +661,7 @@ impl GameV2 {
                                 c0_uid,
                                 None,
                             );
-                            self.drive(reg);
+                            self.drive_with_nums(reg, nums);
                         }
                     }
                 } else {
@@ -663,7 +674,7 @@ impl GameV2 {
                         chosen_slot[who as usize] = slot;
                         *pending_mask &= !(1u8 << who);
                     }
-                    self.drive(reg);
+                    self.drive_with_nums(reg, nums);
                 }
                 Ok(())
             }
@@ -690,7 +701,7 @@ impl GameV2 {
                         };
                     } else {
                         self.stack.pending_request = None;
-                        self.drive(reg);
+                        self.drive_with_nums(reg, nums);
                     }
                     return Ok(());
                 }
@@ -725,8 +736,8 @@ impl GameV2 {
                         };
                     } else {
                         self.change_phase(PhaseKind::Action);
-                        self.enter_action_phase(reg);
-                        self.drive(reg);
+                        self.enter_action_phase_with_nums(reg, nums);
+                        self.drive_with_nums(reg, nums);
                     }
                 }
                 Ok(())
@@ -754,6 +765,7 @@ impl GameV2 {
                 let chosen_def = candidates[candidate_idx as usize];
                 apply_select_card_choice(
                     reg,
+                    nums,
                     &mut self.state,
                     &mut self.stack,
                     who,
@@ -762,7 +774,7 @@ impl GameV2 {
                     target_mode,
                     via,
                 );
-                self.drive(reg);
+                self.drive_with_nums(reg, nums);
                 Ok(())
             }
 
@@ -782,14 +794,14 @@ impl GameV2 {
                         chosen_idx: option_idx,
                         via,
                     });
-                self.drive(reg);
+                self.drive_with_nums(reg, nums);
                 Ok(())
             }
 
             (WaitingV2::Action { who }, act) => {
                 self.state.step_count = self.state.step_count.saturating_add(1);
-                self.execute_player_action(reg, who, act)?;
-                self.drive(reg);
+                self.execute_player_action_with_nums(reg, nums, who, act)?;
+                self.drive_with_nums(reg, nums);
                 Ok(())
             }
 
@@ -819,6 +831,16 @@ impl GameV2 {
 
     /// Zero-allocation stack version of `legal_actions`, writing directly into `out`.
     pub fn legal_actions_into(&self, reg: &RegistryV2, out: &mut FixedVec<LegalActionV2, 128>) {
+        self.legal_actions_into_with_nums(reg, &DEFAULT_FAST_OP_NUMS, out);
+    }
+
+    /// Zero-allocation stack version of `legal_actions` evaluated under a caller-supplied `FastOpNums` table.
+    pub fn legal_actions_into_with_nums(
+        &self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        out: &mut FixedVec<LegalActionV2, 128>,
+    ) {
         out.clear();
         let WaitingV2::Action { who } = self.state.waiting else {
             return;
@@ -913,7 +935,7 @@ impl GameV2 {
                             is_plunging,
                             snapshot_dice_cost: ic.required_cost.dice_total(),
                         };
-                        cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+                        cache.precalculate(reg, nums, &self.state, mod_arg, &mut mod_scratch)
                     } else {
                         (ic.required_cost, ic.should_fast)
                     };
@@ -1013,7 +1035,7 @@ impl GameV2 {
                             is_plunging: false,
                             snapshot_dice_cost: base_cost.dice_total(),
                         };
-                        cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+                        cache.precalculate(reg, nums, &self.state, mod_arg, &mut mod_scratch)
                     } else {
                         (base_cost, should_fast)
                     };
@@ -1065,7 +1087,7 @@ impl GameV2 {
                         is_plunging: false,
                         snapshot_dice_cost: 1,
                     };
-                    cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+                    cache.precalculate(reg, nums, &self.state, mod_arg, &mut mod_scratch)
                 } else {
                     (tune_cost, true)
                 };
@@ -1117,7 +1139,7 @@ impl GameV2 {
                     is_plunging: false,
                     snapshot_dice_cost: 1,
                 };
-                cache.precalculate(reg, &self.state, mod_arg, &mut mod_scratch)
+                cache.precalculate(reg, nums, &self.state, mod_arg, &mut mod_scratch)
             } else {
                 (switch_base_cost, false)
             };
@@ -1160,8 +1182,25 @@ impl GameV2 {
         mod_arg: ModifyActionArg,
         scratch_slot: &mut Option<GameStateV2>,
     ) -> (ExactCost, bool) {
+        self.precalculate_action_cost_with_scratch_and_nums(
+            reg,
+            &DEFAULT_FAST_OP_NUMS,
+            mod_arg,
+            scratch_slot,
+        )
+    }
+
+    pub(crate) fn precalculate_action_cost_with_scratch_and_nums(
+        &self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        mod_arg: ModifyActionArg,
+        scratch_slot: &mut Option<GameStateV2>,
+    ) -> (ExactCost, bool) {
         match ModifyActionCache::build(reg, &self.state) {
-            Some(mod_cache) => mod_cache.precalculate(reg, &self.state, mod_arg, scratch_slot),
+            Some(mod_cache) => {
+                mod_cache.precalculate(reg, nums, &self.state, mod_arg, scratch_slot)
+            }
             None => (mod_arg.cost, mod_arg.is_fast),
         }
     }
@@ -1169,9 +1208,20 @@ impl GameV2 {
     /// Resolve a single RL action index (`Action::to_index()`) directly without materializing all
     /// legal actions. Returns `None` if the requested index is not directly legal (caller falls
     /// back to `legal_actions_into` for out-of-mask safety).
+    #[allow(dead_code)]
     pub(crate) fn resolve_single_rl_action(
         &self,
         reg: &RegistryV2,
+        who: u8,
+        target_idx: usize,
+    ) -> Option<LegalActionV2> {
+        self.resolve_single_rl_action_with_nums(reg, &DEFAULT_FAST_OP_NUMS, who, target_idx)
+    }
+
+    pub(crate) fn resolve_single_rl_action_with_nums(
+        &self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
         who: u8,
         target_idx: usize,
     ) -> Option<LegalActionV2> {
@@ -1225,8 +1275,12 @@ impl GameV2 {
                 is_plunging: false,
                 snapshot_dice_cost: 1,
             };
-            let (cost, is_fast) =
-                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+            let (cost, is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                reg,
+                nums,
+                mod_arg,
+                &mut mod_scratch,
+            );
             if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                 return None;
             }
@@ -1327,8 +1381,12 @@ impl GameV2 {
                         is_plunging,
                         snapshot_dice_cost: ic.required_cost.dice_total(),
                     };
-                    let (cost, is_fast) =
-                        self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+                    let (cost, is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                        reg,
+                        nums,
+                        mod_arg,
+                        &mut mod_scratch,
+                    );
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
@@ -1423,8 +1481,12 @@ impl GameV2 {
                     is_plunging: false,
                     snapshot_dice_cost: base_cost.dice_total(),
                 };
-                let (cost, is_fast) =
-                    self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+                let (cost, is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                    reg,
+                    nums,
+                    mod_arg,
+                    &mut mod_scratch,
+                );
                 if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                     continue;
                 }
@@ -1482,8 +1544,12 @@ impl GameV2 {
                 is_plunging: false,
                 snapshot_dice_cost: 1,
             };
-            let (cost, is_fast) =
-                self.precalculate_action_cost_with_scratch(reg, mod_arg, &mut mod_scratch);
+            let (cost, is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                reg,
+                nums,
+                mod_arg,
+                &mut mod_scratch,
+            );
             if !can_afford_tuning(p.dice, cost, target_dice, allow_any_tuning, useful_mask) {
                 return None;
             }
@@ -1699,7 +1765,7 @@ impl GameV2 {
         });
     }
 
-    fn run_roll_phase_after_round_begin(&mut self, reg: &RegistryV2) {
+    fn run_roll_phase_after_round_begin_with_nums(&mut self, reg: &RegistryV2, nums: &FastOpNums) {
         if self.state.is_terminal() {
             return;
         }
@@ -1726,7 +1792,7 @@ impl GameV2 {
         ];
         if has_modify_roll {
             for arg in &mut roll_args {
-                run_modify_roll(reg, &mut self.state, arg);
+                run_modify_roll(reg, nums, &mut self.state, arg);
             }
         }
         if let Some(salt) = self.search_round_rng_salt {
@@ -1777,10 +1843,10 @@ impl GameV2 {
             return;
         }
         self.change_phase(PhaseKind::Action);
-        self.enter_action_phase(reg);
+        self.enter_action_phase_with_nums(reg, nums);
     }
 
-    fn enter_action_phase(&mut self, reg: &RegistryV2) {
+    fn enter_action_phase_with_nums(&mut self, reg: &RegistryV2, nums: &FastOpNums) {
         if self.state.is_terminal() {
             return;
         }
@@ -1798,6 +1864,7 @@ impl GameV2 {
                     let host_who = self.state.config.host_who;
                     let mut ctx = EngineCtx {
                         reg,
+                        fast_op_nums: nums,
                         state: &mut self.state,
                         batch: &mut batch,
                         skill_ref: SkillRef::default(),
@@ -1821,11 +1888,11 @@ impl GameV2 {
                 }
             }
         } else {
-            self.enter_action_turn(reg);
+            self.enter_action_turn(reg, nums);
         }
     }
 
-    fn enter_action_turn(&mut self, _reg: &RegistryV2) {
+    fn enter_action_turn(&mut self, _reg: &RegistryV2, _nums: &FastOpNums) {
         loop {
             if self.state.is_terminal() {
                 return;
@@ -1858,7 +1925,7 @@ impl GameV2 {
         }
     }
 
-    fn after_before_action(&mut self, reg: &RegistryV2, who: u8) {
+    fn after_before_action(&mut self, reg: &RegistryV2, nums: &FastOpNums, who: u8) {
         if self.state.is_terminal() {
             return;
         }
@@ -1879,6 +1946,7 @@ impl GameV2 {
             let mut batch: Option<EventBatchV2> = None;
             resolve_skill_into_stack(
                 reg,
+                nums,
                 &mut self.state,
                 &mut self.stack,
                 &mut batch,
@@ -1906,7 +1974,7 @@ impl GameV2 {
         false
     }
 
-    fn finish_action_phase_iteration(&mut self, reg: &RegistryV2) {
+    fn finish_action_phase_iteration(&mut self, reg: &RegistryV2, nums: &FastOpNums) {
         if self.state.is_terminal() {
             return;
         }
@@ -1914,12 +1982,13 @@ impl GameV2 {
             return;
         }
         self.change_phase(PhaseKind::Action);
-        self.enter_action_turn(reg);
+        self.enter_action_turn(reg, nums);
     }
 
-    fn execute_player_action(
+    fn execute_player_action_with_nums(
         &mut self,
         reg: &RegistryV2,
+        nums: &FastOpNums,
         who: u8,
         act: CoreActionV2,
     ) -> Result<(), &'static str> {
@@ -1997,7 +2066,7 @@ impl GameV2 {
                 } else {
                     0
                 };
-                run_modify_action_phases(reg, &mut self.state, &mut mod_arg, false);
+                run_modify_action_phases(reg, nums, &mut self.state, &mut mod_arg, false);
                 let skip = self.consume_action_cost(
                     reg,
                     who,
@@ -2040,9 +2109,9 @@ impl GameV2 {
                     });
                 } else if !mod_arg.is_fast {
                     self.state.current_turn ^= 1;
-                    self.finish_action_phase_iteration(reg);
+                    self.finish_action_phase_iteration(reg, nums);
                 } else {
-                    self.finish_action_phase_iteration(reg);
+                    self.finish_action_phase_iteration(reg, nums);
                 }
                 Ok(())
             }
@@ -2104,7 +2173,7 @@ impl GameV2 {
                 } else {
                     0
                 };
-                run_modify_action_phases(reg, &mut self.state, &mut mod_arg, false);
+                run_modify_action_phases(reg, nums, &mut self.state, &mut mod_arg, false);
                 let skip = self.consume_action_cost(
                     reg,
                     who,
@@ -2152,7 +2221,7 @@ impl GameV2 {
                     if !mod_arg.is_fast {
                         self.state.current_turn ^= 1;
                     }
-                    self.finish_action_phase_iteration(reg);
+                    self.finish_action_phase_iteration(reg, nums);
                 }
                 Ok(())
             }
@@ -2223,7 +2292,7 @@ impl GameV2 {
                     is_plunging: false,
                     snapshot_dice_cost: 1,
                 };
-                run_modify_action_phases(reg, &mut self.state, &mut mod_arg, false);
+                run_modify_action_phases(reg, nums, &mut self.state, &mut mod_arg, false);
                 let mut burn_pool = DicePoolV2::EMPTY;
                 burn_pool.add_uncapped(actual_burn, 1);
                 let skip = self.consume_action_cost(
@@ -2274,7 +2343,7 @@ impl GameV2 {
                     if !mod_arg.is_fast {
                         self.state.current_turn ^= 1;
                     }
-                    self.finish_action_phase_iteration(reg);
+                    self.finish_action_phase_iteration(reg, nums);
                 }
                 Ok(())
             }
@@ -2320,7 +2389,7 @@ impl GameV2 {
                 } else {
                     0
                 };
-                run_modify_action_phases(reg, &mut self.state, &mut mod_arg, false);
+                run_modify_action_phases(reg, nums, &mut self.state, &mut mod_arg, false);
                 let skip = self.consume_action_cost(
                     reg,
                     who,
@@ -2347,6 +2416,7 @@ impl GameV2 {
                     let mut batch: Option<EventBatchV2> = None;
                     run_switch_active_immediate(
                         reg,
+                        nums,
                         &mut self.state,
                         &mut self.stack,
                         &mut batch,
@@ -2358,7 +2428,7 @@ impl GameV2 {
                     if !mod_arg.is_fast {
                         self.state.current_turn ^= 1;
                     }
-                    self.finish_action_phase_iteration(reg);
+                    self.finish_action_phase_iteration(reg, nums);
                 }
                 Ok(())
             }
@@ -2475,10 +2545,10 @@ impl GameV2 {
     }
 
     /// Main zero-alloc continuation driver loop. Runs until game over or next player RPC prompt.
-    fn drive(&mut self, reg: &RegistryV2) {
+    fn drive_with_nums(&mut self, reg: &RegistryV2, nums: &FastOpNums) {
         let mut batch: Option<EventBatchV2> = None;
         for _ in 0..8192 {
-            match step_resolver_frame(reg, &mut self.state, &mut self.stack, &mut batch) {
+            match step_resolver_frame(reg, nums, &mut self.state, &mut self.stack, &mut batch) {
                 ResolverStep::Continue => continue,
                 ResolverStep::Paused => {
                     ensure_listen_masks(reg, &mut self.state);
@@ -2510,6 +2580,7 @@ impl GameV2 {
                         ));
                         resolve_skill_into_stack(
                             reg,
+                            nums,
                             &mut self.state,
                             &mut self.stack,
                             &mut batch,
@@ -2555,6 +2626,7 @@ impl GameV2 {
                         ));
                         execute_play_card_body(
                             reg,
+                            nums,
                             &mut self.state,
                             &mut self.stack,
                             &mut batch,
@@ -2571,20 +2643,20 @@ impl GameV2 {
                         if !fast {
                             self.state.current_turn ^= 1;
                         }
-                        self.finish_action_phase_iteration(reg);
+                        self.finish_action_phase_iteration(reg, nums);
                     }
                     DeferredStep::FinishReplacedAction => {
                         self.state.current_turn ^= 1;
-                        self.finish_action_phase_iteration(reg);
+                        self.finish_action_phase_iteration(reg, nums);
                     }
                     DeferredStep::AfterRoundBegin => {
-                        self.run_roll_phase_after_round_begin(reg);
+                        self.run_roll_phase_after_round_begin_with_nums(reg, nums);
                     }
                     DeferredStep::EnterActionTurn => {
-                        self.enter_action_turn(reg);
+                        self.enter_action_turn(reg, nums);
                     }
                     DeferredStep::AfterBeforeAction { who } => {
-                        self.after_before_action(reg, who);
+                        self.after_before_action(reg, nums, who);
                     }
                     DeferredStep::AfterInitActivesSwitch => {
                         self.state.round = self.state.round.saturating_add(1);
@@ -2613,7 +2685,7 @@ impl GameV2 {
                             self.stack.push_single_event(action_event);
                         }
                         ContFrame::EndPhase { step } => {
-                            self.advance_end_phase(reg, step);
+                            self.advance_end_phase_with_nums(reg, nums, step);
                         }
                         _ => return,
                     }
@@ -2629,7 +2701,7 @@ impl GameV2 {
     /// step 3: `onRoundEnd`
     /// step 4: reset `plunging` & `has_defeated`, clear `round_skill_log`, `round += 1`,
     ///         check `round >= max_rounds` -> `GameEnd`, else `Roll`.
-    fn advance_end_phase(&mut self, reg: &RegistryV2, step: u8) {
+    fn advance_end_phase_with_nums(&mut self, reg: &RegistryV2, nums: &FastOpNums, step: u8) {
         match step {
             0 => {
                 if let Some(ContFrame::EndPhase { step: s }) = self.stack.top_frame_mut() {
@@ -2653,6 +2725,7 @@ impl GameV2 {
                 {
                     let mut ctx = EngineCtx {
                         reg,
+                        fast_op_nums: nums,
                         state: &mut self.state,
                         batch: &mut batch,
                         skill_ref: SkillRef::default(),
@@ -3087,6 +3160,7 @@ impl ModifyActionCache {
     #[inline(never)]
     fn fallback_with_scratch(
         reg: &RegistryV2,
+        nums: &FastOpNums,
         state: &GameStateV2,
         mut mod_arg: ModifyActionArg,
         scratch_slot: &mut Option<GameStateV2>,
@@ -3104,7 +3178,7 @@ impl ModifyActionCache {
         {
             return (mod_arg.cost, mod_arg.is_fast);
         }
-        run_modify_action_phases(reg, scratch, &mut mod_arg, true);
+        run_modify_action_phases(reg, nums, scratch, &mut mod_arg, true);
         (mod_arg.cost, mod_arg.is_fast)
     }
 
@@ -3114,6 +3188,7 @@ impl ModifyActionCache {
     fn precalculate(
         &self,
         reg: &RegistryV2,
+        nums: &FastOpNums,
         state: &GameStateV2,
         mut mod_arg: ModifyActionArg,
         scratch_slot: &mut Option<GameStateV2>,
@@ -3123,7 +3198,7 @@ impl ModifyActionCache {
             return (mod_arg.cost, mod_arg.is_fast);
         }
         if self.overflowed {
-            return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+            return Self::fallback_with_scratch(reg, nums, state, mod_arg, scratch_slot);
         }
 
         let orig_cost = mod_arg.cost;
@@ -3140,7 +3215,7 @@ impl ModifyActionCache {
             if (sk.flags & skill_flag::IS_EXTENSION_MUTATE) != 0 {
                 mod_arg.cost = orig_cost;
                 mod_arg.is_fast = orig_fast;
-                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+                return Self::fallback_with_scratch(reg, nums, state, mod_arg, scratch_slot);
             }
             if !eval_detailed_event_modify_action(sk, entry.caller_uid, entry.caller_area, &mod_arg)
             {
@@ -3155,7 +3230,7 @@ impl ModifyActionCache {
             {
                 mod_arg.cost = orig_cost;
                 mod_arg.is_fast = orig_fast;
-                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+                return Self::fallback_with_scratch(reg, nums, state, mod_arg, scratch_slot);
             }
             if has_filter {
                 let skill_ref = SkillRef {
@@ -3188,9 +3263,9 @@ impl ModifyActionCache {
             if !is_pure {
                 mod_arg.cost = orig_cost;
                 mod_arg.is_fast = orig_fast;
-                return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+                return Self::fallback_with_scratch(reg, nums, state, mod_arg, scratch_slot);
             }
-            let ran = run_pure_modify_action(sk.hook_idx, &mut mod_arg);
+            let ran = run_pure_modify_action(sk.hook_idx, nums, &mut mod_arg);
             debug_assert!(
                 ran,
                 "PURE_RO_MODIFY_ACTION hook {} missing from run_pure_modify_action",
@@ -3201,7 +3276,7 @@ impl ModifyActionCache {
                 if mutated_len >= mutated_uids.len() {
                     mod_arg.cost = orig_cost;
                     mod_arg.is_fast = orig_fast;
-                    return Self::fallback_with_scratch(reg, state, mod_arg, scratch_slot);
+                    return Self::fallback_with_scratch(reg, nums, state, mod_arg, scratch_slot);
                 }
                 mutated_uids[mutated_len] = entry.caller_uid;
                 mutated_len += 1;
@@ -3367,6 +3442,7 @@ pub(crate) fn pick_auto_tuning_die(
 /// Run `modifyAction0..4` phases synchronously, listener-gated per phase.
 fn run_modify_action_phases(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     mod_arg: &mut ModifyActionArg,
     is_preview: bool,
@@ -3416,6 +3492,7 @@ fn run_modify_action_phases(
             {
                 let mut ctx = EngineCtx {
                     reg,
+                    fast_op_nums: nums,
                     state,
                     batch,
                     skill_ref,
@@ -3434,14 +3511,19 @@ fn run_modify_action_phases(
                 ctx.settle_boundary();
             }
             if !is_preview && !batch.events_to_resolve.is_empty() {
-                drain_sync_events(reg, state, batch.events_to_resolve.as_slice());
+                drain_sync_events(reg, nums, state, batch.events_to_resolve.as_slice());
             }
         }
     }
 }
 
 /// Run `modifyRoll` listeners synchronously for one player.
-fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut ModifyRollArg) {
+fn run_modify_roll(
+    reg: &RegistryV2,
+    nums: &FastOpNums,
+    state: &mut GameStateV2,
+    roll_arg: &mut ModifyRollArg,
+) {
     let listeners = collect_all_skills_v2(reg, state, TriggerOn::ModifyRoll);
     let mut batch_slot: Option<EventBatchV2> = None;
     for &entry in listeners.iter() {
@@ -3469,6 +3551,7 @@ fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut Mod
         {
             let mut ctx = EngineCtx {
                 reg,
+                fast_op_nums: nums,
                 state,
                 batch,
                 skill_ref,
@@ -3487,18 +3570,23 @@ fn run_modify_roll(reg: &RegistryV2, state: &mut GameStateV2, roll_arg: &mut Mod
             ctx.settle_boundary();
         }
         if !batch.events_to_resolve.is_empty() {
-            drain_sync_events(reg, state, batch.events_to_resolve.as_slice());
+            drain_sync_events(reg, nums, state, batch.events_to_resolve.as_slice());
         }
     }
 }
 
 /// Synchronously drain non-RPC sub-events produced inside `modifyAction0..4` / `modifyRoll`.
-fn drain_sync_events(reg: &RegistryV2, state: &mut GameStateV2, events: &[QueuedEventV2]) {
+fn drain_sync_events(
+    reg: &RegistryV2,
+    nums: &FastOpNums,
+    state: &mut GameStateV2,
+    events: &[QueuedEventV2],
+) {
     let mut sub_stack = ContStack::new();
     let mut batch: Option<EventBatchV2> = None;
     sub_stack.push_events_slice(events);
     for _ in 0..512 {
-        match step_resolver_frame(reg, state, &mut sub_stack, &mut batch) {
+        match step_resolver_frame(reg, nums, state, &mut sub_stack, &mut batch) {
             ResolverStep::Continue => continue,
             _ => break,
         }

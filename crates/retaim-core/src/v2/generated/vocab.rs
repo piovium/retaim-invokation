@@ -6,6 +6,8 @@
 
 pub const VOCAB_SIZE: usize = 8192;
 pub const VOCAB_HASH: u64 = 0x78f5556c2678aa70u64;
+pub const VOCAB_ACTIVE_LEN: usize = 4897;
+pub const VOCAB_PREFIX_HASH: u64 = 0xd9a72956955921e3u64;
 pub const STATIC_SEM_DIM: usize = 64;
 pub const DENSE_CHAR_ID_BASE: usize = 1;
 pub const DENSE_ENTITY_ID_BASE: usize = 200;
@@ -334,6 +336,44 @@ const _: () = assert!(DENSE_SKILL_ID_BASE + SKILL_VOCAB_ID.len() < DENSE_VOCAB_S
 
 static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");
 const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;
+
+/// Compute append-only FNV-1a-64 prefix hash over ascending `vocab_id = 1..=prefix_len`.
+/// Returns `None` if `prefix_len` exceeds the populated vocabulary or contains a gap.
+pub fn compute_vocab_prefix_hash(reg: &crate::v2::defs::RegistryV2, prefix_len: usize) -> Option<u64> {
+    if prefix_len == 0 || prefix_len >= VOCAB_SIZE {
+        return None;
+    }
+    let mut keys: Vec<Option<String>> = vec![None; prefix_len + 1];
+    for (i, &vid) in CHAR_VOCAB_ID.iter().enumerate() {
+        let v = usize::from(vid);
+        if v >= 1 && v <= prefix_len {
+            keys[v] = Some(format!("c:{}", reg.characters[i].official_id));
+        }
+    }
+    for (i, &vid) in ENTITY_VOCAB_ID.iter().enumerate() {
+        let v = usize::from(vid);
+        if v >= 1 && v <= prefix_len {
+            keys[v] = Some(format!("e:{}", reg.entities[i].official_id));
+        }
+    }
+    for (i, &vid) in SKILL_VOCAB_ID.iter().enumerate() {
+        let v = usize::from(vid);
+        if v >= 1 && v <= prefix_len {
+            let s = &reg.skills[i];
+            keys[v] = Some(format!("s:{}.{}", s.official_id, s.sub_id));
+        }
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (vid, key_opt) in keys.iter().enumerate().skip(1) {
+        let key = key_opt.as_deref()?;
+        let line = format!("{vid}:{key}\n");
+        for &b in line.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    Some(hash)
+}
 
 /// Build a `DENSE_VOCAB_SIZE` lookup table mapping dense encoder IDs to append-only `vocab_id`s.
 pub fn build_dense_to_vocab_lut() -> Vec<i32> {

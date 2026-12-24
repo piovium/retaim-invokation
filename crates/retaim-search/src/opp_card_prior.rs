@@ -2227,8 +2227,8 @@ mod tests {
             talent_required_char_id,
         };
         let mut elem_counts = [0u8; 8];
-        let mut weapon_mask = 0u64;
-        let mut team_tags = [0u64; 3];
+        let mut weapon_mask = 0u128;
+        let mut team_tags = [0u128; 3];
         for (i, &cid) in team_char_ids.iter().enumerate() {
             if let Some(ci) = REGISTRY_V2.find_char(cid) {
                 let cdef = &REGISTRY_V2.characters[usize::from(ci)];

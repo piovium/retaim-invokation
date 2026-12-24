@@ -12,6 +12,7 @@ use super::defs::{FoodMode, RegistryV2};
 use super::events::{
     ContFrame, EventBatchV2, PlayTargetMode, QueuedEventV2, SkillRef, TriggerEntry,
 };
+use super::generated::hooks::FastOpNums;
 use super::generated::meta::VAR_EXP;
 use super::generated::queries::run_compiled_query;
 use super::primitives::{
@@ -765,6 +766,7 @@ pub fn find_replacement_skill(
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_skill_into_stack(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch_slot: &mut Option<EventBatchV2>,
@@ -788,6 +790,7 @@ pub fn resolve_skill_into_stack(
     {
         let mut ctx = EngineCtx {
             reg,
+            fast_op_nums: nums,
             state,
             batch,
             skill_ref,
@@ -869,6 +872,7 @@ pub fn resolve_skill_into_stack(
 /// Immediate `switchActive` operation (`imOps.switchActive`) pushing its resulting events to `stack`.
 pub fn run_switch_active_immediate(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch_slot: &mut Option<EventBatchV2>,
@@ -881,6 +885,7 @@ pub fn run_switch_active_immediate(
     {
         let mut ctx = EngineCtx {
             reg,
+            fast_op_nums: nums,
             state,
             batch,
             skill_ref: SkillRef::default(),
@@ -1010,6 +1015,7 @@ pub fn perform_reroll_dice(state: &mut GameStateV2, who: u8, reroll: DicePoolV2)
 /// Apply the player's `SelectCard` choice (`primitive_operations.ts:1251-1295` + `skill_resolver.ts:343-347`).
 pub fn apply_select_card_choice(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     who: u8,
@@ -1022,6 +1028,7 @@ pub fn apply_select_card_choice(
     if chosen_def != INVALID_DEF {
         let mut ctx = EngineCtx {
             reg,
+            fast_op_nums: nums,
             state,
             batch: &mut batch,
             skill_ref: via,
@@ -1071,6 +1078,7 @@ pub fn apply_select_card_choice(
 /// Advance the stackless continuation machine by one resolver step.
 pub fn step_resolver_frame(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch: &mut Option<EventBatchV2>,
@@ -1087,7 +1095,7 @@ pub fn step_resolver_frame(
 
     // Check if a deferred step is ready at the current frame depth.
     if let Some(step) = stack.pop_deferred_ready() {
-        return handle_internal_deferred(reg, state, stack, batch, step);
+        return handle_internal_deferred(reg, nums, state, stack, batch, step);
     }
 
     let Some(top) = stack.top_frame().copied() else {
@@ -1112,7 +1120,7 @@ pub fn step_resolver_frame(
             {
                 *cur_ref = ev_cur + 1;
             }
-            dispatch_queued_event(reg, state, stack, batch, event)
+            dispatch_queued_event(reg, nums, state, stack, batch, event)
         }
         ContFrame::IterTriggers {
             event,
@@ -1156,6 +1164,7 @@ pub fn step_resolver_frame(
             if passes {
                 resolve_skill_into_stack(
                     reg,
+                    nums,
                     state,
                     stack,
                     batch,
@@ -1240,7 +1249,7 @@ pub fn step_resolver_frame(
             if chosen_slot[cur as usize] != 255 {
                 let target_uid =
                     state.players[cur as usize].characters[chosen_slot[cur as usize] as usize].uid;
-                run_switch_active_immediate(reg, state, stack, batch, cur, target_uid, None);
+                run_switch_active_immediate(reg, nums, state, stack, batch, cur, target_uid, None);
             }
             ResolverStep::Continue
         }
@@ -1254,6 +1263,7 @@ pub fn step_resolver_frame(
 
 fn handle_internal_deferred(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch: &mut Option<EventBatchV2>,
@@ -1267,7 +1277,7 @@ fn handle_internal_deferred(
         }
         DeferredStep::SwitchActiveImmediate { who, slot, fast } => {
             let target_uid = state.players[who as usize].characters[slot as usize].uid;
-            run_switch_active_immediate(reg, state, stack, batch, who, target_uid, fast);
+            run_switch_active_immediate(reg, nums, state, stack, batch, who, target_uid, fast);
             ResolverStep::Continue
         }
         DeferredStep::EmitSingleEvent(ev) => {
@@ -1296,6 +1306,7 @@ fn handle_internal_deferred(
             }));
             resolve_skill_into_stack(
                 reg,
+                nums,
                 state,
                 stack,
                 batch,
@@ -1340,6 +1351,7 @@ fn handle_internal_deferred(
             }));
             execute_play_card_body(
                 reg,
+                nums,
                 state,
                 stack,
                 batch,
@@ -1360,6 +1372,7 @@ fn handle_internal_deferred(
 #[allow(clippy::too_many_arguments)]
 pub fn execute_play_card_body(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch: &mut Option<EventBatchV2>,
@@ -1391,12 +1404,13 @@ pub fn execute_play_card_body(
         ..SkillRef::default()
     };
     resolve_skill_into_stack(
-        reg, state, stack, batch, skill_ref, targets, target_len, None, false, false,
+        reg, nums, state, stack, batch, skill_ref, targets, target_len, None, false, false,
     );
 }
 
 fn dispatch_queued_event(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch: &mut Option<EventBatchV2>,
@@ -1472,6 +1486,7 @@ fn dispatch_queued_event(
         } => {
             handle_request_play_card(
                 reg,
+                nums,
                 state,
                 stack,
                 batch,
@@ -1659,6 +1674,7 @@ fn handle_request_use_skill(
 #[allow(clippy::too_many_arguments)]
 fn handle_request_play_card(
     reg: &RegistryV2,
+    nums: &FastOpNums,
     state: &mut GameStateV2,
     stack: &mut ContStack,
     batch: &mut Option<EventBatchV2>,
@@ -1784,6 +1800,7 @@ fn handle_request_play_card(
         }
         execute_play_card_body(
             reg,
+            nums,
             state,
             stack,
             batch,

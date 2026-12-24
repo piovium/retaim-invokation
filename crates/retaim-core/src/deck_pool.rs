@@ -38,7 +38,7 @@ pub const VERIFIED_CHAR_IDS: &[OfficialId] = &[
 ];
 
 /// All nation/faction tags that have dedicated resonance cards.
-const RESONANCE_FACTION_TAGS: &[u64] = &[
+const RESONANCE_FACTION_TAGS: &[u128] = &[
     tag_bit::MONDSTADT,
     tag_bit::LIYUE,
     tag_bit::INAZUMA,
@@ -201,7 +201,7 @@ pub const fn card_required_element(card_id: OfficialId) -> Option<DiceType> {
 /// resonance card requiring >= 2 matching characters on the team, matching upstream
 /// `relatedCharacterTags` in `packages/assets-manager/src/data/EN/entities.json`.
 #[inline]
-pub const fn card_required_char_tag(card_id: OfficialId) -> Option<(u64, &'static str)> {
+pub const fn card_required_char_tag(card_id: OfficialId) -> Option<(u128, &'static str)> {
     match card_id {
         331801 => Some((tag_bit::MONDSTADT, "Mondstadt")),
         331802 => Some((tag_bit::LIYUE, "Liyue")),
@@ -232,11 +232,8 @@ pub const fn card_max_copies(ed: &EntityDefV2) -> usize {
 /// deck cards (including Talents, Arcane Legends, and Elemental Blessings, which are marked
 /// `undiscoverable` in runtime data so random discover effects skip them).
 #[inline]
-pub fn is_obtainable_action_card(ed: &EntityDefV2) -> bool {
-    matches!(
-        ed.kind,
-        EntityKind::EventCard | EntityKind::Support | EntityKind::Equipment
-    ) && official_to_share_id(ed.official_id).is_some()
+pub const fn is_obtainable_action_card(ed: &EntityDefV2) -> bool {
+    (ed.flags & ent_flag::DECK_LEGAL) != 0
 }
 
 #[inline]
@@ -269,7 +266,7 @@ pub fn verify_deck_parts(
     }
 
     let mut team_elems = [DiceType::Unspecified; 3];
-    let mut team_tags = [0u64; 3];
+    let mut team_tags = [0u128; 3];
     for (slot, &cid) in characters.iter().enumerate() {
         if characters[..slot].contains(&cid) {
             return Err(DeckError::DuplicateCharacter(cid));
@@ -674,15 +671,15 @@ fn classify_card(ed: &EntityDefV2) -> CardCategory {
 struct TeamProfile {
     characters: [OfficialId; 3],
     elems: [DiceType; 3],
-    tags: [u64; 3],
-    weapon_mask: u64,
+    tags: [u128; 3],
+    weapon_mask: u128,
 }
 
 impl TeamProfile {
     fn from_characters(reg: &RegistryV2, characters: [OfficialId; 3]) -> Self {
         let mut elems = [DiceType::Unspecified; 3];
-        let mut tags = [0u64; 3];
-        let mut weapon_mask = 0u64;
+        let mut tags = [0u128; 3];
+        let mut weapon_mask = 0u128;
         for (i, &cid) in characters.iter().enumerate() {
             if let Some(idx) = reg.find_char(cid) {
                 let ch = &reg.characters[idx as usize];
@@ -833,7 +830,7 @@ pub fn generate_synergy_deck(
     let c0_res_tags = RESONANCE_FACTION_TAGS
         .iter()
         .copied()
-        .fold(0u64, |acc, bit| acc | (ch0.tags & bit));
+        .fold(0u128, |acc, bit| acc | (ch0.tags & bit));
 
     let mut c1 = c0;
     for _ in 0..96 {
