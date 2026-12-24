@@ -3556,6 +3556,39 @@ def run_training(cfg: TrainConfig) -> None:
                     f"meta={wr_d2 * 100:.1f}% (S0={meta_d2.s0_wr * 100:.0f}%/S1={meta_d2.s1_wr * 100:.0f}% mc_b={meta_d2.pwin_mc_brier:.3f} ece={meta_d2.pwin_ece:.3f}) "
                     f"pool={pool_d2 * 100:.1f}% unseen={unseen_d2 * 100:.1f}%{extra}"
                 )
+                raw_qv: float | None = None
+                ema_qv: float | None = markout_qv if ema_params is not None else None
+                if (
+                    markout_qv is not None
+                    and ema_params is not None
+                    and abs(markout_qv) > health_gate.cfg.markout_max_abs_gap
+                ):
+                    raw_sd = {name: p.detach() for name, p in raw_model.named_parameters()}
+                    eval_net.load_state_dict(raw_sd, strict=True)
+                    raw_qv = measure_on_policy_1ply_markout(
+                        eval_net,
+                        device,
+                        meta_eval_path if Path(meta_eval_path).exists() else None,
+                        num_roots=1024,
+                        seed=cfg.seed + done_upd,
+                        amp_dtype=amp_dtype,
+                    )
+                    if raw_qv is not None and abs(raw_qv) <= health_gate.cfg.markout_max_abs_gap:
+                        print(
+                            f"[health_gate] WARN at upd={done_upd}: "
+                            f"EMA weight-lag markout (ema={markout_qv:+.4f}, raw={raw_qv:+.4f}); "
+                            "resyncing ema_params <- raw_model"
+                        )
+                        with torch.no_grad():
+                            for dst, src in zip(ema_params, raw_model.parameters()):
+                                dst.copy_(src.detach().float())
+                        markout_qv = raw_qv
+                    else:
+                        raw_str = "None" if raw_qv is None else f"{raw_qv:+.4f}"
+                        print(
+                            f"[health_gate] WARN at upd={done_upd}: "
+                            f"EMA & raw markout check (ema={markout_qv:+.4f}, raw={raw_str})"
+                        )
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(
                         json.dumps(
@@ -3582,6 +3615,8 @@ def run_training(cfg: TrainConfig) -> None:
                                 "unseen_vs_search_d2_wr": unseen_d2,
                                 "focus_vs_search_d2_wr": f_wr_d2,
                                 "on_policy_q_minus_v": markout_qv,
+                                "on_policy_q_minus_v_ema": ema_qv,
+                                "on_policy_q_minus_v_raw": raw_qv,
                             }
                         )
                         + "\n"
