@@ -264,13 +264,7 @@ impl BatchEvalBroker {
         }
     }
 
-    fn submit_root(
-        &self,
-        obs: &[f32],
-        tok: &[i32],
-        eq: &[i32],
-        mask: &[f32],
-    ) -> Option<Vec<f32>> {
+    fn submit_root(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32]) -> Option<Vec<f32>> {
         let resp = ResponseSlot::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -333,13 +327,7 @@ impl BatchEvalBroker {
         resp.wait()
     }
 
-    fn submit_anchor(
-        &self,
-        obs: &[f32],
-        tok: &[i32],
-        eq: &[i32],
-        mask: &[f32],
-    ) -> Option<i32> {
+    fn submit_anchor(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32]) -> Option<i32> {
         let resp = ResponseSlot::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -740,7 +728,8 @@ impl PyBatchBlindSearch {
                 .wrapping_add(17)
                 .max(1);
             let mut rng = MinStdRng::new(eseed);
-            let (game, legal_bits) = spawn_blind_game(&deck_pool, mix_random, mutate_ratio, &mut rng);
+            let (game, legal_bits) =
+                spawn_blind_game(&deck_pool, mix_random, mutate_ratio, &mut rng);
             let use_anchor = anchor_ratio > 0.0
                 && (anchor_ratio >= 1.0
                     || (rng.next_u32() as f32 / 2_147_483_647.0) < anchor_ratio);
@@ -797,7 +786,8 @@ impl PyBatchBlindSearch {
             for e in &mut self.envs {
                 for _ in 0..steps {
                     if e.game.state.is_terminal() || e.legal_bits == 0 {
-                        let (g, b) = spawn_blind_game(deck_pool, mix_random, mutate_ratio, &mut e.rng);
+                        let (g, b) =
+                            spawn_blind_game(deck_pool, mix_random, mutate_ratio, &mut e.rng);
                         e.game = g;
                         e.legal_bits = b;
                         e.cache.clear();
@@ -823,7 +813,8 @@ impl PyBatchBlindSearch {
                     }
                     e.legal_bits = advance_forced_states(&mut e.game);
                     if e.game.state.is_terminal() || e.legal_bits == 0 {
-                        let (g, b) = spawn_blind_game(deck_pool, mix_random, mutate_ratio, &mut e.rng);
+                        let (g, b) =
+                            spawn_blind_game(deck_pool, mix_random, mutate_ratio, &mut e.rng);
                         e.game = g;
                         e.legal_bits = b;
                         e.cache.clear();
@@ -877,8 +868,10 @@ impl PyBatchBlindSearch {
             .ok_or_else(|| PyValueError::new_err("max_batch * LEAVES_STRIDE overflow"))?;
 
         // Validate all caller-owned scratch & output slices upfront before spawning threads.
-        let in_obs = unsafe { slice_mut_from_ptr::<f32>(io_ptrs.in_obs_f32, max_obs, "in_obs_f32") }?;
-        let in_tok = unsafe { slice_mut_from_ptr::<i32>(io_ptrs.in_tok_i32, max_tok, "in_tok_i32") }?;
+        let in_obs =
+            unsafe { slice_mut_from_ptr::<f32>(io_ptrs.in_obs_f32, max_obs, "in_obs_f32") }?;
+        let in_tok =
+            unsafe { slice_mut_from_ptr::<i32>(io_ptrs.in_tok_i32, max_tok, "in_tok_i32") }?;
         let in_eq = unsafe { slice_mut_from_ptr::<i32>(io_ptrs.in_eq_i32, max_eq, "in_eq_i32") }?;
         let in_mask =
             unsafe { slice_mut_from_ptr::<f32>(io_ptrs.in_mask_f32, max_mask, "in_mask_f32") }?;
@@ -895,9 +888,8 @@ impl PyBatchBlindSearch {
         let out_tok = unsafe {
             slice_mut_from_ptr::<i32>(out_ptrs.tok_i32, n * NUM_ENTITY_TOKENS, "tok_i32")
         }?;
-        let out_eq = unsafe {
-            slice_mut_from_ptr::<i32>(out_ptrs.eq_i32, n * CHAR_EQUIP_SLOTS, "eq_i32")
-        }?;
+        let out_eq =
+            unsafe { slice_mut_from_ptr::<i32>(out_ptrs.eq_i32, n * CHAR_EQUIP_SLOTS, "eq_i32") }?;
         let out_priv = unsafe {
             slice_mut_from_ptr::<f32>(out_ptrs.priv_f32, n * PRIVILEGED_DIM, "priv_f32")
         }?;
@@ -908,12 +900,10 @@ impl PyBatchBlindSearch {
             slice_mut_from_ptr::<f32>(out_ptrs.pi_exit_f32, n * ACTION_SPACE_SIZE, "pi_exit_f32")
         }?;
         let out_vmix = unsafe { slice_mut_from_ptr::<f32>(out_ptrs.v_mix_f32, n, "v_mix_f32") }?;
-        let out_pv = unsafe {
-            slice_mut_from_ptr::<f32>(out_ptrs.policy_valid_f32, n, "policy_valid_f32")
-        }?;
-        let out_lm = unsafe {
-            slice_mut_from_ptr::<f32>(out_ptrs.learner_mask_f32, n, "learner_mask_f32")
-        }?;
+        let out_pv =
+            unsafe { slice_mut_from_ptr::<f32>(out_ptrs.policy_valid_f32, n, "policy_valid_f32") }?;
+        let out_lm =
+            unsafe { slice_mut_from_ptr::<f32>(out_ptrs.learner_mask_f32, n, "learner_mask_f32") }?;
         let out_sp = unsafe { slice_mut_from_ptr::<f32>(out_ptrs.sp_mask_f32, n, "sp_mask_f32") }?;
         let out_actors = unsafe { slice_mut_from_ptr::<u8>(out_ptrs.actors_u8, n, "actors_u8") }?;
         let out_actions =
@@ -921,7 +911,8 @@ impl PyBatchBlindSearch {
         let out_dones = unsafe { slice_mut_from_ptr::<u8>(out_ptrs.dones_u8, n, "dones_u8") }?;
         let out_winners =
             unsafe { slice_mut_from_ptr::<u8>(out_ptrs.winners_u8, n, "winners_u8") }?;
-        let out_rounds = unsafe { slice_mut_from_ptr::<u16>(out_ptrs.rounds_u16, n, "rounds_u16") }?;
+        let out_rounds =
+            unsafe { slice_mut_from_ptr::<u16>(out_ptrs.rounds_u16, n, "rounds_u16") }?;
 
         let t0 = Instant::now();
         let n_workers = self.num_workers.clamp(1, n);
@@ -1170,8 +1161,7 @@ impl PyBatchBlindSearch {
                             in_tok[cur_bsz * NUM_ENTITY_TOKENS
                                 ..(cur_bsz + req_b) * NUM_ENTITY_TOKENS]
                                 .copy_from_slice(&req.tok);
-                            in_eq[cur_bsz * CHAR_EQUIP_SLOTS
-                                ..(cur_bsz + req_b) * CHAR_EQUIP_SLOTS]
+                            in_eq[cur_bsz * CHAR_EQUIP_SLOTS..(cur_bsz + req_b) * CHAR_EQUIP_SLOTS]
                                 .copy_from_slice(&req.eq);
                             in_mask[cur_bsz * ACTION_SPACE_SIZE
                                 ..(cur_bsz + req_b) * ACTION_SPACE_SIZE]

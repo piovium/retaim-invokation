@@ -15,6 +15,8 @@ class HealthGateConfig:
     lp_consistency_max: float = 2e-3
     lp_consistency_max_amp: float = 2.5e-2
     lp_consistency_akl_max: float = 2e-3
+    lp_periodic_every: int = 20
+    lp_periodic_akl_max: float = 5e-4
     pg_loss_window_start: int = 50
     pg_loss_window_end: int = 100
     pg_loss_min_samples: int = 10
@@ -89,6 +91,22 @@ class HealthGateState:
             )
         return (True, "")
 
+    def check_periodic_lp_consistency(
+        self,
+        update: int,
+        approx_kl: float,
+    ) -> tuple[bool, str]:
+        """Gate 2b: periodic `mb=0` pre-step `approx_kl` drift check (0 extra FLOPs)."""
+        if approx_kl > self.cfg.lp_periodic_akl_max:
+            return (
+                False,
+                (
+                    f"Gate 2b periodic mb=0 rollout-vs-train drift at upd={update}: "
+                    f"approx_kl={approx_kl:.6f} > {self.cfg.lp_periodic_akl_max:.6f}"
+                ),
+            )
+        return (True, "")
+
     def check_update_warnings(
         self,
         update: int,
@@ -154,3 +172,56 @@ class HealthGateState:
                 self.markout_consec_fails = 0
 
         return violations
+
+
+def preflight_ratio_probe(
+    model: object,
+    infer_net: object,
+    obs: object,
+    tok: object,
+    eq: object,
+    mask: object,
+    acts: object,
+    *,
+    amp_dtype: object | None = None,
+    use_cuda: bool = False,
+) -> dict[str, float]:
+    """Converged-weight zero-step probe comparing `model.train()` vs `infer_net.eval()` ratios.
+
+    Measures step-0 `mean_abs_lr`, `approx_kl`, `clip_frac`, and Jensen `pg_loss` on synthetic
+    unit-std zero-mean advantages (catching `id_dropout`/AMP mismatch masked at random `u1` init).
+    """
+    import torch
+
+    was_training = getattr(model, "training", True)
+    was_infer_training = getattr(infer_net, "training", False)
+    infer_net.eval()  # type: ignore[attr-defined]
+    model.train()  # type: ignore[attr-defined]
+    try:
+        with torch.no_grad():
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+                old_lp_all, _ = infer_net.forward_policy(obs, tok, eq, mask)  # type: ignore[attr-defined]
+                new_lp_all, _ = model.forward_policy(obs, tok, eq, mask)  # type: ignore[attr-defined]
+            idx = acts.long().unsqueeze(1)  # type: ignore[attr-defined]
+            old_lp = old_lp_all.float().gather(1, idx).squeeze(1)
+            new_lp = new_lp_all.float().gather(1, idx).squeeze(1)
+            log_ratio = new_lp - old_lp
+            ratio = torch.exp(log_ratio.clamp(-20.0, 20.0))
+            mean_abs_lr = float(log_ratio.abs().mean().item())
+            approx_kl = float(((ratio - 1.0) - log_ratio).mean().item())
+            clip_frac = float(((ratio - 1.0).abs() > 0.2).float().mean().item())
+            # Paired ±1 advantages test pure Jensen concavity bias under zero true signal.
+            adv_pos = torch.ones_like(ratio)
+            adv_neg = -torch.ones_like(ratio)
+            pg_pos = -torch.minimum(ratio * adv_pos, ratio.clamp(0.8, 1.2) * adv_pos).mean()
+            pg_neg = -torch.minimum(ratio * adv_neg, ratio.clamp(0.8, 1.2) * adv_neg).mean()
+            jensen_pg = float((0.5 * (pg_pos + pg_neg)).item())
+    finally:
+        model.train(was_training)  # type: ignore[attr-defined]
+        infer_net.train(was_infer_training)  # type: ignore[attr-defined]
+    return {
+        "mean_abs_lr": mean_abs_lr,
+        "approx_kl": approx_kl,
+        "clip_frac": clip_frac,
+        "jensen_pg_loss": jensen_pg,
+    }

@@ -1,0 +1,30 @@
+# Empirical Factor Ledger (SSOT)
+
+> Pin every experimentally tested architecture, optimizer, RL, search, and data factor here (`< 90` lines). Every new training RFC MUST reconcile against every `KEEP` / `DROP` row before spending `> $10` on GPU compute.
+
+| Factor | Control Baseline | Measured ΔElo [95% CI] | ΔBrier / ECE / Bias | Regime / Caveats | Primary Artifact | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`SlicedSOAP + Lean-PPG`** (`ep=1, ppg=4`) | `AdamW + ep=2` (`v6` arch) | **`+75.8 Elo`** `[+32.4, +119.3]` | Brier `0.0891` vs `0.1027` | Unbatched `freq=10` adds ~3–5s on PPG upd; batch 3D + `freq=20` in `v9` | `runs/v8_archive/runs/tier_b_arena_b1_soap_ppg.ema_vs_base.json` | **KEEP** |
+| **`v7` Arch Bundle** (`Sheaf-Bus + R0 + ADT + Struct`) + `SOAP+PPG` | `v6_final` (`Alt-A1-Fixed`) | **`+37.5 / +35.1 / +59.6 / +37.5`** (`+35.4` `8×32`) | `ECE 0.020–0.042` | `+6.76 pp` live (`70.26%` vs `63.50%`), `+51..+64` S1 vs `v6_s1`; 3 dead heads (`pmp_lambda`, `v_jump`, `hji_cbf`) to prune | `runs/v8_archive/runs/cuda_arena_baseline_v7_vs_v6.json` | **KEEP** (prune 3 dead heads) |
+| **`IAAC + In-Step DeferredMcBuffer + FP32 shadow`** | `v6_s1_u4000` (no IAAC/DefMC) | **`+20.4 / +60.0 / +22.4 / +50.2`** | Self-play `ECE 0.0127`, `r1_2_behind -0.0 pp` vs `-2.9 pp` | `v8-Clean` lost `-77.2 Elo` vs `v7_final` strictly because it dropped `v7 + SOAP + PPG` | `runs/v8_archive/runs/cuda_arena_v8clean_raw_vs_ema.json` | **KEEP** (`critic_win_iaac` separate) |
+| **`FP32+autocast` shadow nets** | Pure BF16 shadow nets | Eliminates `0.032` IS drift | Restores Gate 2 `akl < 1e-4` | Required on Blackwell BF16 training (`7eb2e48`) | Issue `#8` Phase B1 | **KEEP** |
+| **Multi-ply Search (`16w×64s`)** | Raw / `raw+tactical` | **`+88.7`** (`v6`), **`+100.4`** vs `raw+tactical`, **`+190.8`** (`v5`) | `p=0.0039` (`16×64` vs `raw+tactical`) | 100% of search lift is multi-ply horizon + belief, 0% from 1-turn heuristic | `runs/v8_archive/runs/arena_v6_final_16x64_vs_raw_meta_64g.json` | **KEEP** |
+| **`OT Tech-Swap + EB` (`opp_card_prior.rs`)** | Unweighted template prior | NLL **`1.3445 → 1.2791`** (`-0.0655 nats`) | Offline LOO `live_meta.toml` | `opp_pair_fallback` still `94.6%` on unseen trios → add `Semantic-MPS v2` + Forensic LR | `7085370`, `ROADMAP` | **KEEP** (upgrade in M1) |
+| **`--relu-sq` (`d_ff=2d`)** | SwiGLU | Swept Wave 3B 50u A/B | `-4.64 GiB` VRAM, faster | Default ON in `train/` | `ROADMAP` §3B | **KEEP** |
+| **WSD EMA fixed `0.995` lag** | WSD EMA taper | **`-22.5 Elo`** (`v8_clean` EMA vs RAW) | `ECE 0.0506` EMA vs `0.0127` RAW | Fixed via end-of-WSD taper `0.995 → 0.80` + dual RAW/EMA eval | `runs/v8_archive/runs/cuda_arena_v8clean_raw_vs_ema.json` | **DROP** (taper to `0.80`) |
+| **`id_dropout > 0` inside PPO** | `id_dropout = 0.0` in PPO | `v7_s1` `447/447` `pg > 0`; `v8-Unified u100` Gate 4 abort (`+0.001487`) | `7.5%` noise clip, `A>0` damped `0.945×` | Run `id_dropout = 0.0` in PPO; confine unscaled binary `id_dropout` strictly to `Lean-PPG` (`bc_kl`) | `runs/v8_archive/checkpoints/pt_bw_d384_l6_v8_unified.metrics.jsonl` | **DROP in PPO** (PPG-only) |
+| **`--mg-gae`** | Standard `gae_lambda=0.95` | **`-115.3 Elo`** | Gate 6 `+0.121` blowup | `lambda=1` chains explode variance | `runs/v8_archive/runs/tier_b_arena_b2_mg_gae.ema_vs_base.json` | **DROP** |
+| **`IMEX-RNaD + PEG + AA`** | Exact R-NaD PPO | **`-118.4 Elo`** EMA / **`-91.6 Elo`** AA | Regressed all metrics | Forward-KL fought PPO grads | `runs/v8_archive/runs/tier_b_arena_b3_imex_peg_aa.*.json` | **DROP** |
+| **`blind_exit_v8` (Canaries #1/#2)** | Frozen `v7_final` | **`-1.2..-5.9 Elo`** | Brier worse **`16/20`**, `pi_ce 0.60→0.71` | `alpha_mc=1.0` Dirac collapse, `v_mix` inversion, `SelectCard` unmasked, `warmup_random`, `evidence=None` (`MAX_HISTORY=8`) | Issue `#8` Comment `#24` | **DROP** (Track-B redesign) |
+| **`v8-Clean` (`v6 ffn3 + AdamW + ep2`)** | `v7_final` | **`-77.2 Elo`** (`8×32`, `p=0.0013`) | `-54..-68` raw 4-pool | Dropped `v7 + SOAP + PPG` without 1-factor control | `runs/v8_archive/runs/arena_v8clean_raw_vs_v7final_meta128.json` | **DROP** |
+| **`200u` BR Exploiter vs `v7_final`** | `v7_final` | **`-17.7` meta / `-48.5` overlay** | `43.1%–47.5%` WR | Below `>= 58%` PSRO trigger; keep `exploiter_ratio=0.20` inside PFSP | `runs/v8_archive/runs/cuda_arena_probe_br_*.json` | **DROP** online PSRO |
+| **Static `--mps-prior-weight 0.5`** | Template-only prior | `+5.4` meta / `+0.0` comm (`p=1.0`) | Over-dilutes `n_exact>=10` | Wire OT-residual adaptive EB `w_mps` + `Semantic-MPS v2` | `runs/arena_a4_mps_w05_*.json` | **REPLACE** (adaptive EB) |
+| **`--rpo-mcts` / `--meucci-ep`** | Standard `SoTree` | `+10.9` (`p=1.0`) / `-21.7` (`p=0.5`) | Kept OFF | Revisit only after `v9` belief/depth | `ROADMAP` §4D | **DROP** (OFF) |
+| **`--simba-proj` + Muon + BF16 `ReLU²`** | Unprojected weights | Cancels Muon WD, BF16 underflow | Dead branch reaped in M0 | Explicitly banned (`ROADMAP` §7) | `ROADMAP` §7 | **DROP** |
+
+## Confirmed Code/Data Blindspots Entering `v9.0`
+- **`170/494` deck-legal cards invisible** in `my_pile[32]`/`opp_public_played[32]`/`Belief` (`encoder.rs:179-181` `ent_flag::OBTAINABLE == 0`: `155` Equip Talents, `3` Event Talents, `330015`, `11` Blessings `331004..=331014` incl. `331014` `+37.2 pp` critic bias).
+- **`182` `stagedHooks`, `807` filters, `391` `$` queries ignored** by `STATIC_SEM_V2` (`38.1%` total / `46.9%` skill / `29.8%` init-skill collisions).
+- **Dead `ENTITY_PACKED_LUT[i][8]` (`init_val`)** has `0` reads → reclaim `8` bits (+ `3` free bits) at `20,805 B <= 21 KiB` L1d.
+- **`v7` Live (`538` clean games)**: `70.3%` overall, **`53.3%` vs Strong Repeat Humans** (`R4: 42.3%`), **`0.43r` horizon**, **`67.1%` surprise crashes**, **`47.0%` blown leads**, **`-16.4 pp` S1 exact-mirror gap**, **`-29.5 pp` own-OOD pessimism vs `+17.8 pp` opp-OOD overconfidence**.
+- **`universal_v6` (`ESS=498`)**: `61.7%` chars `<0.5%` mass; independent `80/20` yields only **`2.56%`** clean Sharp-vs-Sharp games.

@@ -279,8 +279,8 @@ fn spawn_match(
         (seed
             .wrapping_mul(1_664_525)
             .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
-            & 0x7FFF_FFFF)
-            .max(1),
+            % 2_147_483_646)
+            + 1,
     );
     let sample_general = |r: &mut MinStdRng| {
         if mix_random > 0.0 || mutate_ratio > 0.0 {
@@ -665,8 +665,8 @@ impl RustBatchEnv {
                     (pair_seed
                         .wrapping_mul(1_664_525)
                         .wrapping_add((pair_id as u32).wrapping_mul(1_013_904_223))
-                        & 0x7FFF_FFFF)
-                        .max(1),
+                        % 2_147_483_646)
+                        + 1,
                 );
                 let fd = focus_pool.sample(&mut rng);
                 let od = opp_pool.sample(&mut rng);
@@ -2482,5 +2482,15 @@ mod tests {
             oh.iter()
                 .all(|&id| id >= 0 && (id as usize) < retaim_core::encoder::DENSE_VOCAB_SIZE)
         );
+    }
+
+    #[test]
+    fn rng_seed_clamp_avoids_zero_mod_m() {
+        let clamped = |raw: u32| (raw % 2_147_483_646) + 1;
+        assert_eq!(clamped(0), 1);
+        assert_eq!(clamped(0x7FFF_FFFF), 2);
+        assert_ne!(clamped(0x7FFF_FFFF) % 0x7FFF_FFFF, 0);
+        let mut r = MinStdRng::new(clamped(0x7FFF_FFFF));
+        assert_ne!(r.next_u32(), 0);
     }
 }

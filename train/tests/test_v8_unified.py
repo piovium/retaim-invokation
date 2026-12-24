@@ -185,15 +185,15 @@ class TestV8Unified(unittest.TestCase):
         # Short smoke run where cfg.warmup_updates > total_updates uses eff_warmup properly.
         self.assertAlmostEqual(
             _compute_effective_ema_decay(0.995, 2000, 19, 20, "wsd", warmup_updates=0),
-            0.95,
+            0.80,
             places=6,
         )
         mid = _compute_effective_ema_decay(0.995, 4162, 4162, 4500, "wsd", warmup_updates=50)
         self.assertLess(mid, 0.995)
-        self.assertGreater(mid, 0.95)
+        self.assertGreater(mid, 0.80)
         self.assertAlmostEqual(
             _compute_effective_ema_decay(0.995, 4499, 4499, 4500, "wsd", warmup_updates=50),
-            0.95,
+            0.80,
             places=6,
         )
         # Cosine schedule keeps fixed ema_decay (after warmup ramp).
@@ -259,6 +259,18 @@ class TestV8Unified(unittest.TestCase):
             )
             sd = load_and_verify_safetensors_v7(ema_p, serve_cfg, device="cpu")
             self.assertFalse(any(k.startswith("critic_opp_hand_") for k in sd))
+
+    def test_target_updates_and_removed_simba_validation(self) -> None:
+        from retaim_train.train import validate_train_cfg
+
+        cfg_ok = TrainConfig(target_updates=5000, d_model=64, n_heads=4, n_layers=2, minibatch_size=64, num_envs=8, rollout_steps=32)
+        validate_train_cfg(cfg_ok)
+        cfg_bad_t = TrainConfig(target_updates=0, d_model=64, n_heads=4, n_layers=2, minibatch_size=64, num_envs=8, rollout_steps=32)
+        with self.assertRaises(ValueError):
+            validate_train_cfg(cfg_bad_t)
+        cfg_simba = TrainConfig(simba_proj=True, d_model=64, n_heads=4, n_layers=2, minibatch_size=64, num_envs=8, rollout_steps=32)
+        with self.assertRaises(ValueError):
+            validate_train_cfg(cfg_simba)
 
 
 if __name__ == "__main__":

@@ -1126,6 +1126,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "executed explicitly by `cargo xtask verify` and CI to avoid duplicate 23,692-deck checks"]
     fn workspace_decks_and_upstream_checks_pass() {
         let root = workspace_root();
         check_spdx(&root).expect("check-spdx must pass");

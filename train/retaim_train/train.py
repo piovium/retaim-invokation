@@ -371,12 +371,12 @@ def _compute_effective_ema_decay(
     lr_schedule: str,
     warmup_updates: int = 0,
 ) -> float:
-    """Compute EMA decay with end-of-WSD taper toward `min(ema_decay, 0.95)` to eliminate cooldown lag."""
+    """Compute EMA decay with end-of-WSD taper toward `min(ema_decay, 0.80)` to eliminate cooldown lag."""
     target = float(ema_decay)
-    if lr_schedule == "wsd" and target > 0.95:
+    if lr_schedule == "wsd" and target > 0.80:
         prog = compute_schedule_progress(upd, total_updates, lr_schedule, warmup_updates=warmup_updates)
         if prog > 0.0:
-            target = target + (0.95 - target) * prog
+            target = target + (0.80 - target) * prog
     return min(target, float(update + 1) / float(update + 10))
 
 
@@ -551,6 +551,10 @@ class TrainConfig:
     focus_ratio: float = 0.85
     mix_random: float = 0.30
     mutate_ratio: float = 0.15
+    target_updates: int | None = None
+    champ_ckpt_path: str | None = None
+    champ_eval_every: int = 0
+    champ_eval_games: int = 512
     seed: int = 42
     profile: bool = False
 
@@ -605,6 +609,14 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         )
     if cfg.total_updates < 1:
         raise ValueError(f"total_updates must be >= 1, got {cfg.total_updates}")
+    if cfg.target_updates is not None and cfg.target_updates < 1:
+        raise ValueError(f"target_updates must be >= 1, got {cfg.target_updates}")
+    if cfg.champ_eval_every < 0:
+        raise ValueError(f"champ_eval_every must be >= 0, got {cfg.champ_eval_every}")
+    if cfg.champ_eval_games < 2:
+        raise ValueError(f"champ_eval_games must be >= 2, got {cfg.champ_eval_games}")
+    if cfg.simba_proj:
+        raise ValueError("--simba-proj was removed (rejected trap in ROADMAP §7 / docs/EMPIRICAL_LEDGER.md)")
     batch_total = cfg.num_envs * cfg.rollout_steps
     if batch_total % cfg.minibatch_size != 0:
         raise ValueError(
@@ -1246,14 +1258,6 @@ def build_optimizers(
         )
         return [opt], trunk_2d
     raise ValueError(f"Unknown optimizer: {cfg.optimizer}")
-
-
-def apply_simba_projection_(trunk_2d: list[torch.Tensor]) -> None:
-    """SimBaV2 unit-hypersphere row projection preventing unbounded norm growth at scale."""
-    with torch.no_grad():
-        for p in trunk_2d:
-            norms = p.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-            p.div_(norms)
 
 
 def maybe_enable_fp8_(model: RetaimNet | RetaimNetV7, cfg: TrainConfig, device: torch.device) -> None:
@@ -2457,7 +2461,13 @@ def run_training(cfg: TrainConfig) -> None:
         aux_loss.backward()
         return aux_loss.detach()
 
+    def _ppg_anchor_raw(obs_m, tok_m, eq_m, msk_m):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+            alp, _ = raw_model.forward_policy(obs_m, tok_m, eq_m, msk_m)
+            return torch.where(msk_m > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
+
     ppg_aux_step = _maybe_compile(_ppg_aux_raw, cfg.compile_mode, device) if cfg.ppg_every > 0 else None
+    ppg_anchor_step = _maybe_compile(_ppg_anchor_raw, cfg.compile_mode, device) if cfg.ppg_every > 0 else None
     # Static 0-D GPU tensors prevent Dynamo recompiles/guards as schedules vary `ent_coef`/`lambda_kl`.
     ent_c_t = torch.zeros((), device=device, dtype=torch.float32)
     lam_kl_t = torch.zeros((), device=device, dtype=torch.float32)
@@ -2530,7 +2540,7 @@ def run_training(cfg: TrainConfig) -> None:
         f"[Retaim-PT] torch={torch.__version__} device={device} amp={amp_dtype} arch={cfg.arch} "
         f"attn={cfg.attn_backend} compile={cfg.compile_mode} opt={cfg.optimizer} sched={cfg.lr_schedule} "
         f"sp_val={cfg.sp_only_value_loss} pz={cfg.pwin_z_weight} reg_tau={cfg.reg_ema_tau} "
-        f"fp8={cfg.fp8} simba={cfg.simba_proj} relu_sq={cfg.use_relu_sq} "
+        f"fp8={cfg.fp8} relu_sq={cfg.use_relu_sq} "
         f"ffn_mult={cfg.ffn_mult} a_h3={cfg.actor_h3_blocks} c_h3={cfg.critic_h3_blocks} id_drop={cfg.id_dropout} "
         f"pingpong={use_ping_pong} | "
         f"envs={n} T={t_steps} mb={cfg.minibatch_size} d={cfg.d_model} h={cfg.n_heads} L={cfg.n_layers} | "
@@ -2542,13 +2552,28 @@ def run_training(cfg: TrainConfig) -> None:
     if use_ping_pong:
         env.reset_range_into_ptrs(half, n, ptrs_b)
 
-    total_target_updates = start_update + cfg.total_updates
+    if cfg.target_updates is not None:
+        if cfg.target_updates <= start_update:
+            raise ValueError(
+                f"--target-updates={cfg.target_updates} must be > start_update={start_update}"
+            )
+        total_target_updates = cfg.target_updates
+    else:
+        total_target_updates = start_update + cfg.total_updates
+    total_run_updates = total_target_updates - start_update
     total_target_steps = total_target_updates * batch_total
     ent_end_eff_init = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
     eff_warmup_init = (
         cfg.warmup_updates
-        if (start_update == 0 and cfg.total_updates >= max(50, cfg.warmup_updates * 2))
+        if (start_update == 0 and total_run_updates >= max(50, cfg.warmup_updates * 2))
         else 0
+    )
+    wsd_decay_start = max(eff_warmup_init, total_target_updates - max(1, round(total_target_updates * 0.15)))
+    print(
+        f"[Retaim-PT] Run bounds: start_upd={start_update} -> target_upd={total_target_updates} "
+        f"(delta={total_run_updates}, sched={cfg.lr_schedule}, warmup={eff_warmup_init}, "
+        f"decay={wsd_decay_start}..{total_target_updates - 1}, "
+        f"ema_taper={'on(->0.80)' if (cfg.lr_schedule == 'wsd' and cfg.ema_decay > 0.80) else 'off'})"
     )
     milestone_idxs = [
         0,
@@ -2708,7 +2733,7 @@ def run_training(cfg: TrainConfig) -> None:
             update = upd + 1
             eff_warmup = (
                 cfg.warmup_updates
-                if (start_update == 0 and cfg.total_updates >= max(50, cfg.warmup_updates * 2))
+                if (start_update == 0 and total_run_updates >= max(50, cfg.warmup_updates * 2))
                 else 0
             )
             cur_lr = compute_lr(
@@ -3285,6 +3310,19 @@ def run_training(cfg: TrainConfig) -> None:
                             f"[health_gate] Gate 2 PASS (upd={update} mb=0): "
                             f"mean_abs_lr={_malr:.6f} akl={_akl0:.6f} (amp={use_infer_amp})"
                         )
+                    if (
+                        epoch == 0
+                        and mb_count == 0
+                        and update > start_update + 1
+                        and health_gate.cfg.lp_periodic_every > 0
+                        and (update % health_gate.cfg.lp_periodic_every == 0)
+                    ):
+                        _akl_p = float(m_vec[7].item())
+                        _ok_p, _msg_p = health_gate.check_periodic_lp_consistency(update, _akl_p)
+                        if not _ok_p:
+                            if cfg.id_dropout == 0.0:
+                                raise RuntimeError(f"[health_gate] {_msg_p}")
+                            print(f"[health_gate] WARN (id_dropout={cfg.id_dropout}): {_msg_p}")
                     if zero_sync_scaler is not None:
                         # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
                         is_fin = torch.isfinite(gn)
@@ -3292,8 +3330,6 @@ def run_training(cfg: TrainConfig) -> None:
                         for opt in optimizers:
                             zero_sync_scaler.step(opt)
                         zero_sync_scaler.update()
-                        if cfg.simba_proj:
-                            apply_simba_projection_(trunk_2d)
                         metrics_acc.add_(m_vec)
                         gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
                         ep_akl.add_(m_vec[7])
@@ -3315,8 +3351,6 @@ def run_training(cfg: TrainConfig) -> None:
                             continue
                         for opt in optimizers:
                             opt.step()
-                        if cfg.simba_proj:
-                            apply_simba_projection_(trunk_2d)
                         metrics_acc.add_(m_vec)
                         gnorm_acc.add_(gn.detach())
                         ep_akl.add_(m_vec[7])
@@ -3355,14 +3389,20 @@ def run_training(cfg: TrainConfig) -> None:
                         for p0 in range(0, train_n, mb):
                             p_idx = ppg_perm[p0 : p0 + mb]
                             m_p = all_mask.index_select(0, p_idx)
-                            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                                alp, _ = raw_model.forward_policy(
-                                    all_obs.index_select(0, p_idx),
-                                    all_tok.index_select(0, p_idx),
-                                    all_eq.index_select(0, p_idx),
-                                    m_p,
+                            o_p = all_obs.index_select(0, p_idx)
+                            t_p = all_tok.index_select(0, p_idx)
+                            e_p = all_eq.index_select(0, p_idx)
+                            if ppg_anchor_step is not None and p_idx.shape[0] == mb:
+                                mark_step()
+                                anchor_lp_buf[p0 : p0 + mb] = ppg_anchor_step(o_p, t_p, e_p, m_p)
+                            else:
+                                with torch.amp.autocast(
+                                    "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
+                                ):
+                                    alp, _ = raw_model.forward_policy(o_p, t_p, e_p, m_p)
+                                anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(
+                                    reg_gpu_dtype
                                 )
-                            anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
                 finally:
                     raw_model.train(prev_training)
                 assert ppg_aux_step is not None
@@ -3764,6 +3804,79 @@ def run_training(cfg: TrainConfig) -> None:
                         )
                 del eval_net
 
+            if (
+                cfg.champ_ckpt_path is not None
+                and cfg.champ_eval_every > 0
+                and (done_upd % cfg.champ_eval_every == 0)
+                and not spot_watcher.should_stop()
+            ):
+                from .cuda_arena import run_cuda_arena_pool
+
+                champ_net, champ_arch = load_eval_net(
+                    cfg.champ_ckpt_path, device, attn_backend=cfg.attn_backend
+                )
+                cand_pools: list[tuple[str, str]] = []
+                for plabel, pspec in (
+                    ("meta", "decks/meta.toml"),
+                    ("live_meta_overlay", "runs/live_meta_overlay.toml"),
+                ):
+                    resolved = _resolve_deck_spec(pspec)
+                    if resolved is not None and Path(resolved).exists():
+                        cand_pools.append((plabel, resolved))
+                eval_variants: list[tuple[str, dict[str, torch.Tensor]]] = [
+                    ("raw", {name: p.detach() for name, p in raw_model.named_parameters()})
+                ]
+                if ema_params is not None:
+                    eval_variants.append(
+                        ("ema", {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)})
+                    )
+                cand_net = _build_net(net_cfg).to(device).eval()
+                champ_rows: list[dict[str, Any]] = []
+                for vname, sd_v in eval_variants:
+                    cand_net.load_state_dict(sd_v, strict=True)
+                    for plabel, ppath in cand_pools:
+                        ares = run_cuda_arena_pool(
+                            cand_net,
+                            champ_net,
+                            device,
+                            ppath,
+                            plabel,
+                            num_games=cfg.champ_eval_games,
+                            seed=cfg.seed + done_upd,
+                            amp_dtype=amp_dtype,
+                        )
+                        champ_rows.append(
+                            {
+                                "variant": vname,
+                                "pool": plabel,
+                                "elo": ares.elo_delta,
+                                "ci_lo": ares.paired_elo_ci_95[0],
+                                "ci_hi": ares.paired_elo_ci_95[1],
+                                "score": ares.a_score,
+                                "brier": ares.brier_a,
+                                "ece": ares.ece_a,
+                            }
+                        )
+                        print(
+                            f"  [CHAMP upd={done_upd} {vname} {plabel} vs {champ_arch}] "
+                            f"elo={ares.elo_delta:+.1f} [{ares.paired_elo_ci_95[0]:+.1f}, {ares.paired_elo_ci_95[1]:+.1f}] "
+                            f"score={ares.a_score * 100:.1f}% brier={ares.brier_a} ece={ares.ece_a}"
+                        )
+                with metrics_path.open("a", encoding="utf-8") as mf:
+                    mf.write(
+                        json.dumps(
+                            {
+                                "type": "champ_arena",
+                                "update": done_upd,
+                                "global_steps": global_steps,
+                                "champ_ckpt": cfg.champ_ckpt_path,
+                                "results": champ_rows,
+                            }
+                        )
+                        + "\n"
+                    )
+                del cand_net, champ_net
+
             if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == total_target_updates):
                 _save_full_checkpoint(
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
@@ -3808,6 +3921,14 @@ def main() -> None:
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--rollout-steps", type=int)
     parser.add_argument("--updates", type=int)
+    parser.add_argument(
+        "--target-updates",
+        type=int,
+        help="Absolute target update index (overrides relative --updates on --resume to prevent schedule drift)",
+    )
+    parser.add_argument("--champ-ckpt", type=str, help="Frozen champion .safetensors for inline cuda_arena checks")
+    parser.add_argument("--champ-eval-every", type=int, help="Interval (updates) for inline --champ-ckpt cuda_arena")
+    parser.add_argument("--champ-eval-games", type=int, help="Games per pool for inline --champ-ckpt cuda_arena (default 512)")
     parser.add_argument("--minibatch", type=int)
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--ppg-every", type=int)
@@ -3902,6 +4023,10 @@ def main() -> None:
         ("num_envs", "num_envs"),
         ("rollout_steps", "rollout_steps"),
         ("total_updates", "updates"),
+        ("target_updates", "target_updates"),
+        ("champ_ckpt_path", "champ_ckpt"),
+        ("champ_eval_every", "champ_eval_every"),
+        ("champ_eval_games", "champ_eval_games"),
         ("minibatch_size", "minibatch"),
         ("ppo_epochs", "epochs"),
         ("ppg_every", "ppg_every"),

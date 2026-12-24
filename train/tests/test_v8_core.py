@@ -274,7 +274,7 @@ class TestV8Core(unittest.TestCase):
                 preset="cpu",
                 arch="v6",
                 num_envs=8,
-                rollout_steps=64,
+                rollout_steps=128,
                 total_updates=2,
                 minibatch_size=128,
                 ppo_epochs=1,

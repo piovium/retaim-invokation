@@ -21,7 +21,6 @@ use retaim_core::encoder::{
     build_dense_to_vocab_lut, build_static_sem_table,
 };
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
-use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 use retaim_env::decks::{
     build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
 };
@@ -31,6 +30,7 @@ use retaim_env::rl_targets::{
     HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets_opts, hl_bin_centers_f32,
 };
 use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
+use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 
 /// Validate a caller-provided raw tensor pointer and construct a mutable slice.
 ///
@@ -38,7 +38,11 @@ use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
 /// The caller must guarantee `ptr` points to a contiguous, writable allocation of at least `len`
 /// elements of type `T` that remains exclusively borrowed for the duration of this call (e.g. a
 /// pinned host PyTorch tensor not concurrently read/written by CUDA DMA).
-pub(crate) unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a mut [T]> {
+pub(crate) unsafe fn slice_mut_from_ptr<'a, T>(
+    ptr: usize,
+    len: usize,
+    name: &str,
+) -> PyResult<&'a mut [T]> {
     if len == 0 {
         return Ok(&mut []);
     }
@@ -59,7 +63,11 @@ pub(crate) unsafe fn slice_mut_from_ptr<'a, T>(ptr: usize, len: usize, name: &st
 /// # Safety
 /// The caller must guarantee `ptr` points to a contiguous, readable allocation of at least `len`
 /// elements of type `T` that remains valid and unmutated for the duration of this call.
-pub(crate) unsafe fn slice_from_ptr<'a, T>(ptr: usize, len: usize, name: &str) -> PyResult<&'a [T]> {
+pub(crate) unsafe fn slice_from_ptr<'a, T>(
+    ptr: usize,
+    len: usize,
+    name: &str,
+) -> PyResult<&'a [T]> {
     if len == 0 {
         return Ok(&[]);
     }
@@ -874,7 +882,7 @@ fn singleton_card_ids() -> (Vec<u32>, Vec<u32>) {
     (legends, blessings)
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
     m.add("SCHEMA_HASH", retaim_core::generated_schema::SCHEMA_HASH)?;

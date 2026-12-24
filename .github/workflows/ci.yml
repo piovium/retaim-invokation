@@ -83,14 +83,20 @@ jobs:
           uv pip install --python .venv/bin/python \
             --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple \
-            "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff==0.17.8" "maturin>=1.7,<2.0"
+            "torch>=2.7.0" "safetensors>=0.4.5" "numpy>=2.0.0" "ruff==0.17.8" "maturin>=1.16,<2.0"
           VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release
       - name: Lint and run Python unit tests
         working-directory: train
         run: |
           uv lock --check
+          cargo fmt --manifest-path ../crates/retaim-py/Cargo.toml --check
+          cargo clippy --manifest-path ../crates/retaim-py/Cargo.toml --lib -- -D warnings
           .venv/bin/ruff check retaim_train scripts tests
           .venv/bin/python -m unittest discover -s tests -v
+      - name: Supply-chain & advisory audit (retaim-py)
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise x cargo-deny@0.22.3 -- cargo-deny --manifest-path crates/retaim-py/Cargo.toml --locked check advisories sources
       - name: Build retaim-ai (release-fast flex)
         run: cargo build --profile release-fast -p retaim-ai
       - name: Verify PyTorch <-> Burn safetensors parity (v6 & v7, d=32)

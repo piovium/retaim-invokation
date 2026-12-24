@@ -136,6 +136,47 @@ class TestHealthGate(unittest.TestCase):
         self.assertFalse(ok_kl)
         self.assertIn("approx_kl", msg_kl)
 
+    def test_periodic_lp_consistency_gate_2b(self) -> None:
+        gate = HealthGateState()
+        ok, msg = gate.check_periodic_lp_consistency(40, 0.0002)
+        self.assertTrue(ok)
+        self.assertEqual(msg, "")
+        ok_bad, msg_bad = gate.check_periodic_lp_consistency(40, 0.0012)
+        self.assertFalse(ok_bad)
+        self.assertIn("Gate 2b", msg_bad)
+
+    def test_preflight_ratio_probe_detects_dropout_mismatch(self) -> None:
+        from retaim_train.health_gate import preflight_ratio_probe
+
+        class _DummyNet(torch.nn.Module):
+            def __init__(self, drop: bool) -> None:
+                super().__init__()
+                self.lin = torch.nn.Linear(4, 4, bias=False)
+                torch.nn.init.eye_(self.lin.weight)
+                self.drop = drop
+
+            def forward_policy(self, obs, tok, eq, mask):
+                x = obs
+                if self.drop and self.training:
+                    x = x * 0.5
+                logits = self.lin(x)
+                return torch.log_softmax(logits, dim=-1), None
+
+        obs = torch.randn(16, 4)
+        tok = torch.zeros(16, 1, dtype=torch.long)
+        eq = torch.zeros(16, 1, dtype=torch.long)
+        mask = torch.ones(16, 4)
+        acts = torch.zeros(16, dtype=torch.long)
+
+        clean = preflight_ratio_probe(_DummyNet(False), _DummyNet(False), obs, tok, eq, mask, acts)
+        self.assertLess(clean["mean_abs_lr"], 1e-6)
+        self.assertLess(clean["approx_kl"], 1e-6)
+        self.assertAlmostEqual(clean["jensen_pg_loss"], 0.0, places=6)
+
+        noisy = preflight_ratio_probe(_DummyNet(True), _DummyNet(False), obs, tok, eq, mask, acts)
+        self.assertGreater(noisy["mean_abs_lr"], 0.05)
+        self.assertGreater(noisy["approx_kl"], 0.01)
+
 
 if __name__ == "__main__":
     unittest.main()
