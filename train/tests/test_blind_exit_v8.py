@@ -174,6 +174,9 @@ class TestBlindExitV8(unittest.TestCase):
             text=True,
         )
         for flag in (
+            "--arch",
+            "--blend-decks",
+            "--blend-ratio",
             "--c-scale",
             "--alpha-mc",
             "--max-abs-qv-gate",
@@ -182,6 +185,132 @@ class TestBlindExitV8(unittest.TestCase):
             "--keep-last",
         ):
             self.assertIn(flag, proc.stdout)
+
+    def test_v7_forward_value_and_win_heads_matches_forward_all(self) -> None:
+        from retaim_train.model import (
+            ACTOR_OBS_DIM,
+            CHAR_EQUIP_SLOTS,
+            NUM_ENTITY_TOKENS,
+            PRIVILEGED_DIM,
+        )
+        from retaim_train.model_v7 import RetaimNetV7, RetaimNetV7Config
+
+        torch.manual_seed(11)
+        cfg = RetaimNetV7Config.v7_locked(
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            id_dropout=0.0,
+            attn_backend="math",
+        )
+        net = RetaimNetV7(cfg).eval()
+        b = 4
+        obs = torch.randn(b, ACTOR_OBS_DIM)
+        tok = torch.zeros(b, NUM_ENTITY_TOKENS, dtype=torch.long)
+        eq = torch.zeros(b, CHAR_EQUIP_SLOTS, dtype=torch.long)
+        priv = torch.randn(b, PRIVILEGED_DIM)
+        mask = torch.ones(b, ACTION_SPACE_SIZE)
+        with torch.no_grad():
+            full = net.forward_all(obs, tok, eq, priv, mask)
+            vl, ow, pw = net.forward_value_and_win_heads(obs, tok, eq, priv)
+        self.assertLess((vl - full.v_oracle_logits).abs().max().item(), 1e-5)
+        self.assertLess((ow - full.oracle_win_logit).abs().max().item(), 1e-5)
+        self.assertLess((pw - full.p_win_logit).abs().max().item(), 1e-5)
+
+    def test_smoke_blind_exit_v7_end_to_end_and_export_roundtrip(self) -> None:
+        from retaim_train.model_v7 import RetaimNetV7Config, load_and_verify_safetensors_v7
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_stem = str(Path(tmp) / "blind_exit_v7_smoke")
+            cfg = be.BlindExitConfig(smoke=True, arch="v7", out=out_stem, seed=23)
+            res = be.run_blind_exit(cfg)
+            self.assertEqual(len(res["gens"]), 2)
+            for row in res["gens"]:
+                self.assertTrue(math.isfinite(row["loss"]))
+                self.assertTrue(math.isfinite(row["pi_ce"]))
+                self.assertIn("adt_ent", row)
+                self.assertTrue(math.isfinite(row["adt_ent"]))
+            raw_p = Path(f"{out_stem}.safetensors")
+            ema_p = Path(f"{out_stem}.ema.safetensors")
+            self.assertTrue(raw_p.exists())
+            self.assertTrue(ema_p.exists())
+            net_cfg = RetaimNetV7Config.v7_locked(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                ffn_mult=2,
+                id_dropout=0.0,
+                attn_backend="math",
+            )
+            sd_raw = load_and_verify_safetensors_v7(raw_p, net_cfg, device="cpu")
+            sd_ema = load_and_verify_safetensors_v7(ema_p, net_cfg, device="cpu")
+            self.assertGreater(len(sd_raw), 10)
+            self.assertEqual(set(sd_raw.keys()), set(sd_ema.keys()))
+            inferred = be.infer_config_from_safetensors(ema_p, attn_backend="math")
+            self.assertIsInstance(inferred, RetaimNetV7Config)
+
+    def test_adamw_param_groups_and_promotion_gate(self) -> None:
+        from retaim_train.model_v7 import RetaimNetV7, RetaimNetV7Config
+
+        net = RetaimNetV7(
+            RetaimNetV7Config.v7_locked(
+                d_model=64, n_heads=4, n_layers=2, ffn_mult=2, attn_backend="math"
+            )
+        )
+        groups = be._build_adamw_param_groups(net, weight_decay=0.01)
+        self.assertEqual(len(groups), 2)
+        decay_ids = {id(p) for p in groups[0]["params"]}
+        no_decay_ids = {id(p) for p in groups[1]["params"]}
+        self.assertEqual(groups[0]["weight_decay"], 0.01)
+        self.assertEqual(groups[1]["weight_decay"], 0.0)
+        for name, p in net.named_parameters():
+            if not p.requires_grad:
+                continue
+            if p.ndim < 2 or "embed" in name.lower():
+                self.assertIn(id(p), no_decay_ids, f"{name} should be in no_decay")
+            else:
+                self.assertIn(id(p), decay_ids, f"{name} should be in decay")
+
+        # Negative-Elo regressions must NEVER be promoted; highest gate-passing positive Elo wins.
+        self.assertIsNone(
+            be._select_best_passing_variant(
+                {
+                    "raw": {"mean_elo": -1.5, "max_abs_qv": 0.01, "max_ece": 0.02, "missing_ece": False},
+                    "ema": {"mean_elo": 0.0, "max_abs_qv": 0.01, "max_ece": 0.02, "missing_ece": False},
+                },
+                best_elo=0.0,
+                max_abs_qv_gate=0.035,
+                max_ece_gate=0.035,
+            )
+        )
+        # NaN metrics must never bypass gates or poison best_elo.
+        self.assertEqual(
+            be._select_best_passing_variant(
+                {
+                    "raw": {"mean_elo": float("nan"), "max_abs_qv": 0.01, "max_ece": 0.02, "missing_ece": False},
+                    "ema": {"mean_elo": 12.0, "max_abs_qv": float("nan"), "max_ece": 0.02, "missing_ece": False},
+                },
+                best_elo=0.0,
+                max_abs_qv_gate=0.035,
+                max_ece_gate=0.035,
+            ),
+            None,
+        )
+        self.assertEqual(
+            be._select_best_passing_variant(
+                {
+                    "raw": {"mean_elo": 12.0, "max_abs_qv": 0.01, "max_ece": 0.02, "missing_ece": False},
+                    "ema": {"mean_elo": 20.0, "max_abs_qv": 0.01, "max_ece": 0.05, "missing_ece": False},
+                },
+                best_elo=0.0,
+                max_abs_qv_gate=0.035,
+                max_ece_gate=0.035,
+            ),
+            "raw",
+        )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Phase B0/B3 Blind `SoTree` Expert Iteration (`blind_exit_v8.py`) for `RetaimNet` (v6/v8).
+"""Phase B0/B3 Blind `SoTree` Expert Iteration (`blind_exit_v8.py`) for `RetaimNet` (v6/v8) and `RetaimNetV7` (v7).
 
 Key design invariants:
 - **Zero hidden-info leak**: Collects self-play data strictly through `PyBatchBlindSearch`
@@ -48,8 +48,24 @@ from retaim_train.model import (
     export_safetensors,
     load_and_verify_safetensors,
 )
+from retaim_train.model_v7 import (
+    ARCH_V7_NAME,
+    RetaimNetV7,
+    RetaimNetV7Config,
+    adt_mode_entropy,
+    export_safetensors_v7,
+    load_and_verify_safetensors_v7,
+)
 from retaim_train.pfsp import copy_state_into_net_
-from retaim_train.train import GLOBAL_GRAD_CLIP_NORM, _resolve_deck_spec
+from retaim_train.train import (
+    GLOBAL_GRAD_CLIP_NORM,
+    V7_ADT_ENT_COEF,
+    _build_blended_deck_toml,
+    _resolve_deck_spec,
+)
+
+EvalNet = RetaimNet | RetaimNetV7
+EvalNetConfig = RetaimNetConfig | RetaimNetV7Config
 
 HL_VMIN = float(native.HL_VMIN)
 HL_VMAX = float(native.HL_VMAX)
@@ -61,7 +77,10 @@ LEAVES_STRIDE = int(native.LEAVES_STRIDE)
 class BlindExitConfig:
     init_from: str | None = None
     out: str = "../checkpoints/pt_bw_d384_l6_v8_blind_exit"
+    arch: str = "v6"  # used when init_from is None (e.g., --smoke)
     decks: str | None = "decks/universal_v6.toml"
+    blend_decks: str | None = None
+    blend_ratio: float = 0.0
     eval_pools: str = "decks/meta.toml,decks/live_meta.toml,decks/community.toml"
     eval_games: int = 512
     mix_random: float = 0.05
@@ -90,7 +109,7 @@ class BlindExitConfig:
     ent_coef: float = 0.004
     vf_coef: float = 0.18
     belief_coef: float = 0.25
-    ema_decay: float = 0.995
+    ema_decay: float = 0.90
     max_abs_qv_gate: float = 0.035
     max_ece_gate: float = 0.035
     markout_sample: int = 1024
@@ -108,8 +127,8 @@ class BlindExitConfig:
     smoke: bool = False
 
 
-def infer_v6_config_from_safetensors(path: str | Path, attn_backend: str) -> RetaimNetConfig:
-    """Read `RetaimNetConfig` metadata from a v6/v8 `.safetensors` checkpoint."""
+def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNetConfig:
+    """Read `RetaimNetConfig` (`v6`/`v8`) or `RetaimNetV7Config` (`v7`) metadata from a checkpoint."""
     p = Path(path)
     with safe_open(str(p), framework="pt", device="cpu") as f:
         meta = f.metadata() or {}
@@ -118,17 +137,44 @@ def infer_v6_config_from_safetensors(path: str | Path, attn_backend: str) -> Ret
 
     def _b(key: str, default: bool) -> bool:
         val = meta.get(key)
-        return default if val is None else val.lower() == "true"
+        return default if val is None else val.strip().lower() == "true"
 
     def _i(key: str, default: int) -> int:
         val = meta.get(key)
         return default if val is None else int(val)
 
+    arch = meta.get("arch", "")
+    use_relu_sq = _b("use_relu_sq", _b("relu_sq", True))
+    if arch == ARCH_V7_NAME or "v7" in arch:
+        defaults = RetaimNetV7Config()
+        return RetaimNetV7Config(
+            d_model=_i("d_model", 384),
+            n_heads=_i("n_heads", _i("heads", defaults.n_heads)),
+            n_layers=_i("n_layers", _i("layers", defaults.n_layers)),
+            use_relu_sq=use_relu_sq,
+            ffn_mult=_i("ffn_mult", defaults.ffn_mult),
+            actor_h3_blocks=_i("actor_h3_blocks", defaults.actor_h3_blocks),
+            critic_h3_blocks=_i("critic_h3_blocks", defaults.critic_h3_blocks),
+            id_dropout=0.0,
+            attn_backend=attn_backend,
+            use_sheaf_bus=_b("use_sheaf_bus", defaults.use_sheaf_bus),
+            use_r0_hypernet=_b("use_r0_hypernet", defaults.use_r0_hypernet),
+            use_sheaf_sdpa=_b("use_sheaf_sdpa", defaults.use_sheaf_sdpa),
+            use_mini_evoformer=_b("use_mini_evoformer", defaults.use_mini_evoformer),
+            use_adt_modes=_b("use_adt_modes", defaults.use_adt_modes),
+            use_structured_heads=_b("use_structured_heads", defaults.use_structured_heads),
+            bus_channels=_i("bus_channels", defaults.bus_channels),
+            r0_d_model=_i("r0_d_model", defaults.r0_d_model),
+            r0_n_heads=_i("r0_n_heads", defaults.r0_n_heads),
+            r0_n_layers=_i("r0_n_layers", defaults.r0_n_layers),
+            pair_dim=_i("pair_dim", defaults.pair_dim),
+            adt_num_modes=_i("adt_num_modes", defaults.adt_num_modes),
+        )
     return RetaimNetConfig(
         d_model=_i("d_model", 384),
-        n_heads=_i("n_heads", 6),
-        n_layers=_i("n_layers", 6),
-        use_relu_sq=_b("use_relu_sq", True),
+        n_heads=_i("n_heads", _i("heads", 6)),
+        n_layers=_i("n_layers", _i("layers", 6)),
+        use_relu_sq=use_relu_sq,
         ffn_mult=_i("ffn_mult", 3),
         actor_h3_blocks=_i("actor_h3_blocks", 0),
         critic_h3_blocks=_i("critic_h3_blocks", 1),
@@ -136,6 +182,73 @@ def infer_v6_config_from_safetensors(path: str | Path, attn_backend: str) -> Ret
         attn_backend=attn_backend,
         use_critic_opp_hand=False,
     )
+
+
+def _build_net(net_cfg: EvalNetConfig, device: torch.device) -> EvalNet:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        return RetaimNetV7(net_cfg).to(device)
+    return RetaimNet(net_cfg).to(device)
+
+
+def _load_ckpt(path: str | Path, net_cfg: EvalNetConfig, device: torch.device) -> dict[str, torch.Tensor]:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        return load_and_verify_safetensors_v7(path, net_cfg, device=device)
+    return load_and_verify_safetensors(path, net_cfg, device=device)
+
+
+def _export_ckpt(
+    state_dict: dict[str, torch.Tensor],
+    path: str | Path,
+    net_cfg: EvalNetConfig,
+    dtype: torch.dtype = torch.float32,
+) -> None:
+    if isinstance(net_cfg, RetaimNetV7Config):
+        export_safetensors_v7(state_dict, path, net_cfg, dtype=dtype)
+    else:
+        export_safetensors(state_dict, path, net_cfg, dtype=dtype)
+
+
+def _build_adamw_param_groups(model: torch.nn.Module, weight_decay: float) -> list[dict[str, Any]]:
+    decay: list[torch.nn.Parameter] = []
+    no_decay: list[torch.nn.Parameter] = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if param.ndim >= 2 and "embed" not in name.lower():
+            decay.append(param)
+        else:
+            no_decay.append(param)
+    groups: list[dict[str, Any]] = []
+    if decay:
+        groups.append({"params": decay, "weight_decay": weight_decay})
+    if no_decay:
+        groups.append({"params": no_decay, "weight_decay": 0.0})
+    return groups
+
+
+def _select_best_passing_variant(
+    variants: dict[str, dict[str, Any]],
+    best_elo: float,
+    max_abs_qv_gate: float,
+    max_ece_gate: float,
+) -> str | None:
+    """Return the variant name (`'raw'` / `'ema'`) passing all gates with highest `mean_elo > best_elo`."""
+    chosen: str | None = None
+    chosen_key: tuple[float, float] | None = None
+    for name, stats in variants.items():
+        if stats["missing_ece"]:
+            continue
+        if not all(math.isfinite(float(stats[k])) for k in ("mean_elo", "max_abs_qv", "max_ece")):
+            continue
+        if stats["max_abs_qv"] > max_abs_qv_gate or stats["max_ece"] > max_ece_gate:
+            continue
+        if stats["mean_elo"] <= best_elo:
+            continue
+        key = (float(stats["mean_elo"]), -float(stats["max_ece"]))
+        if chosen_key is None or key > chosen_key:
+            chosen = name
+            chosen_key = key
+    return chosen
 
 
 def hl_gauss_targets_torch(values: torch.Tensor) -> torch.Tensor:
@@ -261,8 +374,8 @@ def _compute_gen_lr(gen: int, cfg: BlindExitConfig) -> float:
 
 
 def _compute_exit_loss(
-    model: RetaimNet,
-    anchor_net: RetaimNet,
+    model: EvalNet,
+    anchor_net: EvalNet,
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -347,6 +460,12 @@ def _compute_exit_loss(
         "v_pw": float(v_pw_loss.detach().item()),
         "belief": float(belief_loss.detach().item()),
     }
+    mode_probs = getattr(out, "mode_probs", None)
+    if mode_probs is not None:
+        adt_ent = adt_mode_entropy(mode_probs.float()).mean()
+        total_loss = total_loss - V7_ADT_ENT_COEF * adt_ent
+        metrics["adt_ent"] = float(adt_ent.detach().item())
+        metrics["loss"] = float(total_loss.detach().item())
     return total_loss, metrics
 
 
@@ -389,27 +508,40 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         torch.cuda.manual_seed_all(cfg.seed)
 
     if cfg.init_from is not None:
-        net_cfg = infer_v6_config_from_safetensors(cfg.init_from, attn_backend=cfg.attn_backend)
-        sd = load_and_verify_safetensors(cfg.init_from, net_cfg, device=device)
+        net_cfg = infer_config_from_safetensors(cfg.init_from, attn_backend=cfg.attn_backend)
+        sd = _load_ckpt(cfg.init_from, net_cfg, device=device)
     else:
         if not cfg.smoke:
             raise ValueError("--init-from is required unless --smoke is passed")
-        net_cfg = RetaimNetConfig(
-            d_model=cfg.d_model,
-            n_heads=cfg.n_heads,
-            n_layers=cfg.n_layers,
-            ffn_mult=cfg.ffn_mult,
-            actor_h3_blocks=cfg.actor_h3_blocks,
-            critic_h3_blocks=cfg.critic_h3_blocks,
-            id_dropout=0.0,
-            attn_backend="math" if not use_cuda else cfg.attn_backend,
-            use_critic_opp_hand=False,
-        )
+        smoke_attn = "math" if not use_cuda else cfg.attn_backend
+        if cfg.arch == "v7":
+            net_cfg = RetaimNetV7Config.v7_locked(
+                d_model=cfg.d_model,
+                n_heads=cfg.n_heads,
+                n_layers=cfg.n_layers,
+                ffn_mult=cfg.ffn_mult,
+                actor_h3_blocks=cfg.actor_h3_blocks,
+                critic_h3_blocks=cfg.critic_h3_blocks,
+                id_dropout=0.0,
+                attn_backend=smoke_attn,
+            )
+        else:
+            net_cfg = RetaimNetConfig(
+                d_model=cfg.d_model,
+                n_heads=cfg.n_heads,
+                n_layers=cfg.n_layers,
+                ffn_mult=cfg.ffn_mult,
+                actor_h3_blocks=cfg.actor_h3_blocks,
+                critic_h3_blocks=cfg.critic_h3_blocks,
+                id_dropout=0.0,
+                attn_backend=smoke_attn,
+                use_critic_opp_hand=False,
+            )
         sd = None
 
-    model = RetaimNet(net_cfg).to(device)
-    infer_net = RetaimNet(net_cfg).to(device).eval()
-    anchor_net = RetaimNet(net_cfg).to(device).eval()
+    model = _build_net(net_cfg, device)
+    infer_net = _build_net(net_cfg, device).eval()
+    anchor_net = _build_net(net_cfg, device).eval()
     if sd is not None:
         model.load_state_dict(sd, strict=True)
     # Keep shadow nets (`infer_net`, `anchor_net`) strictly FP32 + `autocast(amp_dtype)` to avoid BF16 drift.
@@ -421,7 +553,12 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         p.requires_grad_(False)
 
     ema_params = [p.detach().float().clone() for p in model.parameters()]
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay, fused=use_cuda)
+    opt = torch.optim.AdamW(
+        _build_adamw_param_groups(model, cfg.weight_decay), lr=cfg.lr, fused=use_cuda
+    )
+
+    if cfg.compile_mode == "default" and use_cuda:
+        torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 32)
 
     def _root_raw(o, t, e, m):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
@@ -442,7 +579,14 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
     leaf_fn_t = torch.compile(_leaf_raw, mode="default") if (cfg.compile_mode == "default" and use_cuda) else _leaf_raw
     anchor_fn_t = torch.compile(_anchor_raw, mode="default") if (cfg.compile_mode == "default" and use_cuda) else _anchor_raw
 
-    decks_resolved = _resolve_deck_spec(cfg.decks) if cfg.decks else None
+    if not (0.0 <= cfg.blend_ratio <= 1.0):
+        raise ValueError(f"--blend-ratio must be in [0.0, 1.0], got {cfg.blend_ratio}")
+    if cfg.blend_decks and cfg.blend_ratio > 0.0:
+        decks_resolved: str | None = _build_blended_deck_toml(
+            cfg.decks, cfg.blend_decks, cfg.blend_ratio
+        )
+    else:
+        decks_resolved = _resolve_deck_spec(cfg.decks) if cfg.decks else None
     search_env = native.PyBatchBlindSearch(
         cfg.num_envs,
         cfg.seed,
@@ -469,7 +613,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
     belief_col_w[:, :8] = 1.0 / 8.0
     belief_col_w[:, 8:] = 1.0 / 24.0
 
-    _GPU_BUCKETS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
+    _GPU_BUCKETS = (16, 64, 256, 1024, 2048, 4096)
 
     def _bucket_size(bsz: int) -> int:
         if not use_cuda or cfg.compile_mode == "none":
@@ -515,8 +659,9 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
     with log_path.open("a", encoding="utf-8") as lf:
         lf.write(json.dumps({"type": "config", **asdict(cfg)}) + "\n")
 
-    best_elo = -1e9
+    best_elo = 0.0
     best_gen = -1
+    best_variant: str | None = None
     summary_rows: list[dict[str, Any]] = []
 
     for gen in range(cfg.gens):
@@ -669,9 +814,12 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         copy_state_into_net_(infer_net, {k: v.detach() for k, v in model.named_parameters()})
         search_env.clear_caches()
 
+        raw_sd = {name: p.detach().float() for name, p in model.named_parameters()}
         ema_sd = {name: ep.detach() for (name, _), ep in zip(model.named_parameters(), ema_params)}
-        gen_ckpt = f"{cfg.out}_gen{gen + 1}.ema.safetensors"
-        export_safetensors(ema_sd, gen_ckpt, net_cfg, dtype=torch.float32)
+        gen_raw_ckpt = f"{cfg.out}_gen{gen + 1}.safetensors"
+        gen_ema_ckpt = f"{cfg.out}_gen{gen + 1}.ema.safetensors"
+        _export_ckpt(raw_sd, gen_raw_ckpt, net_cfg, dtype=torch.float32)
+        _export_ckpt(ema_sd, gen_ema_ckpt, net_cfg, dtype=torch.float32)
 
         avg_met = {k: v / max(1, m_cnt) for k, v in m_acc.items()}
         avg_r = float(tot_rounds) / float(tot_games) if tot_games > 0 else 0.0
@@ -694,13 +842,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             **avg_met,
         }
 
-        promoted = False
-        if cfg.eval_games > 0:
-            ema_net = RetaimNet(net_cfg).to(device).eval()
-            ema_net.load_state_dict(
-                {k: v.to(device) for k, v in ema_sd.items()}, strict=True
-            )
-            pools = [_resolve_deck_spec(p.strip()) for p in cfg.eval_pools.split(",") if p.strip()]
+        def _eval_variant(cand_net: EvalNet, pools: list[str], eval_seed: int) -> dict[str, Any]:
             elos: list[float] = []
             max_abs_qv = 0.0
             max_ece = 0.0
@@ -708,13 +850,13 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             eval_details: list[dict[str, Any]] = []
             for pp in pools:
                 res = run_cuda_arena_pool(
-                    ema_net,
+                    cand_net,
                     anchor_net,
                     device,
                     pp,
                     Path(pp).stem,
                     num_games=cfg.eval_games,
-                    seed=cfg.seed + gen + 1,
+                    seed=eval_seed,
                     amp_dtype=amp_dtype,
                     markout_sample=cfg.markout_sample if use_cuda else min(cfg.markout_sample, 16),
                 )
@@ -726,59 +868,113 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                 if res.on_policy_q_minus_v is not None:
                     max_abs_qv = max(max_abs_qv, abs(float(res.on_policy_q_minus_v)))
                 eval_details.append(asdict(res))
-            mean_elo = sum(elos) / max(1, len(elos))
-            row["mean_elo"] = round(mean_elo, 2)
-            row["max_abs_qv"] = round(max_abs_qv, 4)
-            row["max_ece"] = round(max_ece, 4)
-            row["eval_pools"] = eval_details
-            if (
-                not missing_ece
-                and mean_elo > best_elo
-                and max_abs_qv <= cfg.max_abs_qv_gate
-                and max_ece <= cfg.max_ece_gate
-            ):
-                best_elo = mean_elo
-                best_gen = gen + 1
-                export_safetensors(ema_sd, f"{cfg.out}.ema.safetensors", net_cfg, dtype=torch.float32)
-                promoted = True
+            return {
+                "mean_elo": sum(elos) / max(1, len(elos)),
+                "max_abs_qv": max_abs_qv,
+                "max_ece": max_ece,
+                "missing_ece": missing_ece,
+                "eval_pools": eval_details,
+            }
+
+        promoted = False
+        promoted_variant: str | None = None
+        if cfg.eval_games > 0:
+            ema_net = _build_net(net_cfg, device).eval()
+            ema_net.load_state_dict(
+                {k: v.to(device) for k, v in ema_sd.items()}, strict=True
+            )
+            pools = [_resolve_deck_spec(p.strip()) for p in cfg.eval_pools.split(",") if p.strip()]
+            eval_seed = cfg.seed + gen + 1
+            raw_stats = _eval_variant(model, [p for p in pools if p is not None], eval_seed)
+            ema_stats = _eval_variant(ema_net, [p for p in pools if p is not None], eval_seed)
             del ema_net
+
+            for pfx, st in (("raw", raw_stats), ("ema", ema_stats)):
+                row[f"{pfx}_mean_elo"] = round(st["mean_elo"], 2)
+                row[f"{pfx}_max_abs_qv"] = round(st["max_abs_qv"], 4)
+                row[f"{pfx}_max_ece"] = round(st["max_ece"], 4)
+                row[f"{pfx}_eval_pools"] = st["eval_pools"]
+
+            variants = {"raw": raw_stats, "ema": ema_stats}
+            winner = _select_best_passing_variant(
+                variants, best_elo, cfg.max_abs_qv_gate, cfg.max_ece_gate
+            )
+            if winner is not None:
+                win_stats = variants[winner]
+                win_sd = raw_sd if winner == "raw" else ema_sd
+                best_elo = win_stats["mean_elo"]
+                best_gen = gen + 1
+                best_variant = winner
+                _export_ckpt(win_sd, f"{cfg.out}.ema.safetensors", net_cfg, dtype=torch.float32)
+                _export_ckpt(win_sd, f"{cfg.out}.best.safetensors", net_cfg, dtype=torch.float32)
+                promoted = True
+                promoted_variant = winner
+                display_name = winner
+            else:
+                display_name = "raw" if raw_stats["mean_elo"] >= ema_stats["mean_elo"] else "ema"
+
+            disp = variants[display_name]
+            row["mean_elo"] = round(disp["mean_elo"], 2)
+            row["max_abs_qv"] = round(disp["max_abs_qv"], 4)
+            row["max_ece"] = round(disp["max_ece"], 4)
+            row["best_gen_variant"] = display_name
         else:
-            export_safetensors(ema_sd, f"{cfg.out}.ema.safetensors", net_cfg, dtype=torch.float32)
+            _export_ckpt(raw_sd, f"{cfg.out}.safetensors", net_cfg, dtype=torch.float32)
+            _export_ckpt(ema_sd, f"{cfg.out}.ema.safetensors", net_cfg, dtype=torch.float32)
             best_gen = gen + 1
+            best_variant = "ema"
             promoted = True
+            promoted_variant = "ema"
 
         row["promoted"] = promoted
+        row["promoted_variant"] = promoted_variant
         if cfg.keep_last > 0:
             cutoff_gen = (gen + 1) - cfg.keep_last
             for old_g in range(1, cutoff_gen + 1):
                 if old_g == best_gen:
                     continue
-                old_p = Path(f"{cfg.out}_gen{old_g}.ema.safetensors")
-                if old_p.exists():
-                    old_p.unlink(missing_ok=True)
+                for suffix in (".safetensors", ".ema.safetensors"):
+                    old_p = Path(f"{cfg.out}_gen{old_g}{suffix}")
+                    if old_p.exists():
+                        old_p.unlink(missing_ok=True)
         summary_rows.append(row)
         with log_path.open("a", encoding="utf-8") as lf:
             lf.write(json.dumps(row) + "\n")
+        adt_str = f" adt_ent={avg_met['adt_ent']:.3f}" if "adt_ent" in avg_met else ""
+        eval_str = (
+            f" | raw(elo={row['raw_mean_elo']:+.1f} qv={row['raw_max_abs_qv']:.3f} ece={row['raw_max_ece']:.3f})"
+            f" ema(elo={row['ema_mean_elo']:+.1f} qv={row['ema_max_abs_qv']:.3f} ece={row['ema_max_ece']:.3f})"
+            if "raw_mean_elo" in row
+            else ""
+        )
         print(
             f"[BlindExIt gen={gen + 1}/{cfg.gens}] roll={roll_s:.1f}s opt={opt_s:.1f}s "
             f"games={tot_games} pv={tot_pv} lethal={tot_lethal} in_g={in_grounded_n} def_d={def_n} "
             f"leaf_bsz={row['avg_leaf_bsz']} | pi={avg_met['pi_ce']:.3f} akl={avg_met['anchor_kl']:.4f} "
-            f"ent={avg_met['ent']:.2f} v_hl={avg_met['v_hl']:.3f} v_pw={avg_met['v_pw']:.3f}"
-            + (f" | elo={row['mean_elo']:+.1f} qv={row['max_abs_qv']:.3f} ece={row['max_ece']:.3f}" if "mean_elo" in row else "")
-            + (" *PROMOTED*" if promoted else "")
+            f"ent={avg_met['ent']:.2f}{adt_str} v_hl={avg_met['v_hl']:.3f} v_pw={avg_met['v_pw']:.3f}"
+            + eval_str
+            + (f" *PROMOTED:{promoted_variant}*" if promoted else "")
         )
 
-    return {"best_gen": best_gen, "best_elo": best_elo, "gens": summary_rows}
+    return {
+        "best_gen": best_gen,
+        "best_elo": best_elo,
+        "best_variant": best_variant,
+        "gens": summary_rows,
+    }
 
 
 def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
-    parser = argparse.ArgumentParser(description="Blind SoTree Expert Iteration for RetaimNet (v6/v8)")
+    parser = argparse.ArgumentParser(description="Blind SoTree Expert Iteration for RetaimNet (v6/v8) & RetaimNetV7 (v7)")
     parser.add_argument("--init-from", type=str, default=None)
     parser.add_argument("--out", type=str, default="../checkpoints/pt_bw_d384_l6_v8_blind_exit")
+    parser.add_argument("--arch", choices=["v6", "v7"], default="v6")
     parser.add_argument("--decks", type=str, default="decks/universal_v6.toml")
+    parser.add_argument("--blend-decks", type=str, default=None)
+    parser.add_argument("--blend-ratio", type=float, default=0.0)
     parser.add_argument("--eval-pools", type=str, default="decks/meta.toml,decks/live_meta.toml,decks/community.toml")
     parser.add_argument("--eval-games", type=int, default=512)
     parser.add_argument("--mix-random", type=float, default=0.05)
@@ -807,7 +1003,7 @@ def main() -> None:
     parser.add_argument("--ent-coef", type=float, default=0.004)
     parser.add_argument("--vf-coef", type=float, default=0.18)
     parser.add_argument("--belief-coef", type=float, default=0.25)
-    parser.add_argument("--ema-decay", type=float, default=0.995)
+    parser.add_argument("--ema-decay", type=float, default=0.90)
     parser.add_argument("--max-abs-qv-gate", type=float, default=0.035)
     parser.add_argument("--max-ece-gate", type=float, default=0.035)
     parser.add_argument("--markout-sample", type=int, default=1024)
