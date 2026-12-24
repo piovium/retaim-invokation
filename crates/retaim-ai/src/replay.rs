@@ -1,0 +1,2040 @@
+// Copyright (C) 2026 Piovium Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pure-Rust `SerializedLog -> GameV2` Action-phase hydrator powering:
+// - `retaim-ai analyze <replay.json>`: per-turn blunder & missed-lethal audit (PII-sanitized)
+// - `retaim-ai puzzle-mine <file_or_dir>`: CPU forced-lethal puzzle extraction (JSONL, zero PII)
+//
+// Uses dynamic `RegistryV2` metadata (`var_configs`, `var_names`, `is_core_char_var_name`)
+// with zero per-card `official_id ==` branches and hard-capped DAG-bomb-safe `store` traversal.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use retaim_core::REGISTRY_V2;
+use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
+    threat_bucket_for_def,
+};
+use retaim_core::v2::defs::RegistryV2;
+use retaim_core::v2::game::GameV2;
+use retaim_core::v2::primitives::is_core_char_var_name;
+use retaim_core::v2::resolver::ContStack;
+use retaim_core::v2::state::{
+    AttachmentInst, CardInst, CharEntityInst, CharInst, CombatStatusInst, ExtensionsState,
+    GameConfigV2, GameStateV2, MAX_ATTACHMENTS_PER_PLAYER, MAX_CHAR_ENTITIES, MAX_CHARS,
+    MAX_COMBAT_STATUSES, MAX_HANDS, MAX_INITIAL_PILE, MAX_PILE, MAX_REMOVED_PER_PLAYER,
+    MAX_SUMMONS, MAX_SUPPORTS, PlayerStateV2, RemovedInst, RngV2, SummonInst, SupportInst,
+    WaitingV2,
+};
+use retaim_core::v2::types::{
+    AuraKind, DefIdx, DiceKind, EntryStatusKind, PhaseKind, PlungingKind, Uid, VarConfig,
+};
+use retaim_infer_metal::MetalBatchEvaluator;
+use retaim_search::{SearchEvaluator, find_forced_lethal_line};
+use serde_json::{Value, json};
+
+use crate::Device;
+use crate::checkpoint::{PresetConfig, load_model_for_inference};
+use crate::inference::{DirectEvaluator, warmup_native_metal};
+use crate::model_v7::LoadedModel;
+use crate::{arg_val, init_optimal_device, parse_arg, resolve_model_config, validate_cli_flags};
+
+const MAX_REF_HOPS: usize = 64;
+const MAX_STORE_NODES_PER_ENTRY: usize = 20_000;
+
+/// Hydrated Action-phase snapshot extracted from an upstream `SerializedLog` entry.
+#[derive(Clone, Debug)]
+pub struct HydratedTurn {
+    pub log_idx: usize,
+    pub round: u8,
+    pub actor: u8,
+    pub game: GameV2,
+    /// If the match reached `gameEnd` or `winner != None` before the next round/actor switched,
+    /// stores the winning seat (`0`/`1`, or `255` on draw).
+    pub closed_out_winner: Option<u8>,
+}
+
+/// Complete sanitized replay hydrated strictly from `store` + `log` (zero `profile` / PII).
+#[derive(Clone, Debug)]
+pub struct HydratedReplay {
+    /// Deterministic FNV-1a hex hash of the replay bytes (no file path / player ID).
+    pub source_hash: String,
+    pub turns: Vec<HydratedTurn>,
+    pub final_winner: Option<u8>,
+    pub skipped_entries: usize,
+}
+
+#[derive(Default)]
+struct UidMapper {
+    map: HashMap<i64, Uid>,
+    next: u16,
+}
+
+impl UidMapper {
+    fn map_or_alloc(&mut self, raw_id: Option<i64>) -> Result<Uid, String> {
+        if let Some(id) = raw_id
+            && let Some(&u) = self.map.get(&id)
+        {
+            return Ok(u);
+        }
+        if self.next == u16::MAX {
+            return Err("hydrated snapshot exceeded u16 Uid capacity".to_string());
+        }
+        self.next += 1;
+        let u = Uid(self.next);
+        if let Some(id) = raw_id {
+            self.map.insert(id, u);
+        }
+        Ok(u)
+    }
+
+    fn get(&self, raw_id: i64) -> Option<Uid> {
+        self.map.get(&raw_id).copied()
+    }
+}
+
+#[inline]
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Follow `{"$": idx}` reference hops in `store` with hard hop cap and cycle detection.
+fn deref_ref<'a>(store: &'a [Value], mut v: &'a Value) -> Result<&'a Value, String> {
+    let mut seen: [usize; 16] = [usize::MAX; 16];
+    let mut seen_len = 0usize;
+    for _ in 0..MAX_REF_HOPS {
+        let Some(obj) = v.as_object() else {
+            return Ok(v);
+        };
+        let Some(ref_val) = obj.get("$") else {
+            return Ok(v);
+        };
+        if obj.len() != 1 {
+            return Ok(v);
+        }
+        let Some(idx) = ref_val.as_u64().and_then(|u| usize::try_from(u).ok()) else {
+            return Err("invalid `$` store reference index".to_string());
+        };
+        if seen[..seen_len].contains(&idx) {
+            return Err(format!("cyclic `$` store reference at index {idx}"));
+        }
+        if seen_len < seen.len() {
+            seen[seen_len] = idx;
+            seen_len += 1;
+        }
+        v = store
+            .get(idx)
+            .ok_or_else(|| format!("out-of-bounds `$` store reference index {idx}"))?;
+    }
+    Err(format!(
+        "store reference depth exceeded {MAX_REF_HOPS} hops"
+    ))
+}
+
+fn get_field_ref<'a>(
+    store: &'a [Value],
+    v: &'a Value,
+    key: &str,
+) -> Result<Option<&'a Value>, String> {
+    let obj = deref_ref(store, v)?;
+    let Some(raw) = obj.as_object().and_then(|m| m.get(key)) else {
+        return Ok(None);
+    };
+    deref_ref(store, raw).map(Some)
+}
+
+fn get_array_ref<'a>(store: &'a [Value], v: &'a Value) -> Result<Option<&'a [Value]>, String> {
+    Ok(deref_ref(store, v)?.as_array().map(Vec::as_slice))
+}
+
+fn get_def_id_ref(store: &[Value], v: &Value) -> Result<Option<u32>, String> {
+    let Some(def_raw) = get_field_ref(store, v, "definition")? else {
+        return Ok(None);
+    };
+    let Some(id_val) = get_field_ref(store, def_raw, "id")? else {
+        return Ok(None);
+    };
+    Ok(id_val.as_u64().and_then(|x| u32::try_from(x).ok()))
+}
+
+fn get_i64_field(store: &[Value], v: &Value, key: &str) -> Result<Option<i64>, String> {
+    Ok(get_field_ref(store, v, key)?.and_then(Value::as_i64))
+}
+
+fn get_i32_field(store: &[Value], v: &Value, key: &str) -> Result<Option<i32>, String> {
+    Ok(get_i64_field(store, v, key)?.and_then(|x| i32::try_from(x).ok()))
+}
+
+fn get_bool_field(store: &[Value], v: &Value, key: &str) -> Result<Option<bool>, String> {
+    Ok(get_field_ref(store, v, key)?.and_then(Value::as_bool))
+}
+
+fn get_str_field<'a>(
+    store: &'a [Value],
+    v: &'a Value,
+    key: &str,
+) -> Result<Option<&'a str>, String> {
+    Ok(get_field_ref(store, v, key)?.and_then(Value::as_str))
+}
+
+fn parse_phase_str(s: &str) -> Option<PhaseKind> {
+    match s {
+        "initHands" => Some(PhaseKind::InitHands),
+        "initActives" => Some(PhaseKind::InitActives),
+        "roll" => Some(PhaseKind::Roll),
+        "action" => Some(PhaseKind::Action),
+        "end" => Some(PhaseKind::End),
+        "gameEnd" => Some(PhaseKind::GameEnd),
+        _ => None,
+    }
+}
+
+fn parse_entry_status(v: i64) -> EntryStatusKind {
+    match v {
+        1 => EntryStatusKind::Pending,
+        2 => EntryStatusKind::PendingFromDrawn,
+        _ => EntryStatusKind::Settled,
+    }
+}
+
+fn parse_plunging(v: i64) -> PlungingKind {
+    match v {
+        1 => PlungingKind::Eligible,
+        2 => PlungingKind::Consumed,
+        _ => PlungingKind::None,
+    }
+}
+
+fn read_vars_into<const N: usize>(
+    reg: &RegistryV2,
+    store: &[Value],
+    vars_val: Option<&Value>,
+    configs: &[VarConfig],
+    out: &mut [i32; N],
+) -> Result<(), String> {
+    for (slot, vc) in configs.iter().enumerate() {
+        if slot >= N {
+            break;
+        }
+        out[slot] = vc.initial;
+        if let Some(vv) = vars_val {
+            let vname = reg.var_names[vc.var_id as usize];
+            if let Some(n) = get_i32_field(store, vv, vname)? {
+                out[slot] = n;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn spend_budget(budget: &mut usize) -> Result<(), String> {
+    if *budget == 0 {
+        return Err("store traversal node budget exceeded (possible DAG bomb)".to_string());
+    }
+    *budget -= 1;
+    Ok(())
+}
+
+fn read_attachments(
+    reg: &RegistryV2,
+    store: &[Value],
+    ent_val: &Value,
+    host_uid: Uid,
+    uids: &mut UidMapper,
+    dst: &mut retaim_core::fixed_vec::FixedVec<AttachmentInst, MAX_ATTACHMENTS_PER_PLAYER>,
+    node_budget: &mut usize,
+) -> Result<(), String> {
+    let Some(atts_val) = get_field_ref(store, ent_val, "attachments")? else {
+        return Ok(());
+    };
+    let Some(atts) = get_array_ref(store, atts_val)? else {
+        return Ok(());
+    };
+    for att_raw in atts {
+        spend_budget(node_budget)?;
+        let att = deref_ref(store, att_raw)?;
+        let Some(oid) = get_def_id_ref(store, att)? else {
+            continue;
+        };
+        let Some(def_idx) = reg.find_entity(oid) else {
+            continue;
+        };
+        let raw_id = get_i64_field(store, att, "id")?;
+        let uid = uids.map_or_alloc(raw_id)?;
+        let entry_status =
+            parse_entry_status(get_i64_field(store, att, "entryStatus")?.unwrap_or(0));
+        let mut layer = 1i32;
+        if let Some(vv) = get_field_ref(store, att, "variables")?
+            && let Some(l) = get_i32_field(store, vv, "layer")?
+        {
+            layer = l;
+        }
+        let _ = dst.push(AttachmentInst {
+            uid,
+            host_uid,
+            def_idx,
+            entry_status,
+            layer,
+        });
+    }
+    Ok(())
+}
+
+fn parse_extensions(
+    reg: &RegistryV2,
+    store: &[Value],
+    state_val: &Value,
+    node_budget: &mut usize,
+) -> Result<ExtensionsState, String> {
+    let mut ex = ExtensionsState::default();
+    let Some(exts_val) = get_field_ref(store, state_val, "extensions")? else {
+        return Ok(ex);
+    };
+    let Some(exts) = get_array_ref(store, exts_val)? else {
+        return Ok(ex);
+    };
+    for raw_ext in exts {
+        spend_budget(node_budget)?;
+        let ext = deref_ref(store, raw_ext)?;
+        let Some(oid) = get_def_id_ref(store, ext)? else {
+            continue;
+        };
+        if let Some(idx) = reg.extensions.iter().position(|d| d.official_id == oid)
+            && idx < 16
+        {
+            ex.active_mask |= 1u16 << idx;
+        }
+        let Some(st) = get_field_ref(store, ext, "state")? else {
+            continue;
+        };
+        let read_bool_pair =
+            |field: &str, default: bool, budget: &mut usize| -> Result<[bool; 2], String> {
+                let mut pair = [default, default];
+                if let Some(arr_v) = get_field_ref(store, st, field)?
+                    && let Some(arr) = get_array_ref(store, arr_v)?
+                {
+                    for (i, v) in arr.iter().take(2).enumerate() {
+                        spend_budget(budget)?;
+                        pair[i] = deref_ref(store, v)?.as_bool().unwrap_or(default);
+                    }
+                }
+                Ok(pair)
+            };
+        let read_u16_pair = |field: &str, budget: &mut usize| -> Result<[u16; 2], String> {
+            let mut pair = [0u16, 0u16];
+            if let Some(arr_v) = get_field_ref(store, st, field)?
+                && let Some(arr) = get_array_ref(store, arr_v)?
+            {
+                for (i, v) in arr.iter().take(2).enumerate() {
+                    spend_budget(budget)?;
+                    pair[i] = deref_ref(store, v)?
+                        .as_u64()
+                        .and_then(|x| u16::try_from(x).ok())
+                        .unwrap_or(0);
+                }
+            }
+            Ok(pair)
+        };
+        let read_def_pair = |field: &str,
+                             out: &mut [retaim_core::fixed_vec::FixedVec<DefIdx, 32>; 2],
+                             budget: &mut usize|
+         -> Result<(), String> {
+            if let Some(arr_v) = get_field_ref(store, st, field)?
+                && let Some(outer) = get_array_ref(store, arr_v)?
+            {
+                for (who, inner_v) in outer.iter().take(2).enumerate() {
+                    if let Some(inner) = get_array_ref(store, inner_v)? {
+                        for item in inner {
+                            spend_budget(budget)?;
+                            if let Some(id_num) = deref_ref(store, item)?
+                                .as_u64()
+                                .and_then(|x| u32::try_from(x).ok())
+                                && let Some(d_idx) = reg.find_entity(id_num)
+                                && !out[who].as_slice().contains(&d_idx)
+                            {
+                                let _ = out[who].push(d_idx);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        match oid {
+            50002602 => {
+                if let Some(arr_v) = get_field_ref(store, st, "absorbed")?
+                    && let Some(outer) = get_array_ref(store, arr_v)?
+                {
+                    for (who, inner_v) in outer.iter().take(2).enumerate() {
+                        if let Some(inner) = get_array_ref(store, inner_v)? {
+                            for item in inner {
+                                spend_budget(node_budget)?;
+                                if let Some(v) = deref_ref(store, item)?
+                                    .as_u64()
+                                    .and_then(|x| u8::try_from(x).ok())
+                                    && (1..=7).contains(&v)
+                                    && !ex.absorbed[who].as_slice().contains(&v)
+                                {
+                                    let _ = ex.absorbed[who].push(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            50011013 => ex.frostflake_used = read_bool_pair("used", false, node_budget)?,
+            50012176 => ex.lunar_reaction_count = read_u16_pair("reactionCount", node_budget)?,
+            50021052 => ex.radiance_in_flux_count = read_u16_pair("usedCount", node_budget)?,
+            50211081 => ex.rite_of_resurrection_count = read_u16_pair("count", node_budget)?,
+            50301306 => {
+                ex.techniques_played_count = read_u16_pair("techniquesPlayedCount", node_budget)?
+            }
+            50311308 => read_def_pair("defIds", &mut ex.non_initial_played, node_budget)?,
+            50322022 => {
+                ex.disposed_support_count = read_u16_pair("disposedSupportCount", node_budget)?
+            }
+            50322023 => {
+                if let Some(arr_v) = get_field_ref(store, st, "damages")?
+                    && let Some(outer) = get_array_ref(store, arr_v)?
+                {
+                    for (who, inner_v) in outer.iter().take(2).enumerate() {
+                        if let Some(inner) = get_array_ref(store, inner_v)? {
+                            for item in inner {
+                                spend_budget(node_budget)?;
+                                if let Some(v) = deref_ref(store, item)?
+                                    .as_u64()
+                                    .and_then(|x| u8::try_from(x).ok())
+                                    && v < 10
+                                    && !ex.damage_types[who].as_slice().contains(&v)
+                                {
+                                    let _ = ex.damage_types[who].push(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            50323006 => read_def_pair("played", &mut ex.card_played, node_budget)?,
+            50332024 => ex.lyresong_is_first = read_bool_pair("first", true, node_budget)?,
+            50332051 => {
+                let sup = read_u16_pair("disposedSupportCount", node_budget)?;
+                let sum = read_u16_pair("disposedSummonsCount", node_budget)?;
+                ex.disposed_support_and_summons = [(sup[0], sum[0]), (sup[1], sum[1])];
+            }
+            _ => {}
+        }
+    }
+    Ok(ex)
+}
+
+fn hydrate_player(
+    reg: &RegistryV2,
+    store: &[Value],
+    p_val: &Value,
+    who: u8,
+    initial_char_ids: [u32; MAX_CHARS],
+    initial_pile_defs: &[DefIdx],
+    uids: &mut UidMapper,
+    node_budget: &mut usize,
+) -> Result<Option<PlayerStateV2>, String> {
+    let mut ps = PlayerStateV2 {
+        who,
+        initial_char_ids,
+        listen_dirty: true,
+        declared_end: get_bool_field(store, p_val, "declaredEnd")?.unwrap_or(false),
+        has_defeated: get_bool_field(store, p_val, "hasDefeated")?.unwrap_or(false),
+        can_charged: get_bool_field(store, p_val, "canCharged")?.unwrap_or(true),
+        plunging: parse_plunging(get_i64_field(store, p_val, "plungingStatus")?.unwrap_or(0)),
+        legend_used: get_bool_field(store, p_val, "legendUsed")?.unwrap_or(false),
+        skip_next_turn: get_bool_field(store, p_val, "skipNextTurn")?.unwrap_or(false),
+        defeated_switching: get_bool_field(store, p_val, "defeatedSwitching")?.unwrap_or(false),
+        ..PlayerStateV2::default()
+    };
+    let mut remaining_init: HashMap<DefIdx, usize> = HashMap::new();
+    for &d in initial_pile_defs.iter().take(MAX_INITIAL_PILE) {
+        let _ = ps.initial_pile_defs.push(d);
+        *remaining_init.entry(d).or_insert(0) += 1;
+    }
+
+    if let Some(dice_v) = get_field_ref(store, p_val, "dice")?
+        && let Some(dice_arr) = get_array_ref(store, dice_v)?
+    {
+        for dv in dice_arr {
+            spend_budget(node_budget)?;
+            if let Some(n) = deref_ref(store, dv)?
+                .as_u64()
+                .and_then(|x| u8::try_from(x).ok())
+                && (1..=8).contains(&n)
+            {
+                ps.dice.add(DiceKind::from_u8(n), 1);
+            }
+        }
+    }
+
+    let Some(chars_v) = get_field_ref(store, p_val, "characters")? else {
+        return Ok(None);
+    };
+    let Some(chars_arr) = get_array_ref(store, chars_v)? else {
+        return Ok(None);
+    };
+    if chars_arr.len() != MAX_CHARS {
+        return Ok(None);
+    }
+
+    for (slot, ch_raw) in chars_arr.iter().enumerate() {
+        if *node_budget == 0 {
+            return Err("store traversal node budget exceeded".to_string());
+        }
+        *node_budget -= 1;
+        let ch_v = deref_ref(store, ch_raw)?;
+        let Some(oid) = get_def_id_ref(store, ch_v)? else {
+            return Ok(None);
+        };
+        let Some(def_idx) = reg.find_char(oid) else {
+            return Ok(None);
+        };
+        let cdef = &reg.characters[def_idx as usize];
+        let raw_id = get_i64_field(store, ch_v, "id")?;
+        let uid = uids.map_or_alloc(raw_id)?;
+        let vars_v = get_field_ref(store, ch_v, "variables")?;
+        let mut ci = CharInst {
+            uid,
+            def_idx,
+            entry_status: parse_entry_status(
+                get_i64_field(store, ch_v, "entryStatus")?.unwrap_or(0),
+            ),
+            hp: cdef.max_health,
+            max_hp: cdef.max_health,
+            energy: 0,
+            max_energy: cdef.max_energy,
+            alive: true,
+            aura: AuraKind::None,
+            extra_vars: [0; 4],
+            entities: Default::default(),
+        };
+        if let Some(vv) = vars_v {
+            if let Some(v) = get_i32_field(store, vv, "health")? {
+                ci.hp = v;
+            }
+            if let Some(v) = get_i32_field(store, vv, "maxHealth")? {
+                ci.max_hp = v;
+            }
+            if let Some(v) = get_i32_field(store, vv, "energy")? {
+                ci.energy = v;
+            }
+            if let Some(v) = get_i32_field(store, vv, "maxEnergy")? {
+                ci.max_energy = v;
+            }
+            if let Some(v) = get_i32_field(store, vv, "alive")? {
+                ci.alive = v != 0;
+            }
+            if let Some(v) = get_i32_field(store, vv, "aura")? {
+                ci.aura = u8::try_from(v)
+                    .ok()
+                    .map(AuraKind::from_u8)
+                    .unwrap_or(AuraKind::None);
+            }
+        }
+        let mut extra_idx = 0usize;
+        for vc in cdef.var_configs {
+            let vname = reg.var_names[vc.var_id as usize];
+            if !is_core_char_var_name(vname) && extra_idx < ci.extra_vars.len() {
+                ci.extra_vars[extra_idx] = if let Some(vv) = vars_v {
+                    get_i32_field(store, vv, vname)?.unwrap_or(vc.initial)
+                } else {
+                    vc.initial
+                };
+                extra_idx += 1;
+            }
+        }
+        if let Some(ents_v) = get_field_ref(store, ch_v, "entities")?
+            && let Some(ents_arr) = get_array_ref(store, ents_v)?
+        {
+            for ent_raw in ents_arr.iter().take(MAX_CHAR_ENTITIES) {
+                if *node_budget == 0 {
+                    return Err("store traversal node budget exceeded".to_string());
+                }
+                *node_budget -= 1;
+                let ev = deref_ref(store, ent_raw)?;
+                let Some(e_oid) = get_def_id_ref(store, ev)? else {
+                    continue;
+                };
+                let Some(e_def_idx) = reg.find_entity(e_oid) else {
+                    continue;
+                };
+                let ed = &reg.entities[e_def_idx as usize];
+                let e_uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+                let mut vars = [0i32; 3];
+                read_vars_into(
+                    reg,
+                    store,
+                    get_field_ref(store, ev, "variables")?,
+                    ed.var_configs,
+                    &mut vars,
+                )?;
+                let _ = ci.entities.push(CharEntityInst {
+                    uid: e_uid,
+                    def_idx: e_def_idx,
+                    entry_status: parse_entry_status(
+                        get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                    ),
+                    vars,
+                });
+                read_attachments(
+                    reg,
+                    store,
+                    ev,
+                    e_uid,
+                    uids,
+                    &mut ps.attachments,
+                    node_budget,
+                )?;
+            }
+        }
+        ps.characters[slot] = ci;
+    }
+
+    if let Some(raw_active) = get_i64_field(store, p_val, "activeCharacterId")? {
+        ps.active_char_uid = uids.get(raw_active).unwrap_or(Uid::NONE);
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "combatStatuses")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_COMBAT_STATUSES) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let mut vars = [0i32; 6];
+            read_vars_into(
+                reg,
+                store,
+                get_field_ref(store, ev, "variables")?,
+                ed.var_configs,
+                &mut vars,
+            )?;
+            let _ = ps.combat_statuses.push(CombatStatusInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                vars,
+            });
+            read_attachments(reg, store, ev, uid, uids, &mut ps.attachments, node_budget)?;
+        }
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "summons")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_SUMMONS) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let mut vars = [0i32; 4];
+            read_vars_into(
+                reg,
+                store,
+                get_field_ref(store, ev, "variables")?,
+                ed.var_configs,
+                &mut vars,
+            )?;
+            let _ = ps.summons.push(SummonInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                vars,
+            });
+            read_attachments(reg, store, ev, uid, uids, &mut ps.attachments, node_budget)?;
+        }
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "supports")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_SUPPORTS) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let mut vars = [0i32; 4];
+            read_vars_into(
+                reg,
+                store,
+                get_field_ref(store, ev, "variables")?,
+                ed.var_configs,
+                &mut vars,
+            )?;
+            let _ = ps.supports.push(SupportInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                vars,
+            });
+            read_attachments(reg, store, ev, uid, uids, &mut ps.attachments, node_budget)?;
+        }
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "hands")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_HANDS) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let vars_opt = get_field_ref(store, ev, "variables")?;
+            let uninit_vars = vars_opt
+                .and_then(Value::as_object)
+                .map(|m| m.is_empty())
+                .unwrap_or(true);
+            let mut vars = [0i32; 4];
+            read_vars_into(reg, store, vars_opt, ed.var_configs, &mut vars)?;
+            let not_initial = match remaining_init.get_mut(&def_idx) {
+                Some(cnt) if *cnt > 0 => {
+                    *cnt -= 1;
+                    false
+                }
+                _ => !remaining_init.is_empty(),
+            };
+            let _ = ps.hands.push(CardInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                not_initial,
+                uninit_vars,
+                is_revealed: false,
+                vars,
+            });
+            read_attachments(reg, store, ev, uid, uids, &mut ps.attachments, node_budget)?;
+        }
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "pile")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_PILE) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let vars_opt = get_field_ref(store, ev, "variables")?;
+            let uninit_vars = vars_opt
+                .and_then(Value::as_object)
+                .map(|m| m.is_empty())
+                .unwrap_or(true);
+            let mut vars = [0i32; 4];
+            read_vars_into(reg, store, vars_opt, ed.var_configs, &mut vars)?;
+            let not_initial = match remaining_init.get_mut(&def_idx) {
+                Some(cnt) if *cnt > 0 => {
+                    *cnt -= 1;
+                    false
+                }
+                _ => !remaining_init.is_empty(),
+            };
+            let _ = ps.pile.push(CardInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                not_initial,
+                uninit_vars,
+                is_revealed: false,
+                vars,
+            });
+            read_attachments(reg, store, ev, uid, uids, &mut ps.attachments, node_budget)?;
+        }
+    }
+
+    if let Some(arr_v) = get_field_ref(store, p_val, "removedEntities")?
+        && let Some(arr) = get_array_ref(store, arr_v)?
+    {
+        for raw_e in arr.iter().take(MAX_REMOVED_PER_PLAYER) {
+            if *node_budget == 0 {
+                return Err("store traversal node budget exceeded".to_string());
+            }
+            *node_budget -= 1;
+            let ev = deref_ref(store, raw_e)?;
+            let Some(oid) = get_def_id_ref(store, ev)? else {
+                continue;
+            };
+            let Some(def_idx) = reg.find_entity(oid) else {
+                continue;
+            };
+            let ed = &reg.entities[def_idx as usize];
+            let uid = uids.map_or_alloc(get_i64_field(store, ev, "id")?)?;
+            let mut vars = [0i32; 6];
+            read_vars_into(
+                reg,
+                store,
+                get_field_ref(store, ev, "variables")?,
+                ed.var_configs,
+                &mut vars,
+            )?;
+            let _ = ps.removed_entities.push(RemovedInst {
+                uid,
+                def_idx,
+                entry_status: parse_entry_status(
+                    get_i64_field(store, ev, "entryStatus")?.unwrap_or(0),
+                ),
+                not_initial: match remaining_init.get_mut(&def_idx) {
+                    Some(cnt) if *cnt > 0 => {
+                        *cnt -= 1;
+                        false
+                    }
+                    _ => !remaining_init.is_empty(),
+                },
+                snapshot_dice_cost: 0,
+                vars,
+            });
+        }
+    }
+
+    Ok(Some(ps))
+}
+
+/// Hydrate all resumable Action-phase snapshots from an upstream `SerializedLog` JSON payload.
+pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<HydratedReplay, String> {
+    let source_hash = format!("{:016x}", fnv1a_bytes(json_str.as_bytes()));
+    let root: Value =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid replay JSON: {e}"))?;
+    let store = root
+        .get("store")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing `store` array in SerializedLog".to_string())?;
+    let log = root
+        .get("log")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing `log` array in SerializedLog".to_string())?;
+    if log.is_empty() {
+        return Ok(HydratedReplay {
+            source_hash,
+            turns: Vec::new(),
+            final_winner: None,
+            skipped_entries: 0,
+        });
+    }
+
+    // Extract initial characters & initial pile defs from log[0].
+    let mut header_budget = MAX_STORE_NODES_PER_ENTRY;
+    let first_s = log[0]
+        .get("s")
+        .ok_or_else(|| "log[0] missing `s` field".to_string())?;
+    let first_s = deref_ref(store, first_s)?;
+    let mut initial_chars = [[0u32; MAX_CHARS]; 2];
+    let mut initial_piles: [Vec<DefIdx>; 2] = [Vec::new(), Vec::new()];
+    if let Some(p_arr) = get_field_ref(store, first_s, "players")?
+        .and_then(|v| get_array_ref(store, v).ok().flatten())
+    {
+        for (who, pv_raw) in p_arr.iter().take(2).enumerate() {
+            let pv = deref_ref(store, pv_raw)?;
+            if let Some(cv) = get_field_ref(store, pv, "characters")?
+                && let Some(cs) = get_array_ref(store, cv)?
+            {
+                for (slot, c) in cs.iter().take(MAX_CHARS).enumerate() {
+                    spend_budget(&mut header_budget)?;
+                    initial_chars[who][slot] = get_def_id_ref(store, c)?.unwrap_or(0);
+                }
+            }
+            // Upstream PlayerState.initialPile is EntityDefinition[] (`{"$$":"entities","id":oid}`),
+            // with no `.definition` wrapper; keep get_def_id_ref as a fallback for synthetic inputs.
+            if let Some(ip_v) = get_field_ref(store, pv, "initialPile")?
+                && let Some(ip) = get_array_ref(store, ip_v)?
+            {
+                for c in ip {
+                    spend_budget(&mut header_budget)?;
+                    let oid = get_i64_field(store, c, "id")?
+                        .and_then(|x| u32::try_from(x).ok())
+                        .or(get_def_id_ref(store, c)?);
+                    if let Some(oid) = oid
+                        && let Some(di) = reg.find_entity(oid)
+                    {
+                        initial_piles[who].push(di);
+                    }
+                }
+            }
+            if initial_piles[who].is_empty() {
+                for zone in ["pile", "hands"] {
+                    if let Some(zv) = get_field_ref(store, pv, zone)?
+                        && let Some(zs) = get_array_ref(store, zv)?
+                    {
+                        for c in zs {
+                            spend_budget(&mut header_budget)?;
+                            if let Some(oid) = get_def_id_ref(store, c)?
+                                && let Some(di) = reg.find_entity(oid)
+                            {
+                                initial_piles[who].push(di);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Track final winner if recorded.
+    let mut final_winner: Option<u8> = None;
+    for entry in log.iter().rev() {
+        let Some(sv) = entry.get("s") else { continue };
+        let Ok(s) = deref_ref(store, sv) else { break };
+        if let Some(w_val) = get_field_ref(store, s, "winner")?
+            && let Some(w) = w_val.as_u64()
+        {
+            final_winner = Some(if w <= 1 { w as u8 } else { 255 });
+            break;
+        }
+    }
+
+    // Single O(N) reverse pass computing `closed_out_winner` per log index, skipping
+    // opponent `defeatedSwitching` prompts so mid-lethal KOs never produce false positives.
+    struct EntryMeta {
+        round: u8,
+        actor: u8,
+        resumable: bool,
+        defeated_switching: bool,
+        winner: Option<u8>,
+    }
+    let mut metas: Vec<Option<EntryMeta>> = Vec::with_capacity(log.len());
+    for entry in log {
+        let Some(sv) = entry.get("s") else {
+            metas.push(None);
+            continue;
+        };
+        let Ok(s) = deref_ref(store, sv) else {
+            metas.push(None);
+            continue;
+        };
+        let round = get_i64_field(store, s, "roundNumber")
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            .clamp(0, 255) as u8;
+        let actor_raw = get_i64_field(store, s, "currentTurn")
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let actor = (actor_raw & 1) as u8;
+        let resumable = entry.get("r").and_then(Value::as_bool).unwrap_or(false);
+        let winner = get_field_ref(store, s, "winner")
+            .ok()
+            .flatten()
+            .and_then(Value::as_u64)
+            .map(|w| if w <= 1 { w as u8 } else { 255 });
+        let defeated_switching = get_field_ref(store, s, "players")
+            .ok()
+            .flatten()
+            .and_then(|v| get_array_ref(store, v).ok().flatten())
+            .and_then(|arr| arr.get(actor as usize))
+            .and_then(|pv| {
+                get_bool_field(store, pv, "defeatedSwitching")
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or(false);
+        metas.push(Some(EntryMeta {
+            round,
+            actor,
+            resumable,
+            defeated_switching,
+            winner,
+        }));
+    }
+    let mut closed_out_by_idx: Vec<Option<u8>> = vec![None; log.len()];
+    let mut next_boundary: Option<(u8, u8, Option<u8>)> = None; // (round, actor, win)
+    for (i, meta_opt) in metas.iter().enumerate().rev() {
+        let Some(m) = meta_opt else { continue };
+        if let Some(w) = m.winner {
+            next_boundary = Some((m.round, m.actor, Some(w)));
+            continue;
+        }
+        if let Some((b_rnd, _b_actor, Some(w))) = next_boundary
+            && b_rnd == m.round
+        {
+            closed_out_by_idx[i] = Some(w);
+        }
+        if m.resumable && !m.defeated_switching {
+            next_boundary = match next_boundary {
+                Some((b_rnd, b_actor, win)) if b_rnd == m.round && b_actor == m.actor => {
+                    Some((b_rnd, b_actor, win))
+                }
+                _ => Some((m.round, m.actor, None)),
+            };
+        }
+    }
+
+    let mut cur_round_seen = 0u8;
+    let mut round_first_player = 0u8;
+    let mut first_end_player = 255u8;
+    let mut seen_public_ids: [HashSet<i64>; 2] = [HashSet::new(), HashSet::new()];
+    let mut public_played_buckets = [[0u8; 32]; 2];
+    let mut turns = Vec::new();
+    let mut skipped_entries = 0usize;
+
+    for (idx, entry) in log.iter().enumerate() {
+        let Some(sv) = entry.get("s") else {
+            skipped_entries += 1;
+            continue;
+        };
+        let s = deref_ref(store, sv)?;
+        let phase_str = get_str_field(store, s, "phase")?.unwrap_or("");
+        let round = get_i64_field(store, s, "roundNumber")?
+            .unwrap_or(0)
+            .clamp(0, 255) as u8;
+        let current_turn = get_i64_field(store, s, "currentTurn")?.unwrap_or(0) as usize;
+        if round != cur_round_seen && phase_str == "action" {
+            cur_round_seen = round;
+            round_first_player = (current_turn & 1) as u8;
+            first_end_player = 255;
+        }
+        let Some(p_arr) = get_field_ref(store, s, "players")?
+            .and_then(|v| get_array_ref(store, v).ok().flatten())
+        else {
+            skipped_entries += 1;
+            continue;
+        };
+        if p_arr.len() < 2 {
+            skipped_entries += 1;
+            continue;
+        }
+        let mut node_budget = MAX_STORE_NODES_PER_ENTRY;
+        // Track first_end_player and public_played_buckets across all states.
+        for (who, pv_raw) in p_arr.iter().take(2).enumerate() {
+            let pv = deref_ref(store, pv_raw)?;
+            if first_end_player == 255 && get_bool_field(store, pv, "declaredEnd")?.unwrap_or(false)
+            {
+                first_end_player = who as u8;
+            }
+            for zone in ["supports", "summons", "removedEntities"] {
+                if let Some(zv) = get_field_ref(store, pv, zone)?
+                    && let Some(zs) = get_array_ref(store, zv)?
+                {
+                    for e in zs {
+                        spend_budget(&mut node_budget)?;
+                        if let Some(raw_id) = get_i64_field(store, e, "id")?
+                            && seen_public_ids[who].insert(raw_id)
+                            && let Some(oid) = get_def_id_ref(store, e)?
+                            && let Some(di) = reg.find_entity(oid)
+                            && let Some(b) = threat_bucket_for_def(reg, di)
+                        {
+                            public_played_buckets[who][b] =
+                                public_played_buckets[who][b].saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        let resumable = entry.get("r").and_then(Value::as_bool).unwrap_or(false);
+        let winner_raw = get_field_ref(store, s, "winner")?;
+        let has_winner = matches!(winner_raw, Some(v) if !v.is_null());
+        if !resumable || phase_str != "action" || has_winner || current_turn > 1 {
+            skipped_entries += 1;
+            continue;
+        }
+        let actor = current_turn as u8;
+        let actor_pv = deref_ref(store, &p_arr[current_turn])?;
+        if get_bool_field(store, actor_pv, "defeatedSwitching")?.unwrap_or(false) {
+            skipped_entries += 1;
+            continue;
+        }
+
+        let mut uids = UidMapper::default();
+        let Some(p0) = hydrate_player(
+            reg,
+            store,
+            deref_ref(store, &p_arr[0])?,
+            0,
+            initial_chars[0],
+            &initial_piles[0],
+            &mut uids,
+            &mut node_budget,
+        )?
+        else {
+            skipped_entries += 1;
+            continue;
+        };
+        let Some(p1) = hydrate_player(
+            reg,
+            store,
+            deref_ref(store, &p_arr[1])?,
+            1,
+            initial_chars[1],
+            &initial_piles[1],
+            &mut uids,
+            &mut node_budget,
+        )?
+        else {
+            skipped_entries += 1;
+            continue;
+        };
+
+        let rng_seed = get_field_ref(store, s, "iterators")?
+            .and_then(|it| get_i64_field(store, it, "random").ok().flatten())
+            .unwrap_or(1) as u32;
+        let prev_phase = get_str_field(store, s, "prevPhase")?.and_then(parse_phase_str);
+        let extensions = parse_extensions(reg, store, s, &mut node_budget)?;
+        let state = GameStateV2 {
+            players: [p0, p1],
+            extensions,
+            config: GameConfigV2::default(),
+            rng: RngV2::new_exact(rng_seed.max(1)),
+            next_uid: uids.next,
+            phase: PhaseKind::Action,
+            prev_phase,
+            round: u16::from(round),
+            current_turn: actor,
+            round_first_player,
+            first_end_player,
+            public_played_buckets,
+            winner: 255,
+            waiting: WaitingV2::Action { who: actor },
+            ..GameStateV2::default()
+        };
+        let game = GameV2 {
+            state,
+            stack: ContStack::default(),
+            always_omni_per_player: [false, false],
+            allow_tuning_any_dice: [false, false],
+            history: Default::default(),
+            search_round_rng_salt: None,
+        };
+
+        turns.push(HydratedTurn {
+            log_idx: idx,
+            round,
+            actor,
+            game,
+            closed_out_winner: closed_out_by_idx[idx],
+        });
+    }
+
+    Ok(HydratedReplay {
+        source_hash,
+        turns,
+        final_winner,
+        skipped_entries,
+    })
+}
+
+/// Infer the legal action taken from `before` to `after` by structural board comparison.
+#[allow(dead_code)]
+pub fn infer_played_action(
+    reg: &RegistryV2,
+    before: &GameV2,
+    after: &GameV2,
+) -> Option<(usize, bool)> {
+    let who = before.state.current_turn as usize;
+    if !before.state.players[who].declared_end && after.state.players[who].declared_end {
+        return Some((IDX_DECLARE_END, true));
+    }
+    let mut bits = before.legal_action_bits(reg);
+    let target_dice_total = after.state.players[who].dice.total();
+    let target_hand_len = after.state.players[who].hands.len();
+    let target_active_def = after.state.players[who]
+        .active_slot()
+        .map(|s| after.state.players[who].characters[s].def_idx);
+    let target_hp: [i32; 3] = [
+        after.state.players[who ^ 1].characters[0].hp,
+        after.state.players[who ^ 1].characters[1].hp,
+        after.state.players[who ^ 1].characters[2].hp,
+    ];
+    while bits != 0 {
+        let idx = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        let Some(act) = Action::from_index(idx, false) else {
+            continue;
+        };
+        let mut g = *before;
+        let _ = g.step_rl(reg, act);
+        let p = &g.state.players[who];
+        let o = &g.state.players[who ^ 1];
+        let active_def = p.active_slot().map(|s| p.characters[s].def_idx);
+        let hp_match = [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] == target_hp;
+        if active_def == target_active_def
+            && p.dice.total() == target_dice_total
+            && p.hands.len() == target_hand_len
+            && hp_match
+            && p.summons.len() == after.state.players[who].summons.len()
+            && p.supports.len() == after.state.players[who].supports.len()
+        {
+            return Some((idx, true));
+        }
+    }
+    None
+}
+
+fn eval_single_pwin(eval: &dyn SearchEvaluator, game: &GameV2) -> f32 {
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+    let bits = game.legal_action_bits(&REGISTRY_V2);
+    encode_actor_features(
+        &REGISTRY_V2,
+        &game.state,
+        game.history.as_slice(),
+        bits,
+        &mut obs,
+        &mut tok,
+        &mut eq,
+    );
+    let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+    for (i, slot) in mask.iter_mut().enumerate() {
+        if ((bits >> i) & 1) != 0 {
+            *slot = 1.0;
+        }
+    }
+    let (_lp, v_pub) = eval.eval_policy_and_value(&obs, &tok, &eq, &mask);
+    (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0)
+}
+
+fn action_label(action_idx: usize) -> String {
+    match Action::from_index(action_idx, false) {
+        Some(act) => format!("{act:?}"),
+        None => format!("idx:{action_idx}"),
+    }
+}
+
+fn canonical_puzzle_hash(turn: &HydratedTurn) -> u64 {
+    let s = &turn.game.state;
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(u64::from(turn.actor));
+    mix(u64::from(s.round));
+    for p in &s.players {
+        mix(u64::from(p.active_slot().unwrap_or(9) as u8));
+        mix(u64::from(p.declared_end));
+        for lane in 0..8 {
+            mix(u64::from(p.dice.count_lane(lane)));
+        }
+        for c in &p.characters {
+            mix(u64::from(c.def_idx));
+            mix(c.hp as u64);
+            mix(c.energy as u64);
+            mix(u64::from(c.aura as u8));
+        }
+        for c in p.hands.as_slice() {
+            mix(u64::from(c.def_idx));
+        }
+        for su in p.summons.as_slice() {
+            mix(u64::from(su.def_idx));
+            mix(su.vars[0] as u64);
+        }
+        for sp in p.supports.as_slice() {
+            mix(u64::from(sp.def_idx));
+            mix(sp.vars[0] as u64);
+        }
+    }
+    h
+}
+
+struct AnalyzeTurnRow {
+    log_idx: usize,
+    round: u8,
+    actor: u8,
+    p_win_before: Option<f32>,
+    p_win_after: Option<f32>,
+    delta_pwin: Option<f32>,
+    is_blunder: bool,
+    missed_lethal_plies: Option<usize>,
+    lethal_actions: Option<Vec<usize>>,
+    lethal_names: Option<Vec<String>>,
+}
+
+struct AnalyzeSeatSummary {
+    turns: usize,
+    blunders: usize,
+    missed_lethals: usize,
+    mean_pwin_loss: f32,
+}
+
+struct AnalyzeReport {
+    source_hash: String,
+    hydrated_turns: usize,
+    skipped_entries: usize,
+    final_winner: Option<u8>,
+    blunder_thresh: f32,
+    seats: [AnalyzeSeatSummary; 2],
+    turns: Vec<AnalyzeTurnRow>,
+}
+
+impl AnalyzeReport {
+    fn to_json(&self) -> Value {
+        json!({
+            "source_hash": self.source_hash,
+            "hydrated_turns": self.hydrated_turns,
+            "skipped_entries": self.skipped_entries,
+            "final_winner": self.final_winner,
+            "blunder_thresh": self.blunder_thresh,
+            "seats": [
+                {
+                    "turns": self.seats[0].turns,
+                    "blunders": self.seats[0].blunders,
+                    "missed_lethals": self.seats[0].missed_lethals,
+                    "mean_pwin_loss": self.seats[0].mean_pwin_loss,
+                },
+                {
+                    "turns": self.seats[1].turns,
+                    "blunders": self.seats[1].blunders,
+                    "missed_lethals": self.seats[1].missed_lethals,
+                    "mean_pwin_loss": self.seats[1].mean_pwin_loss,
+                },
+            ],
+            "turns": self.turns.iter().map(|t| json!({
+                "log_idx": t.log_idx,
+                "round": t.round,
+                "actor": t.actor,
+                "p_win_before": t.p_win_before,
+                "p_win_after": t.p_win_after,
+                "delta_pwin": t.delta_pwin,
+                "is_blunder": t.is_blunder,
+                "missed_lethal_plies": t.missed_lethal_plies,
+                "lethal_actions": t.lethal_actions,
+                "lethal_names": t.lethal_names,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+struct PuzzleRow {
+    puzzle_id: String,
+    source_hash: String,
+    log_idx: usize,
+    round: u8,
+    actor: u8,
+    plies: usize,
+    solution_actions: Vec<usize>,
+    solution_names: Vec<String>,
+    missed_in_game: bool,
+    chars_me: [u32; 3],
+    chars_opp: [u32; 3],
+    hp_me: [i32; 3],
+    hp_opp: [i32; 3],
+    dice_me: Vec<u8>,
+    hand_oids: Vec<u32>,
+}
+
+impl PuzzleRow {
+    fn to_json(&self) -> Value {
+        json!({
+            "puzzle_id": self.puzzle_id,
+            "source_hash": self.source_hash,
+            "log_idx": self.log_idx,
+            "round": self.round,
+            "actor": self.actor,
+            "plies": self.plies,
+            "solution_actions": self.solution_actions,
+            "solution_names": self.solution_names,
+            "missed_in_game": self.missed_in_game,
+            "chars_me": self.chars_me,
+            "chars_opp": self.chars_opp,
+            "hp_me": self.hp_me,
+            "hp_opp": self.hp_opp,
+            "dice_me": self.dice_me,
+            "hand_oids": self.hand_oids,
+        })
+    }
+}
+
+enum AnalyzeEval {
+    Metal(MetalBatchEvaluator),
+    Burn(LoadedModel, Device),
+}
+
+impl AnalyzeEval {
+    fn eval_pwin(&self, game: &GameV2) -> f32 {
+        match self {
+            Self::Metal(ev) => eval_single_pwin(ev, game),
+            Self::Burn(net, dev) => {
+                let ev = DirectEvaluator(net, dev);
+                eval_single_pwin(&ev, game)
+            }
+        }
+    }
+}
+
+fn load_eval_for_analyze(ckpt: &str, native_metal: bool, precision: Option<&str>) -> AnalyzeEval {
+    if native_metal {
+        let eval = MetalBatchEvaluator::from_file(ckpt)
+            .unwrap_or_else(|e| panic!("failed to load native Metal checkpoint {ckpt}: {e}"));
+        warmup_native_metal(&eval, false);
+        return AnalyzeEval::Metal(eval);
+    }
+    let device = init_optimal_device();
+    let cfg = resolve_model_config(
+        ckpt,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        &PresetConfig::default(),
+    );
+    let net = load_model_for_inference(&cfg, ckpt, &device, precision);
+    AnalyzeEval::Burn(net, device)
+}
+
+fn split_positional_and_flags(
+    args: &[String],
+    value_flags: &[&str],
+) -> Result<(String, Vec<String>), String> {
+    let mut positional: Option<String> = None;
+    let mut flag_args: Vec<String> = Vec::with_capacity(args.len());
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = &args[i];
+        if tok.starts_with("--") {
+            let is_val = value_flags.contains(&tok.as_str());
+            flag_args.push(tok.clone());
+            if is_val && i + 1 < args.len() {
+                flag_args.push(args[i + 1].clone());
+                i += 2;
+                continue;
+            }
+            i += 1;
+        } else {
+            if positional.is_some() {
+                return Err(format!("unexpected extra positional argument: `{tok}`"));
+            }
+            positional = Some(tok.clone());
+            i += 1;
+        }
+    }
+    let path = positional.ok_or_else(|| "missing required positional path argument".to_string())?;
+    Ok((path, flag_args))
+}
+
+pub fn run_analyze_cli(args: &[String]) {
+    let value_flags = [
+        "--checkpoint",
+        "--precision",
+        "--blunder-thresh",
+        "--max-lethal-depth",
+        "--out",
+    ];
+    let bool_flags = ["--native-metal"];
+    let (replay_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
+        eprintln!(
+            "Usage: retaim-ai analyze <replay.json> [--checkpoint <path>] [--native-metal] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]\nError: {e}"
+        );
+        std::process::exit(1);
+    });
+    validate_cli_flags("analyze", &flag_args, &value_flags, &bool_flags);
+    let replay_path = PathBuf::from(&replay_str);
+    let json_str = fs::read_to_string(&replay_path).unwrap_or_else(|e| {
+        eprintln!("failed to read {}: {e}", replay_path.display());
+        std::process::exit(1);
+    });
+    let replay = hydrate_serialized_log(&REGISTRY_V2, &json_str).unwrap_or_else(|e| {
+        eprintln!("failed to hydrate {}: {e}", replay_path.display());
+        std::process::exit(1);
+    });
+
+    let full_args: Vec<String> = std::iter::once("retaim-ai".to_string())
+        .chain(std::iter::once("analyze".to_string()))
+        .chain(flag_args.iter().cloned())
+        .collect();
+    let ckpt = arg_val(&full_args, "--checkpoint");
+    let native_metal = flag_args.iter().any(|a| a == "--native-metal");
+    let precision = arg_val(&full_args, "--precision");
+    let blunder_thresh: f32 = parse_arg(&full_args, "--blunder-thresh").unwrap_or(0.15);
+    if !(blunder_thresh.is_finite() && (0.0..=1.0).contains(&blunder_thresh)) {
+        eprintln!("--blunder-thresh must be finite in [0.0, 1.0], got {blunder_thresh}");
+        std::process::exit(1);
+    }
+    let max_lethal_depth: usize = parse_arg(&full_args, "--max-lethal-depth").unwrap_or(9);
+    let out_path = arg_val(&full_args, "--out").map(PathBuf::from);
+
+    let eval_opt = ckpt
+        .as_deref()
+        .map(|p| load_eval_for_analyze(p, native_metal, precision.as_deref()));
+
+    let mut rows = Vec::with_capacity(replay.turns.len());
+    let mut seat_turns = [0usize; 2];
+    let mut seat_blunders = [0usize; 2];
+    let mut seat_missed_lethals = [0usize; 2];
+    let mut seat_loss_sum = [0.0f32; 2];
+
+    for (ti, turn) in replay.turns.iter().enumerate() {
+        let who = turn.actor as usize;
+        seat_turns[who] += 1;
+        let p_before = eval_opt.as_ref().map(|ev| ev.eval_pwin(&turn.game));
+        let p_after = if let Some(next_turn) = replay.turns.get(ti + 1) {
+            eval_opt.as_ref().map(|ev| {
+                let p_next = ev.eval_pwin(&next_turn.game);
+                if next_turn.actor == turn.actor {
+                    p_next
+                } else {
+                    1.0 - p_next
+                }
+            })
+        } else {
+            replay.final_winner.map(|w| {
+                if w == turn.actor {
+                    1.0
+                } else if w == 255 {
+                    0.5
+                } else {
+                    0.0
+                }
+            })
+        };
+        let delta = match (p_before, p_after) {
+            (Some(b), Some(a)) => Some(a - b),
+            _ => None,
+        };
+        let is_blunder = delta.is_some_and(|d| d <= -blunder_thresh);
+        if is_blunder {
+            seat_blunders[who] += 1;
+        }
+        if let Some(d) = delta
+            && d < 0.0
+        {
+            seat_loss_sum[who] += -d;
+        }
+        let lethal = find_forced_lethal_line(
+            &REGISTRY_V2,
+            &turn.game,
+            turn.actor,
+            max_lethal_depth,
+            1024,
+            15,
+        );
+        let missed = lethal
+            .as_ref()
+            .filter(|_| turn.closed_out_winner != Some(turn.actor));
+        if missed.is_some() {
+            seat_missed_lethals[who] += 1;
+        }
+        rows.push(AnalyzeTurnRow {
+            log_idx: turn.log_idx,
+            round: turn.round,
+            actor: turn.actor,
+            p_win_before: p_before,
+            p_win_after: p_after,
+            delta_pwin: delta,
+            is_blunder,
+            missed_lethal_plies: missed.map(|(d, _)| *d),
+            lethal_actions: missed.map(|(_, pv)| pv.clone()),
+            lethal_names: missed.map(|(_, pv)| pv.iter().map(|&a| action_label(a)).collect()),
+        });
+    }
+
+    let report = AnalyzeReport {
+        source_hash: replay.source_hash.clone(),
+        hydrated_turns: replay.turns.len(),
+        skipped_entries: replay.skipped_entries,
+        final_winner: replay.final_winner,
+        blunder_thresh,
+        seats: [
+            AnalyzeSeatSummary {
+                turns: seat_turns[0],
+                blunders: seat_blunders[0],
+                missed_lethals: seat_missed_lethals[0],
+                mean_pwin_loss: if seat_turns[0] > 0 {
+                    seat_loss_sum[0] / seat_turns[0] as f32
+                } else {
+                    0.0
+                },
+            },
+            AnalyzeSeatSummary {
+                turns: seat_turns[1],
+                blunders: seat_blunders[1],
+                missed_lethals: seat_missed_lethals[1],
+                mean_pwin_loss: if seat_turns[1] > 0 {
+                    seat_loss_sum[1] / seat_turns[1] as f32
+                } else {
+                    0.0
+                },
+            },
+        ],
+        turns: rows,
+    };
+
+    println!(
+        "[Analyze] hash={} hydrated={} skipped={} winner={:?} | S0: turns={} blunders={} missed_lethal={} mean_loss={:.3} | S1: turns={} blunders={} missed_lethal={} mean_loss={:.3}",
+        report.source_hash,
+        report.hydrated_turns,
+        report.skipped_entries,
+        report.final_winner,
+        report.seats[0].turns,
+        report.seats[0].blunders,
+        report.seats[0].missed_lethals,
+        report.seats[0].mean_pwin_loss,
+        report.seats[1].turns,
+        report.seats[1].blunders,
+        report.seats[1].missed_lethals,
+        report.seats[1].mean_pwin_loss,
+    );
+
+    if let Some(op) = out_path {
+        if let Some(parent) = op.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+        }
+        let body =
+            serde_json::to_string_pretty(&report.to_json()).expect("serialize analyze report");
+        fs::write(&op, body).unwrap_or_else(|e| panic!("write failed: {e}"));
+        println!("[Analyze] Wrote sanitized report to {}", op.display());
+    }
+}
+
+fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
+    if max_files == 0 {
+        return Vec::new();
+    }
+    if fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
+        return vec![target.to_path_buf()];
+    }
+    let mut files = Vec::new();
+    let Ok(rd) = fs::read_dir(target) else {
+        return files;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+            && p.extension().is_some_and(|e| e == "json")
+        {
+            files.push(p);
+        }
+    }
+    files.sort();
+    files.truncate(max_files);
+    files
+}
+
+pub fn run_puzzle_mine_cli(args: &[String]) {
+    let value_flags = ["--min-plies", "--max-plies", "--max-files", "--out"];
+    let bool_flags = ["--missed-only"];
+    let (target_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
+        eprintln!(
+            "Usage: retaim-ai puzzle-mine <file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>]\nError: {e}"
+        );
+        std::process::exit(1);
+    });
+    validate_cli_flags("puzzle-mine", &flag_args, &value_flags, &bool_flags);
+    let target = PathBuf::from(&target_str);
+    let full_args: Vec<String> = std::iter::once("retaim-ai".to_string())
+        .chain(std::iter::once("puzzle-mine".to_string()))
+        .chain(flag_args.iter().cloned())
+        .collect();
+    let min_plies: usize = parse_arg(&full_args, "--min-plies").unwrap_or(2);
+    let max_plies: usize = parse_arg(&full_args, "--max-plies").unwrap_or(9);
+    let max_files: usize = parse_arg(&full_args, "--max-files").unwrap_or(200);
+    let missed_only = flag_args.iter().any(|a| a == "--missed-only");
+    let out_path = arg_val(&full_args, "--out").map(PathBuf::from);
+
+    let files = collect_json_files(&target, max_files);
+    let mut writer = out_path.as_ref().map(|op| {
+        if let Some(parent) = op.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+        }
+        BufWriter::new(File::create(op).unwrap_or_else(|e| panic!("create failed: {e}")))
+    });
+
+    let mut seen_hashes = HashSet::new();
+    let mut scanned_files = 0usize;
+    let mut hydrated_turns = 0usize;
+    let mut puzzles = 0usize;
+    let mut skipped_non_log = 0usize;
+
+    for path in &files {
+        let Ok(raw) = fs::read_to_string(path) else {
+            skipped_non_log += 1;
+            continue;
+        };
+        if !raw.contains("\"store\"") || !raw.contains("\"log\"") {
+            skipped_non_log += 1;
+            continue;
+        }
+        let Ok(replay) = hydrate_serialized_log(&REGISTRY_V2, &raw) else {
+            skipped_non_log += 1;
+            continue;
+        };
+        scanned_files += 1;
+        hydrated_turns += replay.turns.len();
+        for turn in &replay.turns {
+            let Some((plies, pv)) =
+                find_forced_lethal_line(&REGISTRY_V2, &turn.game, turn.actor, max_plies, 1024, 15)
+            else {
+                continue;
+            };
+            if plies < min_plies {
+                continue;
+            }
+            let missed_in_game = turn.closed_out_winner != Some(turn.actor);
+            if missed_only && !missed_in_game {
+                continue;
+            }
+            let phash = canonical_puzzle_hash(turn);
+            if !seen_hashes.insert(phash) {
+                continue;
+            }
+            let me = turn.actor as usize;
+            let opp = me ^ 1;
+            let p_me = &turn.game.state.players[me];
+            let p_opp = &turn.game.state.players[opp];
+            let chars_me = [
+                REGISTRY_V2.characters[p_me.characters[0].def_idx as usize].official_id,
+                REGISTRY_V2.characters[p_me.characters[1].def_idx as usize].official_id,
+                REGISTRY_V2.characters[p_me.characters[2].def_idx as usize].official_id,
+            ];
+            let chars_opp = [
+                REGISTRY_V2.characters[p_opp.characters[0].def_idx as usize].official_id,
+                REGISTRY_V2.characters[p_opp.characters[1].def_idx as usize].official_id,
+                REGISTRY_V2.characters[p_opp.characters[2].def_idx as usize].official_id,
+            ];
+            let row = PuzzleRow {
+                puzzle_id: format!("{phash:016x}"),
+                source_hash: replay.source_hash.clone(),
+                log_idx: turn.log_idx,
+                round: turn.round,
+                actor: turn.actor,
+                plies,
+                solution_names: pv.iter().map(|&a| action_label(a)).collect(),
+                solution_actions: pv,
+                missed_in_game,
+                chars_me,
+                chars_opp,
+                hp_me: [
+                    p_me.characters[0].hp,
+                    p_me.characters[1].hp,
+                    p_me.characters[2].hp,
+                ],
+                hp_opp: [
+                    p_opp.characters[0].hp,
+                    p_opp.characters[1].hp,
+                    p_opp.characters[2].hp,
+                ],
+                dice_me: p_me
+                    .dice
+                    .to_sorted_vec(p_me.useful_elem_mask(&REGISTRY_V2))
+                    .as_slice()
+                    .iter()
+                    .map(|d| *d as u8)
+                    .collect(),
+                hand_oids: p_me
+                    .hands
+                    .as_slice()
+                    .iter()
+                    .map(|c| REGISTRY_V2.entities[c.def_idx as usize].official_id)
+                    .collect(),
+            };
+            let line = serde_json::to_string(&row.to_json()).expect("serialize puzzle row");
+            if let Some(w) = writer.as_mut() {
+                writeln!(w, "{line}").unwrap_or_else(|e| panic!("write failed: {e}"));
+            } else {
+                println!("{line}");
+            }
+            puzzles += 1;
+        }
+    }
+    if let Some(mut w) = writer {
+        w.flush().unwrap_or_else(|e| panic!("flush failed: {e}"));
+    }
+    println!(
+        "[PuzzleMine] scanned={} skipped_non_log={} hydrated_turns={} puzzles={}",
+        scanned_files, skipped_non_log, hydrated_turns, puzzles
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dag_bomb_and_cycle_rejected_cleanly() {
+        let cyclic = r#"{"store":[{"$":0}],"log":[{"s":{"$":0},"e":[],"r":true}]}"#;
+        let err = hydrate_serialized_log(&REGISTRY_V2, cyclic).unwrap_err();
+        assert!(err.contains("cyclic"), "unexpected err: {err}");
+
+        let mut store = vec![serde_json::json!({"a": 1})];
+        for i in 0..70usize {
+            store.push(serde_json::json!({"$": i}));
+        }
+        let deep = serde_json::json!({
+            "store": store,
+            "log": [{"s": {"$": 70}, "e": [], "r": true}]
+        })
+        .to_string();
+        let err2 = hydrate_serialized_log(&REGISTRY_V2, &deep).unwrap_err();
+        assert!(err2.contains("depth exceeded"), "unexpected err: {err2}");
+    }
+
+    #[test]
+    fn synthetic_serialized_log_hydrates_and_strips_pii() {
+        let sample = serde_json::json!({
+            "profile": {"name": "SECRET_PLAYER_HANDLE", "uid": "guest-999999"},
+            "store": [],
+            "log": [{
+                "s": {
+                    "phase": "action",
+                    "prevPhase": "roll",
+                    "roundNumber": 2,
+                    "currentTurn": 0,
+                    "winner": null,
+                    "iterators": {"random": 12345, "id": -500020},
+                    "extensions": [
+                        {"definition": {"$$": "extensions", "id": 50332024}, "state": {"first": [false, true]}}
+                    ],
+                    "players": [
+                        {
+                            "who": 0,
+                            "activeCharacterId": -500001,
+                            "dice": [8, 1, 1, 2],
+                            "declaredEnd": false,
+                            "hasDefeated": false,
+                            "canCharged": true,
+                            "plungingStatus": 1,
+                            "legendUsed": false,
+                            "skipNextTurn": false,
+                            "defeatedSwitching": false,
+                            "characters": [
+                                {"id": -500001, "definition": {"$$": "characters", "id": 1101}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 1, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                {"id": -500002, "definition": {"$$": "characters", "id": 1201}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 2}, "entities": []},
+                                {"id": -500003, "definition": {"$$": "characters", "id": 1301}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 3, "alive": 1, "aura": 0}, "entities": []}
+                            ],
+                            "combatStatuses": [],
+                            "summons": [],
+                            "supports": [{"id": -500010, "definition": {"$$": "entities", "id": 331006}, "entryStatus": 0, "variables": {}, "attachments": []}],
+                            "hands": [
+                                {"id": -500011, "definition": {"$$": "entities", "id": 332004}, "entryStatus": 0, "variables": {}, "attachments": []},
+                                {"id": -500012, "definition": {"$$": "entities", "id": 332005}, "entryStatus": 0, "variables": {}, "attachments": []}
+                            ],
+                            "pile": [],
+                            "initialPile": [{"$$": "entities", "id": 332004}],
+                            "removedEntities": []
+                        },
+                        {
+                            "who": 1,
+                            "activeCharacterId": -500004,
+                            "dice": [3, 3],
+                            "declaredEnd": false,
+                            "hasDefeated": false,
+                            "canCharged": true,
+                            "plungingStatus": 0,
+                            "legendUsed": false,
+                            "skipNextTurn": false,
+                            "defeatedSwitching": false,
+                            "characters": [
+                                {"id": -500004, "definition": {"$$": "characters", "id": 1401}, "entryStatus": 0, "variables": {"health": 8, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                {"id": -500005, "definition": {"$$": "characters", "id": 1501}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                {"id": -500006, "definition": {"$$": "characters", "id": 1601}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []}
+                            ],
+                            "combatStatuses": [],
+                            "summons": [],
+                            "supports": [],
+                            "hands": [],
+                            "pile": [],
+                            "initialPile": [],
+                            "removedEntities": []
+                        }
+                    ]
+                },
+                "e": [],
+                "r": true
+            }]
+        })
+        .to_string();
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate valid replay");
+        assert_eq!(rep.turns.len(), 1);
+        let t = &rep.turns[0];
+        assert_eq!(t.round, 2);
+        assert_eq!(t.actor, 0);
+        assert_eq!(t.game.state.players[0].dice.total(), 4);
+        assert_eq!(t.game.state.players[0].hands.len(), 2);
+        assert!(!t.game.state.players[0].hands.as_slice()[0].not_initial);
+        assert!(t.game.state.players[0].hands.as_slice()[1].not_initial);
+        assert_eq!(t.game.state.players[0].supports.len(), 1);
+        assert_eq!(t.game.state.extensions.lyresong_is_first, [false, true]);
+        assert!(t.game.legal_action_bits(&REGISTRY_V2) != 0);
+
+        let report = AnalyzeReport {
+            source_hash: rep.source_hash.clone(),
+            hydrated_turns: 1,
+            skipped_entries: 0,
+            final_winner: None,
+            blunder_thresh: 0.15,
+            seats: [
+                AnalyzeSeatSummary {
+                    turns: 1,
+                    blunders: 0,
+                    missed_lethals: 0,
+                    mean_pwin_loss: 0.0,
+                },
+                AnalyzeSeatSummary {
+                    turns: 0,
+                    blunders: 0,
+                    missed_lethals: 0,
+                    mean_pwin_loss: 0.0,
+                },
+            ],
+            turns: vec![],
+        };
+        let serialized = serde_json::to_string(&report.to_json()).unwrap();
+        assert!(!serialized.contains("SECRET_PLAYER_HANDLE"));
+        assert!(!serialized.contains("guest-999999"));
+    }
+
+    #[test]
+    fn split_positional_and_flags_handles_ordering_and_errors() {
+        let vf = ["--checkpoint", "--out"];
+        let (p1, f1) = split_positional_and_flags(
+            &[
+                "--checkpoint".into(),
+                "m.safetensors".into(),
+                "replay.json".into(),
+                "--native-metal".into(),
+            ],
+            &vf,
+        )
+        .unwrap();
+        assert_eq!(p1, "replay.json");
+        assert_eq!(f1, vec!["--checkpoint", "m.safetensors", "--native-metal"]);
+
+        let (p2, f2) = split_positional_and_flags(
+            &["logs".into(), "--out".into(), "puzzles.jsonl".into()],
+            &vf,
+        )
+        .unwrap();
+        assert_eq!(p2, "logs");
+        assert_eq!(f2, vec!["--out", "puzzles.jsonl"]);
+
+        assert!(split_positional_and_flags(&["--out".into(), "a".into()], &vf).is_err());
+        assert!(split_positional_and_flags(&["a".into(), "b".into()], &vf).is_err());
+    }
+
+    #[test]
+    fn dice_cap_and_extensions_defaults_dedup_and_defeated_switching_closeout() {
+        let many_dice: Vec<u8> = vec![7; 300];
+        let sample = serde_json::json!({
+            "store": [],
+            "log": [
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "roll", "roundNumber": 3, "currentTurn": 0,
+                        "winner": null, "iterators": {"random": 123, "id": -500020},
+                        "extensions": [
+                            {"definition": {"$$": "extensions", "id": 50332024}, "state": {"first": [false]}},
+                            {"definition": {"$$": "extensions", "id": 50002602}, "state": {"absorbed": [[1, 1, 9, 2], []]}}
+                        ],
+                        "players": [
+                            {
+                                "who": 0, "activeCharacterId": -500001, "dice": many_dice,
+                                "declaredEnd": false, "defeatedSwitching": false,
+                                "characters": [
+                                    {"id": -500001, "definition": {"$$": "characters", "id": 1101}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                    {"id": -500002, "definition": {"$$": "characters", "id": 1201}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                    {"id": -500003, "definition": {"$$": "characters", "id": 1301}, "entryStatus": 0, "variables": {"health": 10, "maxHealth": 10, "energy": 0, "maxEnergy": 3, "alive": 1, "aura": 0}, "entities": []}
+                                ],
+                                "combatStatuses": [], "summons": [], "supports": [], "hands": [], "pile": [], "initialPile": [], "removedEntities": []
+                            },
+                            {
+                                "who": 1, "activeCharacterId": -500004, "dice": [],
+                                "declaredEnd": false, "defeatedSwitching": false,
+                                "characters": [
+                                    {"id": -500004, "definition": {"$$": "characters", "id": 1401}, "entryStatus": 0, "variables": {"health": 2, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                    {"id": -500005, "definition": {"$$": "characters", "id": 1501}, "entryStatus": 0, "variables": {"health": 1, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 1, "aura": 0}, "entities": []},
+                                    {"id": -500006, "definition": {"$$": "characters", "id": 1601}, "entryStatus": 0, "variables": {"health": 0, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": 0, "aura": 0}, "entities": []}
+                                ],
+                                "combatStatuses": [], "summons": [], "supports": [], "hands": [], "pile": [], "initialPile": [], "removedEntities": []
+                            }
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "roundNumber": 3, "currentTurn": 1, "winner": null,
+                        "players": [{"defeatedSwitching": false}, {"defeatedSwitching": true}]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {"phase": "gameEnd", "roundNumber": 3, "currentTurn": 0, "winner": 0, "players": [{}, {}]},
+                    "e": [], "r": false
+                }
+            ]
+        }).to_string();
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate");
+        assert_eq!(rep.turns.len(), 1);
+        let t = &rep.turns[0];
+        assert!(t.game.state.players[0].dice.total() <= retaim_core::v2::state::MAX_DICE);
+        assert_eq!(t.game.state.extensions.lyresong_is_first, [false, true]);
+        assert_eq!(t.game.state.extensions.absorbed[0].as_slice(), &[1, 2]);
+        assert_eq!(t.closed_out_winner, Some(0));
+        assert!(
+            find_forced_lethal_line(&REGISTRY_V2, &t.game, 0, 0, 128, 10).is_none(),
+            "max_depth == 0 must disable lethal DFS"
+        );
+    }
+}

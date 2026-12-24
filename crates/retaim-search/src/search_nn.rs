@@ -4254,6 +4254,89 @@ fn iterative_deepening_lethal_dfs_bounded(
     None
 }
 
+/// Public wrapper returning `(proven_depth, pv_actions)` for a deterministic forced-lethal line
+/// strictly from `game` (zero hidden-info peeking, zero RNG/draw assumptions).
+pub fn find_forced_lethal_line(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    max_depth: usize,
+    max_nodes: usize,
+    time_cap_ms: u64,
+) -> Option<(usize, Vec<usize>)> {
+    if max_depth == 0 || time_cap_ms == 0 {
+        return None;
+    }
+    if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
+        return None;
+    }
+    let root_bits = game.legal_action_bits(reg);
+    if root_bits == 0 {
+        return None;
+    }
+    let shared_deadline = Instant::now() + Duration::from_millis(time_cap_ms);
+    let cap = max_depth.min(LETHAL_DFS_MAX_DEPTH);
+    let mut proven_depth = None;
+    let mut first_action = None;
+    for d in 1..=cap {
+        if Instant::now() >= shared_deadline {
+            break;
+        }
+        if let Some(act) = iterative_deepening_lethal_dfs_bounded(
+            reg,
+            game,
+            observer,
+            root_bits,
+            Some(shared_deadline),
+            d,
+            max_nodes,
+            time_cap_ms,
+        ) {
+            proven_depth = Some(d);
+            first_action = Some(act);
+            break;
+        }
+    }
+    let d_found = proven_depth?;
+    let mut pv = Vec::with_capacity(d_found);
+    let mut cur = *game;
+    let mut cur_act = first_action?;
+    let mut rem_depth = d_found;
+    loop {
+        pv.push(cur_act);
+        let action = Action::from_index(cur_act, cur.state.waiting.is_choose_active())?;
+        let _ = cur.step_rl(reg, action);
+        if cur.state.winner == observer {
+            break;
+        }
+        rem_depth = rem_depth.saturating_sub(1);
+        if rem_depth == 0 || Instant::now() >= shared_deadline {
+            break;
+        }
+        if !matches!(cur.state.waiting, WaitingV2::Action { who } if who == observer) {
+            break;
+        }
+        let next_bits = cur.legal_action_bits(reg);
+        if next_bits == 0 {
+            break;
+        }
+        match iterative_deepening_lethal_dfs_bounded(
+            reg,
+            &cur,
+            observer,
+            next_bits,
+            Some(shared_deadline),
+            rem_depth,
+            max_nodes,
+            time_cap_ms,
+        ) {
+            Some(next_act) => cur_act = next_act,
+            None => break,
+        }
+    }
+    Some((d_found, pv))
+}
+
 /// Defensive 3-ply public-board opponent-lethal guard (zero hidden-info peeking).
 /// Active only in danger/endgame (`my_alive_chars == 1 || my_total_hp <= 12`).
 /// For each candidate action handing the turn to `opp` (or resolving End Phase on `DeclareEnd`),
@@ -9835,6 +9918,29 @@ mod tests {
             kill8.is_some(),
             "A5 POR+CDCL lethal DFS must find the 8-ply lethal (elapsed={dt8:?})"
         );
+        let line = find_forced_lethal_line(
+            reg,
+            &g8,
+            0,
+            9,
+            1024,
+            if cfg!(debug_assertions) { 250 } else { 50 },
+        );
+        assert!(
+            matches!(line, Some((d, ref pv)) if (1..=9).contains(&d) && !pv.is_empty()),
+            "find_forced_lethal_line must return (depth, non-empty pv) on 8-ply lethal: {line:?}"
+        );
+        let g_start = GameV2::new_game(
+            reg,
+            [1101, 1301, 1201],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            42,
+        )
+        .unwrap();
+        assert!(find_forced_lethal_line(reg, &g_start, 0, 9, 1024, 20).is_none());
         // Verify strict <= 10 ms wall-clock budget in release builds (debug builds are ~10x slower).
         if !cfg!(debug_assertions) {
             assert!(

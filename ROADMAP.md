@@ -100,7 +100,7 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
 
 ### 1E. Honest Evaluation & Post-Mortem Tooling
 - `[x]` **`retaim-ai arena` (offline paired-mirror Elo CLI)**: supports independent checkpoint/search/arch configs per side, Seat 0/1 splits, `2-0/1-1/0-2` pairs, Wilson 95% CI, Elo delta + CI, exact two-sided McNemar `p`, mean rounds, mean ms/move, terminal MC `V_pub` Brier/10-bin ECE, and JSON export. Remaining: frozen multi-anchor Bradley-Terry / BayesElo ladder automation (`400` paired games per pairing).
-- `[ ]` **`retaim-ai analyze` blunder CLI + PII sanitizer** & **`retaim-ai eval-replays`** (Brier skill score, 10-bin ECE @ `n ≥ 100` matches, top-1 human agreement).
+- `[x]` **`retaim-ai analyze` blunder CLI & `puzzle-mine` PII-stripped lethal miner (`crates/retaim-ai/src/replay.rs`)** (`SerializedLog -> GameV2` Action-phase hydrator + `retaim-search::find_forced_lethal_line`, Red-Team `CLEAN PASS`). Remaining: `eval-replays` (Brier skill score, 10-bin ECE @ `n ≥ 100` matches, top-1 human agreement).
 - `[ ]` **CI & hygiene leftovers**: widen `tag_bit` `u64 → u128`; add Linux `cuda` release archive & `amx` compile check.
 
 ### Phase 1 Exit Criteria
@@ -272,8 +272,9 @@ Audited by 4 independent Wave-1 researchers and challenged by 4 adversarial Red-
   - `[x]` **Phase A (`67639ab`)**: `MatchEvalCache`, interior reroll resolver, `def_guard` pinned-dice fix, `arena --workers` + paired-mirror CI, `cuda_arena.py`, `health_gate.py`, `cargo xtask ingest-live`, `verify_deck_strict`, `RETAIM_LIVE_META_OVERLAY` 60s hot-reload, `mps_prior` weapon-type legality, `set_active_rooms` Metal micro-coalescing gate.
   - `[x]` **Phase B0 Sprint 1 (`4b7698e`) & Sprint 2 (`b27c615`)**: IAAC training-only `--critic-opp-hand`, `--deferred-mc-value` (`deferred_mc.py`), `--frozen-opp` / `--frozen-opp-ratio`, `blackwell-v8` preset (`arch=v6 d=384 h=6 L=6 ffn_mult=3 adamw attn=hybrid wsd`); Blind `SoTree` ExIt stack (`SearchExitTarget`, `BeliefSearchConfig::{disable_def_guard, max_lethal_depth}`, `PyBatchBlindSearch` in `crates/retaim-py/src/blind_search.rs`, `train/scripts/blind_exit_v8.py`).
   - `[x]` **Phase B1 (`7eb2e48`, `9802fe1`, `c254564`)**: shadow nets (`infer_net`, `reg_net`, `opp_net`) kept in FP32+`autocast` (eliminated pure-BF16 rollout-vs-train PPO IS drift), calibrated Gate 2 AMP tolerance + `akl` check, hardened Gate 6 markout (`256` roots, `0.045` abort), and Blackwell BR/GAE diagnostic probes (see Issue `#8`).
-  - `[~]` **Phase B2 (`v8-Clean`, active on `retaim-g4-sg`)**: `blackwell-v8` `4200u` (`80/20 universal_v6 + live_meta_overlay`, `--seed 108`); next: Phase B3 Blind `SoTree` ExIt (`blind_exit_v8.py`) + Phase B4 live 10-room cutover.
-  - `[ ]` **Post-`v8` / Beyond-Duel**: `R0-DeckCompiler [30]` (exact-ID, `(chars[6], my_deck_hash)` `r0_cache` key) after `v7` dead-head autopsy; `v7.0-mini` distillation; pure-Rust `Action`-phase `SerializedLog → GameV2` hydrator + human `analyze` + `puzzle-mine` + static `xtask patch-report` / `meta-report`.
+  - `[~]` **Phase B2 (`v8-Clean`, active on `retaim-g4-sg`)**: `blackwell-v8` `4200u` (`80/20 universal_v6 + live_meta_overlay`, `--seed 108`); `u200/4200` `20,899 SPS` `vsSearch(d=2): meta=92.2% pool=90.6% unseen=92.2%`; next: Phase B3 Blind `SoTree` ExIt (`blind_exit_v8.py`) + Phase B4 live 10-room cutover.
+  - `[x]` **Phase C1–C3 Beyond-Duel Tooling**: `train/scripts/conquest.py` (`5a70487`, Bo3/Bo5 Ban-1 Conquest DP & Double-Oracle Nash), `train/scripts/deck_forge.py` (`71e1c52`, tournament-strict Mode 1 `refine` + Day-0 `+3.0 pp` gate), and pure-Rust `SerializedLog -> GameV2` hydrator + `retaim-ai analyze` / `puzzle-mine` (`crates/retaim-ai/src/replay.rs` + `find_forced_lethal_line`).
+  - `[ ]` **Post-`v8` / Remaining Beyond-Duel**: `R0-DeckCompiler [30]` (exact-ID, `(chars[6], my_deck_hash)` `r0_cache` key) after `v7` dead-head autopsy; `v7.0-mini` distillation; static `xtask patch-report` / `meta-report`.
 
 ---
 

@@ -17,6 +17,7 @@ mod inference;
 mod koth;
 mod model;
 mod model_v7;
+mod replay;
 mod search_nn;
 
 use std::env;
@@ -2419,6 +2420,14 @@ fn main() {
         koth::run_koth_server(&args[2..]);
         return;
     }
+    if cmd == "analyze" {
+        replay::run_analyze_cli(args.get(2..).unwrap_or(&[]));
+        return;
+    }
+    if cmd == "puzzle-mine" {
+        replay::run_puzzle_mine_cli(args.get(2..).unwrap_or(&[]));
+        return;
+    }
     if cmd == "train" {
         eprintln!(
             "Burn `retaim-ai train` has been removed; train with PyTorch CUDA in `train/` (e.g. `cd train && uv run python -m retaim_train.train --help`)."
@@ -2426,7 +2435,9 @@ fn main() {
         std::process::exit(1);
     }
     if !matches!(cmd, "eval" | "bot" | "arena" | "verify-parity") {
-        eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
+        eprintln!(
+            "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine> [options]"
+        );
         std::process::exit(1);
     }
 
@@ -3070,7 +3081,9 @@ fn main() {
             run_verify_parity(&ckpt, &golden, tol, precision.as_deref());
         }
         _ => {
-            eprintln!("Usage: retaim-ai <eval|bot|koth|arena|verify-parity> [options]");
+            eprintln!(
+                "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine> [options]"
+            );
             std::process::exit(1);
         }
     }
