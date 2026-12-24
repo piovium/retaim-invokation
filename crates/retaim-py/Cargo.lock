@@ -192,6 +192,7 @@ name = "retaim-py"
 version = "0.1.0"
 dependencies = [
  "pyo3",
+ "rayon",
  "retaim-core",
  "retaim-env",
  "retaim-search",

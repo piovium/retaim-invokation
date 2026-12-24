@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use crate::generated_share_ids::official_to_share_id;
 use crate::rng::MinStdRng;
@@ -1004,12 +1005,905 @@ pub fn generate_synergy_deck(
     deck
 }
 
+/// Archetype tier for zero-alloc [`generate_synth_deck_v2`] deck synthesis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynthTier {
+    Tempo,
+    Midrange,
+    Control,
+    Brew,
+}
+
+const SYNTH_WEAPON_BITS: [u128; 5] = [
+    tag_bit::BOW,
+    tag_bit::CATALYST,
+    tag_bit::CLAYMORE,
+    tag_bit::POLE,
+    tag_bit::SWORD,
+];
+
+struct SynthCatalog {
+    chars: Vec<OfficialId>,
+    char_elems: Vec<u8>,
+    char_tags: Vec<u128>,
+    char_weapon_mask: Vec<u128>,
+    chars_by_elem: [Vec<usize>; 8],
+    chars_by_faction: [Vec<usize>; 9],
+    #[allow(dead_code)]
+    chars_by_weapon: [Vec<usize>; 5],
+    talents_by_char_idx: Vec<Vec<OfficialId>>,
+    blessings: Vec<OfficialId>,
+    legends: Vec<OfficialId>,
+    elem_res: [Vec<OfficialId>; 8],
+    faction_res: [Vec<OfficialId>; 9],
+    weapons_by_type: [Vec<OfficialId>; 5],
+    artifacts_by_elem: [Vec<OfficialId>; 8],
+    artifacts_generic: Vec<OfficialId>,
+    techniques: Vec<OfficialId>,
+    foods: Vec<OfficialId>,
+    supports_low: Vec<OfficialId>,
+    supports_high: Vec<OfficialId>,
+    supports_all: Vec<OfficialId>,
+    events_low: Vec<OfficialId>,
+    events_high: Vec<OfficialId>,
+    events_all: Vec<OfficialId>,
+    all_generic_cards: Vec<OfficialId>,
+}
+
+impl SynthCatalog {
+    fn build(reg: &RegistryV2) -> Self {
+        let mut chars = Vec::with_capacity(VERIFIED_CHAR_IDS.len());
+        let mut char_elems = Vec::with_capacity(VERIFIED_CHAR_IDS.len());
+        let mut char_tags = Vec::with_capacity(VERIFIED_CHAR_IDS.len());
+        let mut char_weapon_mask = Vec::with_capacity(VERIFIED_CHAR_IDS.len());
+        let mut chars_by_elem: [Vec<usize>; 8] = std::array::from_fn(|_| Vec::new());
+        let mut chars_by_faction: [Vec<usize>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut chars_by_weapon: [Vec<usize>; 5] = std::array::from_fn(|_| Vec::new());
+        let mut char_id_to_idx: HashMap<OfficialId, usize> =
+            HashMap::with_capacity(VERIFIED_CHAR_IDS.len());
+
+        for &cid in VERIFIED_CHAR_IDS {
+            let Some(cidx) = reg.find_char(cid) else {
+                continue;
+            };
+            if official_to_share_id(cid).is_none() {
+                continue;
+            }
+            let ch = &reg.characters[cidx as usize];
+            let idx = chars.len();
+            let elem = tag_bit::element_from_tags(ch.tags) as usize;
+            let wmask = ch.tags & tag_bit::WEAPON_MASK;
+            chars.push(cid);
+            char_elems.push(elem as u8);
+            char_tags.push(ch.tags);
+            char_weapon_mask.push(wmask);
+            char_id_to_idx.insert(cid, idx);
+            if elem < 8 {
+                chars_by_elem[elem].push(idx);
+            }
+            for (fi, &fbit) in RESONANCE_FACTION_TAGS.iter().enumerate() {
+                if (ch.tags & fbit) != 0 {
+                    chars_by_faction[fi].push(idx);
+                }
+            }
+            for (wi, &wbit) in SYNTH_WEAPON_BITS.iter().enumerate() {
+                if (wmask & wbit) != 0 {
+                    chars_by_weapon[wi].push(idx);
+                }
+            }
+        }
+
+        let mut talents_by_char_idx = vec![Vec::new(); chars.len()];
+        let mut blessings = Vec::new();
+        let mut legends = Vec::new();
+        let mut elem_res: [Vec<OfficialId>; 8] = std::array::from_fn(|_| Vec::new());
+        let mut faction_res: [Vec<OfficialId>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut weapons_by_type: [Vec<OfficialId>; 5] = std::array::from_fn(|_| Vec::new());
+        let mut artifacts_by_elem: [Vec<OfficialId>; 8] = std::array::from_fn(|_| Vec::new());
+        let mut artifacts_generic = Vec::new();
+        let mut techniques = Vec::new();
+        let mut foods = Vec::new();
+        let mut supports_low = Vec::new();
+        let mut supports_high = Vec::new();
+        let mut supports_all = Vec::new();
+        let mut events_low = Vec::new();
+        let mut events_high = Vec::new();
+        let mut events_all = Vec::new();
+        let mut all_generic_cards = Vec::new();
+
+        for ed in reg.entities {
+            if !is_obtainable_action_card(ed) {
+                continue;
+            }
+            let cid = ed.official_id;
+            let cost = entity_base_dice_cost(reg, ed);
+            let cat = classify_card(ed);
+            let req_talent = talent_required_char_id(ed);
+            let req_elem = card_required_element(cid);
+            let req_faction = card_required_char_tag(cid);
+            let mut placed_special = false;
+
+            match cat {
+                CardCategory::Blessing => {
+                    blessings.push(cid);
+                    placed_special = true;
+                }
+                CardCategory::Legend => {
+                    legends.push(cid);
+                    placed_special = true;
+                }
+                CardCategory::ElementalResonance => {
+                    if let Some(el) = req_elem {
+                        let ei = el as usize;
+                        if ei < 8 {
+                            elem_res[ei].push(cid);
+                            placed_special = true;
+                        }
+                    }
+                }
+                CardCategory::TagResonance => {
+                    if let Some((fbit, _)) = req_faction
+                        && let Some(fi) = RESONANCE_FACTION_TAGS.iter().position(|&b| b == fbit)
+                    {
+                        faction_res[fi].push(cid);
+                        placed_special = true;
+                    }
+                }
+                CardCategory::Talent => {
+                    if let Some(req_char) = req_talent
+                        && let Some(&ci) = char_id_to_idx.get(&req_char)
+                    {
+                        talents_by_char_idx[ci].push(cid);
+                        placed_special = true;
+                    }
+                }
+                CardCategory::Weapon => {
+                    for (wi, &wbit) in SYNTH_WEAPON_BITS.iter().enumerate() {
+                        if (ed.tags & wbit) != 0 {
+                            weapons_by_type[wi].push(cid);
+                            placed_special = true;
+                        }
+                    }
+                }
+                CardCategory::Artifact => {
+                    let prefix = cid / 100;
+                    if (3121..=3127).contains(&prefix) {
+                        artifacts_by_elem[(prefix - 3120) as usize].push(cid);
+                    } else {
+                        artifacts_generic.push(cid);
+                    }
+                }
+                CardCategory::Technique => techniques.push(cid),
+                CardCategory::Food => foods.push(cid),
+                CardCategory::Support => {
+                    supports_all.push(cid);
+                    if cost <= 1 {
+                        supports_low.push(cid);
+                    } else {
+                        supports_high.push(cid);
+                    }
+                }
+                CardCategory::Event => {
+                    events_all.push(cid);
+                    if cost <= 1 {
+                        events_low.push(cid);
+                    } else {
+                        events_high.push(cid);
+                    }
+                }
+            }
+
+            let is_unrestricted = req_talent.is_none()
+                && req_elem.is_none()
+                && req_faction.is_none()
+                && !matches!(
+                    cat,
+                    CardCategory::Legend | CardCategory::Blessing | CardCategory::Weapon
+                );
+            if is_unrestricted
+                || (!placed_special
+                    && matches!(
+                        cat,
+                        CardCategory::Talent | CardCategory::TagResonance | CardCategory::Weapon
+                    ))
+            {
+                all_generic_cards.push(cid);
+            }
+        }
+
+        Self {
+            chars,
+            char_elems,
+            char_tags,
+            char_weapon_mask,
+            chars_by_elem,
+            chars_by_faction,
+            chars_by_weapon,
+            talents_by_char_idx,
+            blessings,
+            legends,
+            elem_res,
+            faction_res,
+            weapons_by_type,
+            artifacts_by_elem,
+            artifacts_generic,
+            techniques,
+            foods,
+            supports_low,
+            supports_high,
+            supports_all,
+            events_low,
+            events_high,
+            events_all,
+            all_generic_cards,
+        }
+    }
+}
+
+static SYNTH_CATALOG: LazyLock<SynthCatalog> = LazyLock::new(|| SynthCatalog::build(&REGISTRY_V2));
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn push_stack_copies(
+    cards: &mut [OfficialId; 30],
+    len: &mut usize,
+    has_legend: &mut bool,
+    has_blessing: &mut bool,
+    cid: OfficialId,
+    desired: usize,
+    is_legend: bool,
+    is_blessing: bool,
+) -> usize {
+    if *len >= 30 {
+        return 0;
+    }
+    if is_legend && *has_legend {
+        return 0;
+    }
+    if is_blessing && *has_blessing {
+        return 0;
+    }
+    let max_copies: usize = if is_legend || is_blessing { 1 } else { 2 };
+    let mut existing = 0usize;
+    for &c in &cards[..*len] {
+        if c == cid {
+            existing += 1;
+        }
+    }
+    let can_add = max_copies
+        .saturating_sub(existing)
+        .min(desired)
+        .min(30usize.saturating_sub(*len));
+    for _ in 0..can_add {
+        cards[*len] = cid;
+        *len += 1;
+    }
+    if can_add > 0 {
+        if is_legend {
+            *has_legend = true;
+        }
+        if is_blessing {
+            *has_blessing = true;
+        }
+    }
+    can_add
+}
+
+#[inline]
+fn sample_bucket_stack(
+    cards: &mut [OfficialId; 30],
+    len: &mut usize,
+    has_legend: &mut bool,
+    has_blessing: &mut bool,
+    bucket: &[OfficialId],
+    rng: &mut MinStdRng,
+    target_added: usize,
+) -> usize {
+    if bucket.is_empty() || *len >= 30 || target_added == 0 {
+        return 0;
+    }
+    let mut added = 0usize;
+    let max_probes = (target_added * 4).max(8);
+    for _ in 0..max_probes {
+        if added >= target_added || *len >= 30 {
+            break;
+        }
+        let cid = bucket[rng.next_bound(bucket.len())];
+        let copies = if target_added - added >= 2 && !rng.next_u32().is_multiple_of(5) {
+            2
+        } else {
+            1
+        };
+        added += push_stack_copies(
+            cards,
+            len,
+            has_legend,
+            has_blessing,
+            cid,
+            copies,
+            false,
+            false,
+        );
+    }
+    added
+}
+
+/// Zero-heap-allocation stack deck generator covering all 149 playable characters and all 493
+/// obtainable action cards across 4 archetype tiers (`Tempo`, `Midrange`, `Control`, `Brew`).
+/// Guarantees `verify_deck_strict` by construction (global `<= 1` legend & `<= 1` blessing).
+pub fn generate_synth_deck_v2(
+    rng: &mut MinStdRng,
+    tier: SynthTier,
+) -> ([OfficialId; 3], [OfficialId; 30]) {
+    let cat = &*SYNTH_CATALOG;
+    let n_chars = cat.chars.len();
+    let i0 = rng.next_bound(n_chars);
+    let e0 = cat.char_elems[i0] as usize;
+    let t0 = cat.char_tags[i0];
+
+    let mut i1 = i0;
+    if tier == SynthTier::Brew {
+        for _ in 0..64 {
+            let cand = rng.next_bound(n_chars);
+            if cand != i0 {
+                i1 = cand;
+                break;
+            }
+        }
+    } else {
+        let mode = rng.next_bound(100);
+        if mode < 45 && e0 < 8 && cat.chars_by_elem[e0].len() >= 2 {
+            let grp = &cat.chars_by_elem[e0];
+            for _ in 0..32 {
+                let cand = grp[rng.next_bound(grp.len())];
+                if cand != i0 {
+                    i1 = cand;
+                    break;
+                }
+            }
+        } else if (45..70).contains(&mode) {
+            let mut matching_factions = [0usize; 9];
+            let mut nf = 0usize;
+            for (fi, &fbit) in RESONANCE_FACTION_TAGS.iter().enumerate() {
+                if (t0 & fbit) != 0 && cat.chars_by_faction[fi].len() >= 2 {
+                    matching_factions[nf] = fi;
+                    nf += 1;
+                }
+            }
+            if nf > 0 {
+                let fi = matching_factions[rng.next_bound(nf)];
+                let grp = &cat.chars_by_faction[fi];
+                for _ in 0..32 {
+                    let cand = grp[rng.next_bound(grp.len())];
+                    if cand != i0 {
+                        i1 = cand;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for _ in 0..48 {
+                let cand = rng.next_bound(n_chars);
+                if cand != i0 && (cat.char_elems[cand] as usize) != e0 {
+                    i1 = cand;
+                    break;
+                }
+            }
+        }
+    }
+    if i1 == i0 {
+        i1 = (i0 + 1) % n_chars;
+    }
+
+    let e1 = cat.char_elems[i1] as usize;
+    let mut i2 = i0;
+    if tier == SynthTier::Brew {
+        for _ in 0..64 {
+            let cand = rng.next_bound(n_chars);
+            if cand != i0 && cand != i1 {
+                i2 = cand;
+                break;
+            }
+        }
+    } else {
+        for _ in 0..64 {
+            let cand = rng.next_bound(n_chars);
+            if cand == i0 || cand == i1 {
+                continue;
+            }
+            let ec = cat.char_elems[cand] as usize;
+            if ec != e0 && ec != e1 {
+                i2 = cand;
+                break;
+            }
+        }
+    }
+    if i2 == i0 || i2 == i1 {
+        for cand in 0..n_chars {
+            if cand != i0 && cand != i1 {
+                i2 = cand;
+                break;
+            }
+        }
+    }
+
+    let char_idxs = [i0, i1, i2];
+    let characters = [cat.chars[i0], cat.chars[i1], cat.chars[i2]];
+    let team_weapon_mask =
+        cat.char_weapon_mask[i0] | cat.char_weapon_mask[i1] | cat.char_weapon_mask[i2];
+    let team_elems = [
+        cat.char_elems[i0] as usize,
+        cat.char_elems[i1] as usize,
+        cat.char_elems[i2] as usize,
+    ];
+    let team_tags = [cat.char_tags[i0], cat.char_tags[i1], cat.char_tags[i2]];
+
+    let mut cards = [0u32; 30];
+    let mut len = 0usize;
+    let mut has_legend = false;
+    let mut has_blessing = false;
+
+    let (legend_pct, blessing_pct, want_talents, want_weapons, want_artifacts, want_food, want_sup) =
+        match tier {
+            SynthTier::Tempo => (
+                70,
+                25,
+                2 * rng.next_bound(3),
+                2 + 2 * rng.next_bound(2),
+                2 * rng.next_bound(2),
+                2 + rng.next_bound(3),
+                4 + rng.next_bound(4),
+            ),
+            SynthTier::Midrange => (
+                80,
+                25,
+                2 + 2 * rng.next_bound(2),
+                2 + 2 * rng.next_bound(2),
+                2 + 2 * rng.next_bound(2),
+                2 + rng.next_bound(3),
+                6 + rng.next_bound(4),
+            ),
+            SynthTier::Control => (
+                85,
+                30,
+                2 + 2 * rng.next_bound(2),
+                2 + 2 * rng.next_bound(2),
+                4 + 2 * rng.next_bound(2),
+                4 + rng.next_bound(3),
+                8 + rng.next_bound(4),
+            ),
+            SynthTier::Brew => (
+                50,
+                35,
+                2 * rng.next_bound(4),
+                2 * rng.next_bound(4),
+                2 * rng.next_bound(4),
+                rng.next_bound(6),
+                3 + rng.next_bound(8),
+            ),
+        };
+
+    // 10% rare-card exploration (3 slots reserved across legal cards for 493/493 coverage)
+    let rare_slots = 3usize;
+    if !cat.legends.is_empty() && rng.next_bound(100) < legend_pct {
+        let lid = cat.legends[rng.next_bound(cat.legends.len())];
+        push_stack_copies(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            lid,
+            1,
+            true,
+            false,
+        );
+    }
+    if !cat.blessings.is_empty() && rng.next_bound(100) < blessing_pct {
+        let bid = cat.blessings[rng.next_bound(cat.blessings.len())];
+        push_stack_copies(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            bid,
+            1,
+            false,
+            true,
+        );
+    }
+
+    // Matching Elemental Resonance (>= 2 chars of same element)
+    for (elem, res_bucket) in cat.elem_res.iter().enumerate().skip(1) {
+        if team_elems.iter().filter(|&&e| e == elem).count() >= 2 && !res_bucket.is_empty() {
+            sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                res_bucket,
+                rng,
+                4,
+            );
+            break;
+        }
+    }
+
+    // Matching Nation/Faction Resonance (>= 2 chars sharing tag)
+    for (fi, &fbit) in RESONANCE_FACTION_TAGS.iter().enumerate() {
+        if !cat.faction_res[fi].is_empty()
+            && team_tags.iter().filter(|&&t| (t & fbit) != 0).count() >= 2
+        {
+            sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                &cat.faction_res[fi],
+                rng,
+                2,
+            );
+        }
+    }
+
+    // Team-legal Talents (handles dual-talent Hexenzirkel chars cleanly)
+    let mut talent_added = 0usize;
+    let start_slot = rng.next_bound(3);
+    for off in 0..3usize {
+        if talent_added >= want_talents || len >= 30 - rare_slots {
+            break;
+        }
+        let ci = char_idxs[(start_slot + off) % 3];
+        let tb = &cat.talents_by_char_idx[ci];
+        if !tb.is_empty() {
+            let need = (want_talents - talent_added).min(2);
+            talent_added += sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                tb,
+                rng,
+                need,
+            );
+        }
+    }
+
+    // Team-legal Weapons
+    let mut avail_wtypes = [0usize; 5];
+    let mut nw = 0usize;
+    for (wi, &wbit) in SYNTH_WEAPON_BITS.iter().enumerate() {
+        if (team_weapon_mask & wbit) != 0 && !cat.weapons_by_type[wi].is_empty() {
+            avail_wtypes[nw] = wi;
+            nw += 1;
+        }
+    }
+    let mut weapon_added = 0usize;
+    if nw > 0 {
+        let probes = want_weapons.max(2);
+        for _ in 0..probes {
+            if weapon_added >= want_weapons || len >= 30 - rare_slots {
+                break;
+            }
+            let wi = avail_wtypes[rng.next_bound(nw)];
+            let need = (want_weapons - weapon_added).min(2);
+            weapon_added += sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                &cat.weapons_by_type[wi],
+                rng,
+                need,
+            );
+        }
+    }
+
+    // Artifacts (preferring team elements, then generic)
+    let mut art_added = 0usize;
+    let ae = team_elems[rng.next_bound(3)];
+    if ae < 8 && !cat.artifacts_by_elem[ae].is_empty() && rng.next_bound(2) == 0 {
+        art_added += sample_bucket_stack(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            &cat.artifacts_by_elem[ae],
+            rng,
+            want_artifacts.min(2),
+        );
+    }
+    if art_added < want_artifacts && len < 30 - rare_slots {
+        let need = (want_artifacts - art_added).min(30 - rare_slots - len);
+        sample_bucket_stack(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            &cat.artifacts_generic,
+            rng,
+            need,
+        );
+    }
+
+    // Techniques (optional)
+    if !cat.techniques.is_empty() && rng.next_bound(3) == 0 && len < 30 - rare_slots {
+        let need = 2usize.min(30 - rare_slots - len);
+        sample_bucket_stack(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            &cat.techniques,
+            rng,
+            need,
+        );
+    }
+
+    // Food
+    if len < 30 - rare_slots {
+        let need = want_food.min(30 - rare_slots - len);
+        sample_bucket_stack(
+            &mut cards,
+            &mut len,
+            &mut has_legend,
+            &mut has_blessing,
+            &cat.foods,
+            rng,
+            need,
+        );
+    }
+
+    // Supports tuned by tier curve
+    if len < 30 - rare_slots {
+        let need = want_sup.min(30 - rare_slots - len);
+        match tier {
+            SynthTier::Tempo => {
+                let got = sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.supports_low,
+                    rng,
+                    need,
+                );
+                if got < need {
+                    sample_bucket_stack(
+                        &mut cards,
+                        &mut len,
+                        &mut has_legend,
+                        &mut has_blessing,
+                        &cat.supports_all,
+                        rng,
+                        need - got,
+                    );
+                }
+            }
+            SynthTier::Control => {
+                let hi_need = (need * 2) / 3;
+                let got = sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.supports_high,
+                    rng,
+                    hi_need,
+                );
+                if got < need {
+                    sample_bucket_stack(
+                        &mut cards,
+                        &mut len,
+                        &mut has_legend,
+                        &mut has_blessing,
+                        &cat.supports_low,
+                        rng,
+                        need - got,
+                    );
+                }
+            }
+            SynthTier::Midrange | SynthTier::Brew => {
+                sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.supports_all,
+                    rng,
+                    need,
+                );
+            }
+        }
+    }
+
+    // Events tuned by tier curve up to `30 - rare_slots`
+    if len < 30 - rare_slots {
+        let need = (30 - rare_slots) - len;
+        match tier {
+            SynthTier::Tempo => {
+                let got = sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.events_low,
+                    rng,
+                    need,
+                );
+                if got < need {
+                    sample_bucket_stack(
+                        &mut cards,
+                        &mut len,
+                        &mut has_legend,
+                        &mut has_blessing,
+                        &cat.events_all,
+                        rng,
+                        need - got,
+                    );
+                }
+            }
+            SynthTier::Control => {
+                let hi_need = need / 2;
+                let got = sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.events_high,
+                    rng,
+                    hi_need,
+                );
+                if got < need {
+                    sample_bucket_stack(
+                        &mut cards,
+                        &mut len,
+                        &mut has_legend,
+                        &mut has_blessing,
+                        &cat.events_low,
+                        rng,
+                        need - got,
+                    );
+                }
+            }
+            SynthTier::Midrange | SynthTier::Brew => {
+                sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.events_all,
+                    rng,
+                    need,
+                );
+            }
+        }
+    }
+
+    // 10% uniform rare-card exploration (guarantees positive mass across all 493 obtainable cards)
+    let mut explore_tries = 0usize;
+    while len < 30 && explore_tries < 24 {
+        explore_tries += 1;
+        let pick = rng.next_bound(100);
+        if pick < 75 {
+            sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                &cat.all_generic_cards,
+                rng,
+                1,
+            );
+        } else if pick < 85 && nw > 0 {
+            let wi = avail_wtypes[rng.next_bound(nw)];
+            sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                &cat.weapons_by_type[wi],
+                rng,
+                1,
+            );
+        } else if pick < 92 {
+            let ci = char_idxs[rng.next_bound(3)];
+            sample_bucket_stack(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                &cat.talents_by_char_idx[ci],
+                rng,
+                1,
+            );
+        } else if pick < 96 {
+            let el = team_elems[rng.next_bound(3)];
+            if el < 8 {
+                sample_bucket_stack(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    &cat.artifacts_by_elem[el],
+                    rng,
+                    1,
+                );
+            }
+        } else if !has_legend && !cat.legends.is_empty() && rng.next_bound(2) == 0 {
+            let lid = cat.legends[rng.next_bound(cat.legends.len())];
+            push_stack_copies(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                lid,
+                1,
+                true,
+                false,
+            );
+        } else if !has_blessing && !cat.blessings.is_empty() {
+            let bid = cat.blessings[rng.next_bound(cat.blessings.len())];
+            push_stack_copies(
+                &mut cards,
+                &mut len,
+                &mut has_legend,
+                &mut has_blessing,
+                bid,
+                1,
+                false,
+                true,
+            );
+        }
+    }
+
+    // Deterministic overflow fill guaranteeing exactly 30 legal cards.
+    if len < 30 {
+        for bucket in [&cat.events_all, &cat.supports_all, &cat.all_generic_cards] {
+            for &cid in bucket {
+                if len >= 30 {
+                    break;
+                }
+                push_stack_copies(
+                    &mut cards,
+                    &mut len,
+                    &mut has_legend,
+                    &mut has_blessing,
+                    cid,
+                    2,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
+
+    debug_assert_eq!(len, 30, "generate_synth_deck_v2 failed to reach 30 cards");
+    debug_assert!(
+        verify_deck_strict(&REGISTRY_V2, &characters, &cards).is_ok(),
+        "generate_synth_deck_v2 failed verify_deck_strict: {:?}",
+        verify_deck_strict(&REGISTRY_V2, &characters, &cards)
+    );
+    (characters, cards)
+}
+
 /// Mutate an existing legal deck by swapping 4–8 card slots with legal same-category / similar-cost
 /// replacements from `reg`, guaranteeing the resulting deck passes `verify_deck(reg, &mutated)`.
 pub fn mutate_deck(
     reg: &RegistryV2,
     base_deck: &OwnedDeckSpec,
     rng: &mut MinStdRng,
+) -> OwnedDeckSpec {
+    mutate_deck_tech(reg, base_deck, rng, 4, 8)
+}
+
+/// Mutate an existing legal deck by swapping `[min_swaps, max_swaps]` card slots with legal
+/// same-category / similar-cost tech replacements while enforcing global legend/blessing caps.
+pub fn mutate_deck_tech(
+    reg: &RegistryV2,
+    base_deck: &OwnedDeckSpec,
+    rng: &mut MinStdRng,
+    min_swaps: usize,
+    max_swaps: usize,
 ) -> OwnedDeckSpec {
     let team = TeamProfile::from_characters(reg, base_deck.characters);
     let mut cards = base_deck.cards;
@@ -1036,7 +1930,9 @@ pub fn mutate_deck(
         .filter(|ed| team.is_card_legal(ed))
         .collect();
 
-    let target_swaps = 4 + rng.next_bound(5);
+    let lo = min_swaps.min(30);
+    let hi = max_swaps.clamp(lo, 30);
+    let target_swaps = lo + rng.next_bound(hi - lo + 1);
     let mut slot_order: [usize; 30] = std::array::from_fn(|i| i);
     rng.shuffle(&mut slot_order);
 
@@ -1346,6 +2242,90 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn synth_catalog_covers_all_149_chars_and_all_493_obtainable_cards() {
+        use std::collections::BTreeSet;
+        let cat = &*SYNTH_CATALOG;
+        assert_eq!(cat.chars.len(), 149, "expected 149 verified chars");
+
+        let dual_talent_chars = cat
+            .talents_by_char_idx
+            .iter()
+            .filter(|v| v.len() >= 2)
+            .count();
+        assert!(
+            dual_talent_chars >= 9,
+            "expected >= 9 dual-talent Hexenzirkel chars, got {dual_talent_chars}"
+        );
+
+        let mut covered = BTreeSet::new();
+        for tb in &cat.talents_by_char_idx {
+            covered.extend(tb.iter().copied());
+        }
+        covered.extend(cat.blessings.iter().copied());
+        covered.extend(cat.legends.iter().copied());
+        for b in &cat.elem_res {
+            covered.extend(b.iter().copied());
+        }
+        for b in &cat.faction_res {
+            covered.extend(b.iter().copied());
+        }
+        for b in &cat.weapons_by_type {
+            covered.extend(b.iter().copied());
+        }
+        for b in &cat.artifacts_by_elem {
+            covered.extend(b.iter().copied());
+        }
+        covered.extend(cat.artifacts_generic.iter().copied());
+        covered.extend(cat.techniques.iter().copied());
+        covered.extend(cat.foods.iter().copied());
+        covered.extend(cat.supports_all.iter().copied());
+        covered.extend(cat.events_all.iter().copied());
+        covered.extend(cat.all_generic_cards.iter().copied());
+
+        let expected: BTreeSet<OfficialId> = REGISTRY_V2
+            .entities
+            .iter()
+            .filter(|ed| is_obtainable_action_card(ed))
+            .map(|ed| ed.official_id)
+            .collect();
+        assert_eq!(expected.len(), 493, "expected 493 obtainable action cards");
+        let missing: Vec<_> = expected.difference(&covered).copied().collect();
+        let extra: Vec<_> = covered.difference(&expected).copied().collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "SYNTH_CATALOG mismatch: missing={missing:?} extra={extra:?}"
+        );
+    }
+
+    #[test]
+    fn generate_synth_deck_v2_and_mutate_deck_tech_pass_verify_deck_strict() {
+        let mut rng = MinStdRng::new(2026_1225);
+        for tier in [
+            SynthTier::Tempo,
+            SynthTier::Midrange,
+            SynthTier::Control,
+            SynthTier::Brew,
+        ] {
+            for k in 0..50 {
+                let (chars, cards) = generate_synth_deck_v2(&mut rng, tier);
+                verify_deck_strict(&REGISTRY_V2, &chars, &cards).unwrap_or_else(|e| {
+                    panic!("SynthDeckV2 tier={tier:?} sample={k} invalid: {e}")
+                });
+            }
+        }
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        for d in &pool.decks {
+            if verify_deck_strict(&REGISTRY_V2, &d.characters, &d.cards).is_err() {
+                continue;
+            }
+            let m = mutate_deck_tech(&REGISTRY_V2, d, &mut rng, 2, 4);
+            verify_deck_strict(&REGISTRY_V2, &m.characters, &m.cards)
+                .unwrap_or_else(|e| panic!("mutate_deck_tech(2,4) failed on `{}`: {e}", d.name));
         }
     }
 }

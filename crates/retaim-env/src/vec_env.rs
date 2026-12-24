@@ -11,17 +11,20 @@
 use rayon::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
-use retaim_core::deck_pool::{DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck};
+use retaim_core::deck_pool::{
+    DeckPool, OwnedDeckSpec, SynthTier, VERIFIED_CHAR_IDS, generate_synergy_deck,
+    generate_synth_deck_v2, mutate_deck, mutate_deck_tech,
+};
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, OPP_DECK_TOK_IDX,
-    OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_observation_f32_mask_with_bits,
-    encode_opp_hand_ids,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, MY_DECK_SLOTS, NUM_ENTITY_TOKENS,
+    OPP_DECK_TOK_IDX, OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_my_deck_ids,
+    encode_observation_f32_mask_with_bits, encode_opp_hand_ids,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::generated::hooks::{DEFAULT_FAST_OP_NUMS, FAST_OP_NUMS_LEN, FastOpNums};
-use retaim_core::v2::state::{GameConfigV2, GameStateV2};
+use retaim_core::v2::state::{GameConfigV2, GameStateV2, WaitingV2};
 
 /// Convert an IEEE-754 `f32` to `bfloat16` bits using round-to-nearest-even (preserving quiet NaN).
 #[inline]
@@ -82,6 +85,151 @@ pub struct EnvStepSlices<'a> {
     pub finished_hp_diff_p0: &'a mut [i16],
     pub finished_char_alive_bits: &'a mut [u8],
     pub opp_hand_ids: Option<&'a mut [i32]>,
+    pub my_deck_ids: Option<&'a mut [i32]>,
+    pub cur_nrs_packed: Option<&'a mut [u32]>,
+    pub finished_first_ko_who: Option<&'a mut [u8]>,
+    pub finished_first_ko_round: Option<&'a mut [u8]>,
+    pub finished_slice_id: Option<&'a mut [u8]>,
+}
+
+/// 4-slice balanced v9 curriculum configuration (`Sharp`, `SynthDeckV2`, `Universal quantile`, `Focus/Cross`).
+#[derive(Clone, Debug)]
+pub struct V9CurriculumConfig {
+    sharp_pool: DeckPool,
+    quantile_bands: [Vec<usize>; 4],
+    band_cum_weights: [Vec<f32>; 4],
+    band_total_weights: [f32; 4],
+    slice_cdf: [f32; 4],
+}
+
+impl V9CurriculumConfig {
+    pub fn build(deck_pool: &DeckPool, sharp_pool: DeckPool, slice_probs: [f32; 4]) -> Self {
+        let mut probs = slice_probs;
+        let sum: f32 = probs.iter().copied().sum();
+        if !sum.is_finite() || sum <= 0.0 {
+            probs = [0.25, 0.20, 0.40, 0.15];
+        }
+        let norm = probs.iter().copied().sum::<f32>().max(1e-6);
+        let mut slice_cdf = [0.0f32; 4];
+        let mut acc = 0.0f32;
+        for (i, &p) in probs.iter().enumerate() {
+            acc += p / norm;
+            slice_cdf[i] = acc;
+        }
+        slice_cdf[3] = 1.0;
+
+        let n = deck_pool.decks.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_unstable_by(|&a, &b| {
+            let wa = deck_pool.decks[a].weight;
+            let wb = deck_pool.decks[b].weight;
+            let fa = if wa.is_finite() { wa } else { 1.0 };
+            let fb = if wb.is_finite() { wb } else { 1.0 };
+            fa.total_cmp(&fb)
+        });
+
+        let mut quantile_bands: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
+        if n < 4 {
+            for band in &mut quantile_bands {
+                band.extend_from_slice(&order);
+            }
+        } else {
+            for (b, band) in quantile_bands.iter_mut().enumerate() {
+                let start = (b * n) / 4;
+                let end = ((b + 1) * n) / 4;
+                band.extend_from_slice(&order[start..end]);
+            }
+        }
+
+        let mut band_cum_weights: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::new());
+        let mut band_total_weights = [0.0f32; 4];
+        for b in 0..4usize {
+            let mut bacc = 0.0f32;
+            band_cum_weights[b].reserve(quantile_bands[b].len());
+            for &idx in &quantile_bands[b] {
+                let raw_w = deck_pool.decks[idx].weight;
+                let w = if raw_w.is_finite() {
+                    raw_w.max(0.01)
+                } else {
+                    1.0
+                };
+                bacc += w;
+                band_cum_weights[b].push(bacc);
+            }
+            band_total_weights[b] = bacc;
+        }
+
+        Self {
+            sharp_pool,
+            quantile_bands,
+            band_cum_weights,
+            band_total_weights,
+            slice_cdf,
+        }
+    }
+
+    #[inline]
+    fn sample_band<'a>(
+        &self,
+        pool: &'a DeckPool,
+        band: usize,
+        rng: &mut MinStdRng,
+    ) -> &'a OwnedDeckSpec {
+        let b = band.min(3);
+        let indices = &self.quantile_bands[b];
+        if indices.is_empty() {
+            return pool.sample(rng);
+        }
+        let u = (rng.next_u32() as f32 / 2_147_483_647.0) * self.band_total_weights[b];
+        let pos = self.band_cum_weights[b]
+            .partition_point(|&w| w < u)
+            .min(indices.len() - 1);
+        &pool.decks[indices[pos]]
+    }
+}
+
+/// Snapshot captured before stepping for idle-CPU 9-ply lethal mining.
+pub struct LethalCandidate {
+    pub game: Box<GameV2>,
+    pub legal_bits: u128,
+    pub model_argmax: i32,
+}
+
+/// Pack compact non-terminal resource state (`NRS`) telemetry into 32 bits:
+/// `p0_en:4 | p1_en:4 | p0_hand:4 | p1_hand:4 | p0_board:4 | p1_board:4 | cur_phase:4 | ko_bits:2`.
+#[inline]
+pub fn pack_nrs_u32(state: &GameStateV2, first_ko_who: u8) -> u32 {
+    let p_en = |p: usize| -> u32 {
+        let sum: i32 = state.players[p]
+            .characters
+            .iter()
+            .map(|c| c.energy.clamp(0, 15))
+            .sum();
+        sum.clamp(0, 15) as u32
+    };
+    let p0_en = p_en(0);
+    let p1_en = p_en(1);
+    let p0_hand = state.players[0].hands.len().min(15) as u32;
+    let p1_hand = state.players[1].hands.len().min(15) as u32;
+    let p0_board =
+        (state.players[0].summons.len() + state.players[0].supports.len()).min(15) as u32;
+    let p1_board =
+        (state.players[1].summons.len() + state.players[1].supports.len()).min(15) as u32;
+    let cur_phase = (state.phase as u32) & 0xF;
+    let ko_bits = match first_ko_who {
+        0 => 0u32,
+        1 => 1u32,
+        2 => 2u32,
+        _ => 3u32,
+    };
+    p0_en
+        | (p1_en << 4)
+        | (p0_hand << 8)
+        | (p1_hand << 12)
+        | (p0_board << 16)
+        | (p1_board << 20)
+        | (cur_phase << 24)
+        | (ko_bits << 28)
 }
 
 #[inline]
@@ -93,6 +241,54 @@ fn write_opp_hand_range(envs: &[EnvSlot], out: &mut [i32]) {
             let arr: &mut [i32; OPP_HAND_SLOTS] = dst.try_into().unwrap();
             encode_opp_hand_ids(&slot.game, arr);
         });
+}
+
+#[inline]
+fn write_v9_optional_slices(envs: &[EnvSlot], out: &mut EnvStepSlices<'_>, include_finished: bool) {
+    if let Some(md) = out.my_deck_ids.as_deref_mut() {
+        debug_assert_eq!(md.len(), envs.len() * MY_DECK_SLOTS);
+        envs.par_iter()
+            .zip(md.par_chunks_exact_mut(MY_DECK_SLOTS))
+            .for_each(|(slot, dst)| {
+                let arr: &mut [i32; MY_DECK_SLOTS] = dst.try_into().unwrap();
+                encode_my_deck_ids(&slot.game, arr);
+            });
+    }
+    if let Some(nrs) = out.cur_nrs_packed.as_deref_mut() {
+        debug_assert_eq!(nrs.len(), envs.len());
+        envs.par_iter()
+            .zip(nrs.par_iter_mut())
+            .for_each(|(slot, dst)| {
+                *dst = pack_nrs_u32(&slot.game.state, slot.first_ko_who);
+            });
+    }
+    if include_finished {
+        if let Some(fk) = out.finished_first_ko_who.as_deref_mut() {
+            for (slot, dst) in envs.iter().zip(fk.iter_mut()) {
+                *dst = slot.last_finished_ko_who;
+            }
+        }
+        if let Some(fr) = out.finished_first_ko_round.as_deref_mut() {
+            for (slot, dst) in envs.iter().zip(fr.iter_mut()) {
+                *dst = slot.last_finished_ko_round;
+            }
+        }
+        if let Some(fs) = out.finished_slice_id.as_deref_mut() {
+            for (slot, dst) in envs.iter().zip(fs.iter_mut()) {
+                *dst = slot.last_finished_slice_id;
+            }
+        }
+    } else {
+        if let Some(fk) = out.finished_first_ko_who.as_deref_mut() {
+            fk.fill(255);
+        }
+        if let Some(fr) = out.finished_first_ko_round.as_deref_mut() {
+            fr.fill(0);
+        }
+        if let Some(fs) = out.finished_slice_id.as_deref_mut() {
+            fs.fill(255);
+        }
+    }
 }
 
 pub struct StepBatchOut {
@@ -183,6 +379,12 @@ struct EnvSlot {
     matchup_idx: usize,
     legal_bits: u128,
     focus_seat: u8,
+    slice_id: u8,
+    first_ko_who: u8,
+    first_ko_round: u8,
+    last_finished_ko_who: u8,
+    last_finished_ko_round: u8,
+    last_finished_slice_id: u8,
 }
 
 impl EnvSlot {
@@ -211,9 +413,46 @@ impl EnvSlot {
             matchup_idx,
             legal_bits,
             focus_seat,
+            slice_id: 255,
+            first_ko_who: 255,
+            first_ko_round: 0,
+            last_finished_ko_who: 255,
+            last_finished_ko_round: 0,
+            last_finished_slice_id: 255,
         }
     }
 
+    #[inline]
+    fn update_first_ko(&mut self) {
+        if self.first_ko_who != 255 {
+            return;
+        }
+        let p0_ko = self.game.state.players[0]
+            .characters
+            .iter()
+            .any(|c| !c.alive);
+        let p1_ko = self.game.state.players[1]
+            .characters
+            .iter()
+            .any(|c| !c.alive);
+        match (p0_ko, p1_ko) {
+            (true, false) => {
+                self.first_ko_who = 0;
+                self.first_ko_round = self.game.state.round.min(255) as u8;
+            }
+            (false, true) => {
+                self.first_ko_who = 1;
+                self.first_ko_round = self.game.state.round.min(255) as u8;
+            }
+            (true, true) => {
+                self.first_ko_who = 2;
+                self.first_ko_round = self.game.state.round.min(255) as u8;
+            }
+            (false, false) => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn reset(
         &mut self,
         nums: &FastOpNums,
@@ -222,20 +461,29 @@ impl EnvSlot {
         mutate_ratio: f32,
         focus_pool: Option<&DeckPool>,
         focus_ratio: f32,
+        v9_cfg: Option<&V9CurriculumConfig>,
     ) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        let (game, focus_seat) = spawn_match(
-            self.seed_counter,
-            self.matchup_idx,
-            pool,
-            mix_random,
-            mutate_ratio,
-            focus_pool,
-            focus_ratio,
-        );
+        let (game, focus_seat, slice_id) = if let Some(cfg) = v9_cfg {
+            spawn_match_v9(self.seed_counter, self.matchup_idx, pool, focus_pool, cfg)
+        } else {
+            let (g, fs) = spawn_match(
+                self.seed_counter,
+                self.matchup_idx,
+                pool,
+                mix_random,
+                mutate_ratio,
+                focus_pool,
+                focus_ratio,
+            );
+            (g, fs, 255)
+        };
         self.game = game;
         self.focus_seat = focus_seat;
+        self.slice_id = slice_id;
+        self.first_ko_who = 255;
+        self.first_ko_round = 0;
         self.legal_bits = advance_forced_states_with_nums(&mut self.game, nums);
     }
 }
@@ -338,6 +586,104 @@ fn spawn_match(
     )
     .expect("valid deck pool");
     (game, focus_seat)
+}
+
+#[inline]
+fn spawn_match_v9(
+    seed: u32,
+    matchup_idx: usize,
+    pool: &DeckPool,
+    focus_pool: Option<&DeckPool>,
+    cfg: &V9CurriculumConfig,
+) -> (GameV2, u8, u8) {
+    let mut rng = MinStdRng::new(clamp_minstd_seed(
+        seed.wrapping_mul(1_664_525)
+            .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223)),
+    ));
+    let u = rng.next_u32() as f32 / 2_147_483_647.0;
+    let slice_id = if u < cfg.slice_cdf[0] {
+        0u8
+    } else if u < cfg.slice_cdf[1] {
+        1u8
+    } else if u < cfg.slice_cdf[2] {
+        2u8
+    } else {
+        3u8
+    };
+
+    let (c0, k0, c1, k1, focus_seat) = match slice_id {
+        0 => {
+            // Slice 0: Sharp-vs-Sharp (50% clean / 50% mutate_deck_tech(2..4))
+            let sample_sharp = |r: &mut MinStdRng| {
+                let d = cfg.sharp_pool.sample(r);
+                if (r.next_u32() & 1) == 0 {
+                    (d.characters, d.cards)
+                } else {
+                    let m = mutate_deck_tech(&REGISTRY_V2, d, r, 2, 4);
+                    (m.characters, m.cards)
+                }
+            };
+            let (a_c, a_k) = sample_sharp(&mut rng);
+            let (b_c, b_k) = sample_sharp(&mut rng);
+            (a_c, a_k, b_c, b_k, 255)
+        }
+        1 => {
+            // Slice 1: SynthDeckV2-vs-SynthDeckV2 same tier (25% exact-30 mirror, 75% intra-tier)
+            let tier = match rng.next_bound(4) {
+                0 => SynthTier::Tempo,
+                1 => SynthTier::Midrange,
+                2 => SynthTier::Control,
+                _ => SynthTier::Brew,
+            };
+            let (a_c, a_k) = generate_synth_deck_v2(&mut rng, tier);
+            if rng.next_bound(4) == 0 {
+                (a_c, a_k, a_c, a_k, 255)
+            } else {
+                let (b_c, b_k) = generate_synth_deck_v2(&mut rng, tier);
+                (a_c, a_k, b_c, b_k, 255)
+            }
+        }
+        2 => {
+            // Slice 2: Universal same weight-quantile band
+            let band = rng.next_bound(4);
+            let da = cfg.sample_band(pool, band, &mut rng);
+            let db = cfg.sample_band(pool, band, &mut rng);
+            (da.characters, da.cards, db.characters, db.cards, 255)
+        }
+        _ => {
+            // Slice 3: Focus/Cross
+            if let Some(fp) = focus_pool {
+                let fs = (rng.next_u32() & 1) as u8;
+                let fd = fp.sample(&mut rng);
+                let od = pool.sample(&mut rng);
+                if fs == 0 {
+                    (fd.characters, fd.cards, od.characters, od.cards, 0)
+                } else {
+                    (od.characters, od.cards, fd.characters, fd.cards, 1)
+                }
+            } else {
+                let sd = cfg.sharp_pool.sample(&mut rng);
+                let od = pool.sample(&mut rng);
+                if (rng.next_u32() & 1) == 0 {
+                    (sd.characters, sd.cards, od.characters, od.cards, 255)
+                } else {
+                    (od.characters, od.cards, sd.characters, sd.cards, 255)
+                }
+            }
+        }
+    };
+
+    let game = GameV2::new_game(
+        &REGISTRY_V2,
+        c0,
+        &k0,
+        c1,
+        &k1,
+        GameConfigV2::default(),
+        clamp_minstd_seed(seed),
+    )
+    .expect("valid v9 curriculum deck");
+    (game, focus_seat, slice_id)
 }
 
 #[inline]
@@ -559,6 +905,9 @@ pub struct RustBatchEnv {
     focus_pool: Option<DeckPool>,
     focus_ratio: f32,
     fast_op_nums: Box<FastOpNums>,
+    v9_curriculum: Option<V9CurriculumConfig>,
+    lethal_capture_cap: usize,
+    lethal_ring: Vec<LethalCandidate>,
 }
 
 impl RustBatchEnv {
@@ -610,6 +959,9 @@ impl RustBatchEnv {
             focus_pool,
             focus_ratio: f_ratio,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            v9_curriculum: None,
+            lethal_capture_cap: 0,
+            lethal_ring: Vec::new(),
         }
     }
 
@@ -661,6 +1013,9 @@ impl RustBatchEnv {
             focus_pool: None,
             focus_ratio: 0.0,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            v9_curriculum: None,
+            lethal_capture_cap: 0,
+            lethal_ring: Vec::new(),
         }
     }
 
@@ -707,6 +1062,12 @@ impl RustBatchEnv {
                     matchup_idx: pair_id,
                     legal_bits,
                     focus_seat: model_seat,
+                    slice_id: 255,
+                    first_ko_who: 255,
+                    first_ko_round: 0,
+                    last_finished_ko_who: 255,
+                    last_finished_ko_round: 0,
+                    last_finished_slice_id: 255,
                 }
             })
             .collect();
@@ -720,6 +1081,9 @@ impl RustBatchEnv {
             focus_pool: Some(focus_pool.clone()),
             focus_ratio: 1.0,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            v9_curriculum: None,
+            lethal_capture_cap: 0,
+            lethal_ring: Vec::new(),
         }
     }
 
@@ -736,6 +1100,40 @@ impl RustBatchEnv {
     #[inline]
     pub fn set_mutate_ratio(&mut self, mutate_ratio: f32) {
         self.mutate_ratio = mutate_ratio.clamp(0.0, 1.0);
+    }
+
+    /// Enable the 4-slice balanced v9 curriculum and immediately re-spawn all slots under it.
+    pub fn configure_v9_curriculum(
+        &mut self,
+        sharp_pool: Option<DeckPool>,
+        slice_probs: Option<[f32; 4]>,
+    ) {
+        let sp = sharp_pool.unwrap_or_else(DeckPool::builtin_meta);
+        let probs = slice_probs.unwrap_or([0.25, 0.20, 0.40, 0.15]);
+        let cfg = V9CurriculumConfig::build(&self.deck_pool, sp, probs);
+        let pool = &self.deck_pool;
+        let mix = self.mix_random;
+        let mutate = self.mutate_ratio;
+        let focus_pool = self.focus_pool.as_ref();
+        let focus_ratio = self.focus_ratio;
+        let nums = &*self.fast_op_nums;
+        self.envs.par_iter_mut().for_each(|slot| {
+            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, Some(&cfg));
+        });
+        self.v9_curriculum = Some(cfg);
+    }
+
+    /// Configure opt-in capture ring capacity for idle-CPU 9-ply lethal mining (`0` disables & clears).
+    pub fn enable_lethal_capture(&mut self, cap: usize) {
+        self.lethal_capture_cap = cap;
+        if cap == 0 {
+            self.lethal_ring.clear();
+        }
+    }
+
+    /// Drain all captured lethal-mining candidates since the previous call.
+    pub fn take_lethal_candidates(&mut self) -> Vec<LethalCandidate> {
+        std::mem::take(&mut self.lethal_ring)
     }
 
     /// Replace the lifted `FastOpNums` scalar override table and refresh all slots' `legal_bits`.
@@ -871,6 +1269,7 @@ impl RustBatchEnv {
         if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
             write_opp_hand_range(&self.envs, oh);
         }
+        write_v9_optional_slices(&self.envs, out, false);
     }
 
     /// Reset a sub-range of environments directly into caller-owned slices (zero heap alloc,
@@ -894,7 +1293,9 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
+        let v9_cfg = self.v9_curriculum.as_ref();
 
+        let range_fin = range.clone();
         let mut range_c = range.clone();
         match &mut out.obs {
             ObsOutSlices::Bf16 {
@@ -923,7 +1324,7 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
+                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -958,7 +1359,7 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
+                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -972,6 +1373,7 @@ impl RustBatchEnv {
             let r = core::mem::take(&mut range_c);
             write_opp_hand_range(&self.envs[r], oh);
         }
+        write_v9_optional_slices(&self.envs[range_fin], out, false);
     }
 
     /// Step a sub-range of environments directly into caller-owned slices (zero heap alloc,
@@ -982,9 +1384,56 @@ impl RustBatchEnv {
         actions: &[usize],
         out: &mut EnvStepSlices<'_>,
     ) {
+        self.step_range_into_slices_with_argmax(range, actions, None, out);
+    }
+
+    /// Step a sub-range of environments into caller-owned slices, optionally capturing promising
+    /// late-game decision states alongside `model_argmax` for idle-CPU 9-ply lethal mining.
+    pub fn step_range_into_slices_with_argmax(
+        &mut self,
+        range: std::ops::Range<usize>,
+        actions: &[usize],
+        model_argmax: Option<&[i32]>,
+        out: &mut EnvStepSlices<'_>,
+    ) {
         assert_eq!(actions.len(), range.len());
         assert_eq!(out.next_actors.len(), range.len());
+        if let Some(am) = model_argmax {
+            assert_eq!(am.len(), range.len());
+        }
+        if self.lethal_capture_cap > 0 && self.lethal_ring.len() < self.lethal_capture_cap {
+            for (i, slot) in self.envs[range.clone()].iter().enumerate() {
+                if self.lethal_ring.len() >= self.lethal_capture_cap {
+                    break;
+                }
+                if !matches!(slot.game.state.waiting, WaitingV2::Action { .. })
+                    || slot.legal_bits.count_ones() < 2
+                    || slot.game.state.round < 2
+                {
+                    continue;
+                }
+                let actor = slot.game.state.current_actor().unwrap_or(0) & 1;
+                let opp = usize::from(actor ^ 1);
+                let mut opp_alive = 0usize;
+                let mut opp_total_hp = 0i32;
+                for ch in &slot.game.state.players[opp].characters {
+                    if ch.alive {
+                        opp_alive += 1;
+                        opp_total_hp += ch.hp.max(0);
+                    }
+                }
+                if opp_alive == 1 || opp_total_hp <= 14 {
+                    let am = model_argmax.map_or(actions[i] as i32, |s| s[i]);
+                    self.lethal_ring.push(LethalCandidate {
+                        game: Box::new(slot.game),
+                        legal_bits: slot.legal_bits,
+                        model_argmax: am,
+                    });
+                }
+            }
+        }
         let oh_range = range.clone();
+        let fin_range = range.clone();
         let shaping = self.hp_shaping;
         let gamma = self.gamma;
         let pool = &self.deck_pool;
@@ -993,6 +1442,7 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
+        let v9_cfg = self.v9_curriculum.as_ref();
 
         let step_logic = |slot: &mut EnvSlot,
                           act_idx: usize,
@@ -1038,6 +1488,7 @@ impl RustBatchEnv {
             } else {
                 slot.legal_bits = 0;
             }
+            slot.update_first_ko();
 
             if outcome.terminal {
                 *done = 1;
@@ -1046,6 +1497,9 @@ impl RustBatchEnv {
                 *fin_focus = slot.focus_seat;
                 *fhp = calc_hp_diff(&slot.game.state)[0];
                 *fal = calc_char_alive_bits(&slot.game.state);
+                slot.last_finished_ko_who = slot.first_ko_who;
+                slot.last_finished_ko_round = slot.first_ko_round;
+                slot.last_finished_slice_id = slot.slice_id;
                 let term_r = if outcome.winner == actor {
                     1.0
                 } else if outcome.winner == (actor ^ 1) {
@@ -1054,7 +1508,7 @@ impl RustBatchEnv {
                     0.0
                 };
                 *rew = term_r - phi_t;
-                slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
+                slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
             } else {
                 let f_t = if shaping != 0.0 {
                     let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -1071,6 +1525,9 @@ impl RustBatchEnv {
                 *fin_focus = 255;
                 *fhp = 0;
                 *fal = 0;
+                slot.last_finished_ko_who = 255;
+                slot.last_finished_ko_round = 0;
+                slot.last_finished_slice_id = 255;
                 *rew = f_t;
             }
 
@@ -1253,6 +1710,7 @@ impl RustBatchEnv {
         if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
             write_opp_hand_range(&self.envs[oh_range], oh);
         }
+        write_v9_optional_slices(&self.envs[fin_range], out, true);
     }
 
     /// Encode current state of all environments in-place without resetting (used after `paired_eval`).
@@ -1316,6 +1774,7 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
+        let v9_cfg = self.v9_curriculum.as_ref();
 
         self.envs[range]
             .par_iter_mut()
@@ -1333,7 +1792,7 @@ impl RustBatchEnv {
                     ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
                     cal,
                 )| {
-                    slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
+                    slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     *cr = slot.game.state.round;
                     *chp = calc_hp_diff(&slot.game.state)[0];
@@ -1376,6 +1835,7 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
+        let v9_cfg = self.v9_curriculum.as_ref();
 
         self.envs[range]
             .par_iter_mut()
@@ -1473,6 +1933,7 @@ impl RustBatchEnv {
                             outcome.winner = slot.game.state.winner;
                         }
                     }
+                    slot.update_first_ko();
 
                     if outcome.terminal {
                         *done = true;
@@ -1481,6 +1942,9 @@ impl RustBatchEnv {
                         *fin_focus = slot.focus_seat;
                         *fhp = calc_hp_diff(&slot.game.state)[0];
                         *fal = calc_char_alive_bits(&slot.game.state);
+                        slot.last_finished_ko_who = slot.first_ko_who;
+                        slot.last_finished_ko_round = slot.first_ko_round;
+                        slot.last_finished_slice_id = slot.slice_id;
                         let term_r = if outcome.winner == actor {
                             1.0
                         } else if outcome.winner == (actor ^ 1) {
@@ -1490,7 +1954,7 @@ impl RustBatchEnv {
                         };
                         // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
                         *rew = term_r - phi_t;
-                        slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio);
+                        slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
                     } else {
                         let f_t = if shaping != 0.0 {
                             let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -1743,6 +2207,21 @@ impl RustBatchEnv {
 
         if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
             oh.fill(0);
+        }
+        if let Some(md) = out.my_deck_ids.as_deref_mut() {
+            md.fill(0);
+        }
+        if let Some(nrs) = out.cur_nrs_packed.as_deref_mut() {
+            nrs.fill(0);
+        }
+        if let Some(fk) = out.finished_first_ko_who.as_deref_mut() {
+            fk.fill(255);
+        }
+        if let Some(fr) = out.finished_first_ko_round.as_deref_mut() {
+            fr.fill(0);
+        }
+        if let Some(fs) = out.finished_slice_id.as_deref_mut() {
+            fs.fill(255);
         }
         match &mut out.obs {
             ObsOutSlices::Bf16 {
@@ -2215,6 +2694,11 @@ mod tests {
                 finished_hp_diff_p0: &mut finished_hp_diff_p0,
                 finished_char_alive_bits: &mut finished_char_alive_bits,
                 opp_hand_ids: None,
+                my_deck_ids: None,
+                cur_nrs_packed: None,
+                finished_first_ko_who: None,
+                finished_first_ko_round: None,
+                finished_slice_id: None,
             };
             env.expand_topk_into_ptrs(num_roots, k, &actions_i64, &mut slices);
         }
@@ -2362,6 +2846,11 @@ mod tests {
                     finished_hp_diff_p0: &mut fhp_b,
                     finished_char_alive_bits: &mut fal_b,
                     opp_hand_ids: None,
+                    my_deck_ids: None,
+                    cur_nrs_packed: None,
+                    finished_first_ko_who: None,
+                    finished_first_ko_round: None,
+                    finished_slice_id: None,
                 };
                 term_env.expand_topk_into_ptrs(1, 16, &probe_acts, &mut slices);
             }
@@ -2469,6 +2958,11 @@ mod tests {
                 finished_hp_diff_p0: &mut finished_hp_diff_p0,
                 finished_char_alive_bits: &mut finished_char_alive_bits,
                 opp_hand_ids: None,
+                my_deck_ids: None,
+                cur_nrs_packed: None,
+                finished_first_ko_who: None,
+                finished_first_ko_round: None,
+                finished_slice_id: None,
             };
             env.expand_topk_determinized_into_slices(num_roots, k, &actions_i64, seed, &mut slices);
             (actor_obs, critic_priv, token_ids, dones, next_actors)
@@ -2537,6 +3031,11 @@ mod tests {
             finished_hp_diff_p0: &mut fhp,
             finished_char_alive_bits: &mut fal,
             opp_hand_ids: Some(&mut oh),
+            my_deck_ids: None,
+            cur_nrs_packed: None,
+            finished_first_ko_who: None,
+            finished_first_ko_round: None,
+            finished_slice_id: None,
         };
         env.reset_range_into_slices(0..n, &mut slices);
         assert!(
@@ -2584,5 +3083,137 @@ mod tests {
             assert_ne!(r.raw_state() % 2_147_483_647, 0);
             assert_ne!(r.step(), 0);
         }
+    }
+
+    #[test]
+    fn v9_curriculum_nrs_my_deck_ids_and_lethal_capture_work() {
+        let n = 64usize;
+        let mut env = RustBatchEnv::with_decks(n, 2026_1225, 0.0, DeckPool::builtin_v73(), 0.0);
+        env.configure_v9_curriculum(None, Some([0.25, 0.20, 0.40, 0.15]));
+        let mut seen_slices = [0usize; 4];
+        for slot in &env.envs {
+            assert!(slot.slice_id < 4, "unexpected slice_id {}", slot.slice_id);
+            seen_slices[slot.slice_id as usize] += 1;
+        }
+        assert!(
+            seen_slices.iter().all(|&c| c > 0),
+            "expected all 4 slices in 64 envs, got {seen_slices:?}"
+        );
+
+        let mut a = vec![0.0f32; n * ACTOR_OBS_DIM];
+        let mut c = vec![0.0f32; n * PRIVILEGED_DIM];
+        let mut t = vec![0i32; n * NUM_ENTITY_TOKENS];
+        let mut eq = vec![0i32; n * CHAR_EQUIP_SLOTS];
+        let mut m = vec![0.0f32; n * ACTION_SPACE_SIZE];
+        let mut na = vec![0u8; n];
+        let mut rew = vec![0.0f32; n];
+        let mut d = vec![0u8; n];
+        let mut w = vec![255u8; n];
+        let mut fr = vec![0u16; n];
+        let mut ff = vec![255u8; n];
+        let mut cr = vec![0u16; n];
+        let mut chp = vec![0i16; n];
+        let mut cal = vec![0u8; n];
+        let mut fhp = vec![0i16; n];
+        let mut fal = vec![0u8; n];
+        let mut md = vec![-1i32; n * MY_DECK_SLOTS];
+        let mut nrs = vec![0u32; n];
+        let mut fko = vec![0u8; n];
+        let mut fkor = vec![0u8; n];
+        let mut fsid = vec![0u8; n];
+        let mut slices = EnvStepSlices {
+            obs: ObsOutSlices::F32 {
+                actor_obs: &mut a,
+                critic_priv: &mut c,
+            },
+            token_ids: &mut t,
+            char_equip_ids: &mut eq,
+            action_mask_f32: &mut m,
+            next_actors: &mut na,
+            rewards: &mut rew,
+            dones: &mut d,
+            winners: &mut w,
+            finished_rounds: &mut fr,
+            finished_focus_seat: &mut ff,
+            cur_rounds: &mut cr,
+            cur_hp_diff_p0: &mut chp,
+            cur_char_alive_bits: &mut cal,
+            finished_hp_diff_p0: &mut fhp,
+            finished_char_alive_bits: &mut fal,
+            opp_hand_ids: None,
+            my_deck_ids: Some(&mut md),
+            cur_nrs_packed: Some(&mut nrs),
+            finished_first_ko_who: Some(&mut fko),
+            finished_first_ko_round: Some(&mut fkor),
+            finished_slice_id: Some(&mut fsid),
+        };
+        env.encode_all_into_slices(&mut slices);
+        for row in slices
+            .my_deck_ids
+            .as_deref()
+            .unwrap()
+            .as_chunks::<MY_DECK_SLOTS>()
+            .0
+        {
+            assert!(row.iter().all(|&x| x > 0), "expected 30 non-zero deck IDs");
+            assert!(
+                row.windows(2).all(|win| win[0] <= win[1]),
+                "my_deck_ids must be sorted ascending"
+            );
+        }
+        assert!(
+            slices
+                .cur_nrs_packed
+                .as_deref()
+                .unwrap()
+                .iter()
+                .all(|&v| (v >> 28) == 3),
+            "initial ko_bits must be 3 (none)"
+        );
+
+        env.enable_lethal_capture(32);
+        let mut saw_ko = false;
+        let mut saw_cand = false;
+        for _ in 0..80 {
+            let acts: Vec<usize> = env
+                .envs
+                .iter()
+                .map(|s| {
+                    (3..7)
+                        .find(|&idx| ((s.legal_bits >> idx) & 1) != 0)
+                        .unwrap_or_else(|| s.legal_bits.trailing_zeros() as usize)
+                })
+                .collect();
+            let am: Vec<i32> = acts.iter().map(|&x| x as i32).collect();
+            env.step_range_into_slices_with_argmax(0..n, &acts, Some(&am), &mut slices);
+            let fsid_s = slices.finished_slice_id.as_deref().unwrap();
+            let fko_s = slices.finished_first_ko_who.as_deref().unwrap();
+            let fkor_s = slices.finished_first_ko_round.as_deref().unwrap();
+            for i in 0..n {
+                if slices.dones[i] != 0 {
+                    assert!(fsid_s[i] < 4, "finished_slice_id must be in 0..4");
+                    if fko_s[i] <= 2 && fkor_s[i] >= 1 {
+                        saw_ko = true;
+                    }
+                }
+            }
+            if !saw_cand {
+                let cands = env.take_lethal_candidates();
+                if !cands.is_empty() {
+                    saw_cand = true;
+                }
+            }
+            if saw_ko && saw_cand {
+                break;
+            }
+        }
+        assert!(
+            saw_cand,
+            "expected lethal capture ring to record candidates"
+        );
+        assert!(
+            saw_ko,
+            "expected at least one finished game with first_ko telemetry"
+        );
     }
 }

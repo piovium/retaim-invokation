@@ -4593,7 +4593,7 @@ fn iterative_deepening_lethal_dfs(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn iterative_deepening_lethal_dfs_bounded(
+pub fn iterative_deepening_lethal_dfs_bounded(
     reg: &RegistryV2,
     game: &GameV2,
     observer: u8,

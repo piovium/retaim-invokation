@@ -130,6 +130,16 @@ pub struct StepBufPtrs {
     pub finished_char_alive_bits: usize,
     #[pyo3(get, set)]
     pub opp_hand_ids: usize,
+    #[pyo3(get, set)]
+    pub my_deck_ids: usize,
+    #[pyo3(get, set)]
+    pub cur_nrs_packed: usize,
+    #[pyo3(get, set)]
+    pub finished_first_ko_who: usize,
+    #[pyo3(get, set)]
+    pub finished_first_ko_round: usize,
+    #[pyo3(get, set)]
+    pub finished_slice_id: usize,
 }
 
 #[pymethods]
@@ -156,6 +166,11 @@ impl StepBufPtrs {
         finished_hp_diff_p0,
         finished_char_alive_bits,
         opp_hand_ids = 0,
+        my_deck_ids = 0,
+        cur_nrs_packed = 0,
+        finished_first_ko_who = 0,
+        finished_first_ko_round = 0,
+        finished_slice_id = 0,
     ))]
     fn new(
         count: usize,
@@ -177,6 +192,11 @@ impl StepBufPtrs {
         finished_hp_diff_p0: usize,
         finished_char_alive_bits: usize,
         opp_hand_ids: usize,
+        my_deck_ids: usize,
+        cur_nrs_packed: usize,
+        finished_first_ko_who: usize,
+        finished_first_ko_round: usize,
+        finished_slice_id: usize,
     ) -> Self {
         Self {
             count,
@@ -198,6 +218,11 @@ impl StepBufPtrs {
             finished_hp_diff_p0,
             finished_char_alive_bits,
             opp_hand_ids,
+            my_deck_ids,
+            cur_nrs_packed,
+            finished_first_ko_who,
+            finished_first_ko_round,
+            finished_slice_id,
         }
     }
 }
@@ -222,6 +247,11 @@ struct SendPtrs {
     finished_hp_diff_p0: usize,
     finished_char_alive_bits: usize,
     opp_hand_ids: usize,
+    my_deck_ids: usize,
+    cur_nrs_packed: usize,
+    finished_first_ko_who: usize,
+    finished_first_ko_round: usize,
+    finished_slice_id: usize,
 }
 
 impl From<&StepBufPtrs> for SendPtrs {
@@ -246,6 +276,11 @@ impl From<&StepBufPtrs> for SendPtrs {
             finished_hp_diff_p0: p.finished_hp_diff_p0,
             finished_char_alive_bits: p.finished_char_alive_bits,
             opp_hand_ids: p.opp_hand_ids,
+            my_deck_ids: p.my_deck_ids,
+            cur_nrs_packed: p.cur_nrs_packed,
+            finished_first_ko_who: p.finished_first_ko_who,
+            finished_first_ko_round: p.finished_first_ko_round,
+            finished_slice_id: p.finished_slice_id,
         }
     }
 }
@@ -317,6 +352,39 @@ impl SendPtrs {
                         n * retaim_core::encoder::OPP_HAND_SLOTS,
                         "opp_hand_ids",
                     )?
+                })
+            } else {
+                None
+            },
+            my_deck_ids: if self.my_deck_ids != 0 {
+                Some(unsafe {
+                    slice_mut_from_ptr(self.my_deck_ids, n * MY_DECK_SLOTS, "my_deck_ids")?
+                })
+            } else {
+                None
+            },
+            cur_nrs_packed: if self.cur_nrs_packed != 0 {
+                Some(unsafe { slice_mut_from_ptr(self.cur_nrs_packed, n, "cur_nrs_packed")? })
+            } else {
+                None
+            },
+            finished_first_ko_who: if self.finished_first_ko_who != 0 {
+                Some(unsafe {
+                    slice_mut_from_ptr(self.finished_first_ko_who, n, "finished_first_ko_who")?
+                })
+            } else {
+                None
+            },
+            finished_first_ko_round: if self.finished_first_ko_round != 0 {
+                Some(unsafe {
+                    slice_mut_from_ptr(self.finished_first_ko_round, n, "finished_first_ko_round")?
+                })
+            } else {
+                None
+            },
+            finished_slice_id: if self.finished_slice_id != 0 {
+                Some(unsafe {
+                    slice_mut_from_ptr(self.finished_slice_id, n, "finished_slice_id")?
                 })
             } else {
                 None
@@ -441,6 +509,30 @@ impl PyBatchEnv {
         self.inner.reset_fast_op_nums();
     }
 
+    #[pyo3(signature = (sharp_decks_path = None, slice_probs = None))]
+    fn configure_v9_curriculum(
+        &mut self,
+        sharp_decks_path: Option<String>,
+        slice_probs: Option<[f32; 4]>,
+    ) -> PyResult<()> {
+        if let Some(p) = slice_probs
+            && (!p.iter().all(|x| x.is_finite() && *x >= 0.0) || p.iter().sum::<f32>() <= 0.0)
+        {
+            return Err(PyValueError::new_err(format!(
+                "invalid slice_probs {p:?}: must be finite, non-negative, and sum > 0"
+            )));
+        }
+        let sharp_pool = sharp_decks_path
+            .as_deref()
+            .map(|p| resolve_deck_pool(Some(p)));
+        self.inner.configure_v9_curriculum(sharp_pool, slice_probs);
+        Ok(())
+    }
+
+    fn enable_lethal_capture(&mut self, cap: usize) {
+        self.inner.enable_lethal_capture(cap);
+    }
+
     fn num_envs(&self) -> usize {
         self.inner.num_envs()
     }
@@ -529,6 +621,265 @@ impl PyBatchEnv {
             inner.step_range_into_slices(start..end, &actions, &mut slices);
         });
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (start, end, actions_ptr, actions_is_i64, ptrs, argmax_ptr = 0, argmax_is_i64 = false))]
+    fn step_range_into_ptrs_with_argmax(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+        actions_ptr: usize,
+        actions_is_i64: bool,
+        ptrs: &StepBufPtrs,
+        argmax_ptr: usize,
+        argmax_is_i64: bool,
+    ) -> PyResult<()> {
+        let sp = SendPtrs::from(ptrs);
+        let len = end.saturating_sub(start);
+        if end < start || end > self.inner.num_envs() || len != sp.count {
+            return Err(PyValueError::new_err(format!(
+                "invalid step_range {start}..{end} for count={} num_envs={}",
+                sp.count,
+                self.inner.num_envs()
+            )));
+        }
+        let actions: Vec<usize> = if actions_is_i64 {
+            let s: &[i64] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
+            s.iter().map(|&a| a.max(0) as usize).collect()
+        } else {
+            let s: &[i32] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
+            s.iter().map(|&a| a.max(0) as usize).collect()
+        };
+        let argmax: Option<Vec<i32>> = if argmax_ptr != 0 {
+            if argmax_is_i64 {
+                let s: &[i64] = unsafe { slice_from_ptr(argmax_ptr, len, "argmax")? };
+                Some(s.iter().map(|&a| a as i32).collect())
+            } else {
+                let s: &[i32] = unsafe { slice_from_ptr(argmax_ptr, len, "argmax")? };
+                Some(s.to_vec())
+            }
+        } else {
+            None
+        };
+        let mut slices = unsafe { sp.as_slices()? };
+        let inner = &mut self.inner;
+        py.detach(move || {
+            inner.step_range_into_slices_with_argmax(
+                start..end,
+                &actions,
+                argmax.as_deref(),
+                &mut slices,
+            );
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        max_out,
+        obs_f32_ptr,
+        tok_i32_ptr,
+        eq_i32_ptr,
+        mask_f32_ptr,
+        target_act_i32_ptr,
+        my_deck_ids_ptr = 0,
+        max_depth = 9,
+        max_nodes = 512,
+        time_cap_ms = 2,
+    ))]
+    fn mine_lethal_into_ptrs<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_out: usize,
+        obs_f32_ptr: usize,
+        tok_i32_ptr: usize,
+        eq_i32_ptr: usize,
+        mask_f32_ptr: usize,
+        target_act_i32_ptr: usize,
+        my_deck_ids_ptr: usize,
+        max_depth: usize,
+        max_nodes: usize,
+        time_cap_ms: u64,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        use rayon::prelude::*;
+        use retaim_core::REGISTRY_V2;
+        use retaim_core::action::Action;
+        use retaim_core::encoder::{encode_my_deck_ids, encode_observation_f32_mask_with_bits};
+        use retaim_core::v2::primitives::ensure_listen_masks;
+        use retaim_core::v2::state::WaitingV2;
+        use retaim_search::iterative_deepening_lethal_dfs_bounded;
+
+        let out_obs =
+            unsafe { slice_mut_from_ptr::<f32>(obs_f32_ptr, max_out * ACTOR_OBS_DIM, "obs_f32")? };
+        let out_tok = unsafe {
+            slice_mut_from_ptr::<i32>(tok_i32_ptr, max_out * NUM_ENTITY_TOKENS, "tok_i32")?
+        };
+        let out_eq = unsafe {
+            slice_mut_from_ptr::<i32>(eq_i32_ptr, max_out * CHAR_EQUIP_SLOTS, "eq_i32")?
+        };
+        let out_mask = unsafe {
+            slice_mut_from_ptr::<f32>(mask_f32_ptr, max_out * ACTION_SPACE_SIZE, "mask_f32")?
+        };
+        let out_target_act =
+            unsafe { slice_mut_from_ptr::<i32>(target_act_i32_ptr, max_out, "target_act_i32")? };
+        let out_my_deck = if my_deck_ids_ptr != 0 {
+            Some(unsafe {
+                slice_mut_from_ptr::<i32>(my_deck_ids_ptr, max_out * MY_DECK_SLOTS, "my_deck_ids")?
+            })
+        } else {
+            None
+        };
+
+        let cands = self.inner.take_lethal_candidates();
+        let candidates_seen = cands.len();
+        let eff_depth = max_depth.clamp(1, 9);
+        let eff_nodes = max_nodes.max(1);
+        let eff_time_ms = time_cap_ms.max(1);
+
+        struct MinedRow {
+            obs: [f32; ACTOR_OBS_DIM],
+            tok: [i32; NUM_ENTITY_TOKENS],
+            eq: [i32; CHAR_EQUIP_SLOTS],
+            mask: [f32; ACTION_SPACE_SIZE],
+            my_deck: [i32; MY_DECK_SLOTS],
+            target_act: i32,
+        }
+
+        let mined: Vec<MinedRow> = py.detach(move || {
+            let reg = &REGISTRY_V2;
+            cands
+                .into_par_iter()
+                .filter_map(|cand| {
+                    let actor = cand.game.state.current_actor()? & 1;
+                    let opp = usize::from(actor ^ 1);
+                    let mut stripped = *cand.game;
+                    {
+                        let p_opp = &mut stripped.state.players[opp];
+                        let mut hidden_uids =
+                            Vec::with_capacity(p_opp.hands.len() + p_opp.pile.len());
+                        for c in p_opp.hands.as_slice() {
+                            hidden_uids.push(c.uid);
+                        }
+                        for c in p_opp.pile.as_slice() {
+                            hidden_uids.push(c.uid);
+                        }
+                        let kept: Vec<_> = p_opp
+                            .attachments
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .filter(|att| !hidden_uids.contains(&att.host_uid))
+                            .collect();
+                        p_opp.attachments.clear();
+                        for att in kept {
+                            let _ = p_opp.attachments.push(att);
+                        }
+                        p_opp.hands.clear();
+                        p_opp.pile.clear();
+                        p_opp.initial_pile_defs.clear();
+                        p_opp.listen_dirty = true;
+                    }
+                    ensure_listen_masks(reg, &mut stripped.state);
+
+                    let dfs_act = iterative_deepening_lethal_dfs_bounded(
+                        reg,
+                        &stripped,
+                        actor,
+                        cand.legal_bits,
+                        None,
+                        eff_depth,
+                        eff_nodes,
+                        eff_time_ms,
+                    )?;
+                    if cand.model_argmax == dfs_act as i32 {
+                        return None;
+                    }
+                    if cand.model_argmax >= 0 {
+                        let am_u = cand.model_argmax as usize;
+                        if am_u < ACTION_SPACE_SIZE && ((cand.legal_bits >> am_u) & 1) != 0
+                            && let Some(alt_act) = Action::from_index(am_u, false)
+                        {
+                            let mut alt = stripped;
+                            alt.step_rl(reg, alt_act);
+                            if alt.state.is_terminal() && alt.state.winner == actor {
+                                return None;
+                            }
+                            if !alt.state.is_terminal()
+                                && matches!(alt.state.waiting, WaitingV2::Action { who } if who == actor)
+                                && eff_depth >= 2
+                            {
+                                let alt_bits = alt.legal_action_bits(reg);
+                                if alt_bits != 0
+                                    && iterative_deepening_lethal_dfs_bounded(
+                                        reg,
+                                        &alt,
+                                        actor,
+                                        alt_bits,
+                                        None,
+                                        (eff_depth - 1).min(8),
+                                        eff_nodes,
+                                        eff_time_ms,
+                                    )
+                                    .is_some()
+                                {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+
+                    // Encode strictly from UNSTRIPPED `cand.game` so public opp hand/pile/tenure stay exact.
+                    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+                    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+                    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+                    let mut priv_tmp = [0.0f32; PRIVILEGED_DIM];
+                    let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+                    let mut my_deck = [0i32; MY_DECK_SLOTS];
+                    encode_observation_f32_mask_with_bits(
+                        reg,
+                        &cand.game,
+                        cand.legal_bits,
+                        &mut obs,
+                        &mut tok,
+                        &mut eq,
+                        &mut priv_tmp,
+                        &mut mask,
+                    );
+                    encode_my_deck_ids(&cand.game, &mut my_deck);
+                    Some(MinedRow {
+                        obs,
+                        tok,
+                        eq,
+                        mask,
+                        my_deck,
+                        target_act: dfs_act as i32,
+                    })
+                })
+                .collect()
+        });
+
+        let mined_total = mined.len();
+        let written = mined_total.min(max_out);
+        for (i, row) in mined.iter().take(written).enumerate() {
+            out_obs[i * ACTOR_OBS_DIM..(i + 1) * ACTOR_OBS_DIM].copy_from_slice(&row.obs);
+            out_tok[i * NUM_ENTITY_TOKENS..(i + 1) * NUM_ENTITY_TOKENS].copy_from_slice(&row.tok);
+            out_eq[i * CHAR_EQUIP_SLOTS..(i + 1) * CHAR_EQUIP_SLOTS].copy_from_slice(&row.eq);
+            out_mask[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE].copy_from_slice(&row.mask);
+            out_target_act[i] = row.target_act;
+        }
+        if let Some(md_out) = out_my_deck {
+            for (i, row) in mined.iter().take(written).enumerate() {
+                md_out[i * MY_DECK_SLOTS..(i + 1) * MY_DECK_SLOTS].copy_from_slice(&row.my_deck);
+            }
+        }
+
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("candidates_seen", candidates_seen)?;
+        d.set_item("mined_total", mined_total)?;
+        d.set_item("written", written)?;
+        Ok(d)
     }
 
     #[pyo3(signature = (num_roots, k, actions_ptr, out_ptrs, determinize_seed = 0))]
