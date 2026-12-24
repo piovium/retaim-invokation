@@ -72,7 +72,7 @@ class BlindExitConfig:
     sims_per_world: int = 32
     max_considered_actions: int = 8
     c_puct: float = 1.5
-    c_scale: float = 1.25
+    c_scale: float = 5.0
     max_lethal_depth: int = 5
     anchor_opp_ratio: float = 0.50
     num_workers: int = 64
@@ -84,7 +84,7 @@ class BlindExitConfig:
     min_lr_ratio: float = 0.25
     warmup_gens: int = 1
     weight_decay: float = 1e-2
-    alpha_mc: float = 0.50
+    alpha_mc: float = 1.0
     beta_anchor: float = 0.20
     ent_coef: float = 0.004
     vf_coef: float = 0.18
@@ -92,6 +92,8 @@ class BlindExitConfig:
     ema_decay: float = 0.995
     max_abs_qv_gate: float = 0.035
     max_ece_gate: float = 0.035
+    markout_sample: int = 1024
+    keep_last: int = 3
     compile_mode: str = "default"  # "none" | "default"
     precision: str = "bf16"  # "bf16" | "f16" | "f32"
     attn_backend: str = "hybrid"
@@ -371,6 +373,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         cfg.n_heads = 4
         cfg.n_layers = 2
         cfg.ffn_mult = 2
+        cfg.markout_sample = 32
         cfg.decks = "decks/meta.toml"
 
     device = torch.device("cuda" if (torch.cuda.is_available() and not cfg.smoke) else "cpu")
@@ -643,11 +646,14 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                     d_priv = def_ready["priv"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
                     d_z = def_ready["z_mc"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
                     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                        d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
+                        d_vl, d_ow_l, d_pw_l = model.forward_value_and_win_heads(d_obs, d_tok, d_eq, d_priv)
+                    d_v_tgt = (2.0 * d_z.float() - 1.0).clamp(HL_VMIN, HL_VMAX)
+                    d_hl_tgt = hl_gauss_targets_torch(d_v_tgt)
+                    d_hl_loss = -(d_hl_tgt * F.log_softmax(d_vl.float(), dim=1)).sum(dim=1).mean()
                     d_ow_loss = F.binary_cross_entropy_with_logits(d_ow_l.float(), d_z.float())
                     d_pw_tgt = 0.5 * d_z.float() + 0.5 * torch.sigmoid(d_ow_l.detach().float())
                     d_pw_loss = F.binary_cross_entropy_with_logits(d_pw_l.float(), d_pw_tgt)
-                    d_loss = (0.5 * d_ow_loss + d_pw_loss) * cfg.vf_coef * def_w
+                    d_loss = (d_hl_loss + 0.5 * d_ow_loss + d_pw_loss) * cfg.vf_coef * def_w
                     d_loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                 opt.step()
@@ -709,7 +715,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                     num_games=cfg.eval_games,
                     seed=cfg.seed + gen + 1,
                     amp_dtype=amp_dtype,
-                    markout_sample=256 if use_cuda else 16,
+                    markout_sample=cfg.markout_sample if use_cuda else min(cfg.markout_sample, 16),
                 )
                 elos.append(float(res.elo_delta))
                 if res.ece_a is not None:
@@ -741,6 +747,14 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             promoted = True
 
         row["promoted"] = promoted
+        if cfg.keep_last > 0:
+            cutoff_gen = (gen + 1) - cfg.keep_last
+            for old_g in range(1, cutoff_gen + 1):
+                if old_g == best_gen:
+                    continue
+                old_p = Path(f"{cfg.out}_gen{old_g}.ema.safetensors")
+                if old_p.exists():
+                    old_p.unlink(missing_ok=True)
         summary_rows.append(row)
         with log_path.open("a", encoding="utf-8") as lf:
             lf.write(json.dumps(row) + "\n")
@@ -772,7 +786,7 @@ def main() -> None:
     parser.add_argument("--sims-per-world", type=int, default=32)
     parser.add_argument("--max-considered-actions", type=int, default=8)
     parser.add_argument("--c-puct", type=float, default=1.5)
-    parser.add_argument("--c-scale", type=float, default=1.25)
+    parser.add_argument("--c-scale", type=float, default=5.0)
     parser.add_argument("--max-lethal-depth", type=int, default=5)
     parser.add_argument("--anchor-opp-ratio", type=float, default=0.50)
     parser.add_argument("--num-workers", type=int, default=64)
@@ -784,12 +798,16 @@ def main() -> None:
     parser.add_argument("--min-lr-ratio", type=float, default=0.25)
     parser.add_argument("--warmup-gens", type=int, default=1)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
-    parser.add_argument("--alpha-mc", type=float, default=0.50)
+    parser.add_argument("--alpha-mc", type=float, default=1.0)
     parser.add_argument("--beta-anchor", type=float, default=0.20)
     parser.add_argument("--ent-coef", type=float, default=0.004)
     parser.add_argument("--vf-coef", type=float, default=0.18)
     parser.add_argument("--belief-coef", type=float, default=0.25)
     parser.add_argument("--ema-decay", type=float, default=0.995)
+    parser.add_argument("--max-abs-qv-gate", type=float, default=0.035)
+    parser.add_argument("--max-ece-gate", type=float, default=0.035)
+    parser.add_argument("--markout-sample", type=int, default=1024)
+    parser.add_argument("--keep-last", type=int, default=3)
     parser.add_argument("--compile", dest="compile_mode", choices=["none", "default"], default="default")
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"], default="bf16")
     parser.add_argument("--attn", dest="attn_backend", choices=["hybrid", "efficient", "sdpa", "flex", "math"], default="hybrid")

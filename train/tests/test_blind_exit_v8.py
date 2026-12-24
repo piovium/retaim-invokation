@@ -123,6 +123,66 @@ class TestBlindExitV8(unittest.TestCase):
             sd = load_and_verify_safetensors(ckpt_p, net_cfg, device="cpu")
             self.assertGreater(len(sd), 10)
 
+    def test_forward_value_and_win_heads_matches_forward_all_and_cli_flags(self) -> None:
+        from retaim_train.model import (
+            ACTOR_OBS_DIM,
+            CHAR_EQUIP_SLOTS,
+            NUM_ENTITY_TOKENS,
+            OPP_HAND_SLOTS,
+            PRIVILEGED_DIM,
+            RetaimNet,
+        )
+
+        torch.manual_seed(7)
+        for use_opp_hand, a_h3 in ((False, 0), (True, 1)):
+            cfg = RetaimNetConfig(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                ffn_mult=2,
+                actor_h3_blocks=a_h3,
+                use_critic_opp_hand=use_opp_hand,
+            )
+            net = RetaimNet(cfg).eval()
+            if use_opp_hand:
+                torch.nn.init.normal_(net.critic_opp_hand_proj.weight, std=0.1)
+            b = 4
+            obs = torch.randn(b, ACTOR_OBS_DIM)
+            tok = torch.zeros(b, NUM_ENTITY_TOKENS, dtype=torch.long)
+            eq = torch.zeros(b, CHAR_EQUIP_SLOTS, dtype=torch.long)
+            priv = torch.randn(b, PRIVILEGED_DIM)
+            opp_hand = (
+                torch.randint(0, 100, (b, OPP_HAND_SLOTS), dtype=torch.long)
+                if use_opp_hand
+                else None
+            )
+            mask = torch.ones(b, ACTION_SPACE_SIZE)
+            with torch.no_grad():
+                full = net.forward_all(obs, tok, eq, priv, mask, opp_hand_ids=opp_hand)
+                vl, ow, pw = net.forward_value_and_win_heads(
+                    obs, tok, eq, priv, opp_hand_ids=opp_hand
+                )
+            self.assertLess((vl - full.v_oracle_logits).abs().max().item(), 1e-5)
+            self.assertLess((ow - full.oracle_win_logit).abs().max().item(), 1e-5)
+            self.assertLess((pw - full.p_win_logit).abs().max().item(), 1e-5)
+
+        script = Path(__file__).resolve().parent.parent / "scripts" / "blind_exit_v8.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for flag in (
+            "--c-scale",
+            "--alpha-mc",
+            "--max-abs-qv-gate",
+            "--max-ece-gate",
+            "--markout-sample",
+            "--keep-last",
+        ):
+            self.assertIn(flag, proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

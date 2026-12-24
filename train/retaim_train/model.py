@@ -808,6 +808,22 @@ class RetaimNet(nn.Module):
         ctx_h3 = self._apply_actor_h3(ctx)
         return self._oracle_win_only(ctx, critic_priv), self._pwin_logit(ctx_h3)
 
+    def forward_value_and_win_heads(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        opp_hand_ids: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return `(v_oracle_logits [B, 31], oracle_win_logit [B], p_win_logit [B])` from one backbone pass."""
+        ctx, _, _, _ = self.encode_backbone(actor_obs, token_ids, char_equip_ids, False)
+        ctx_h3 = self._apply_actor_h3(ctx)
+        v_oracle_logits, oracle_win_logit = self._oracle_heads(
+            ctx, critic_priv, opp_hand_ids=opp_hand_ids
+        )
+        return v_oracle_logits, oracle_win_logit, self._pwin_logit(ctx_h3)
+
     def forward_rollout(
         self,
         actor_obs: torch.Tensor,

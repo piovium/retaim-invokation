@@ -5661,20 +5661,25 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         let visits_per_cand = (phase_sims / m_cur).max(1);
         let mut first_wave = phase == 0;
 
-        let mut cand_done = 0usize;
-        while cand_done < visits_per_cand {
+        let mut phase_sims_done = 0usize;
+        let phase_target_sims = visits_per_cand.saturating_mul(m_cur);
+        let mut zero_progress_waves = 0usize;
+        let mut prev_wave_high_skip = false;
+        while phase_sims_done < phase_target_sims && sims_used < total_budget {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 stats.stop_reason = "deadline";
                 break 'phase_loop;
             }
-            let max_reps = if eval.prefers_large_gpu_waves() {
+            let cand_done = phase_sims_done / m_cur;
+            let rem_cand = visits_per_cand.saturating_sub(cand_done).max(1);
+            let mut max_reps = if eval.prefers_large_gpu_waves() {
                 if cand_done < 8 {
                     2usize
                 } else if cand_done < 32 {
                     4usize
                 } else if m_cur == 2 {
-                    // Unlock wide B=64 waves strictly when all surviving finalists partition by
-                    // particle_id (combat/stochastic roots) to avoid 32x VL collapse on shared fast nodes.
+                    // Unlock wider waves strictly when all surviving finalists partition by
+                    // particle_id (combat/stochastic roots) to avoid VL collapse on shared fast nodes.
                     let all_partitioned = candidates.iter().all(|&(_, ei)| {
                         let mut ci = tree.edges[ei].first_child;
                         if ci < 0 {
@@ -5692,9 +5697,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         true
                     });
                     if all_partitioned {
-                        32.min(k_particles)
+                        16.min(k_particles)
                     } else {
-                        8
+                        4
                     }
                 } else {
                     match m_cur {
@@ -5705,15 +5710,19 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 2usize
             };
+            if prev_wave_high_skip {
+                max_reps = (max_reps / 2).max(2);
+            }
             let was_first_wave = first_wave;
             let reps = if first_wave {
                 first_wave = false;
                 1
             } else {
-                (MAX_WAVE_LEAVES / m_cur).clamp(1, max_reps.min(visits_per_cand - cand_done))
+                (MAX_WAVE_LEAVES / m_cur)
+                    .clamp(1, max_reps.min(rem_cand))
+                    .min(k_particles)
             };
             let prev_cand_done = cand_done;
-            cand_done += reps;
 
             let target_bucket = if eval.uses_gpu_buckets() && !was_first_wave {
                 eval.batch_bucket(m_cur.saturating_mul(reps).max(1))
@@ -5725,6 +5734,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let max_extra_reps = target_bucket.saturating_mul(2).min(MAX_WAVE_LEAVES * 2);
             let mut cur_reps = reps;
             let mut extra_reps_used = 0usize;
+            let mut wave_accepted = 0usize;
+            let mut wave_skipped = 0usize;
+            let mut wave_pid_used = 0u64;
+            let mut wave_pids_dispatched = 0usize;
 
             pending.clear();
             batch_hashes.clear();
@@ -5737,12 +5750,27 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
             loop {
                 // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
-                // sharing persistent coherent particle worlds `0..K`.
-                for r in 0..cur_reps {
-                    wave_pids[r] = (particle_cursor % k_particles) as u8;
+                // sharing persistent coherent particle worlds `0..K`, never reusing a `pid` in the same wave.
+                let mut filled = 0usize;
+                let mut probes = 0usize;
+                let want = cur_reps.min(k_particles.saturating_sub(wave_pids_dispatched));
+                while filled < want && probes < k_particles {
+                    let pid = (particle_cursor % k_particles) as u8;
                     particle_cursor = particle_cursor.wrapping_add(1);
-                    wave_seeds[r] = rng.next_u32().max(1);
+                    probes += 1;
+                    let pbit = 1u64 << (pid as usize);
+                    if (wave_pid_used & pbit) == 0 {
+                        wave_pid_used |= pbit;
+                        wave_pids[filled] = pid;
+                        wave_seeds[filled] = rng.next_u32().max(1);
+                        filled += 1;
+                    }
                 }
+                if filled == 0 {
+                    break;
+                }
+                cur_reps = filled;
+                wave_pids_dispatched += filled;
                 tasks.clear();
                 for &(_act_idx, root_ei) in &candidates {
                     for r in 0..cur_reps {
@@ -5798,9 +5826,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         )
                     else {
                         stats.skipped_inflight = stats.skipped_inflight.saturating_add(1);
+                        wave_skipped += 1;
                         continue;
                     };
                     sims_used += 1;
+                    wave_accepted += 1;
                     let depth = path_scratch.len() as u16;
                     if depth > stats.max_depth {
                         stats.max_depth = depth;
@@ -5931,22 +5961,27 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 // CRN reps to pack the batch without jumping into the next bucket.
                 let bsz = batch_hashes.len();
                 let rem_budget_now = total_budget.saturating_sub(sims_used);
+                let rem_pids_in_wave = k_particles.saturating_sub(wave_pids_dispatched);
+                let rem_cand_now =
+                    visits_per_cand.saturating_sub((phase_sims_done + wave_accepted) / m_cur);
                 if target_bucket > 1
                     && bsz > 0
                     && bsz < target_bucket
                     && rem_budget_now > 0
-                    && cand_done < visits_per_cand
+                    && rem_pids_in_wave > 0
+                    && rem_cand_now > 0
                     && extra_reps_used < max_extra_reps
                     && !deadline.is_some_and(|d| Instant::now() >= d)
                 {
                     let deficit = target_bucket - bsz;
                     let extra_reps = (deficit / m_cur)
                         .min(wave_pids.len())
-                        .min(visits_per_cand - cand_done)
+                        .min(rem_pids_in_wave)
+                        .min(rem_cand_now)
+                        .min(rem_budget_now / m_cur)
                         .min(max_extra_reps - extra_reps_used);
-                    if extra_reps > 0 && extra_reps.saturating_mul(m_cur) <= rem_budget_now {
+                    if extra_reps > 0 {
                         cur_reps = extra_reps;
-                        cand_done += extra_reps;
                         extra_reps_used += extra_reps;
                         continue;
                     }
@@ -6037,12 +6072,24 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 }
             }
 
+            phase_sims_done = phase_sims_done.saturating_add(wave_accepted);
+            let cand_done_after = phase_sims_done / m_cur;
+            prev_wave_high_skip = wave_skipped > wave_accepted;
+            if wave_accepted == 0 {
+                zero_progress_waves += 1;
+                if zero_progress_waves >= 2 {
+                    break;
+                }
+            } else {
+                zero_progress_waves = 0;
+            }
+
             // Safe intra-phase early stopping (fixes dead post-truncate check on m_cur == 2).
             if (deadline.is_some() || cfg.adaptive_budget)
                 && total_budget >= 512
                 && m_cur >= 2
-                && cand_done >= 128
-                && (cand_done / 128) > (prev_cand_done / 128)
+                && cand_done_after >= 128
+                && (cand_done_after / 128) > (prev_cand_done / 128)
             {
                 let mut best_a = candidates[0].0;
                 let mut best_ei = candidates[0].1;
@@ -10890,5 +10937,114 @@ mod tests {
         for a in 0..ACTION_SPACE_SIZE {
             assert_eq!(t1.pi_exit[a].to_bits(), t2.pi_exit[a].to_bits());
         }
+    }
+
+    #[test]
+    fn large_gpu_wave_does_not_starve_budget_on_skipped_inflight() {
+        struct LargeWaveEval;
+        impl SearchEvaluator for LargeWaveEval {
+            fn prefers_large_gpu_waves(&self) -> bool {
+                true
+            }
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 { 0.0 } else { -1e9 };
+                }
+                out[ACTION_SPACE_SIZE] = 0.05;
+                out
+            }
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                for b in 0..bsz {
+                    for i in 0..ACTION_SPACE_SIZE {
+                        let m = mask[b * ACTION_SPACE_SIZE + i];
+                        out[b * LEAVES_STRIDE + i] = if m > 0.5 { 0.0 } else { -1e9 };
+                    }
+                    out[b * LEAVES_STRIDE + ACTION_SPACE_SIZE] = 0.0;
+                }
+                out
+            }
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_v: &[f32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+                for b in 0..bsz {
+                    for i in 0..ACTION_SPACE_SIZE {
+                        let m = mask[b * ACTION_SPACE_SIZE + i];
+                        out[b * LEAVES_ORACLE_STRIDE + i] = if m > 0.5 { 0.0 } else { -1e9 };
+                    }
+                }
+                out
+            }
+        }
+
+        let reg = &REGISTRY_V2;
+        let deck = [332004u32; 30];
+        let mut game = GameV2::new_game(
+            reg,
+            [1101, 1301, 1201],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            2026,
+        )
+        .unwrap();
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        game.state.players[0].invalidate_listen();
+
+        let cfg = BeliefSearchConfig {
+            num_worlds: 8,
+            sims_per_world: 16,
+            max_considered_actions: 4,
+            c_puct: 1.5,
+            deadline_ms: None,
+            adaptive_budget: false,
+            blind_opp_deck: true,
+            ..BeliefSearchConfig::default()
+        };
+        let dec = belief_puct_search_blind_detailed_with_eval(
+            reg,
+            &game,
+            &LargeWaveEval,
+            cfg,
+            77,
+            None,
+            None,
+            None,
+        );
+        assert!(dec.root_v_pub.is_finite());
+        assert!(
+            dec.sims_used >= 120,
+            "skipped_inflight must not starve nominal 128-sim budget: sims_used={} skipped={} stop={}",
+            dec.sims_used,
+            dec.stats.skipped_inflight,
+            dec.stats.stop_reason
+        );
     }
 }
