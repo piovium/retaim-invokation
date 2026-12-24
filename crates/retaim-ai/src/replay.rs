@@ -1181,27 +1181,52 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
 }
 
 /// Infer the legal action taken from `before` to `after` by structural board comparison.
+/// Requires exact same-round transition, strict board fingerprint equality, and a **unique**
+/// matching legal action (returns `None` when ambiguous across e.g. multiple tuned cards).
 #[allow(dead_code)]
 pub fn infer_played_action(
     reg: &RegistryV2,
     before: &GameV2,
     after: &GameV2,
 ) -> Option<(usize, bool)> {
+    if before.state.round != after.state.round {
+        return None;
+    }
     let who = before.state.current_turn as usize;
-    if !before.state.players[who].declared_end && after.state.players[who].declared_end {
+    let opp = who ^ 1;
+    let p_after = &after.state.players[who];
+    let o_after = &after.state.players[opp];
+    if !before.state.players[who].declared_end && p_after.declared_end {
         return Some((IDX_DECLARE_END, true));
     }
-    let mut bits = before.legal_action_bits(reg);
-    let target_dice_total = after.state.players[who].dice.total();
-    let target_hand_len = after.state.players[who].hands.len();
-    let target_active_def = after.state.players[who]
-        .active_slot()
-        .map(|s| after.state.players[who].characters[s].def_idx);
-    let target_hp: [i32; 3] = [
-        after.state.players[who ^ 1].characters[0].hp,
-        after.state.players[who ^ 1].characters[1].hp,
-        after.state.players[who ^ 1].characters[2].hp,
+    let mut target_hand_defs: Vec<DefIdx> =
+        p_after.hands.as_slice().iter().map(|c| c.def_idx).collect();
+    target_hand_defs.sort_unstable();
+    let target_active_def = p_after.active_slot().map(|s| p_after.characters[s].def_idx);
+    let target_opp_active_def = o_after.active_slot().map(|s| o_after.characters[s].def_idx);
+    let target_my_hp: [i32; 3] = [
+        p_after.characters[0].hp,
+        p_after.characters[1].hp,
+        p_after.characters[2].hp,
     ];
+    let target_my_en: [i32; 3] = [
+        p_after.characters[0].energy,
+        p_after.characters[1].energy,
+        p_after.characters[2].energy,
+    ];
+    let target_opp_hp: [i32; 3] = [
+        o_after.characters[0].hp,
+        o_after.characters[1].hp,
+        o_after.characters[2].hp,
+    ];
+    let target_opp_aura: [u8; 3] = [
+        o_after.characters[0].aura as u8,
+        o_after.characters[1].aura as u8,
+        o_after.characters[2].aura as u8,
+    ];
+    let mut bits = before.legal_action_bits(reg);
+    let mut matched: Option<usize> = None;
+    let mut match_count = 0usize;
     while bits != 0 {
         let idx = bits.trailing_zeros() as usize;
         bits &= bits - 1;
@@ -1211,23 +1236,60 @@ pub fn infer_played_action(
         let mut g = *before;
         let _ = g.step_rl(reg, act);
         let p = &g.state.players[who];
-        let o = &g.state.players[who ^ 1];
-        let active_def = p.active_slot().map(|s| p.characters[s].def_idx);
-        let hp_match = [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] == target_hp;
-        if active_def == target_active_def
-            && p.dice.total() == target_dice_total
-            && p.hands.len() == target_hand_len
-            && hp_match
-            && p.summons.len() == after.state.players[who].summons.len()
-            && p.supports.len() == after.state.players[who].supports.len()
-        {
-            return Some((idx, true));
+        let o = &g.state.players[opp];
+        if p.declared_end != p_after.declared_end {
+            continue;
         }
+        if p.active_slot().map(|s| p.characters[s].def_idx) != target_active_def
+            || o.active_slot().map(|s| o.characters[s].def_idx) != target_opp_active_def
+        {
+            continue;
+        }
+        if p.dice != p_after.dice {
+            continue;
+        }
+        if [p.characters[0].hp, p.characters[1].hp, p.characters[2].hp] != target_my_hp
+            || [
+                p.characters[0].energy,
+                p.characters[1].energy,
+                p.characters[2].energy,
+            ] != target_my_en
+            || [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] != target_opp_hp
+            || [
+                o.characters[0].aura as u8,
+                o.characters[1].aura as u8,
+                o.characters[2].aura as u8,
+            ] != target_opp_aura
+        {
+            continue;
+        }
+        if p.summons.len() != p_after.summons.len()
+            || p.supports.len() != p_after.supports.len()
+            || p.combat_statuses.len() != p_after.combat_statuses.len()
+            || p.hands.len() != p_after.hands.len()
+            || p.removed_entities.len() != p_after.removed_entities.len()
+        {
+            continue;
+        }
+        let mut cand_hand_defs: Vec<DefIdx> =
+            p.hands.as_slice().iter().map(|c| c.def_idx).collect();
+        cand_hand_defs.sort_unstable();
+        if cand_hand_defs != target_hand_defs {
+            continue;
+        }
+        match_count += 1;
+        if match_count > 1 {
+            return None;
+        }
+        matched = Some(idx);
     }
-    None
+    matched.map(|idx| (idx, true))
 }
 
-fn eval_single_pwin(eval: &dyn SearchEvaluator, game: &GameV2) -> f32 {
+fn eval_single_policy_and_pwin(
+    eval: &dyn SearchEvaluator,
+    game: &GameV2,
+) -> ([f32; ACTION_SPACE_SIZE], f32, u128) {
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
     let mut eq = [0i32; CHAR_EQUIP_SLOTS];
@@ -1247,8 +1309,19 @@ fn eval_single_pwin(eval: &dyn SearchEvaluator, game: &GameV2) -> f32 {
             *slot = 1.0;
         }
     }
-    let (_lp, v_pub) = eval.eval_policy_and_value(&obs, &tok, &eq, &mask);
-    (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0)
+    let (lp_vec, v_pub) = eval.eval_policy_and_value(&obs, &tok, &eq, &mask);
+    let mut lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+    for (i, dst) in lp.iter_mut().enumerate() {
+        if ((bits >> i) & 1) != 0 && i < lp_vec.len() {
+            *dst = lp_vec[i];
+        }
+    }
+    let p_win = (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0);
+    (lp, p_win, bits)
+}
+
+fn eval_single_pwin(eval: &dyn SearchEvaluator, game: &GameV2) -> f32 {
+    eval_single_policy_and_pwin(eval, game).1
 }
 
 fn action_label(action_idx: usize) -> String {
@@ -1414,6 +1487,16 @@ impl AnalyzeEval {
             Self::Burn(net, dev) => {
                 let ev = DirectEvaluator(net, dev);
                 eval_single_pwin(&ev, game)
+            }
+        }
+    }
+
+    fn eval_policy_and_pwin(&self, game: &GameV2) -> ([f32; ACTION_SPACE_SIZE], f32, u128) {
+        match self {
+            Self::Metal(ev) => eval_single_policy_and_pwin(ev, game),
+            Self::Burn(net, dev) => {
+                let ev = DirectEvaluator(net, dev);
+                eval_single_policy_and_pwin(&ev, game)
             }
         }
     }
@@ -1809,6 +1892,264 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
     );
 }
 
+#[derive(Default)]
+struct CalibrationAccum {
+    n: usize,
+    y_sum: f64,
+    brier_sum: f64,
+    log_loss_sum: f64,
+    bin_n: [usize; 10],
+    bin_p_sum: [f64; 10],
+    bin_y_sum: [f64; 10],
+    inferred_actions: usize,
+    top1_hits: usize,
+    top3_hits: usize,
+}
+
+impl CalibrationAccum {
+    fn add_value(&mut self, p_raw: f32, y: f64) {
+        if !p_raw.is_finite() {
+            return;
+        }
+        let p = f64::from(p_raw).clamp(0.0, 1.0);
+        self.n += 1;
+        self.y_sum += y;
+        let diff = p - y;
+        self.brier_sum += diff * diff;
+        let pc = p.clamp(1e-6, 1.0 - 1e-6);
+        self.log_loss_sum += -(y * pc.ln() + (1.0 - y) * (1.0 - pc).ln());
+        let bi = ((p * 10.0).floor() as usize).min(9);
+        self.bin_n[bi] += 1;
+        self.bin_p_sum[bi] += p;
+        self.bin_y_sum[bi] += y;
+    }
+
+    fn add_action(&mut self, lp: &[f32; ACTION_SPACE_SIZE], legal_bits: u128, target_idx: usize) {
+        if target_idx >= ACTION_SPACE_SIZE || ((legal_bits >> target_idx) & 1) == 0 {
+            return;
+        }
+        let mut ranked: Vec<(usize, f32)> = Vec::new();
+        let mut bits = legal_bits;
+        while bits != 0 {
+            let idx = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let score = lp[idx];
+            if score.is_finite() {
+                ranked.push((idx, score));
+            }
+        }
+        if ranked.is_empty() {
+            return;
+        }
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        self.inferred_actions += 1;
+        if ranked[0].0 == target_idx {
+            self.top1_hits += 1;
+        }
+        if ranked.iter().take(3).any(|&(i, _)| i == target_idx) {
+            self.top3_hits += 1;
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let nf = self.n.max(1) as f64;
+        let mean_y = if self.n > 0 { self.y_sum / nf } else { 0.5 };
+        let brier = if self.n > 0 { self.brier_sum / nf } else { 0.0 };
+        let clim = mean_y * (1.0 - mean_y);
+        let bss = if self.n > 0 && clim > 1e-9 {
+            1.0 - brier / clim
+        } else {
+            0.0
+        };
+        let log_loss = if self.n > 0 {
+            self.log_loss_sum / nf
+        } else {
+            0.0
+        };
+        let mut ece = 0.0f64;
+        let mut bins = Vec::with_capacity(10);
+        for b in 0..10 {
+            let bn = self.bin_n[b];
+            let mp = if bn > 0 {
+                self.bin_p_sum[b] / bn as f64
+            } else {
+                0.0
+            };
+            let my = if bn > 0 {
+                self.bin_y_sum[b] / bn as f64
+            } else {
+                0.0
+            };
+            if bn > 0 && self.n > 0 {
+                ece += (bn as f64 / nf) * (mp - my).abs();
+            }
+            bins.push(json!({
+                "lo": (b as f64) * 0.1,
+                "hi": ((b + 1) as f64) * 0.1,
+                "n": bn,
+                "mean_pred": mp,
+                "mean_y": my,
+            }));
+        }
+        let inf_f = self.inferred_actions.max(1) as f64;
+        json!({
+            "n_turns": self.n,
+            "mean_y": mean_y,
+            "brier_score": brier,
+            "brier_climatology": clim,
+            "brier_skill_score": bss,
+            "log_loss": log_loss,
+            "ece_10bin": ece,
+            "bins": bins,
+            "inferred_actions": self.inferred_actions,
+            "top1_agreement": if self.inferred_actions > 0 { self.top1_hits as f64 / inf_f } else { 0.0 },
+            "top3_agreement": if self.inferred_actions > 0 { self.top3_hits as f64 / inf_f } else { 0.0 },
+        })
+    }
+}
+
+pub fn run_eval_replays_cli(args: &[String]) {
+    let value_flags = [
+        "--checkpoint",
+        "--precision",
+        "--max-files",
+        "--min-round",
+        "--out",
+    ];
+    let bool_flags = ["--native-metal"];
+    let (target_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
+        eprintln!(
+            "Usage: retaim-ai eval-replays <file_or_dir> --checkpoint <path> [--native-metal] [--precision <f16|bf16|f32>] [--max-files 200] [--min-round 1] [--out <json>]\nError: {e}"
+        );
+        std::process::exit(1);
+    });
+    validate_cli_flags("eval-replays", &flag_args, &value_flags, &bool_flags);
+    let full_args: Vec<String> = std::iter::once("retaim-ai".to_string())
+        .chain(std::iter::once("eval-replays".to_string()))
+        .chain(flag_args.iter().cloned())
+        .collect();
+    let ckpt = arg_val(&full_args, "--checkpoint").unwrap_or_else(|| {
+        eprintln!("eval-replays requires --checkpoint <path>");
+        std::process::exit(1);
+    });
+    let native_metal = flag_args.iter().any(|a| a == "--native-metal");
+    let precision = arg_val(&full_args, "--precision");
+    let max_files: usize = parse_arg(&full_args, "--max-files").unwrap_or(200);
+    let min_round: u8 = parse_arg(&full_args, "--min-round").unwrap_or(1);
+    let out_path = arg_val(&full_args, "--out").map(PathBuf::from);
+
+    let eval = load_eval_for_analyze(&ckpt, native_metal, precision.as_deref());
+    let files = collect_json_files(Path::new(&target_str), max_files);
+
+    let mut scanned = 0usize;
+    let mut skipped_non_log = 0usize;
+    let mut skipped_undecided = 0usize;
+    let mut decisive_games_with_turns = 0usize;
+    let mut decisive_r0_no_turns = 0usize;
+    let mut all_acc = CalibrationAccum::default();
+    let mut r12_acc = CalibrationAccum::default();
+    let mut r3p_acc = CalibrationAccum::default();
+
+    for path in &files {
+        let Ok(raw) = fs::read_to_string(path) else {
+            skipped_non_log += 1;
+            continue;
+        };
+        if !raw.contains("\"store\"") || !raw.contains("\"log\"") {
+            skipped_non_log += 1;
+            continue;
+        }
+        let Ok(replay) = hydrate_serialized_log(&REGISTRY_V2, &raw) else {
+            skipped_non_log += 1;
+            continue;
+        };
+        scanned += 1;
+        let Some(winner) = replay.final_winner.filter(|&w| w == 0 || w == 1) else {
+            skipped_undecided += 1;
+            continue;
+        };
+        let mut game_had_turn = false;
+        for (ti, turn) in replay.turns.iter().enumerate() {
+            if turn.round < min_round {
+                continue;
+            }
+            game_had_turn = true;
+            let y = if winner == turn.actor { 1.0 } else { 0.0 };
+            let (lp, p_win, bits) = eval.eval_policy_and_pwin(&turn.game);
+            all_acc.add_value(p_win, y);
+            let bucket = if turn.round <= 2 {
+                &mut r12_acc
+            } else {
+                &mut r3p_acc
+            };
+            bucket.add_value(p_win, y);
+            if let Some(next_turn) = replay.turns.get(ti + 1)
+                && let Some((act_idx, true)) =
+                    infer_played_action(&REGISTRY_V2, &turn.game, &next_turn.game)
+            {
+                all_acc.add_action(&lp, bits, act_idx);
+                bucket.add_action(&lp, bits, act_idx);
+            }
+        }
+        if game_had_turn {
+            decisive_games_with_turns += 1;
+        } else {
+            decisive_r0_no_turns += 1;
+        }
+    }
+
+    let ckpt_stem_name = Path::new(&ckpt)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let report = json!({
+        "checkpoint_name": ckpt_stem_name,
+        "min_round": min_round,
+        "scanned_logs": scanned,
+        "skipped_non_log": skipped_non_log,
+        "skipped_undecided": skipped_undecided,
+        "decisive_games": decisive_games_with_turns,
+        "decisive_r0_no_turns": decisive_r0_no_turns,
+        "selection_bias_note": "Excludes undecided/abandoned/truncated logs (winner=None), biasing toward shorter decisive matches (e.g. R1-R4).",
+        "overall": all_acc.to_json(),
+        "r1_2": r12_acc.to_json(),
+        "r3p": r3p_acc.to_json(),
+    });
+    let ov = &report["overall"];
+    println!(
+        "[EvalReplays] ckpt={} games={} (r0_no_turns={}, undecided={}, non_log={}) turns={} | brier={:.4} BSS={:+.4} logloss={:.4} ECE={:.4} | unique_inferred={}/{} top1={:.2}% top3={:.2}%",
+        ckpt_stem_name,
+        decisive_games_with_turns,
+        decisive_r0_no_turns,
+        skipped_undecided,
+        skipped_non_log,
+        ov["n_turns"].as_u64().unwrap_or(0),
+        ov["brier_score"].as_f64().unwrap_or(0.0),
+        ov["brier_skill_score"].as_f64().unwrap_or(0.0),
+        ov["log_loss"].as_f64().unwrap_or(0.0),
+        ov["ece_10bin"].as_f64().unwrap_or(0.0),
+        ov["inferred_actions"].as_u64().unwrap_or(0),
+        ov["n_turns"].as_u64().unwrap_or(0),
+        ov["top1_agreement"].as_f64().unwrap_or(0.0) * 100.0,
+        ov["top3_agreement"].as_f64().unwrap_or(0.0) * 100.0,
+    );
+    if let Some(op) = out_path {
+        if let Some(parent) = op.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap_or_else(|e| {
+                eprintln!("mkdir failed: {e}");
+                std::process::exit(1);
+            });
+        }
+        let body = serde_json::to_string_pretty(&report).expect("serialize eval-replays report");
+        fs::write(&op, body).unwrap_or_else(|e| {
+            eprintln!("write failed: {e}");
+            std::process::exit(1);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2036,5 +2377,45 @@ mod tests {
             find_forced_lethal_line(&REGISTRY_V2, &t.game, 0, 0, 128, 10).is_none(),
             "max_depth == 0 must disable lethal DFS"
         );
+    }
+
+    #[test]
+    fn calibration_accum_bss_ece_logloss_and_topk_agreement() {
+        let mut acc = CalibrationAccum::default();
+        // Perfect-ish predictions vs climatology (2 wins, 2 losses -> clim = 0.25).
+        acc.add_value(0.95, 1.0);
+        acc.add_value(0.85, 1.0);
+        acc.add_value(0.15, 0.0);
+        acc.add_value(0.05, 0.0);
+        // Log-loss clamp test on extreme 0.0/1.0 wrong predictions must stay finite.
+        let mut acc_clamp = CalibrationAccum::default();
+        acc_clamp.add_value(0.0, 1.0);
+        acc_clamp.add_value(1.0, 0.0);
+        let c_js = acc_clamp.to_json();
+        assert!(c_js["log_loss"].as_f64().unwrap().is_finite());
+
+        // Action top-1 / top-3 agreement (legal bits: 0, 1, 2, 3, 4).
+        let bits = 0b1_1111u128;
+        let mut lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+        lp[0] = -0.1;
+        lp[1] = -0.5;
+        lp[2] = -1.0;
+        lp[3] = -2.0;
+        lp[4] = -3.0;
+        acc.add_action(&lp, bits, 0); // top1 + top3
+        acc.add_action(&lp, bits, 2); // top3 only
+        acc.add_action(&lp, bits, 4); // miss
+        // Illegal action must be ignored.
+        acc.add_action(&lp, bits, 67);
+
+        let js = acc.to_json();
+        assert_eq!(js["n_turns"], 4);
+        assert!((js["brier_climatology"].as_f64().unwrap() - 0.25).abs() < 1e-9);
+        assert!((js["brier_score"].as_f64().unwrap() - 0.0125).abs() < 1e-6);
+        assert!((js["brier_skill_score"].as_f64().unwrap() - 0.95).abs() < 1e-5);
+        assert!((js["ece_10bin"].as_f64().unwrap() - 0.10).abs() < 1e-5);
+        assert_eq!(js["inferred_actions"], 3);
+        assert!((js["top1_agreement"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
+        assert!((js["top3_agreement"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
     }
 }

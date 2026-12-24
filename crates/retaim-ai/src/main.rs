@@ -2428,6 +2428,10 @@ fn main() {
         replay::run_puzzle_mine_cli(args.get(2..).unwrap_or(&[]));
         return;
     }
+    if cmd == "eval-replays" {
+        replay::run_eval_replays_cli(args.get(2..).unwrap_or(&[]));
+        return;
+    }
     if cmd == "train" {
         eprintln!(
             "Burn `retaim-ai train` has been removed; train with PyTorch CUDA in `train/` (e.g. `cd train && uv run python -m retaim_train.train --help`)."
@@ -2436,7 +2440,7 @@ fn main() {
     }
     if !matches!(cmd, "eval" | "bot" | "arena" | "verify-parity") {
         eprintln!(
-            "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine> [options]"
+            "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
         );
         std::process::exit(1);
     }
@@ -3082,7 +3086,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine> [options]"
+                "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
             );
             std::process::exit(1);
         }
