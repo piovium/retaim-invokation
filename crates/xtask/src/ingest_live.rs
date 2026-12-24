@@ -3,11 +3,13 @@
 //
 // Privacy-sanitized live KOTH meta ingestion & Markout radar (`cargo xtask ingest-live`).
 //
-// Reads `runs/stolen_decks.jsonl` and `runs/matches/*.think.jsonl`, strictly filters out
-// instant forfeits (`!is_instant_forfeit && final_round >= 2 && rpc_count >= 6`), strips ALL
-// PII (zero room IDs, UIDs, `guest-*`, player handles, or host paths), atomically writes
-// gitignored `runs/live_meta_overlay.toml` and `runs/v8_hotlist.toml`, and prints a crisp
-// card-conditional `Delta-V` Markout + `E[Q - V_pub]` diagnostic summary.
+// Reads `runs/stolen_decks.jsonl` and `runs/matches/*.think.jsonl`, filters to modern eras
+// (`v6+`, skipping legacy `v4`/`v5`) and non-forfeit decisive matches (`final_round >= 2 &&
+// rpc_count >= 6`), applies an in-memory per-player cap (`min(games_p, 6)`) without ever
+// emitting PII (zero room IDs, UIDs, `guest-*`, player handles, or host paths), atomically
+// writes gitignored `runs/live_meta_overlay.toml` (LIFO newest-3 lists, trio-normalized mass)
+// and `runs/v8_hotlist.toml` (joined with `think.jsonl` bot `pilot_wr`, anchored to empirical
+// modern-era baseline `mu_0`), and prints a crisp card-conditional `Delta-V` Markout summary.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -19,8 +21,16 @@ use retaim_core::deck_pool::verify_deck_parts;
 use retaim_core::share_code::{contains_block_word, decode_share_code, encode_share_code};
 use serde_json::Value;
 
-const EB_PRIOR_GAMES: f64 = 10.0;
+const PLAYER_TRIO_CAP: f64 = 6.0;
+const EB_PRIOR_GAMES: f64 = 8.0;
 const MAX_DECKS_PER_TRIO_OVERLAY: usize = 3;
+const OVERLAY_TRIO_MIN_W: f64 = 0.5;
+const OVERLAY_TRIO_MAX_W: f64 = 25.0;
+const OVERLAY_TRIO_EXP: f64 = 0.65;
+const HOTLIST_MIN_W: f64 = 0.5;
+const HOTLIST_MAX_W: f64 = 4.0;
+const HOTLIST_CONF_K: f64 = 4.0;
+const HOTLIST_SLOPE: f64 = 12.0;
 
 #[derive(Clone, Debug)]
 struct CleanMatch {
@@ -30,15 +40,43 @@ struct CleanMatch {
     trio_key: [u32; 3],
     bot_won: bool,
     final_round: u32,
+    /// In-memory-only player deduplication key (NEVER written to any output).
+    player_key: String,
+    /// In-memory-only room ID for joining `think.jsonl` pilot rows when `game_log_stem` is absent.
+    room_id: Option<i64>,
+    /// In-memory-only `game_log` basename without `.json` (unique join key across server restarts).
+    game_log_stem: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct PilotMatch {
+    chars: [u32; 3],
+    cards: [u32; 30],
+    share_code: String,
+    trio_key: [u32; 3],
+    bot_won: bool,
+    /// In-memory-only player key joined from `stolen_decks.jsonl` via `room_id`.
+    player_key: String,
+}
+
+#[derive(Default, Clone, Debug)]
+struct PlayerTally {
+    wins: u64,
+    games: u64,
 }
 
 #[derive(Default, Clone, Debug)]
 struct TrioAgg {
-    wins: u64,
-    losses: u64,
+    opp_by_player: HashMap<String, PlayerTally>,
+    pilot_by_player: HashMap<String, PlayerTally>,
     sum_round: u64,
-    sample_decks: Vec<(String, [u32; 3], [u32; 30])>,
-    seen_cards: HashSet<[u32; 30]>,
+    raw_opp_games: u64,
+    raw_pilot_games: u64,
+    /// Up to `MAX_DECKS_PER_TRIO_OVERLAY` unique opponent canonical lists, newest-first (LIFO).
+    opp_decks_lifo: Vec<(String, [u32; 3], [u32; 30])>,
+    seen_opp_cards: HashSet<[u32; 30]>,
+    /// Newest bot canonical decklist (fallback for hotlist when a trio has pilot games only).
+    pilot_deck_latest: Option<(String, [u32; 3], [u32; 30])>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -55,15 +93,27 @@ struct TagSharpness {
 }
 
 #[derive(Default, Debug)]
+struct ThinkScanResult {
+    pilot_matches: Vec<PilotMatch>,
+    dropped_legacy: usize,
+    top_shocks: Vec<(u32, u64, f64)>,
+    tag_sharpness: BTreeMap<String, TagSharpness>,
+}
+
+#[derive(Default, Debug)]
 struct IngestReport {
     total_rows: usize,
     kept_matches: usize,
+    kept_pilot_matches: usize,
+    dropped_legacy: usize,
+    dropped_pilot_legacy: usize,
     dropped_forfeit: usize,
     dropped_short: usize,
     dropped_draw: usize,
     dropped_invalid: usize,
     overlay_decks: usize,
     hotlist_trios: usize,
+    mu_0: f64,
     top_shocks: Vec<(u32, u64, f64)>,
     tag_sharpness: BTreeMap<String, TagSharpness>,
 }
@@ -71,6 +121,71 @@ struct IngestReport {
 fn canonical_trio(mut chars: [u32; 3]) -> [u32; 3] {
     chars.sort_unstable();
     chars
+}
+
+/// Returns `true` when explicit metadata marks the record as legacy `v4`/`v5` era.
+/// Minimal records with all metadata fields absent return `false` (kept for unit tests).
+fn is_legacy_era(
+    arch: Option<&str>,
+    ckpt: Option<&str>,
+    tag: Option<&str>,
+    upd: Option<u64>,
+) -> bool {
+    if let Some(a) = arch {
+        let al = a.to_ascii_lowercase();
+        if al.starts_with("v4") || al.starts_with("v5") {
+            return true;
+        }
+    }
+    if let Some(t) = tag {
+        let tl = t.to_ascii_lowercase();
+        if tl.starts_with("v4") || tl.starts_with("v5") {
+            return true;
+        }
+    }
+    if let Some(c) = ckpt {
+        let cl = c.to_ascii_lowercase();
+        if cl.contains("m4_v4")
+            || cl.contains("_v4_")
+            || cl.contains("_v5_")
+            || cl.contains("univ_u5725")
+            || cl.contains("v4.")
+            || cl.contains("v5.")
+        {
+            return true;
+        }
+    }
+    arch.is_none() && ckpt.is_none() && tag.is_none() && upd == Some(5725)
+}
+
+fn extract_player_key(v: &Value) -> String {
+    if let Some(s) = v.get("opp_name").and_then(Value::as_str)
+        && !s.is_empty()
+    {
+        return s.to_string();
+    }
+    if let Some(s) = v.get("uid").and_then(Value::as_str)
+        && !s.is_empty()
+    {
+        return s.to_string();
+    }
+    "__anon__".to_string()
+}
+
+fn capped_eff_stats(by_player: &HashMap<String, PlayerTally>) -> (f64, f64) {
+    let mut w_eff = 0.0f64;
+    let mut n_eff = 0.0f64;
+    for t in by_player.values() {
+        if t.games == 0 {
+            continue;
+        }
+        let g = t.games as f64;
+        let cap_g = g.min(PLAYER_TRIO_CAP);
+        let scale = (PLAYER_TRIO_CAP / g).min(1.0);
+        n_eff += cap_g;
+        w_eff += (t.wins as f64) * scale;
+    }
+    (w_eff, n_eff)
 }
 
 fn is_clean_stolen_row(v: &Value) -> bool {
@@ -103,6 +218,13 @@ fn parse_clean_match(v: &Value) -> Result<CleanMatch, &'static str> {
         .unwrap_or("");
     if is_forfeit || reason == "swap_forfeit" || reason == "keep_forfeit" {
         return Err("forfeit");
+    }
+    let arch = v.get("arch").and_then(Value::as_str);
+    let ckpt = v.get("checkpoint").and_then(Value::as_str);
+    let tag = v.get("tag").and_then(Value::as_str);
+    let upd = v.get("checkpoint_upd").and_then(Value::as_u64);
+    if is_legacy_era(arch, ckpt, tag, upd) {
+        return Err("legacy");
     }
     let final_round = v.get("final_round").and_then(Value::as_u64).unwrap_or(0);
     let rpc_count = v.get("rpc_count").and_then(Value::as_u64).unwrap_or(0);
@@ -142,6 +264,13 @@ fn parse_clean_match(v: &Value) -> Result<CleanMatch, &'static str> {
             _ => return Err("invalid"),
         }
     };
+    let game_log_stem = v
+        .get("game_log")
+        .and_then(Value::as_str)
+        .and_then(|s| Path::new(s).file_name())
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim_end_matches(".json").to_string())
+        .filter(|s| !s.is_empty());
     Ok(CleanMatch {
         chars,
         cards,
@@ -149,6 +278,9 @@ fn parse_clean_match(v: &Value) -> Result<CleanMatch, &'static str> {
         trio_key: canonical_trio(chars),
         bot_won,
         final_round: final_round as u32,
+        player_key: extract_player_key(v),
+        room_id: v.get("room_id").and_then(Value::as_i64),
+        game_log_stem,
     })
 }
 
@@ -177,105 +309,232 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
-fn build_overlay_and_hotlist(matches: &[CleanMatch]) -> (String, String, usize, usize) {
+fn build_overlay_and_hotlist(
+    matches: &[CleanMatch],
+    pilot_matches: &[PilotMatch],
+) -> (String, String, usize, usize, f64) {
     let mut trios: BTreeMap<[u32; 3], TrioAgg> = BTreeMap::new();
-    for m in matches {
+
+    // Aggregate per-player opponent tallies (all matches) and pick up to 3 unique canonical lists
+    // in LIFO (newest-first) order.
+    for m in matches.iter().rev() {
         let agg = trios.entry(m.trio_key).or_default();
+        let pt = agg.opp_by_player.entry(m.player_key.clone()).or_default();
+        pt.games += 1;
         if m.bot_won {
-            agg.wins += 1;
-        } else {
-            agg.losses += 1;
+            pt.wins += 1;
         }
+        agg.raw_opp_games += 1;
         agg.sum_round += u64::from(m.final_round);
         let mut sorted = m.cards;
         sorted.sort_unstable();
-        if agg.sample_decks.len() < MAX_DECKS_PER_TRIO_OVERLAY && agg.seen_cards.insert(sorted) {
-            agg.sample_decks
+        if agg.opp_decks_lifo.len() < MAX_DECKS_PER_TRIO_OVERLAY
+            && agg.seen_opp_cards.insert(sorted)
+        {
+            agg.opp_decks_lifo
                 .push((m.share_code.clone(), m.chars, m.cards));
         }
     }
 
+    // Join pilot matches (newest-first if caller provides sorted/chronological order).
+    for pm in pilot_matches.iter().rev() {
+        let agg = trios.entry(pm.trio_key).or_default();
+        let pt = agg
+            .pilot_by_player
+            .entry(pm.player_key.clone())
+            .or_default();
+        pt.games += 1;
+        if pm.bot_won {
+            pt.wins += 1;
+        }
+        agg.raw_pilot_games += 1;
+        if agg.pilot_deck_latest.is_none() {
+            agg.pilot_deck_latest = Some((pm.share_code.clone(), pm.chars, pm.cards));
+        }
+    }
+
+    // Compute empirical modern-era baseline WR `mu_0` from capped opponent stats (fallback 0.60).
+    let mut tot_w_eff = 0.0f64;
+    let mut tot_n_eff = 0.0f64;
+    for agg in trios.values() {
+        let (we, ne) = capped_eff_stats(&agg.opp_by_player);
+        tot_w_eff += we;
+        tot_n_eff += ne;
+    }
+    let mu_0 = if tot_n_eff > 0.0 {
+        (tot_w_eff / tot_n_eff).clamp(0.50, 0.72)
+    } else {
+        0.60
+    };
+
     // Strict PII allowlist: ONLY official char IDs, canonical share code, and aggregate numeric stats.
     let mut overlay = String::from(
         "# Auto-generated PII-sanitized live-meta overlay (do not commit).\n\
-         # Contains strictly canonical share codes and aggregate counts.\n\n",
+         # Contains strictly canonical share codes and aggregate counts (LIFO, player-capped).\n\n",
     );
     let mut overlay_decks = 0usize;
     for (trio, agg) in &trios {
-        let total = agg.wins + agg.losses;
-        let w = (1.0 + (total as f64).ln_1p()).min(4.0);
-        for (idx, (code, chars, _)) in agg.sample_decks.iter().enumerate() {
+        if agg.opp_decks_lifo.is_empty() {
+            continue;
+        }
+        let (_, n_opp_eff) = capped_eff_stats(&agg.opp_by_player);
+        let w_trio = (1.0 + n_opp_eff)
+            .powf(OVERLAY_TRIO_EXP)
+            .clamp(OVERLAY_TRIO_MIN_W, OVERLAY_TRIO_MAX_W);
+        let per_deck_w = w_trio / (agg.opp_decks_lifo.len() as f64);
+        for (idx, (code, chars, _)) in agg.opp_decks_lifo.iter().enumerate() {
             let name = format!("trio_{}_{}_{}_v{}", trio[0], trio[1], trio[2], idx + 1);
             let _ = std::fmt::Write::write_fmt(
                 &mut overlay,
                 format_args!(
-                    "[[deck]]\nname = \"{name}\"\nshare_code = \"{code}\"\nweight = {w:.3}\ntags = [\"live_overlay\", \"c_{}_{}_{}\"]\n\n",
-                    chars[0], chars[1], chars[2]
+                    "[[deck]]\nname = \"{name}\"\nshare_code = \"{code}\"\nweight = {per_deck_w:.3}\ntags = [\"live_overlay\", \"c_{}_{}_{}\", \"neff_{:.1}\"]\n\n",
+                    chars[0], chars[1], chars[2], n_opp_eff
                 ),
             );
             overlay_decks += 1;
         }
     }
 
-    // Hotlist ranks trios where bot underperforms using EB-shrunk WR: `(W + 5) / (W + L + 10)`.
-    let mut ranked: Vec<([u32; 3], f64, u64, u64, f64, &TrioAgg)> = trios
-        .iter()
-        .map(|(&trio, agg)| {
-            let total = agg.wins + agg.losses;
-            let eb_wr =
-                ((agg.wins as f64) + 0.5 * EB_PRIOR_GAMES) / ((total as f64) + EB_PRIOR_GAMES);
-            let mean_r = if total > 0 {
-                (agg.sum_round as f64) / (total as f64)
-            } else {
-                0.0
-            };
-            (trio, eb_wr, agg.wins, agg.losses, mean_r, agg)
-        })
-        .collect();
-    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.3.cmp(&a.3)));
+    // Hotlist ranks trios descending by deficit-weighted score combining capped opponent-faced WR
+    // and capped bot-piloted WR, anchored to empirical modern-era baseline `mu_0`.
+    struct HotRow {
+        trio: [u32; 3],
+        code: String,
+        weight: f64,
+        deficit: f64,
+        n_eff_max: f64,
+        eb_opp: f64,
+        eb_pil: f64,
+    }
+    let mut ranked: Vec<HotRow> = Vec::new();
+    for (&trio, agg) in &trios {
+        let code = if let Some((c, _, _)) = agg.opp_decks_lifo.first() {
+            c.clone()
+        } else if let Some((c, _, _)) = agg.pilot_deck_latest.as_ref() {
+            c.clone()
+        } else {
+            continue;
+        };
+        let (w_opp_eff, n_opp_eff) = capped_eff_stats(&agg.opp_by_player);
+        let (w_pil_eff, n_pil_eff) = capped_eff_stats(&agg.pilot_by_player);
+        let eb_opp = if n_opp_eff > 0.0 {
+            (w_opp_eff + EB_PRIOR_GAMES * mu_0) / (n_opp_eff + EB_PRIOR_GAMES)
+        } else {
+            mu_0
+        };
+        let eb_pil = if n_pil_eff > 0.0 {
+            (w_pil_eff + EB_PRIOR_GAMES * mu_0) / (n_pil_eff + EB_PRIOR_GAMES)
+        } else {
+            mu_0
+        };
+        let def_opp = (mu_0 - eb_opp).max(0.0);
+        let def_pil = (mu_0 - eb_pil).max(0.0);
+        let conf_opp = n_opp_eff / (n_opp_eff + HOTLIST_CONF_K);
+        let conf_pil = n_pil_eff / (n_pil_eff + HOTLIST_CONF_K);
+        let score = (def_opp * conf_opp).max(def_pil * conf_pil);
+        let deficit = def_opp.max(def_pil);
+        let n_eff_max = n_opp_eff.max(n_pil_eff);
+        let weight = (HOTLIST_MIN_W + HOTLIST_SLOPE * score).clamp(HOTLIST_MIN_W, HOTLIST_MAX_W);
+        ranked.push(HotRow {
+            trio,
+            code,
+            weight,
+            deficit,
+            n_eff_max,
+            eb_opp,
+            eb_pil,
+        });
+    }
+    ranked.sort_by(|a, b| {
+        b.weight
+            .total_cmp(&a.weight)
+            .then_with(|| b.deficit.total_cmp(&a.deficit))
+            .then_with(|| b.n_eff_max.total_cmp(&a.n_eff_max))
+            .then_with(|| a.trio.cmp(&b.trio))
+    });
 
     let mut hotlist = String::from(
         "# Auto-generated PII-sanitized v8 hotlist (do not commit).\n\
-         # Ranked ascending by Empirical-Bayes bot WR `(W + 5) / (W + L + 10)`.\n\n",
+         # Ranked descending by player-capped EB deficit vs modern-era baseline (opp & pilot WR).\n\n",
+    );
+    let _ = std::fmt::Write::write_fmt(
+        &mut hotlist,
+        format_args!("# mu_0 = {mu_0:.4}, player_trio_cap = {PLAYER_TRIO_CAP:.0}\n\n"),
     );
     let mut hotlist_trios = 0usize;
-    for (trio, eb_wr, wins, losses, mean_r, agg) in ranked {
-        let Some((code, _, _)) = agg.sample_decks.first() else {
-            continue;
-        };
-        let total = wins + losses;
-        let sample_factor = (total as f64) / ((total as f64) + 5.0);
-        let weight = ((0.55 - eb_wr) * 6.0 * sample_factor).clamp(0.5, 4.0);
-        let name = format!("hot_{}_{}_{}", trio[0], trio[1], trio[2]);
+    for r in ranked {
+        let name = format!("hot_{}_{}_{}", r.trio[0], r.trio[1], r.trio[2]);
         let _ = std::fmt::Write::write_fmt(
             &mut hotlist,
             format_args!(
-                "[[deck]]\nname = \"{name}\"\nshare_code = \"{code}\"\nweight = {weight:.3}\ntags = [\"hotlist\", \"eb_wr_{:.3}\", \"w{wins}_l{losses}\", \"r{:.1}\"]\n\n",
-                eb_wr, mean_r
+                "[[deck]]\nname = \"{name}\"\nshare_code = \"{}\"\nweight = {:.3}\ntags = [\"hotlist\", \"eb_opp_{:.3}\", \"eb_pil_{:.3}\", \"neff_{:.1}\"]\n\n",
+                r.code, r.weight, r.eb_opp, r.eb_pil, r.n_eff_max
             ),
         );
         hotlist_trios += 1;
     }
 
-    (overlay, hotlist, overlay_decks, hotlist_trios)
+    (overlay, hotlist, overlay_decks, hotlist_trios, mu_0)
 }
 
-fn scan_think_logs(matches_dir: &Path) -> (Vec<(u32, u64, f64)>, BTreeMap<String, TagSharpness>) {
+fn parse_deck_from_match_start(v: &Value) -> Option<([u32; 3], [u32; 30], String)> {
+    let deck = v.get("deck")?;
+    let ch_arr = deck.get("characters")?.as_array()?;
+    let cd_arr = deck.get("cards")?.as_array()?;
+    if ch_arr.len() != 3 || cd_arr.len() != 30 {
+        return None;
+    }
+    let mut chars = [0u32; 3];
+    for (i, cv) in ch_arr.iter().enumerate() {
+        chars[i] = cv.as_u64()? as u32;
+    }
+    let mut cards = [0u32; 30];
+    for (i, cv) in cd_arr.iter().enumerate() {
+        cards[i] = cv.as_u64()? as u32;
+    }
+    verify_deck_parts(&REGISTRY_V2, &chars, &cards).ok()?;
+    let code = encode_share_code(&chars, &cards).ok()?;
+    if contains_block_word(&code) {
+        return None;
+    }
+    Some((chars, cards, code))
+}
+
+fn scan_think_logs(
+    matches_dir: &Path,
+    stem_to_player: &HashMap<String, String>,
+    room_to_player: &HashMap<i64, String>,
+) -> ThinkScanResult {
     let mut card_dv: HashMap<u32, CardMarkout> = HashMap::new();
     let mut tag_sharp: BTreeMap<String, TagSharpness> = BTreeMap::new();
+    let mut pilot_matches: Vec<PilotMatch> = Vec::new();
+    let mut dropped_legacy = 0usize;
+
     let Ok(entries) = fs::read_dir(matches_dir) else {
-        return (Vec::new(), tag_sharp);
+        return ThinkScanResult::default();
     };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !fname.ends_with(".think.jsonl") {
-            continue;
-        }
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.ends_with(".think.jsonl"))
+        })
+        .collect();
+    // Chronological filename sort (`YYYYMMDD-HHMMSS_...`) ensures `.rev()` picks newest bot decks.
+    paths.sort();
+
+    for path in paths {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
         let mut cur_tag = "unknown".to_string();
+        let mut file_legacy = false;
+        let mut file_deck: Option<([u32; 3], [u32; 30], String)> = None;
+        let mut file_room_id: Option<i64> = None;
+        let mut file_end: Option<(bool, u64, u64, Option<i64>)> = None;
+
         for line in raw.lines() {
             let t = line.trim();
             if t.is_empty() {
@@ -286,21 +545,60 @@ fn scan_think_logs(matches_dir: &Path) -> (Vec<(u32, u64, f64)>, BTreeMap<String
             };
             let rec_type = v.get("type").and_then(Value::as_str).unwrap_or("");
             if rec_type == "match_start" || rec_type == "meta" {
-                if let Some(tag) = v.get("tag").and_then(Value::as_str)
-                    && !tag.is_empty()
+                let arch = v.get("arch").and_then(Value::as_str);
+                let ckpt = v.get("checkpoint").and_then(Value::as_str);
+                let tag = v.get("tag").and_then(Value::as_str);
+                let upd = v
+                    .get("checkpoint_update")
+                    .or_else(|| v.get("checkpoint_upd"))
+                    .and_then(Value::as_u64);
+                file_legacy = is_legacy_era(arch, ckpt, tag, upd);
+                if let Some(tag_s) = tag
+                    && !tag_s.is_empty()
                 {
-                    cur_tag = tag.to_string();
-                } else if let Some(ckpt) = v.get("checkpoint").and_then(Value::as_str)
-                    && !ckpt.is_empty()
+                    cur_tag = tag_s.to_string();
+                } else if let Some(ckpt_s) = ckpt
+                    && !ckpt_s.is_empty()
                 {
-                    let fname = Path::new(ckpt)
+                    let fname = Path::new(ckpt_s)
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or(ckpt);
+                        .unwrap_or(ckpt_s);
                     cur_tag = fname
                         .trim_end_matches(".safetensors")
                         .trim_end_matches(".ema")
                         .to_string();
+                }
+                if rec_type == "match_start" {
+                    file_deck = parse_deck_from_match_start(&v);
+                    file_room_id = v.get("room_id").and_then(Value::as_i64);
+                }
+                continue;
+            }
+            if rec_type == "match_end" {
+                let final_round = v.get("final_round").and_then(Value::as_u64).unwrap_or(0);
+                let rpc_count = v.get("rpc_count").and_then(Value::as_u64).unwrap_or(0);
+                let bot_won = match v.get("outcome").and_then(Value::as_str) {
+                    Some("WIN" | "win" | "W") => Some(true),
+                    Some("LOSS" | "loss" | "L") => Some(false),
+                    _ => {
+                        if let (Some(w), Some(me)) = (
+                            v.get("winner").and_then(Value::as_u64),
+                            v.get("my_who").and_then(Value::as_u64),
+                        ) {
+                            if w == 0 || w == 1 {
+                                Some(w == me)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(won) = bot_won {
+                    let rid = v.get("room_id").and_then(Value::as_i64).or(file_room_id);
+                    file_end = Some((won, final_round, rpc_count, rid));
                 }
                 continue;
             }
@@ -338,19 +636,53 @@ fn scan_think_logs(matches_dir: &Path) -> (Vec<(u32, u64, f64)>, BTreeMap<String
                 }
             }
         }
+
+        if let Some((bot_won, final_round, rpc_count, rid)) = file_end
+            && final_round >= 2
+            && rpc_count >= 6
+        {
+            if file_legacy {
+                dropped_legacy += 1;
+            } else if let Some((chars, cards, share_code)) = file_deck {
+                let file_stem = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n.trim_end_matches(".think.jsonl"));
+                let player_key = file_stem
+                    .and_then(|s| stem_to_player.get(s))
+                    .or_else(|| rid.and_then(|r| room_to_player.get(&r)))
+                    .cloned()
+                    .unwrap_or_else(|| "__anon__".to_string());
+                pilot_matches.push(PilotMatch {
+                    chars,
+                    cards,
+                    share_code,
+                    trio_key: canonical_trio(chars),
+                    bot_won,
+                    player_key,
+                });
+            }
+        }
     }
+
     let mut shocks: Vec<(u32, u64, f64)> = card_dv
         .into_iter()
         .filter(|(_, cm)| cm.count >= 5)
         .map(|(oid, cm)| (oid, cm.count, cm.sum_dv / (cm.count as f64)))
         .collect();
     shocks.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| b.1.cmp(&a.1)));
-    (shocks, tag_sharp)
+    ThinkScanResult {
+        pilot_matches,
+        dropped_legacy,
+        top_shocks: shocks,
+        tag_sharpness: tag_sharp,
+    }
 }
 
-fn ingest_stolen_text(raw: &str) -> (Vec<CleanMatch>, usize, usize, usize, usize, usize) {
+fn ingest_stolen_text(raw: &str) -> (Vec<CleanMatch>, usize, usize, usize, usize, usize, usize) {
     let mut kept = Vec::new();
     let mut total = 0usize;
+    let mut dropped_legacy = 0usize;
     let mut dropped_forfeit = 0usize;
     let mut dropped_short = 0usize;
     let mut dropped_draw = 0usize;
@@ -384,6 +716,7 @@ fn ingest_stolen_text(raw: &str) -> (Vec<CleanMatch>, usize, usize, usize, usize
         }
         match parse_clean_match(&v) {
             Ok(m) => kept.push(m),
+            Err("legacy") => dropped_legacy += 1,
             Err("forfeit") => dropped_forfeit += 1,
             Err("short") => dropped_short += 1,
             Err("draw") => dropped_draw += 1,
@@ -393,6 +726,7 @@ fn ingest_stolen_text(raw: &str) -> (Vec<CleanMatch>, usize, usize, usize, usize
     (
         kept,
         total,
+        dropped_legacy,
         dropped_forfeit,
         dropped_short,
         dropped_draw,
@@ -437,35 +771,66 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
 
     let raw = fs::read_to_string(&stolen_path)
         .map_err(|e| format!("failed to read {}: {e}", stolen_path.display()))?;
-    let (kept, total_rows, dropped_forfeit, dropped_short, dropped_draw, dropped_invalid) =
-        ingest_stolen_text(&raw);
-    let (overlay_toml, hotlist_toml, overlay_decks, hotlist_trios) =
-        build_overlay_and_hotlist(&kept);
+    let (
+        kept,
+        total_rows,
+        dropped_legacy,
+        dropped_forfeit,
+        dropped_short,
+        dropped_draw,
+        dropped_invalid,
+    ) = ingest_stolen_text(&raw);
+
+    let mut stem_to_player: HashMap<String, String> = HashMap::new();
+    let mut room_to_player: HashMap<i64, String> = HashMap::new();
+    for m in &kept {
+        if let Some(stem) = m.game_log_stem.as_ref() {
+            stem_to_player
+                .entry(stem.clone())
+                .or_insert_with(|| m.player_key.clone());
+        }
+        if let Some(rid) = m.room_id {
+            room_to_player
+                .entry(rid)
+                .or_insert_with(|| m.player_key.clone());
+        }
+    }
+    let think = scan_think_logs(&matches_dir, &stem_to_player, &room_to_player);
+
+    let (overlay_toml, hotlist_toml, overlay_decks, hotlist_trios, mu_0) =
+        build_overlay_and_hotlist(&kept, &think.pilot_matches);
     write_atomic(&overlay_out, &overlay_toml)?;
     write_atomic(&hotlist_out, &hotlist_toml)?;
-    let (top_shocks, tag_sharpness) = scan_think_logs(&matches_dir);
 
     let report = IngestReport {
         total_rows,
         kept_matches: kept.len(),
+        kept_pilot_matches: think.pilot_matches.len(),
+        dropped_legacy,
+        dropped_pilot_legacy: think.dropped_legacy,
         dropped_forfeit,
         dropped_short,
         dropped_draw,
         dropped_invalid,
         overlay_decks,
         hotlist_trios,
-        top_shocks,
-        tag_sharpness,
+        mu_0,
+        top_shocks: think.top_shocks,
+        tag_sharpness: think.tag_sharpness,
     };
 
     println!(
-        "[ingest-live] rows={} kept={} dropped(forfeit={}, short={}, draw={}, invalid={})",
+        "[ingest-live] rows={} kept(opp={}, pilot={}) dropped(legacy_opp={}, legacy_pilot={}, forfeit={}, short={}, draw={}, invalid={}) mu_0={:.4}",
         report.total_rows,
         report.kept_matches,
+        report.kept_pilot_matches,
+        report.dropped_legacy,
+        report.dropped_pilot_legacy,
         report.dropped_forfeit,
         report.dropped_short,
         report.dropped_draw,
-        report.dropped_invalid
+        report.dropped_invalid,
+        report.mu_0
     );
     println!(
         "[ingest-live] wrote {} ({} decks) & {} ({} trios)",
@@ -508,23 +873,25 @@ mod tests {
         let code0 = encode_share_code(&d0.characters, &d0.cards).expect("encode");
 
         let raw = format!(
-            "{{\"reason\":\"swap_forfeit\",\"is_instant_forfeit\":true,\"final_round\":0,\"rpc_count\":1,\"opp_share_code\":\"{code0}\",\"opp_name\":\"secret_handle\",\"room_id\":\"room-xyz\"}}\n\
+            "{{\"reason\":\"swap_forfeit\",\"is_instant_forfeit\":true,\"final_round\":0,\"rpc_count\":1,\"opp_share_code\":\"{code0}\",\"opp_name\":\"secret_handle\",\"room_id\":9001}}\n\
              {{\"reason\":\"swap_loss\",\"is_instant_forfeit\":false,\"final_round\":1,\"rpc_count\":3,\"opp_share_code\":\"{code0}\",\"opp_name\":\"secret_handle\"}}\n\
              {{\"outcome\":\"DRAW\",\"is_instant_forfeit\":false,\"final_round\":4,\"rpc_count\":20,\"opp_share_code\":\"{code0}\"}}\n\
-             {{\"reason\":\"swap_loss\",\"is_instant_forfeit\":false,\"final_round\":5,\"rpc_count\":42,\"opp_share_code\":\"{code0}\",\"opp_name\":\"secret_handle\",\"room_id\":\"room-999\",\"uid\":\"guest-12345\"}}\n"
+             {{\"arch\":\"v5.0-compact\",\"outcome\":\"LOSS\",\"is_instant_forfeit\":false,\"final_round\":4,\"rpc_count\":20,\"opp_share_code\":\"{code0}\"}}\n\
+             {{\"reason\":\"swap_loss\",\"is_instant_forfeit\":false,\"final_round\":5,\"rpc_count\":42,\"opp_share_code\":\"{code0}\",\"opp_name\":\"secret_handle\",\"room_id\":9999,\"uid\":\"guest-12345\"}}\n"
         );
-        let (kept, total, drop_f, drop_s, drop_d, drop_i) = ingest_stolen_text(&raw);
-        assert_eq!(total, 4);
+        let (kept, total, drop_l, drop_f, drop_s, drop_d, drop_i) = ingest_stolen_text(&raw);
+        assert_eq!(total, 5);
         assert_eq!(kept.len(), 1);
+        assert_eq!(drop_l, 1);
         assert_eq!(drop_f, 1);
         assert_eq!(drop_s, 1);
         assert_eq!(drop_d, 1);
         assert_eq!(drop_i, 0);
 
-        let (overlay, hotlist, n_ov, n_hot) = build_overlay_and_hotlist(&kept);
+        let (overlay, hotlist, n_ov, n_hot, _) = build_overlay_and_hotlist(&kept, &[]);
         assert_eq!(n_ov, 1);
         assert_eq!(n_hot, 1);
-        for banned in ["secret_handle", "room-999", "guest-12345", "room-xyz"] {
+        for banned in ["secret_handle", "9999", "guest-12345", "9001"] {
             assert!(
                 !overlay.contains(banned),
                 "PII leaked into overlay: {banned}"
@@ -545,6 +912,135 @@ mod tests {
     }
 
     #[test]
+    fn player_cap_lifo_recency_and_trio_mass_invariance() {
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let base = &pool.decks[0];
+        let trio = canonical_trio(base.characters);
+
+        // Build 4 distinct legal card lists for the same trio by swapping non-legend cards.
+        let mut codes: Vec<([u32; 30], String)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut base_sorted = base.cards;
+        base_sorted.sort_unstable();
+        seen.insert(base_sorted);
+        codes.push((
+            base.cards,
+            encode_share_code(&base.characters, &base.cards).unwrap(),
+        ));
+        let mut alt_candidates = Vec::new();
+        for ed in REGISTRY_V2.entities {
+            let is_valid_evt = ed.official_id != 0
+                && ed.kind == retaim_core::v2::types::EntityKind::EventCard
+                && (ed.tags & retaim_core::v2::types::tag_bit::LEGEND) == 0
+                && !base.cards.contains(&ed.official_id);
+            if is_valid_evt {
+                alt_candidates.push(ed.official_id);
+            }
+        }
+        let replace_idx = base
+            .cards
+            .iter()
+            .position(|&c| {
+                REGISTRY_V2.find_entity(c).is_some_and(|i| {
+                    let ed = &REGISTRY_V2.entities[i as usize];
+                    ed.kind == retaim_core::v2::types::EntityKind::EventCard
+                        && (ed.tags & retaim_core::v2::types::tag_bit::LEGEND) == 0
+                })
+            })
+            .expect("replaceable event card");
+        for alt in alt_candidates {
+            if codes.len() >= 4 {
+                break;
+            }
+            let mut c = base.cards;
+            c[replace_idx] = alt;
+            if verify_deck_parts(&REGISTRY_V2, &base.characters, &c).is_ok() {
+                let mut s = c;
+                s.sort_unstable();
+                if seen.insert(s)
+                    && let Ok(sc) = encode_share_code(&base.characters, &c)
+                    && !contains_block_word(&sc)
+                {
+                    codes.push((c, sc));
+                }
+            }
+        }
+        assert_eq!(codes.len(), 4);
+
+        // Player "spammer" plays 30 games with deck 0 (oldest), then decks 1, 2, 3 arrive last.
+        // Because `PLAYER_TRIO_CAP = 6`, trio `n_eff` must be 6.0 (NOT 33.0), and LIFO must pick
+        // decks 3, 2, 1 (dropping oldest deck 0!).
+        let mut matches = Vec::new();
+        for _ in 0..30 {
+            matches.push(CleanMatch {
+                chars: base.characters,
+                cards: codes[0].0,
+                share_code: codes[0].1.clone(),
+                trio_key: trio,
+                bot_won: true,
+                final_round: 4,
+                player_key: "spammer".to_string(),
+                room_id: None,
+                game_log_stem: None,
+            });
+        }
+        for (cards_i, code_i) in codes.iter().take(4).skip(1) {
+            matches.push(CleanMatch {
+                chars: base.characters,
+                cards: *cards_i,
+                share_code: code_i.clone(),
+                trio_key: trio,
+                bot_won: true,
+                final_round: 4,
+                player_key: "spammer".to_string(),
+                room_id: None,
+                game_log_stem: None,
+            });
+        }
+        let (overlay_3, _, n_ov_3, _, _) = build_overlay_and_hotlist(&matches, &[]);
+        assert_eq!(n_ov_3, 3);
+        assert!(
+            !overlay_3.contains(&codes[0].1),
+            "oldest deck 0 must be evicted by LIFO"
+        );
+        for (i, (_, code_i)) in codes.iter().enumerate().take(4).skip(1) {
+            assert!(
+                overlay_3.contains(code_i),
+                "newest deck {i} must be retained"
+            );
+        }
+        assert!(!overlay_3.contains("spammer"));
+        let p3 = DeckPool::from_toml_str(&REGISTRY_V2, "ov3", &overlay_3).expect("parse ov3");
+        let sum_w3: f64 = p3.decks.iter().map(|d| d.weight as f64).sum();
+        let expected_w = (1.0 + PLAYER_TRIO_CAP)
+            .powf(OVERLAY_TRIO_EXP)
+            .clamp(OVERLAY_TRIO_MIN_W, OVERLAY_TRIO_MAX_W);
+        assert!(
+            (sum_w3 - expected_w).abs() < 0.02,
+            "trio mass must equal {expected_w:.3}, got {sum_w3:.3}"
+        );
+
+        // Same 33 games with only 1 unique deck -> total trio weight must remain identical.
+        let same_1: Vec<CleanMatch> = matches
+            .iter()
+            .map(|m| CleanMatch {
+                cards: codes[0].0,
+                share_code: codes[0].1.clone(),
+                ..m.clone()
+            })
+            .collect();
+        let (overlay_1, _, n_ov_1, _, _) = build_overlay_and_hotlist(&same_1, &[]);
+        assert_eq!(n_ov_1, 1);
+        let p1 = DeckPool::from_toml_str(&REGISTRY_V2, "ov1", &overlay_1).expect("parse ov1");
+        let sum_w1: f64 = p1.decks.iter().map(|d| d.weight as f64).sum();
+        assert!(
+            (sum_w1 - sum_w3).abs() < 0.02,
+            "1-list mass {sum_w1:.3} must match 3-list mass {sum_w3:.3}"
+        );
+    }
+
+    #[test]
     fn markout_scan_aggregates_card_dv_and_tag_sharpness() {
         let tmp_dir =
             std::env::temp_dir().join(format!("retaim_markout_test_{}", std::process::id()));
@@ -557,14 +1053,138 @@ mod tests {
             );
         }
         fs::write(&sample, lines).expect("write sample think.jsonl");
-        let (shocks, sharp) = scan_think_logs(&tmp_dir);
-        assert_eq!(shocks.len(), 1);
-        assert_eq!(shocks[0].0, 330015);
-        assert_eq!(shocks[0].1, 5);
-        assert!((shocks[0].2 - (-0.3)).abs() < 1e-6);
-        let ts = &sharp["v7-test"];
+        let scan = scan_think_logs(&tmp_dir, &HashMap::new(), &HashMap::new());
+        assert_eq!(scan.top_shocks.len(), 1);
+        assert_eq!(scan.top_shocks[0].0, 330015);
+        assert_eq!(scan.top_shocks[0].1, 5);
+        assert!((scan.top_shocks[0].2 - (-0.3)).abs() < 1e-6);
+        let ts = &scan.tag_sharpness["v7-test"];
         assert_eq!(ts.count, 5);
         assert!((ts.sum_q_minus_v / 5.0 - (-0.1)).abs() < 1e-6);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn pilot_wr_join_skips_legacy_eras_and_produces_dynamic_hotlist_weights() {
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let d_good = &pool.decks[0];
+        let d_bad = &pool.decks[1];
+        let code_good = encode_share_code(&d_good.characters, &d_good.cards).unwrap();
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("retaim_pilot_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        // One legacy v5 win (must be ignored) + 12 v7 pilot losses on d_bad across 3 players.
+        let mut room_to_player = HashMap::new();
+        for i in 0..12i64 {
+            let rid = 5000 + i;
+            room_to_player.insert(rid, format!("player_secret_{}", i % 3));
+            let cards_json = serde_json::to_string(&d_bad.cards.to_vec()).unwrap();
+            let chars_json = serde_json::to_string(&d_bad.characters.to_vec()).unwrap();
+            let body = format!(
+                "{{\"type\":\"match_start\",\"arch\":\"v7.0-test\",\"room_id\":{rid},\"my_who\":0,\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n\
+                 {{\"type\":\"match_end\",\"room_id\":{rid},\"my_who\":0,\"winner\":1,\"outcome\":\"LOSS\",\"final_round\":4,\"rpc_count\":22}}\n"
+            );
+            fs::write(
+                tmp_dir.join(format!("20261224-0100{i:02}_r{rid}.think.jsonl")),
+                body,
+            )
+            .unwrap();
+        }
+        {
+            let cards_json = serde_json::to_string(&d_bad.cards.to_vec()).unwrap();
+            let chars_json = serde_json::to_string(&d_bad.characters.to_vec()).unwrap();
+            let body = format!(
+                "{{\"type\":\"match_start\",\"arch\":\"v4.0-legacy\",\"room_id\":4001,\"my_who\":0,\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n\
+                 {{\"type\":\"match_end\",\"room_id\":4001,\"my_who\":0,\"winner\":0,\"outcome\":\"WIN\",\"final_round\":4,\"rpc_count\":22}}\n"
+            );
+            fs::write(tmp_dir.join("20261219-010000_r4001.think.jsonl"), body).unwrap();
+        }
+
+        // Verify `game_log_stem` takes priority over colliding `room_id`.
+        let mut stem_to_player = HashMap::new();
+        stem_to_player.insert(
+            "20261224-010000_r5000".to_string(),
+            "stem_winner_alpha".to_string(),
+        );
+        let mut colliding_room = room_to_player.clone();
+        colliding_room.insert(5000, "wrong_room_beta".to_string());
+        let scan = scan_think_logs(&tmp_dir, &stem_to_player, &colliding_room);
+        assert_eq!(scan.dropped_legacy, 1);
+        assert_eq!(scan.pilot_matches.len(), 12);
+        assert_eq!(
+            scan.pilot_matches[0].player_key, "stem_winner_alpha",
+            "game_log_stem must override colliding room_id"
+        );
+
+        // Opponent matches: bot crushes d_good (10W-0L), so mu_0 = 0.72 (clamped).
+        let opp_matches: Vec<CleanMatch> = (0..10)
+            .map(|i| CleanMatch {
+                chars: d_good.characters,
+                cards: d_good.cards,
+                share_code: code_good.clone(),
+                trio_key: canonical_trio(d_good.characters),
+                bot_won: true,
+                final_round: 4,
+                player_key: format!("opp_secret_{i}"),
+                room_id: None,
+                game_log_stem: None,
+            })
+            .collect();
+
+        let (_, hotlist, _, n_hot, mu_0) =
+            build_overlay_and_hotlist(&opp_matches, &scan.pilot_matches);
+        assert_eq!(n_hot, 2);
+        assert!((mu_0 - 0.72).abs() < 1e-6);
+        let hp = DeckPool::from_toml_str(&REGISTRY_V2, "hot", &hotlist).expect("parse hotlist");
+        let bad_trio = canonical_trio(d_bad.characters);
+        let bad_name = format!("hot_{}_{}_{}", bad_trio[0], bad_trio[1], bad_trio[2]);
+        assert_eq!(hp.decks[0].name, bad_name, "pilot blindspot must rank #1");
+        assert!(
+            hp.decks[0].weight > 2.0,
+            "hotlist weight must escape 0.500 floor, got {}",
+            hp.decks[0].weight
+        );
+        assert!(
+            (hp.decks[1].weight - 0.5).abs() < 1e-3,
+            "strong farm deck must sit at floor 0.500"
+        );
+        assert!(!hotlist.contains("player_secret_0") && !hotlist.contains("opp_secret_0"));
+        assert!(!hotlist.contains("stem_winner_alpha") && !hotlist.contains("wrong_room_beta"));
+
+        // Verify no cross-side confidence borrowing: d_good has 20W-0L vs opp (`n_opp_eff=20`)
+        // and only 1 pilot loss (`n_pil_eff=1`) -> must NOT borrow `n_opp_eff`'s confidence!
+        let opp_20: Vec<CleanMatch> = (0..20)
+            .map(|i| CleanMatch {
+                chars: d_good.characters,
+                cards: d_good.cards,
+                share_code: code_good.clone(),
+                trio_key: canonical_trio(d_good.characters),
+                bot_won: true,
+                final_round: 4,
+                player_key: format!("opp_farm_{i}"),
+                room_id: None,
+                game_log_stem: None,
+            })
+            .collect();
+        let single_pil_loss = vec![PilotMatch {
+            chars: d_good.characters,
+            cards: d_good.cards,
+            share_code: code_good.clone(),
+            trio_key: canonical_trio(d_good.characters),
+            bot_won: false,
+            player_key: "one_loss".to_string(),
+        }];
+        let (_, hot_no_borrow, _, _, _) = build_overlay_and_hotlist(&opp_20, &single_pil_loss);
+        let hp_nb = DeckPool::from_toml_str(&REGISTRY_V2, "hot_nb", &hot_no_borrow).unwrap();
+        // Per-side: def_pil = 0.72 - (8*0.72)/9 = 0.08, conf_pil = 1/5 = 0.20 -> weight ≈ 0.692 (<< 1.27).
+        assert!(
+            hp_nb.decks[0].weight < 0.75,
+            "small-N pilot loss must NOT borrow large n_opp_eff confidence, got {}",
+            hp_nb.decks[0].weight
+        );
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 
@@ -608,7 +1228,7 @@ mod tests {
             let raw = format!(
                 "{{\"outcome\":\"WIN\",\"is_instant_forfeit\":false,\"final_round\":4,\"rpc_count\":20,\"opp_share_code\":\"{code}\"}}\n"
             );
-            let (kept, _, _, _, _, drop_i) = ingest_stolen_text(&raw);
+            let (kept, _, _, _, _, _, drop_i) = ingest_stolen_text(&raw);
             assert_eq!(kept.len(), 1);
             assert_eq!(drop_i, 0);
         }

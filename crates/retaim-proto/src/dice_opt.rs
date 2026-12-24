@@ -6,7 +6,7 @@
 // (`packages/core/src/game/game.ts`).
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::v2::types::tag_bit;
+use retaim_core::v2::types::{DiceKind, ExactCost, tag_bit};
 
 use crate::pb;
 
@@ -492,7 +492,74 @@ fn action_dedup_key_and_weight(action: &pb::Action) -> Option<((u8, i32), i64)> 
     }
 }
 
+fn parsed_cost_from_exact(exact_cost: &ExactCost) -> ParsedCost {
+    let mut parsed = ParsedCost {
+        void_count: u16::from(exact_cost.counts[DiceKind::Void as usize]),
+        ..ParsedCost::default()
+    };
+    for idx in 0..7 {
+        parsed.exact[idx] = u16::from(exact_cost.counts[idx + 1]);
+    }
+    let aligned = exact_cost.counts[DiceKind::OmniOrAligned as usize];
+    if aligned > 0 {
+        parsed.has_aligned = true;
+        parsed.aligned_count = i32::from(aligned);
+    }
+    parsed
+}
+
+fn synthesize_target_char_skills(
+    p_me: &pb::PlayerState,
+    target_char_id: i32,
+    seen_keys: &mut Vec<(u8, i32)>,
+    others: &mut Vec<(ParsedCost, i64)>,
+) {
+    let Some(ch) = p_me
+        .character
+        .iter()
+        .take(3)
+        .find(|c| c.id == target_char_id && !c.defeated && c.health > 0)
+    else {
+        return;
+    };
+    let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
+        return;
+    };
+    let cdef = &REGISTRY_V2.characters[cidx as usize];
+    for &sk_idx in cdef.declared_skills {
+        let Some(sdef) = REGISTRY_V2.skills.get(sk_idx as usize) else {
+            continue;
+        };
+        let Some(cfg) = sdef.init_cfg else {
+            continue;
+        };
+        if cfg.hidden {
+            continue;
+        }
+        let req_energy = cfg.required_cost.counts[DiceKind::Energy as usize];
+        if req_energy > 0 && ch.energy < i32::from(req_energy) {
+            continue;
+        }
+        let req_special = cfg.required_cost.counts[DiceKind::SpecialEnergy as usize];
+        if req_special > 0 && (ch.max_energy <= 0 || ch.energy < ch.max_energy) {
+            continue;
+        }
+        let req_legend = cfg.required_cost.counts[DiceKind::Legend as usize];
+        if req_legend > 0 && p_me.legend_used {
+            continue;
+        }
+        let key = (0u8, sdef.official_id as i32);
+        if seen_keys.contains(&key) {
+            continue;
+        }
+        let cost = parsed_cost_from_exact(&cfg.required_cost);
+        seen_keys.push(key);
+        others.push((cost, WEIGHT_USE_SKILL));
+    }
+}
+
 fn collect_other_valid_actions(
+    p_me: &pb::PlayerState,
     act_req: &pb::ActionRequest,
     chosen: &pb::Action,
 ) -> Vec<(ParsedCost, i64)> {
@@ -500,10 +567,11 @@ fn collect_other_valid_actions(
         chosen.action.as_ref(),
         Some(pb::action::Action::ElementalTuning(_))
     );
-    let is_switch = matches!(
-        chosen.action.as_ref(),
-        Some(pb::action::Action::SwitchActive(_))
-    );
+    let switch_target_id = match chosen.action.as_ref() {
+        Some(pb::action::Action::SwitchActive(sw)) => Some(sw.character_id),
+        _ => None,
+    };
+    let is_switch = switch_target_id.is_some();
     let chosen_key = match chosen.action.as_ref() {
         // When tuning a card away, do NOT reserve dice for playing the card being discarded.
         Some(pb::action::Action::ElementalTuning(et)) => Some((1u8, et.removed_card_id)),
@@ -512,12 +580,16 @@ fn collect_other_valid_actions(
     let mut seen_keys: Vec<(u8, i32)> = Vec::new();
     let mut others: Vec<(ParsedCost, i64)> = Vec::new();
 
+    if let Some(target_id) = switch_target_id {
+        synthesize_target_char_skills(p_me, target_id, &mut seen_keys, &mut others);
+    }
+
     for other in &act_req.action {
         if std::ptr::eq(other, chosen) {
             continue;
         }
         // After SwitchActive, the pre-switch active character's UseSkill entries (and other
-        // SwitchActive options) are invalidated; only keep PlayCard follow-ups.
+        // SwitchActive options) are invalidated; target char skills were synthesized above.
         if is_switch
             && matches!(
                 other.action.as_ref(),
@@ -643,7 +715,7 @@ pub fn choose_optimal_used_dice(
     }
 
     let tuning_target_idx = tuning_constraint.and_then(|(_, td)| dice_to_color_idx(td));
-    let other_actions = collect_other_valid_actions(act_req, chosen);
+    let other_actions = collect_other_valid_actions(p_me, act_req, chosen);
 
     // Candidate 0 is always `auto_counts`; strictly-greater replacement keeps auto on ties.
     let mut best_counts = candidates[0];
@@ -1151,6 +1223,130 @@ mod tests {
         assert_eq!(
             choose_optimal_used_dice(&p_me, &act_req, &switch_to_hydro),
             vec![dendro]
+        );
+    }
+
+    #[test]
+    fn switch_active_preserves_target_skill_element_over_aligned_card_pair() {
+        let hydro = pb::DiceType::Hydro as i32;
+        let dendro = pb::DiceType::Dendro as i32;
+        let omni = pb::DiceType::Omni as i32;
+        // Old active = Furina (1211, Hydro, id=1); target = Collei (1701, Dendro, id=2).
+        // With [Hydro, Hydro, Dendro, Dendro, Omni]:
+        //   - pay Hydro -> rem [Hydro, Dendro, Dendro, Omni] (affords Collei E: 3 Dendro = +100)
+        //   - pay Dendro -> rem [Hydro, Hydro, Dendro, Omni] (loses Collei E, keeps 3-aligned card = +60)
+        let p_me = pb::PlayerState {
+            active_character_id: Some(1),
+            character: vec![
+                pb::CharacterState {
+                    id: 1,
+                    definition_id: 1211,
+                    health: 10,
+                    max_health: 10,
+                    energy: 0,
+                    max_energy: 2,
+                    defeated: false,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 2,
+                    definition_id: 1701,
+                    health: 10,
+                    max_health: 10,
+                    energy: 0,
+                    max_energy: 2,
+                    defeated: false,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![hydro, hydro, dendro, dendro, omni],
+            ..Default::default()
+        };
+        let switch_to_dendro =
+            switch_action(2, vec![req(pb::DiceRequirementType::Void, 1)], vec![dendro]);
+        let aligned3_card = card_action(
+            311105,
+            None,
+            vec![req(pb::DiceRequirementType::Aligned, 3)],
+            vec![],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![switch_to_dendro.clone(), aligned3_card],
+        };
+        assert_eq!(
+            choose_optimal_used_dice(&p_me, &act_req, &switch_to_dendro),
+            vec![hydro]
+        );
+    }
+
+    #[test]
+    fn switch_active_ignores_energy_gated_burst_and_unaffordable_skills() {
+        let hydro = pb::DiceType::Hydro as i32;
+        let dendro = pb::DiceType::Dendro as i32;
+        // Target = Collei (1701, Dendro), energy=0 (Burst 17013 costs 3 Dendro + 2 Energy).
+        // With only [Hydro, Hydro, Dendro] (2 dice remain after switching), Collei's 3-cost skills
+        // are all unaffordable regardless of payment, so preserving the 2-aligned Hydro pair wins.
+        let p_me = pb::PlayerState {
+            active_character_id: Some(1),
+            character: vec![
+                pb::CharacterState {
+                    id: 1,
+                    definition_id: 1211,
+                    health: 10,
+                    max_health: 10,
+                    energy: 0,
+                    max_energy: 2,
+                    defeated: false,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 2,
+                    definition_id: 1701,
+                    health: 10,
+                    max_health: 10,
+                    energy: 0,
+                    max_energy: 2,
+                    defeated: false,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![hydro, hydro, dendro],
+            ..Default::default()
+        };
+        let switch_to_dendro =
+            switch_action(2, vec![req(pb::DiceRequirementType::Void, 1)], vec![dendro]);
+        let aligned2_card = card_action(
+            312010,
+            None,
+            vec![req(pb::DiceRequirementType::Aligned, 2)],
+            vec![],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![switch_to_dendro.clone(), aligned2_card],
+        };
+        // Spending Dendro keeps [Hydro, Hydro] which pays the 2-aligned card (+60).
+        assert_eq!(
+            choose_optimal_used_dice(&p_me, &act_req, &switch_to_dendro),
+            vec![dendro]
+        );
+
+        // Verify Energy guard directly on synthesize_target_char_skills: Burst 17013 excluded at energy=0,
+        // included at energy=2.
+        let mut keys_low = Vec::new();
+        let mut out_low = Vec::new();
+        synthesize_target_char_skills(&p_me, 2, &mut keys_low, &mut out_low);
+        assert!(
+            !keys_low.contains(&(0, 17013)),
+            "Burst must not be synthesized at energy=0"
+        );
+        let mut p_full = p_me.clone();
+        p_full.character[1].energy = 2;
+        let mut keys_full = Vec::new();
+        let mut out_full = Vec::new();
+        synthesize_target_char_skills(&p_full, 2, &mut keys_full, &mut out_full);
+        assert!(
+            keys_full.contains(&(0, 17013)),
+            "Burst must be synthesized when energy meets requirement"
         );
     }
 }

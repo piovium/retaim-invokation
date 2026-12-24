@@ -6252,8 +6252,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 }
             }
         }
-        let keep = m_cur.div_ceil(2).max(1);
-        candidates.truncate(keep);
+        if phase + 1 < num_phases {
+            let keep = m_cur.div_ceil(2).max(1);
+            candidates.truncate(keep);
+        }
         // Floored deadband trim: ONLY when `|root_v_pub| >= 0.95`, more phases remain, AND after
         // Phase 0 surviving best `|q0| >= 0.90` with the SAME sign as `root_v_pub`, cap total
         // budget to >= 25% floor (never trims `|V_pub| < 0.90` or tactical sign flips).
@@ -9210,6 +9212,214 @@ mod tests {
             dec.stats.world_q_std > 0.0,
             "expected world_q_std > 0.0 after halving to 1 survivor, got {}",
             dec.stats.world_q_std
+        );
+    }
+
+    #[test]
+    fn final_selection_keeps_both_finalists_so_dro_beta_is_reachable() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        struct ParticleSpreadEval {
+            a0: usize,
+            a1: usize,
+            obs_stride: usize,
+            diff_idx: usize,
+            a0_diff_val: f32,
+            /// Maps each distinct `a0` obs hash to a fixed particle outcome in `{-0.90, +0.80}`.
+            a0_vals: RefCell<HashMap<u64, f32>>,
+        }
+        impl ParticleSpreadEval {
+            fn obs_key(slice: &[f32]) -> u64 {
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                for &v in slice {
+                    h ^= v.to_bits() as u64;
+                    h = h.wrapping_mul(0x1000_0000_01b3);
+                }
+                h
+            }
+        }
+        impl SearchEvaluator for ParticleSpreadEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 {
+                        -20.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                // Give `a0` a slight prior advantage so risk-neutral search picks `a0`,
+                // while high `dro_beta` flips to steady `a1` inside Final Selection.
+                out[self.a0] = -0.01;
+                out[self.a1] = -0.011;
+                out[ACTION_SPACE_SIZE] = 0.0;
+                out
+            }
+
+            fn eval_leaves(
+                &self,
+                obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                let stride = self.obs_stride;
+                let mut a0_vals = self.a0_vals.borrow_mut();
+                for b in 0..bsz {
+                    let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                    let row_mask = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        row[i] = if row_mask[i] > 0.5 {
+                            -2.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    let slice = &obs[b * stride..(b + 1) * stride];
+                    if (slice[self.diff_idx] - self.a0_diff_val).abs() < 1e-6 {
+                        let key = Self::obs_key(slice);
+                        let n = a0_vals.len();
+                        let val = *a0_vals
+                            .entry(key)
+                            .or_insert_with(|| if n.is_multiple_of(2) { -0.90 } else { 0.80 });
+                        row[ACTION_SPACE_SIZE] = val;
+                    } else {
+                        row[ACTION_SPACE_SIZE] = 0.0;
+                    }
+                }
+                out
+            }
+
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_vec: &[f32],
+                _mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+            }
+        }
+
+        let reg = &REGISTRY_V2;
+        let pool = retaim_core::deck_pool::DeckPool::from_toml_str(
+            reg,
+            "meta",
+            retaim_core::deck_pool::EMBEDDED_META_TOML,
+        )
+        .expect("meta");
+        let mut game = GameV2::new_game(
+            reg,
+            pool.decks[0].characters,
+            &pool.decks[0].cards,
+            pool.decks[1].characters,
+            &pool.decks[1].cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+        let bits = game.legal_action_bits(reg);
+        let legal: Vec<usize> = (0..ACTION_SPACE_SIZE)
+            .filter(|&i| (bits >> i) & 1 != 0)
+            .collect();
+        // Pick a non-fast UseSkill (3..7) vs DeclareEnd (67) so opp acts immediately after both.
+        let a_hi_var = legal
+            .iter()
+            .copied()
+            .find(|&a| (3..7).contains(&a))
+            .unwrap_or(legal[0]);
+        let a_steady = retaim_core::action::IDX_DECLARE_END;
+        assert!((bits >> a_steady) & 1 != 0);
+
+        let mut g0 = game;
+        g0.step_rl(
+            reg,
+            retaim_core::action::Action::from_index(a_hi_var, false).unwrap(),
+        );
+        let mut g1 = game;
+        g1.step_rl(
+            reg,
+            retaim_core::action::Action::from_index(a_steady, false).unwrap(),
+        );
+        // Find an obs slot that differs between `g0` and `g1` (e.g., opp_declared_end flag).
+        let stride = retaim_core::encoder::ACTOR_OBS_DIM;
+        let mut obs0 = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+        let mut tok0 = [0i32; retaim_core::encoder::NUM_ENTITY_TOKENS];
+        let mut eq0 = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+        let mut obs1 = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+        let mut tok1 = [0i32; retaim_core::encoder::NUM_ENTITY_TOKENS];
+        let mut eq1 = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+        retaim_core::encoder::encode_actor_features(
+            reg,
+            &g0.state,
+            &[],
+            1,
+            &mut obs0,
+            &mut tok0,
+            &mut eq0,
+        );
+        retaim_core::encoder::encode_actor_features(
+            reg,
+            &g1.state,
+            &[],
+            1,
+            &mut obs1,
+            &mut tok1,
+            &mut eq1,
+        );
+        let (diff_idx, a0_diff_val) = obs0
+            .iter()
+            .zip(obs1.iter())
+            .enumerate()
+            .find(|(_, (x, y))| (*x - *y).abs() > 1e-4)
+            .map(|(i, (x, _))| (i, *x))
+            .expect("g0 and g1 must differ in opp actor obs");
+
+        let run = |dro_beta: f32| {
+            let eval = ParticleSpreadEval {
+                a0: a_hi_var,
+                a1: a_steady,
+                obs_stride: stride,
+                diff_idx,
+                a0_diff_val,
+                a0_vals: RefCell::new(HashMap::new()),
+            };
+            let cfg = BeliefSearchConfig {
+                num_worlds: 8,
+                sims_per_world: 16,
+                max_considered_actions: 2,
+                dro_beta,
+                ..BeliefSearchConfig::default()
+            };
+            belief_puct_search_blind_detailed_with_eval(
+                reg, &game, &eval, cfg, 11, None, None, None,
+            )
+        };
+        let dec_neutral = run(0.0);
+        let dec_dro = run(10.0);
+        assert_eq!(dec_neutral.stats.stop_reason, "budget");
+        assert_eq!(dec_dro.stats.stop_reason, "budget");
+        assert_ne!(
+            dec_neutral.action_idx, dec_dro.action_idx,
+            "both finalists must reach Final Selection so dro_beta flips the choice (neutral={}, dro={})",
+            dec_neutral.action_idx, dec_dro.action_idx
         );
     }
 

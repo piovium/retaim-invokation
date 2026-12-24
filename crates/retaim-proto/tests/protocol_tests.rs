@@ -1699,6 +1699,10 @@ fn shadow_state_init_hands_init_actives_and_roll_work_for_both_seats() {
         st.current_turn = me as i32;
         for p in &mut st.player {
             p.active_character_id = None;
+            for c in &mut p.character {
+                c.defeated = false;
+                c.health = c.max_health.max(10);
+            }
         }
         let cand_ids: Vec<i32> = st.player[me].character.iter().map(|c| c.id).collect();
         let req = pb::Request {
@@ -1711,16 +1715,26 @@ fn shadow_state_init_hands_init_actives_and_roll_work_for_both_seats() {
         let mut shadow =
             reconstruct_shadow_game_state(&st, me, &req, &tracker).expect("InitActives shadow");
         let _ = shadow.step_rl(&REGISTRY_V2, Action::ChooseActive(1));
+        let expected_next_who = (me ^ 1) as u8;
+        assert_eq!(
+            shadow.state.waiting,
+            retaim_core::v2::state::WaitingV2::ChooseActive {
+                who: expected_next_who,
+                is_init: true,
+            },
+            "me={me} InitActives must prompt opponent next (no slot-0 hardcode, no double-prompt)"
+        );
         if !shadow.state.is_terminal() {
             let bits = shadow.legal_action_bits(&REGISTRY_V2);
             assert_ne!(
                 bits, 0,
                 "me={me} InitActives next state must have legal moves"
             );
-            let first = bits.trailing_zeros() as usize;
-            let is_choose = shadow.state.waiting.is_choose_active();
-            let act = Action::from_index(first, is_choose).unwrap();
-            let _ = shadow.step_rl(&REGISTRY_V2, act);
+            assert!((bits >> 2) & 1 != 0, "opponent slot 2 must be legal");
+            let _ = shadow.step_rl(&REGISTRY_V2, Action::ChooseActive(2));
+            assert_eq!(shadow.state.phase, retaim_core::v2::types::PhaseKind::Roll);
+            assert_eq!(shadow.state.players[me].active_slot(), Some(1));
+            assert_eq!(shadow.state.players[me ^ 1].active_slot(), Some(2));
         }
     }
 

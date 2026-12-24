@@ -470,19 +470,15 @@ impl GameV2 {
                         chosen: [255, 255],
                         next_who: 1,
                     });
-                } else {
-                    let p0_slot = game.state.players[0]
-                        .active_slot()
-                        .or_else(|| {
-                            game.state.players[0]
-                                .characters
-                                .iter()
-                                .position(|c| c.alive)
-                        })
-                        .unwrap_or(0) as u8;
+                } else if let Some(p0_slot) = game.state.players[0].active_slot() {
                     game.stack.push_frame(ContFrame::InitActives {
-                        chosen: [p0_slot, 255],
+                        chosen: [p0_slot as u8, 255],
                         next_who: 2,
+                    });
+                } else {
+                    game.stack.push_frame(ContFrame::InitActives {
+                        chosen: [255, 255],
+                        next_who: 0,
                     });
                 }
             }
@@ -597,19 +593,23 @@ impl GameV2 {
                     return Err("invalid chooseActive target");
                 }
                 if is_init {
-                    if let Some(ContFrame::InitActives {
-                        mut chosen,
-                        next_who,
-                    }) = self.stack.pop_frame()
+                    if let Some(ContFrame::InitActives { mut chosen, .. }) = self.stack.pop_frame()
                     {
                         chosen[who as usize] = slot;
-                        if next_who < 2 {
+                        let next_pending = if chosen[0] == 255 {
+                            0
+                        } else if chosen[1] == 255 {
+                            1
+                        } else {
+                            2
+                        };
+                        if next_pending < 2 {
                             self.stack.push_frame(ContFrame::InitActives {
                                 chosen,
-                                next_who: next_who + 1,
+                                next_who: next_pending,
                             });
                             self.state.waiting = WaitingV2::ChooseActive {
-                                who: next_who,
+                                who: next_pending,
                                 is_init: true,
                             };
                         } else {

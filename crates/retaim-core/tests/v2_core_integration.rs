@@ -572,3 +572,58 @@ fn search_round_rng_salt_synchronizes_roll_phase_dice() {
         assert_ne!(s1, s2, "LCG must advance for target_raw={target_raw:#x}");
     }
 }
+
+#[test]
+fn from_shadow_init_actives_who1_prompts_p0_without_slot0_hardcode() {
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_core::v2::types::{PhaseKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::from_toml_str(reg, "meta", EMBEDDED_META_TOML).expect("meta pool");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1];
+    let mut base = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2::default(),
+        123,
+    )
+    .expect("game");
+    base.state.phase = PhaseKind::InitActives;
+    base.state.players[0].active_char_uid = Uid::NONE;
+    base.state.players[1].active_char_uid = Uid::NONE;
+    let waiting = WaitingV2::ChooseActive {
+        who: 1,
+        is_init: true,
+    };
+    base.state.waiting = waiting;
+
+    // Case 1: Live simultaneous InitActives where P0 has not selected an active character yet.
+    let mut g = GameV2::from_shadow_state_with_fast(reg, base.state, waiting, false);
+    g.step_rl(reg, Action::ChooseActive(1));
+    assert_eq!(
+        g.state.waiting,
+        WaitingV2::ChooseActive {
+            who: 0,
+            is_init: true
+        },
+        "P1 picking first must prompt P0 next, never hardcode P0 to slot 0 or double-prompt P1"
+    );
+    // P0 picks slot 2 (NOT slot 0).
+    g.step_rl(reg, Action::ChooseActive(2));
+    assert_eq!(g.state.phase, PhaseKind::Roll);
+    assert_eq!(g.state.players[0].active_slot(), Some(2));
+    assert_eq!(g.state.players[1].active_slot(), Some(1));
+
+    // Case 2: P0 already has an active character on slot 2 -> P1 resolves directly into Roll.
+    let mut st_known = base.state;
+    st_known.players[0].active_char_uid = st_known.players[0].characters[2].uid;
+    let mut g_known = GameV2::from_shadow_state_with_fast(reg, st_known, waiting, false);
+    g_known.step_rl(reg, Action::ChooseActive(1));
+    assert_eq!(g_known.state.phase, PhaseKind::Roll);
+    assert_eq!(g_known.state.players[0].active_slot(), Some(2));
+    assert_eq!(g_known.state.players[1].active_slot(), Some(1));
+}
