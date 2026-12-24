@@ -34,7 +34,7 @@ jobs:
       - name: Verify upstream metadata, schema codegen & decks
         run: |
           cargo xtask check-spdx
-          cargo metadata --locked --manifest-path crates/retaim-py/Cargo.toml > /dev/null
+          cargo metadata --format-version 1 --locked --manifest-path crates/retaim-py/Cargo.toml > /dev/null
           cargo xtask codegen --check
           cargo xtask check-upstream
           cargo xtask check-decks
@@ -87,10 +87,13 @@ jobs:
           .venv/bin/ruff check retaim_train scripts tests
           .venv/bin/python -m unittest discover -s tests -v
       - name: Build retaim-ai (release-fast flex)
-        run: cargo build --profile release-fast -p retaim-ai --features flex
-      - name: Verify PyTorch <-> Burn safetensors parity (d=32)
+        run: cargo build --profile release-fast -p retaim-ai
+      - name: Verify PyTorch <-> Burn safetensors parity (v6 & v7, d=32)
         working-directory: train
         run: |
           .venv/bin/python -m retaim_train.verify_parity \
             --retaim-ai ../target/release-fast/retaim-ai \
-            --d-model 32 --heads 2 --layers 2
+            --arch v6 --d-model 32 --heads 2 --layers 2
+          .venv/bin/python -m retaim_train.verify_parity \
+            --retaim-ai ../target/release-fast/retaim-ai \
+            --arch v7 --d-model 32 --heads 2 --layers 2

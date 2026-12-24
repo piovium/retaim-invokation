@@ -1007,7 +1007,7 @@ pub mod tag_bit {
     }
 }
 
-/// The 12 universal mechanic IDs from upstream `commons.gts` (matching `packages/core/src/`).
+/// The 17 universal mechanic IDs from upstream `commons.gts` (matching `packages/core/src/`).
 pub mod common_id {
     pub const FROZEN: u32 = 106;
     pub const CRYSTALLIZE: u32 = 111;

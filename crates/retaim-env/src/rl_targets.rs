@@ -6,7 +6,7 @@
 
 use rayon::prelude::*;
 
-pub const HL_NUM_BINS: usize = 31;
+pub use retaim_core::generated_schema::HL_NUM_BINS;
 pub const HL_VMIN: f32 = -1.5;
 pub const HL_VMAX: f32 = 1.5;
 pub const EMA_ADV_DECAY: f32 = 0.95;

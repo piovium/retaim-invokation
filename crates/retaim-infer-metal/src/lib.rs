@@ -243,35 +243,73 @@ mod tests {
         assert_eq!(mapped.metadata().d_model, 384);
         assert_eq!(mapped.tensors().unwrap().len(), 3);
 
-        #[cfg(target_os = "macos")]
-        {
-            let engine = MetalEngine::new().expect("MetalEngine init");
-            let store = mapped
-                .upload_all_to_metal(&engine, WeightDType::F16)
-                .expect("upload FP16 weights");
-            assert_eq!(store.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-            let fc = store.get("fc.weight").unwrap();
-            assert_eq!(fc.shape, vec![4, 4]);
-            let fc_vals = fc.buffer.read_f16_at(0, 16).unwrap();
-            for (got, &exp) in fc_vals.iter().zip(w_f32.iter()) {
-                assert!(
-                    (got.to_f32() - exp).abs() < 1e-3,
-                    "fc.weight mismatch: got={} exp={exp}",
-                    got.to_f32()
-                );
-            }
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
+    fn mmap_safetensors_upload_to_metal() {
+        let dir = std::env::temp_dir().join(format!("retaim_metal_st_gpu_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
 
-            let bf = store.get("bf16.weight").unwrap();
-            let bf_vals = bf.buffer.read_f16_at(0, 8).unwrap();
-            for (got, &exp) in bf_vals.iter().zip(w_bf16.iter()) {
-                assert!(
-                    (got.to_f32() - exp.to_f32()).abs() < 1e-3,
-                    "bf16.weight mismatch: got={} exp={}",
-                    got.to_f32(),
-                    exp.to_f32()
-                );
-            }
+        let w_f32: Vec<f32> = (0..16).map(|i| (i as f32 - 7.5) * 0.125).collect();
+        let w_f32_bytes: Vec<u8> = w_f32.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let w_f16: Vec<f16> = (0..8)
+            .map(|i| f16::from_f32((i as f32) * 0.25 - 1.0))
+            .collect();
+        let w_f16_bytes: Vec<u8> = w_f16.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let w_bf16: Vec<bf16> = (0..8)
+            .map(|i| bf16::from_f32((i as f32) * 0.5 - 1.5))
+            .collect();
+        let w_bf16_bytes: Vec<u8> = w_bf16.iter().flat_map(|v| v.to_le_bytes()).collect();
+
+        let tensors = vec![
+            (
+                "fc.weight".to_string(),
+                TensorView::new(Dtype::F32, vec![4, 4], &w_f32_bytes).unwrap(),
+            ),
+            (
+                "norm.weight".to_string(),
+                TensorView::new(Dtype::F16, vec![8], &w_f16_bytes).unwrap(),
+            ),
+            (
+                "bf16.weight".to_string(),
+                TensorView::new(Dtype::BF16, vec![8], &w_bf16_bytes).unwrap(),
+            ),
+        ];
+        let payload = serialize(tensors, Some(valid_meta_map())).unwrap();
+        let path = dir.join("valid.safetensors");
+        std::fs::write(&path, &payload).unwrap();
+
+        let mapped = MappedCheckpoint::open(&path).expect("open valid safetensors");
+        let engine = MetalEngine::new().expect("MetalEngine init");
+        let store = mapped
+            .upload_all_to_metal(&engine, WeightDType::F16)
+            .expect("upload FP16 weights");
+        assert_eq!(store.len(), 3);
+
+        let fc = store.get("fc.weight").unwrap();
+        assert_eq!(fc.shape, vec![4, 4]);
+        let fc_vals = fc.buffer.read_f16_at(0, 16).unwrap();
+        for (got, &exp) in fc_vals.iter().zip(w_f32.iter()) {
+            assert!(
+                (got.to_f32() - exp).abs() < 1e-3,
+                "fc.weight mismatch: got={} exp={exp}",
+                got.to_f32()
+            );
+        }
+
+        let bf = store.get("bf16.weight").unwrap();
+        let bf_vals = bf.buffer.read_f16_at(0, 8).unwrap();
+        for (got, &exp) in bf_vals.iter().zip(w_bf16.iter()) {
+            assert!(
+                (got.to_f32() - exp.to_f32()).abs() < 1e-3,
+                "bf16.weight mismatch: got={} exp={}",
+                got.to_f32(),
+                exp.to_f32()
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);

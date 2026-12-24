@@ -10,8 +10,11 @@ description = "Install isolated PyTorch trainer env and build zero-copy retaim-p
 run = "uv sync"
 
 [tasks.verify-parity]
-description = "Run golden-vector PyTorch <-> Rust safetensors parity verification"
-run = "uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai"
+description = "Run golden-vector PyTorch <-> Rust safetensors parity verification (v6 & v7)"
+run = [
+  "uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai --arch v6",
+  "uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai --arch v7",
+]
 
 [tasks.verify-py]
 description = "Lint and run Python unit tests (ruff + unittest)"

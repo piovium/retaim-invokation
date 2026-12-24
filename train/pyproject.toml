@@ -44,7 +44,12 @@ torch = [
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "../crates/retaim-core/src/**/*.rs" },
+    { file = "../crates/retaim-core/src/v2/generated/*.bin" },
+    { file = "../crates/retaim-core/Cargo.toml" },
     { file = "../crates/retaim-env/src/**/*.rs" },
+    { file = "../crates/retaim-env/Cargo.toml" },
+    { file = "../crates/retaim-search/src/**/*.rs" },
+    { file = "../crates/retaim-search/Cargo.toml" },
     { file = "../crates/retaim-py/src/**/*.rs" },
     { file = "../crates/retaim-py/Cargo.toml" },
 ]

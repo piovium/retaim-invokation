@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Workspace automation (`cargo xtask <cmd>`):
-//   - check-decks    : validate decks/{meta,classic,community,focus_linnea}.toml and static META_DECKS
+//   - check-decks    : validate decks/{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}.toml
+//   - check-spdx     : verify AGPL-3.0-or-later SPDX headers across .rs/.ts/.py sources
 //   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs
 //   - regen-share-ids: regenerate crates/retaim-core/src/generated_share_ids.rs from vendor share_id.json
-//   - verify         : run fmt, clippy (-D warnings), workspace tests, check-upstream, check-decks
+//   - verify         : run fmt, clippy (-D warnings), workspace tests, check-spdx, codegen --check, check-upstream, check-decks
 //   - sync           : print (or with --apply, run) the 1-command submodule + UPSTREAM.toml + proto sync
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,14 +36,15 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/{{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}}.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}}.toml via verify_deck\n  \
+           check-spdx               Verify AGPL-3.0-or-later SPDX headers across .rs/.ts/.py files\n  \
            codegen [--check]        Generate Rust/Python/TS schema & CLI tables from schema/model_spec.toml\n  \
            ladder [--ledger P]      Compute multi-anchor MLE Bradley-Terry Elo ladder + 95% CIs from runs/ledger.jsonl\n  \
            ingest-live [opts]       PII-sanitized KOTH overlay/hotlist ingest + card-conditional Delta-V Markout radar\n  \
            import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
-           verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-upstream, check-decks\n  \
+           verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-spdx, codegen --check, check-upstream, check-decks\n  \
            sync [--apply] [--rev R] Print (or apply) submodule + UPSTREAM.toml + proto/ sync workflow"
     );
 }
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
     let root = workspace_root();
     let res = match cmd {
         "check-decks" => check_decks(&root),
+        "check-spdx" => check_spdx(&root),
         "codegen" => codegen::run_codegen(&root, &args[1..]),
         "ladder" => ladder::run_ladder(&root, &args[1..]),
         "ingest-live" => ingest_live::run_ingest_live(&root, &args[1..]),
@@ -85,7 +88,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate every deck in `decks/{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}.toml`.
+/// Validate every deck in `decks/{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
     let mut univ_v6_pool: Option<DeckPool> = None;
@@ -101,9 +104,6 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/v6_curriculum.toml",
     ] {
         let path = root.join(rel);
-        if rel == "decks/universal.toml" && !path.exists() {
-            continue;
-        }
         let pool = DeckPool::from_file(&REGISTRY_V2, &path)?;
         for deck in &pool.decks {
             verify_deck(&REGISTRY_V2, deck)
@@ -914,6 +914,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build\n\
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
              node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging\n\
+             node ts/src/compiler/analyze_semantics.ts target/gts_ir.json target/gts_bus_tables_v7.bin target/v2_generated_staging/gts_bus.bin target/vocab_registry.json.staging\n\
              # Swap staged generated files & vocab_registry.json atomically\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
@@ -1048,6 +1049,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     for (label, path) in [
         ("registry.rs", staging_dir.join("registry.rs")),
         ("vocab.rs", staging_dir.join("vocab.rs")),
+        ("static_sem.bin", staging_dir.join("static_sem.bin")),
         ("gts_bus.bin", sparse_bus_path),
         ("vocab_registry.json", vocab_staging_path.clone()),
     ] {

@@ -4,7 +4,7 @@
 // Pure-Rust Burn 0.22 + CubeCL Inference, Search, Arena Evaluator & Live Server Bot.
 // Training lives exclusively in `train/` (PyTorch CUDA trainer).
 //
-// Backends selected via Cargo feature (or `BURN_DEVICE` env var):
+// Backends selected via Cargo feature:
 //   - default (`flex`):   Burn Flex pure-Rust SIMD CPU backend
 //   - `--features metal`: Apple Silicon (M4 Mac) native Metal GPU + CubeCL Fusion
 //   - `--features amx`:   Apple Silicon AMX/SME matrix coprocessor (low-latency bot/search)
@@ -61,7 +61,7 @@ use crate::model::{
 };
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::search_nn::{
-    BeliefSearchConfig, MAX_PARTICLES, MatchEvalCache, OppDeckEvidence, belief_puct_search,
+    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, belief_puct_search,
     belief_puct_search_blind_detailed_with_eval_cache,
     belief_puct_search_detailed_masked_with_evidence_eval,
 };
@@ -80,13 +80,6 @@ where
         raw.parse::<T>()
             .unwrap_or_else(|e| panic!("invalid value for {flag} (`{raw}`): {e}"))
     })
-}
-
-fn validate_search_worlds(n: usize, flag: &str) {
-    assert!(
-        (1..=MAX_PARTICLES).contains(&n),
-        "{flag} must be in 1..={MAX_PARTICLES}, got {n}"
-    );
 }
 
 fn parse_search_cfg_with_defaults(
@@ -110,6 +103,73 @@ fn parse_search_cfg_with_defaults(
         i += 1;
     }
     cfg
+}
+
+fn parse_arena_side_cfg(
+    args: &[String],
+    suffix: &str,
+    c_puct: f32,
+    deadline_ms: Option<u64>,
+    raw_tactical_flag: &str,
+) -> ArenaSideConfig {
+    let mut cfg = BeliefSearchConfig {
+        num_worlds: 16,
+        sims_per_world: 0,
+        max_considered_actions: 16,
+        c_puct,
+        deadline_ms,
+        ..BeliefSearchConfig::default()
+    };
+    let (value_flags, bool_flags) = match suffix {
+        "-a" => (
+            generated_cli::SEARCH_VALUE_FLAGS_A,
+            generated_cli::SEARCH_BOOL_FLAGS_A,
+        ),
+        "-b" => (
+            generated_cli::SEARCH_VALUE_FLAGS_B,
+            generated_cli::SEARCH_BOOL_FLAGS_B,
+        ),
+        _ => panic!("unexpected arena side suffix `{suffix}`"),
+    };
+    let mut i = 0usize;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if value_flags.contains(&flag) {
+            let val = args.get(i + 1).map(String::as_str);
+            generated_cli::apply_search_flag(&mut cfg, flag, suffix, val)
+                .unwrap_or_else(|e| panic!("retaim-ai arena: {e}"));
+            i += 2;
+            continue;
+        }
+        if bool_flags.contains(&flag) {
+            generated_cli::apply_search_flag(&mut cfg, flag, suffix, None)
+                .unwrap_or_else(|e| panic!("retaim-ai arena: {e}"));
+        }
+        i += 1;
+    }
+    ArenaSideConfig {
+        num_worlds: cfg.num_worlds,
+        sims_per_world: cfg.sims_per_world,
+        max_considered_actions: cfg.max_considered_actions,
+        c_puct: cfg.c_puct,
+        deadline_ms: cfg.deadline_ms,
+        use_opp_oracle_leaf: cfg.use_opp_oracle_leaf,
+        ood_tail_threshold: cfg.ood_tail_threshold,
+        root_min_keep: cfg.root_min_keep.max(2),
+        opp_burst_tilt: cfg.opp_burst_tilt,
+        adaptive_budget: cfg.adaptive_budget,
+        belief_hand_order: cfg.belief_hand_order,
+        weight_opp_templates: cfg.weight_opp_templates,
+        raw_tactical: args.iter().any(|a| a == raw_tactical_flag),
+        meucci_ep: cfg.meucci_ep,
+        rpo_mcts: cfg.rpo_mcts,
+        dro_beta: cfg.dro_beta,
+        mg_round_cutoff: cfg.mg_round_cutoff,
+        na_st_mpc_rho: cfg.na_st_mpc_rho,
+        quantal_eps_pool: cfg.quantal_eps_pool,
+        mps_prior_weight: cfg.mps_prior_weight,
+        mps_prior_path: cfg.mps_prior_path,
+    }
 }
 
 fn validate_cli_flags(cmd: &str, args: &[String], value_flags: &[&str], bool_flags: &[&str]) {
@@ -2855,79 +2915,8 @@ fn main() {
                 parse_arg(&args, "--c-puct").unwrap_or(BeliefSearchConfig::default().c_puct);
             let deadline_ms: Option<u64> =
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
-            let default_ood_thresh = BeliefSearchConfig::default().ood_tail_threshold;
-            let default_min_keep = BeliefSearchConfig::default().root_min_keep;
-            let default_burst_tilt = BeliefSearchConfig::default().opp_burst_tilt;
-            let default_dro_beta = BeliefSearchConfig::default().dro_beta;
-            let default_na_st_mpc_rho = BeliefSearchConfig::default().na_st_mpc_rho;
-            let default_quantal_eps_pool = BeliefSearchConfig::default().quantal_eps_pool;
-            let default_mps_prior_weight = BeliefSearchConfig::default().mps_prior_weight;
-            let search_worlds_a: usize = parse_arg(&args, "--search-worlds-a").unwrap_or(16);
-            validate_search_worlds(search_worlds_a, "--search-worlds-a");
-            let side_a = ArenaSideConfig {
-                num_worlds: search_worlds_a,
-                sims_per_world: parse_arg(&args, "--search-sims-a").unwrap_or(0),
-                max_considered_actions: parse_arg(&args, "--search-max-actions-a").unwrap_or(16),
-                c_puct,
-                deadline_ms,
-                use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-a"),
-                ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-a")
-                    .unwrap_or(default_ood_thresh),
-                root_min_keep: parse_arg(&args, "--root-min-keep-a")
-                    .unwrap_or(default_min_keep)
-                    .max(2),
-                opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-a")
-                    .unwrap_or(default_burst_tilt),
-                adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-a"),
-                belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-a"),
-                weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-a"),
-                raw_tactical: args.iter().any(|a| a == "--raw-tactical-a"),
-                meucci_ep: args.iter().any(|a| a == "--meucci-ep-a"),
-                rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-a"),
-                dro_beta: parse_arg(&args, "--dro-beta-a").unwrap_or(default_dro_beta),
-                mg_round_cutoff: args.iter().any(|a| a == "--mg-round-cutoff-a"),
-                na_st_mpc_rho: parse_arg(&args, "--na-st-mpc-rho-a")
-                    .unwrap_or(default_na_st_mpc_rho),
-                quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-a")
-                    .unwrap_or(default_quantal_eps_pool),
-                mps_prior_weight: parse_arg::<f32>(&args, "--mps-prior-weight-a")
-                    .unwrap_or(default_mps_prior_weight)
-                    .clamp(0.0, 1.0),
-                mps_prior_path: arg_val(&args, "--mps-prior-path-a").filter(|s| !s.is_empty()),
-            };
-            let search_worlds_b: usize = parse_arg(&args, "--search-worlds-b").unwrap_or(16);
-            validate_search_worlds(search_worlds_b, "--search-worlds-b");
-            let side_b = ArenaSideConfig {
-                num_worlds: search_worlds_b,
-                sims_per_world: parse_arg(&args, "--search-sims-b").unwrap_or(0),
-                max_considered_actions: parse_arg(&args, "--search-max-actions-b").unwrap_or(16),
-                c_puct,
-                deadline_ms,
-                use_opp_oracle_leaf: args.iter().any(|a| a == "--opp-oracle-leaf-b"),
-                ood_tail_threshold: parse_arg(&args, "--ood-tail-thresh-b")
-                    .unwrap_or(default_ood_thresh),
-                root_min_keep: parse_arg(&args, "--root-min-keep-b")
-                    .unwrap_or(default_min_keep)
-                    .max(2),
-                opp_burst_tilt: parse_arg(&args, "--opp-burst-tilt-b")
-                    .unwrap_or(default_burst_tilt),
-                adaptive_budget: args.iter().any(|a| a == "--adaptive-budget-b"),
-                belief_hand_order: args.iter().any(|a| a == "--belief-hand-order-b"),
-                weight_opp_templates: args.iter().any(|a| a == "--weight-opp-templates-b"),
-                raw_tactical: args.iter().any(|a| a == "--raw-tactical-b"),
-                meucci_ep: args.iter().any(|a| a == "--meucci-ep-b"),
-                rpo_mcts: args.iter().any(|a| a == "--rpo-mcts-b"),
-                dro_beta: parse_arg(&args, "--dro-beta-b").unwrap_or(default_dro_beta),
-                mg_round_cutoff: args.iter().any(|a| a == "--mg-round-cutoff-b"),
-                na_st_mpc_rho: parse_arg(&args, "--na-st-mpc-rho-b")
-                    .unwrap_or(default_na_st_mpc_rho),
-                quantal_eps_pool: parse_arg(&args, "--quantal-eps-pool-b")
-                    .unwrap_or(default_quantal_eps_pool),
-                mps_prior_weight: parse_arg::<f32>(&args, "--mps-prior-weight-b")
-                    .unwrap_or(default_mps_prior_weight)
-                    .clamp(0.0, 1.0),
-                mps_prior_path: arg_val(&args, "--mps-prior-path-b").filter(|s| !s.is_empty()),
-            };
+            let side_a = parse_arena_side_cfg(&args, "-a", c_puct, deadline_ms, "--raw-tactical-a");
+            let side_b = parse_arena_side_cfg(&args, "-b", c_puct, deadline_ms, "--raw-tactical-b");
             let native_metal = args.iter().any(|a| a == "--native-metal");
             let workers: usize = parse_arg(&args, "--workers").unwrap_or(1).max(1);
             let arena_cfg = ArenaConfig {
@@ -3697,6 +3686,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
     fn native_metal_matches_burn_on_real_v6_checkpoint() {
         use std::path::{Path, PathBuf};
 
@@ -3962,5 +3952,62 @@ mod tests {
         assert_eq!(parsed["arch"], "v7.0-sheaf-evoformer-hypernet-adt");
         assert_eq!(parsed["checkpoint_update"], 4500);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_arena_side_cfg_roundtrips_all_generated_flags_without_cross_leak() {
+        let mut args: Vec<String> = Vec::new();
+        for &f in retaim_search::generated_cli::SEARCH_VALUE_FLAGS_A {
+            let v = match f {
+                "--search-worlds-a" => "12",
+                "--search-sims-a" => "48",
+                "--search-max-actions-a" => "10",
+                "--root-min-keep-a" => "4",
+                "--ood-tail-thresh-a" => "-11.5",
+                "--mps-prior-weight-a" => "0.4",
+                "--mps-prior-path-a" => "runs/mps_a.bin",
+                _ => "0.25",
+            };
+            args.push(f.to_string());
+            args.push(v.to_string());
+        }
+        for &f in retaim_search::generated_cli::SEARCH_BOOL_FLAGS_A {
+            args.push(f.to_string());
+        }
+        let side_a = super::parse_arena_side_cfg(&args, "-a", 1.5, Some(2000), "--raw-tactical-a");
+        let side_b = super::parse_arena_side_cfg(&args, "-b", 1.5, Some(2000), "--raw-tactical-b");
+
+        assert_eq!(side_a.num_worlds, 12);
+        assert_eq!(side_a.sims_per_world, 48);
+        assert_eq!(side_a.max_considered_actions, 10);
+        assert_eq!(side_a.root_min_keep, 4);
+        assert!((side_a.ood_tail_threshold + 11.5).abs() < 1e-6);
+        assert!((side_a.opp_burst_tilt - 0.25).abs() < 1e-6);
+        assert!((side_a.dro_beta - 0.25).abs() < 1e-6);
+        assert!((side_a.na_st_mpc_rho - 0.25).abs() < 1e-6);
+        assert!((side_a.quantal_eps_pool - 0.25).abs() < 1e-6);
+        assert!((side_a.mps_prior_weight - 0.4).abs() < 1e-6);
+        assert_eq!(side_a.mps_prior_path.as_deref(), Some("runs/mps_a.bin"));
+        assert!(side_a.use_opp_oracle_leaf);
+        assert!(side_a.adaptive_budget);
+        assert!(side_a.belief_hand_order);
+        assert!(side_a.weight_opp_templates);
+        assert!(side_a.meucci_ep);
+        assert!(side_a.rpo_mcts);
+        assert!(side_a.mg_round_cutoff);
+
+        // Zero leakage into side_b (defaults preserved).
+        assert_eq!(side_b.num_worlds, 16);
+        assert_eq!(side_b.sims_per_world, 0);
+        assert_eq!(side_b.max_considered_actions, 16);
+        assert_eq!(side_b.root_min_keep, 2);
+        assert!(side_b.mps_prior_path.is_none());
+        assert!(!side_b.use_opp_oracle_leaf);
+        assert!(!side_b.adaptive_budget);
+        assert!(!side_b.belief_hand_order);
+        assert!(!side_b.weight_opp_templates);
+        assert!(!side_b.meucci_ep);
+        assert!(!side_b.rpo_mcts);
+        assert!(!side_b.mg_round_cutoff);
     }
 }

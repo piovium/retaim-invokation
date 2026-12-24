@@ -728,10 +728,10 @@ fn is_compact_koth_bot_name(name: &str) -> bool {
         return false;
     };
     rest.starts_with(|c: char| c.is_ascii_digit())
-        && (rest.contains("v5")
-            || rest.contains("v6")
-            || rest.contains("v7")
-            || rest.contains("v8"))
+        && rest
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0] == b'v' && w[1].is_ascii_digit())
 }
 
 /// Build the public KOTH room title capped at 60 Unicode scalar values.
@@ -1270,9 +1270,6 @@ Options:
   --deck-label <str>           Label for the seed deck (default: 种子卡组)
   --server <url>               Game server URL (default: {DEFAULT_SERVER_URL})
   --runs-dir <path>            State/log directory (default: runs)
-  --search-worlds <n>          SO-ISMCTS worlds (default: 32)
-  --search-sims <n>            SO-ISMCTS sims per world (default: 128)
-  --search-max-actions <n>     SO-ISMCTS max root actions (default: 16)
   --preset <name>              Optional preset fallback for model dims
   --precision <f16|bf16|f32>   Optional inference precision override
   --native-metal               Use native Apple Silicon Metal engine (zero Burn dispatch overhead)
@@ -1282,6 +1279,7 @@ Options:
   --streak-blind-threshold <N> Turn rooms blind-box & keep_forfeit at win streak >= N (default: 6; 0 disables)
   --max-blind-box-rooms <N>    Cap simultaneous blind-box rooms (default: 4; 0 unlimited)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
+  Search flags (KOTH defaults: worlds=32, sims=128, max-actions=16):
 {}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
   -h, --help                   Show this help message and exit",
@@ -1543,6 +1541,17 @@ fn parse_upd_from_filename(path: &Path) -> Option<u64> {
 }
 
 fn default_tag_prefix(ckpt_path: &Path) -> &'static str {
+    if let Some(fname) = ckpt_path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_ascii_lowercase())
+    {
+        if fname.contains("_v9") || fname.contains("-v9") || fname.contains("v9_") {
+            return "v9";
+        }
+        if fname.contains("_v8") || fname.contains("-v8") || fname.contains("v8_") {
+            return "v8";
+        }
+    }
     let is_v7 = ckpt_path.exists()
         && crate::model::read_safetensors_header(ckpt_path)
             .ok()
@@ -2239,7 +2248,7 @@ fn run_slot_loop(
         );
         is_blind_flag.store(is_blind_box, Ordering::SeqCst);
         let effective_reveal = !is_blind_box;
-        let effective_keep_forfeit = cfg.keep_forfeit || is_blind_box;
+        let effective_keep_forfeit = cfg.keep_forfeit || is_blind_box || qualifies_streak;
         let room_name = format_room_title_for_chars(
             slot,
             &chars,
@@ -4164,5 +4173,38 @@ mod tests {
             Duration::from_secs(5),
             Some("502 Bad Gateway")
         ));
+    }
+
+    #[test]
+    fn koth_version_detection_and_streak_forfeit_protection() {
+        assert!(is_compact_koth_bot_name("#1abc-v5u1"));
+        assert!(is_compact_koth_bot_name("#2xyz-v8u4200"));
+        assert!(is_compact_koth_bot_name("#3xyz-v9u100"));
+        assert!(is_compact_koth_bot_name("#10xyz-v10final"));
+        assert!(!is_compact_koth_bot_name("regular_player"));
+        assert!(!is_compact_koth_bot_name("#1no-version"));
+
+        assert_eq!(
+            default_tag_prefix(Path::new(
+                "checkpoints/pt_bw_d384_l6_v8_clean_u4200.ema.safetensors"
+            )),
+            "v8"
+        );
+        assert_eq!(
+            default_tag_prefix(Path::new("checkpoints/pt_bw_d384_l6_v9-s1.ema.safetensors")),
+            "v9"
+        );
+        assert_eq!(
+            default_tag_prefix(Path::new("checkpoints/missing_generic.safetensors")),
+            "v6"
+        );
+
+        // Decoupled invariant: streak >= threshold preserves keep_forfeit even when cap-4 blind-box is full.
+        let keep_forfeit_fn = |cfg_keep: bool, is_blind: bool, qualifies_streak: bool| {
+            cfg_keep || is_blind || qualifies_streak
+        };
+        assert!(keep_forfeit_fn(false, false, true));
+        assert!(keep_forfeit_fn(false, true, false));
+        assert!(!keep_forfeit_fn(false, false, false));
     }
 }

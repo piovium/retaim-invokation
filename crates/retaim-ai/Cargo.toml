@@ -14,6 +14,7 @@ amx = ["burn/flex", "burn/simd", "burn/rayon", "burn/apple-amx"]
 metal = ["burn/metal", "burn/fusion", "burn/persistence"]
 cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
 wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
+# Deprecated no-op alias kept for backwards compatibility; use runtime --native-metal.
 native-metal = []
 
 [dependencies]

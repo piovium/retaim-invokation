@@ -4,7 +4,7 @@ Authoritative operational guide for AI agents and engineers working on **Retaim 
 
 ## 1. Repository Overview
 
-- **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`), TypeScript AOT compiler & oracle harness (`ts/`, Node `26.15.1`, pnpm `12.30.1`) pinned in [mise.toml](./mise.toml), plus an **isolated optional PyTorch 2.9+ Blackwell trainer** (`train/` + `crates/retaim-py/`, `python 3.12` + `uv 0.11` in [train/mise.toml](./train/mise.toml), excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust).
+- **Stack**: Pure Rust (`edition = 2024`, Rust `1.100.1`), TypeScript AOT compiler & oracle harness (`ts/`, Node `26.15.1`, pnpm `12.30.1`) pinned in [mise.toml](./mise.toml), plus an **isolated optional PyTorch >=2.7 (2.9+ Blackwell) trainer** (`train/` + `crates/retaim-py/`, `python 3.12` + `uv 0.11` in [train/mise.toml](./train/mise.toml), excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust).
 - **Training vs Serving**: Training runs exclusively in `train/` (PyTorch `cu128` + `torch.compile` + zero-copy GIL-free `PyO3`, exporting FP32 `.safetensors` with fail-closed `__metadata__`). Serving/search/eval/arena/koth/verify-parity runs in **Burn 0.22.1 + CubeCL** (no `burn/autodiff`, no `burn/optim`, no `retaim-ai train`), loading `.safetensors` via `SafetensorsStore` + `PyTorchToBurnAdapter` (`verify-parity < 1e-4`).
 - **License**: **AGPL-3.0-or-later**. Every `.rs`, `.ts`, and `.py` file MUST start with the SPDX header (`//` or `#`).
 - **Server Compatibility**: Guest client to [`piovium/genius-invokation`](https://github.com/piovium/genius-invokation) `packages/server` (`/api/rooms`, SSE, Base64 Protobuf) with zero server changes. Never modify tracked files in `vendor/genius-invokation`.
@@ -21,7 +21,7 @@ Authoritative operational guide for AI agents and engineers working on **Retaim 
 | `crates/retaim-infer-metal` | Native Apple Silicon Metal inference (FP16 weights/arena, zero Burn dispatch, auto-dispatches `v6` & `v7` `MetalRetaimV7`) | `src/engine.rs`, `src/weights.rs`, `src/model_v6.rs`, `src/model_v7.rs` |
 | `crates/retaim-env` | Zero-`burn` shared RL env (`RustBatchEnv`, L1d BF16 packing), deck resolver, exact alternating-turn `mg_gae` / `z_targets` / KataGo EOR / HL-Gauss 31-bin targets | `src/vec_env.rs`, `src/rl_targets.rs`, `src/decks.rs` |
 | `crates/retaim-py` | Excluded PyO3 (`abi3-py311`) extension exposing GIL-free `PyBatchEnv`, `PyBatchBlindSearch`, `compute_gae_eor_hl_targets_ptrs`, share-code/legality helpers (`singleton_card_ids`, `encode_share_code_strict`), static LUTs | `src/lib.rs`, `src/blind_search.rs`, `Cargo.toml` |
-| `train/` | `uv`+`maturin` PyTorch 2.9+ Blackwell trainer (`model.py` v6/v8 IAAC, `model_v7.py`, `pfsp.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `sliced_muon.py`, `sliced_soap.py`, `verify_parity.py`), `scripts/{blind_exit_v8,conquest,deck_forge,...}.py`, `tests/` | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/`, `train/scripts/` |
+| `train/` | `uv`+`maturin` PyTorch >=2.7 (2.9+ Blackwell) trainer (`model.py` v6/v8 IAAC, `model_v7.py`, `pfsp.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `sliced_muon.py`, `sliced_soap.py`, `verify_parity.py`), `scripts/{blind_exit_v8,conquest,deck_forge,...}.py`, `tests/` | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/`, `train/scripts/` |
 | `crates/retaim-ai` | Pure-inference Burn 0.22 + native Metal `v6`/`v7` (`--native-metal`), fail-closed `SafetensorsStore` + `verify-parity`, `SerializedLog -> GameV2` hydrator (`analyze`, `puzzle-mine`, `eval-replays`), `arena`, immutable single-weight dynamic-slot `koth` (Option B-Lite, cap-4 blind-box `flock`) | `src/main.rs`, `src/model.rs`, `src/model_v7.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/koth.rs`, `src/replay.rs` |
 | `crates/retaim-bench` | Raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
 | `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (`190/190` Vitest traces) & `v2-fuzz` (`--real-dice`, `--always-omni`) | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
@@ -37,12 +37,12 @@ Authoritative operational guide for AI agents and engineers working on **Retaim 
 | Target Hardware | Cargo Flags | Notes |
 | --- | --- | --- |
 | CPU (debug / smoke) | *(default)* or `--features flex` | Burn Flex SIMD CPU |
-| Apple Silicon Metal | `--no-default-features --features metal` | Add `,native-metal` + `--native-metal` for zero-Burn-dispatch FP16 (`retaim-infer-metal`) |
+| Apple Silicon Metal | `--no-default-features --features metal` | Add runtime `--native-metal` for zero-Burn-dispatch FP16 (`retaim-infer-metal`) |
 | Apple Silicon AMX | `--no-default-features --features amx` | Low-latency single-room bot/search |
 | NVIDIA CUDA | `--no-default-features --features cuda` | Inference Split-K, default BF16 (training runs in `train/`) |
 | Vulkan / WebGPU | `--no-default-features --features wgpu` | Cross-platform GPU |
 
-Always build/run inference & benchmarks with `--release` (or `--profile release-fast` for quick iteration). Override device with `BURN_DEVICE`.
+Always build/run inference & benchmarks with `--release` (or `--profile release-fast` for quick iteration).
 
 ---
 
@@ -55,11 +55,11 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-
 ```
 
 - **Presets**: `m4` (`128/4/3`), `m4-pro` (`192/6/4`), `l4` (`256/8/4`), `cpu` (`64/4/2`). Arch flags (`--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`) auto-load from `.safetensors` and fail fast on mismatch.
-- **Shared search flags**: SSOT in [schema/model_spec.toml](./schema/model_spec.toml) → `crates/retaim-search/src/generated_cli.rs` (run `retaim-ai <subcmd> --help` for current list). Optional env `RETAIM_LIVE_META_OVERLAY=<path.toml>` hot-reloads sanitized deck priors (60s mtime) without mutating tracked `decks/live_meta.toml`.
+- **Shared search flags**: SSOT in [schema/model_spec.toml](./schema/model_spec.toml) → `crates/retaim-search/src/generated_cli.rs` (see `schema/model_spec.toml` or `retaim-ai koth --help`; only `koth` supports `--help`). Optional env `RETAIM_LIVE_META_OVERLAY=<path.toml>` hot-reloads sanitized deck priors (60s mtime) without mutating tracked `decks/live_meta.toml`.
 - `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--native-metal`, `--games 32`, search/arch flags.
 - `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision`, `--native-metal`, `--heuristic`, `--private` (also sets `watchable: false`), `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, search/arch flags (`--search-sims 0`).
-- `arena`: `--ckpt-{a,b}`, `--decks{,-a,-b}`, `--games 64`, `--workers`, `--seed 42`, `--precision`, `--native-metal`, `--no-ledger`, `--raw-tactical-{a,b}`, `--c-puct`, `--deadline-ms`, `--out`, per-side search/arch flags (`-{a,b}`). Reports `paired_score_ci_95` / `paired_elo_ci_95`.
-- `koth` (immutable single-weight dynamic-slot server; hot-reload removed): `--slots`, `--slot`, `--max-rooms`, `--caps-file`, `--instance`, `--keep-alive-at-zero`, `--checkpoint`, `--checkpoint-template`, `--tag`, `--deck-code`, `--deck-label`, `--server`, `--runs-dir`, `--search-worlds 32`, `--search-sims 128`, `--search-max-actions 16`, `--precision`, `--native-metal`, `--hide-deck`, `--hide-deck-slots`, `--reveal-deck`, `--streak-blind-threshold 6`, `--max-blind-box-rooms 4`, `--keep-forfeit`, `--names-json`, `--share-id-json`, search flags.
+- `arena`: `--preset`, `--ckpt-{a,b}`, `--decks{,-a,-b}`, `--games 64`, `--workers`, `--seed 42`, `--precision`, `--native-metal`, `--no-ledger`, `--raw-tactical-{a,b}`, `--c-puct`, `--deadline-ms`, `--out`, per-side search/arch flags (`-{a,b}`). Reports `paired_score_ci_95` / `paired_elo_ci_95`.
+- `koth` (immutable single-weight dynamic-slot server; hot-reload removed): `--preset`, `--slots`, `--slot`, `--max-rooms`, `--caps-file`, `--instance`, `--keep-alive-at-zero`, `--checkpoint`, `--checkpoint-template`, `--tag`, `--deck-code`, `--deck-label`, `--server`, `--runs-dir`, `--search-worlds 32`, `--search-sims 128`, `--search-max-actions 16`, `--precision`, `--native-metal`, `--hide-deck`, `--hide-deck-slots`, `--reveal-deck`, `--streak-blind-threshold 6`, `--max-blind-box-rooms 4`, `--keep-forfeit`, `--names-json`, `--share-id-json`, search flags.
 - `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--precision <f16|bf16|f32>] [--tol 1e-4]`.
 - `analyze`: `<replay.json> [--checkpoint <path>] [--native-metal] [--precision] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]`.
 - `puzzle-mine`: `<file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>] [--md-out <md>] [--names-json <CHS/names.json>]` (pure-CPU multi-ply forced-lethal miner, PII-stripped).
@@ -107,7 +107,7 @@ Run ignored Metal GPU parity/bench tests in `crates/retaim-infer-metal` **only w
 3. **Zero heap allocations in RL hot paths & L1d LUT budget**: `legal_actions_into` / `legal_action_bits` / `step_rl` never allocate on the heap; `GameV2::clone_into` copies only active `ContStack` prefixes; `encoder::TOTAL_LUT_BYTES` is compile-time guarded `<= 21 KiB`.
 4. **Action-space & encoder train-serve parity**: `ACTION_SPACE_SIZE = 122` (`0..3` switch/choose, `3..7` visible innate skills 0..3, `7..57` play card × 5 target banks, `57..67` tuning, `67` declare end, `68..100` mulligan, `100..116` reroll presets incl. `14=0x00` & `15=alive standby`, `116..121` select card/option, `121` dedicated Technique; `MAX_LEGAL_ACTIONS = 80`). Hand features `[14..19]` carry the compiled 5-bank `target_bank` one-hot for `model.rs`'s 5-bank pointer. `retaim-proto` MUST delegate observation encoding directly to `retaim_core::encoder::encode_actor_features`. NEVER encode `non_initial_played[opp]`, raw non-visible `vars[1..2]` on non-chars, hand `vars`, `SelectCard.kind`, or `RerollDice.remaining`.
 5. **Zero hidden-info leak**: Opponent `ElementalTuning` discarded card ID is always masked to `0`; `determinize_for_observer` preserves attached cards in their zone and shuffles only unattached opponent hand/pile cards plus own draw pile; live/blind search (`blind_opp_deck: true`) uses rules-legal universal Bayesian determinization driven strictly by `OppDeckEvidence` (`ShadowSession::opp_seen_initial_counts()` + `ShadowSession::opp_known_hand_slots()`) without peeking at hidden opponent hand/pile cards.
-6. **100% legal live Protobuf responses**: `mise run e2e` and `mise run bridge-parity` must complete across all 28 v7.3.0 meta & classic decks with `0 GiTcgIoError` and `0 parity_errors`.
+6. **100% legal live Protobuf responses**: `mise run e2e` (`12` games) and `mise run bridge-parity` (all `28` v7.3.0 meta & classic decks) must complete with `0 GiTcgIoError` and `0 parity_errors`.
 7. **Strict lints & AGPL headers**: `unused_imports = "deny"`, `clippy::all + perf` `-D warnings`, and AGPL-3.0-or-later SPDX header on every `.rs`, `.ts`, and `.py` file.
 
 ---
@@ -116,9 +116,9 @@ Run ignored Metal GPU parity/bench tests in `crates/retaim-infer-metal` **only w
 
 - **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`), Master Ledger, Maintainer Baton, TOC; native sub-issues (`#1..#8`) = audits/logs/RFCs. Never duplicate narrative prose across `ROADMAP.md` and `#4`.
 - **Cold-Start / Takeover**:
-  1. Read `ROADMAP.md` + `#4` body & tail 2 comments only (`gh issue view 4 --json updatedAt,body`) + sub-issues (`gh api repos/piovium/retaim-invokation/issues/4/sub_issues`).
+  1. `ROADMAP.md` + `git HEAD` own routine session state — read `ROADMAP.md` and `#4` body & tail 2 comments (`gh issue view 4 --json updatedAt,body`) + sub-issues (`gh api repos/piovium/retaim-invokation/issues/4/sub_issues`) when taking over or checking milestones.
   2. Reconcile `git log <baton_sha>..origin/main` — **git `HEAD` overrides a stale Baton**. Absorb unlogged commits or `runs/chronicle_drafts/`.
-  3. Claim maintenance by editing **only** `<!-- BATON:START -->..<!-- BATON:END -->` in `#4` body (verify `updatedAt` unchanged before `gh issue edit 4`; retry once if raced). Never post an empty claim comment.
+  3. Update `<!-- BATON:START -->..<!-- BATON:END -->` in `#4` body (verify `updatedAt` unchanged before `gh issue edit 4`) only on **milestone publishing (`1–3/week`) and Spot-VM launch/teardown** — skip per-session Baton-claim edits. Never post an empty claim comment.
 - **Publishing a Milestone Entry** (major phase/pivot only):
   1. Post an immutable comment on `#4` using the compact `yaml` template below (`E<N>-C*` claims, `E<N>-H*` dead ends; omit unmeasured fields, never fabricate; tag unverified papers `[UNVERIFIED-AGENT]`). Corrections use `> **Amendment (YYYY-MM-DD, <sha>):**`.
   2. Update Baton, TOC, and Master Ledger via one atomic soft-OCC `gh issue edit 4` (`<= 12 KB`; roll over after 25 entries), and add a 1-line pointer (`See #4 Entry #N`) to `ROADMAP.md`.

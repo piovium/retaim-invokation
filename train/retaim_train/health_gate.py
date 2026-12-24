@@ -17,6 +17,7 @@ class HealthGateConfig:
     lp_consistency_akl_max: float = 2e-3
     pg_loss_window_start: int = 50
     pg_loss_window_end: int = 100
+    pg_loss_min_samples: int = 10
     pg_loss_max_mean: float = 5e-4
     sp_s0_min_done: int = 100
     sp_s0_wr_low: float = 0.35
@@ -83,6 +84,26 @@ class HealthGateState:
             )
         return (True, "")
 
+    def check_update_warnings(
+        self,
+        update: int,
+        metrics: Mapping[str, float],
+    ) -> list[str]:
+        """Check non-fatal per-update health warnings (warn-only; never aborts training)."""
+        warnings: list[str] = []
+        cfg = self.cfg
+        # Gate 5 (warn-only per ROADMAP §7): u20+ sp_s0_wr outside [0.35, 0.65] once >= 100 games done.
+        if update >= 20:
+            done_s0 = int(metrics.get("ep_sp_s0_done", 0))
+            if done_s0 >= cfg.sp_s0_min_done and "sp_s0_wr" in metrics:
+                wr = float(metrics["sp_s0_wr"])
+                if not (cfg.sp_s0_wr_low <= wr <= cfg.sp_s0_wr_high):
+                    warnings.append(
+                        f"u{update} sp_s0_wr={wr:.4f} outside [{cfg.sp_s0_wr_low:.2f}, {cfg.sp_s0_wr_high:.2f}] "
+                        f"(n={done_s0}; possible seat/RNG asymmetry bug)"
+                    )
+        return warnings
+
     def check_update_metrics(
         self,
         update: int,
@@ -92,27 +113,17 @@ class HealthGateState:
         violations: list[str] = []
         cfg = self.cfg
 
-        # Gate 4: u50..100 mean(pg_loss) <= +0.0005 (catches v7_s1 & v6_abl_A3 drift, 0 FP on clean runs).
+        # Gate 4: u50..100 mean(pg_loss) <= +0.0005 (requires >= pg_loss_min_samples to prevent resume FPs).
         if cfg.pg_loss_window_start <= update <= cfg.pg_loss_window_end and "pg_loss" in metrics:
             self.pg_losses_window.append(float(metrics["pg_loss"]))
-        if not self.pg_window_checked and update >= cfg.pg_loss_window_end and self.pg_losses_window:
+        if not self.pg_window_checked and update >= cfg.pg_loss_window_end:
             self.pg_window_checked = True
-            mean_pg = sum(self.pg_losses_window) / len(self.pg_losses_window)
-            if mean_pg > cfg.pg_loss_max_mean:
-                violations.append(
-                    f"u{cfg.pg_loss_window_start}..{cfg.pg_loss_window_end} mean(pg_loss)={mean_pg:+.6f} "
-                    f"> {cfg.pg_loss_max_mean:+.6f} (policy-ratio drift / id_dropout mismatch)"
-                )
-
-        # Gate 5: u20+ sp_s0_wr in [0.35, 0.65] once >= 100 self-play games completed (catches RNG seat bugs).
-        if update >= 20:
-            done_s0 = int(metrics.get("ep_sp_s0_done", 0))
-            if done_s0 >= cfg.sp_s0_min_done and "sp_s0_wr" in metrics:
-                wr = float(metrics["sp_s0_wr"])
-                if not (cfg.sp_s0_wr_low <= wr <= cfg.sp_s0_wr_high):
+            if len(self.pg_losses_window) >= cfg.pg_loss_min_samples:
+                mean_pg = sum(self.pg_losses_window) / len(self.pg_losses_window)
+                if mean_pg > cfg.pg_loss_max_mean:
                     violations.append(
-                        f"u{update} sp_s0_wr={wr:.4f} outside [{cfg.sp_s0_wr_low:.2f}, {cfg.sp_s0_wr_high:.2f}] "
-                        f"(n={done_s0}; possible seat/RNG asymmetry bug)"
+                        f"u{cfg.pg_loss_window_start}..{cfg.pg_loss_window_end} mean(pg_loss)={mean_pg:+.6f} "
+                        f"> {cfg.pg_loss_max_mean:+.6f} (policy-ratio drift / id_dropout mismatch)"
                     )
 
         # Gate 6: upd >= 50 on-policy |E_{a~pi}[Q_1ply] - V_pub| (NOT max_a Q_1ply!).

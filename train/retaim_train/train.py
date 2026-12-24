@@ -1661,8 +1661,11 @@ def _save_full_checkpoint(
     *,
     raw_decks_spec: str | None = None,
     git_sha: str | None = None,
+    health_gate: HealthGateState | None = None,
+    save_stem_override: str | None = None,
 ) -> None:
-    stem = ckpt_stem(cfg.save_path)
+    stem = ckpt_stem(save_stem_override if save_stem_override is not None else cfg.save_path)
+    Path(stem).parent.mkdir(parents=True, exist_ok=True)
     save_p = Path(f"{stem}.safetensors")
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
     _export_ckpt(raw_model.state_dict(), save_p, net_cfg, dtype=torch.float32)
@@ -1767,6 +1770,8 @@ def _save_full_checkpoint(
         "pfsp_pool": pfsp_state,
         "arch_cfg": arch_cfg,
     }
+    if health_gate is not None:
+        state_json["health_gate"] = {"markout_consec_fails": health_gate.markout_consec_fails}
     write_json_atomic(Path(f"{stem}.state.json"), state_json)
     commit, gi_ver = native.upstream_info()
     meta_json: dict[str, Any] = {
@@ -1899,6 +1904,7 @@ def run_training(cfg: TrainConfig) -> None:
     start_update = 0
     global_steps = 0
     ema_adv_std = 0.5
+    restored_markout_consec_fails = 0
 
     cur_opt_classes = [type(o).__name__ for o in optimizers]
     if cfg.init_from_path is not None:
@@ -1976,6 +1982,9 @@ def run_training(cfg: TrainConfig) -> None:
             start_update = int(st.get("update", 0))
             global_steps = int(st.get("global_steps", 0))
             ema_adv_std = float(st.get("ema_adv_std", 0.5))
+            hg_st = st.get("health_gate")
+            if isinstance(hg_st, dict):
+                restored_markout_consec_fails = int(hg_st.get("markout_consec_fails", 0))
             if "pfsp_pool" in st:
                 pfsp_pool.load_from_state(stem, st["pfsp_pool"], net_cfg)
         opt_st_path = Path(f"{stem}.opt.safetensors")
@@ -2608,7 +2617,7 @@ def run_training(cfg: TrainConfig) -> None:
 
     last_done_upd = start_update
     active_opp_id: int | None = None
-    health_gate = HealthGateState()
+    health_gate = HealthGateState(markout_consec_fails=restored_markout_consec_fails)
     try:
         for upd in range(start_update, total_target_updates):
             if spot_watcher.should_stop():
@@ -3474,7 +3483,7 @@ def run_training(cfg: TrainConfig) -> None:
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(row) + "\n")
 
-            # Run Gate 4 (u50..100 pg_loss window) & Gate 5 (u20+ sp_s0_wr) on EVERY update,
+            # Run Gate 4 (u50..100 pg_loss window) & Gate 5 (u20+ sp_s0_wr warn-only) on EVERY update,
             # independent of `--log-every`, so coarse logging can never skip or alias health gates.
             if done_upd >= 20:
                 _hg_metrics: dict[str, float] = {"ep_sp_s0_done": float(ep_sp_s0_done)}
@@ -3484,8 +3493,20 @@ def run_training(cfg: TrainConfig) -> None:
                     _hg_metrics["pg_loss"] = float(m[1])
                 elif health_gate.cfg.pg_loss_window_start <= done_upd <= health_gate.cfg.pg_loss_window_end:
                     _hg_metrics["pg_loss"] = float((metrics_acc[1] / max(1, mb_count)).item())
+                for _hg_warn in health_gate.check_update_warnings(done_upd, _hg_metrics):
+                    print(f"[health_gate] WARN at upd={done_upd}: {_hg_warn}")
                 _hg_viols = health_gate.check_update_metrics(done_upd, _hg_metrics)
                 if _hg_viols:
+                    if cfg.save_every > 0:
+                        save_p_obj = Path(save_stem)
+                        abort_stem = str(save_p_obj.parent / ".aborted" / f"{save_p_obj.name}_u{done_upd}")
+                        _save_full_checkpoint(
+                            model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
+                            done_upd, global_steps, ema_adv_std,
+                            raw_decks_spec=raw_decks_spec, git_sha=git_sha,
+                            health_gate=health_gate, save_stem_override=abort_stem,
+                        )
+                        print(f"  [CKPT] Saved abort snapshot to {abort_stem}.*")
                     raise RuntimeError(
                         f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_hg_viols)
                     )
@@ -3587,6 +3608,7 @@ def run_training(cfg: TrainConfig) -> None:
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                     done_upd, global_steps, ema_adv_std,
                     raw_decks_spec=raw_decks_spec, git_sha=git_sha,
+                    health_gate=health_gate,
                 )
                 if aa_acc is not None:
                     aa_sd = aa_acc.extrapolate_state_dict()
@@ -3607,6 +3629,7 @@ def run_training(cfg: TrainConfig) -> None:
                 model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                 last_done_upd, global_steps, ema_adv_std,
                 raw_decks_spec=raw_decks_spec, git_sha=git_sha,
+                health_gate=health_gate,
             )
 
 

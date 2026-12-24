@@ -2053,7 +2053,7 @@ pub fn run_analyze_cli(args: &[String]) {
     let bool_flags = ["--native-metal"];
     let (replay_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
         eprintln!(
-            "Usage: retaim-ai analyze <replay.json> [--checkpoint <path>] [--native-metal] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]\nError: {e}"
+            "Usage: retaim-ai analyze <replay.json> [--checkpoint <path>] [--native-metal] [--precision <f16|bf16|f32>] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]\nError: {e}"
         );
         std::process::exit(1);
     });

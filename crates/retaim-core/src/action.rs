@@ -21,8 +21,7 @@
 use crate::fixed_vec::FixedVec;
 use crate::types::DiceType;
 
-pub const ACTION_SPACE_SIZE: usize = 122;
-pub const MAX_LEGAL_ACTIONS: usize = 80;
+pub use crate::generated_schema::{ACTION_SPACE_SIZE, MAX_LEGAL_ACTIONS};
 pub const PLAY_TARGETS_PER_CARD: usize = 5;
 pub const NUM_REROLL_PRESETS: usize = 16;
 

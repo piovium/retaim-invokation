@@ -53,22 +53,32 @@ class TestHealthGate(unittest.TestCase):
         self.assertEqual(len(all_errs), 1)
         self.assertIn("pg_loss", all_errs[0])
 
-    def test_sp_s0_wr_catches_rng_seat_bug(self) -> None:
+        # Resuming at u99 (< pg_loss_min_samples=10) must NOT false-abort on 1-2 noisy updates.
+        resumed = HealthGateState()
+        self.assertEqual(resumed.check_update_metrics(99, {"pg_loss": 0.02}), [])
+        self.assertEqual(resumed.check_update_metrics(100, {"pg_loss": 0.02}), [])
+        self.assertTrue(resumed.pg_window_checked)
+
+    def test_sp_s0_wr_warns_only_never_aborts(self) -> None:
         gate = HealthGateState(HealthGateConfig())
-        # Too few games -> no false positive
+        # Too few games -> no warning
         self.assertEqual(
-            gate.check_update_metrics(25, {"sp_s0_wr": 0.25, "ep_sp_s0_done": 20}),
+            gate.check_update_warnings(25, {"sp_s0_wr": 0.25, "ep_sp_s0_done": 20}),
             [],
         )
         # Healthy seat split -> passes
         self.assertEqual(
-            gate.check_update_metrics(25, {"sp_s0_wr": 0.51, "ep_sp_s0_done": 250}),
+            gate.check_update_warnings(25, {"sp_s0_wr": 0.51, "ep_sp_s0_done": 250}),
             [],
         )
-        # Pre-fix MinStdRng bug (0.28) -> triggers immediately
-        errs = gate.check_update_metrics(25, {"sp_s0_wr": 0.28, "ep_sp_s0_done": 250})
-        self.assertEqual(len(errs), 1)
-        self.assertIn("sp_s0_wr", errs[0])
+        # Pre-fix MinStdRng bug (0.28) -> emits warning, NEVER hard-aborts
+        warns = gate.check_update_warnings(25, {"sp_s0_wr": 0.28, "ep_sp_s0_done": 250})
+        self.assertEqual(len(warns), 1)
+        self.assertIn("sp_s0_wr", warns[0])
+        self.assertEqual(
+            gate.check_update_metrics(25, {"sp_s0_wr": 0.28, "ep_sp_s0_done": 250}),
+            [],
+        )
 
     def test_on_policy_markout_gate(self) -> None:
         gate = HealthGateState()
