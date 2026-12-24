@@ -1309,7 +1309,7 @@ kernel void pointer_5bank_f16(
 // ============================================================================
 // 6. RetaimNet v6 End-to-End Glue Kernels
 //    - pack_tokens_f16: pack [B, 96, 128] token inputs + core_live + ctx_bias + hand_bank_oh
-//    - pack_global_and_equip_f16: pack [B, 132] global feats + [B, 6, 96] char equip sidecars
+//    - pack_global_and_equip_f16: pack [B, 144] global feats + [B, 6, 96] char equip sidecars
 //    - split_fuse_core_ctx_f16: fuse char_eq + pos_emb + g_proj -> core[32], ctx[64], ptr_ctx_raw[9]
 //    - pool_ctx_cat_f16: concat [cls_tok, masked_live_core_mean, g_proj] -> [B, 3*D]
 //    - policy_ptr_proj32_f16: project all 32-dim card/target/select pointer Q/K banks in 1 dispatch
@@ -1352,7 +1352,7 @@ kernel void pack_tokens_f16(
 
     const uint out_row = (b * 96u + tok) * p.t_in_stride;
     if (tid < 24u) {
-        const float fv = actor_obs[b * 2436u + 132u + tok * 24u + tid];
+        const float fv = actor_obs[b * 2448u + 144u + tok * 24u + tid];
         t_in[out_row + tid] = half(fv);
         if (tid == 0u) {
             if (tok < 31u) {
@@ -1400,9 +1400,9 @@ kernel void pack_global_and_equip_f16(
     }
 
     if (kind == 0u) {
-        g_feat[b * 132u + tid] = half(actor_obs[b * 2436u + tid]);
-        if (tid < 4u) {
-            g_feat[b * 132u + 128u + tid] = half(actor_obs[b * 2436u + 128u + tid]);
+        g_feat[b * 144u + tid] = half(actor_obs[b * 2448u + tid]);
+        if (tid < 16u) {
+            g_feat[b * 144u + 128u + tid] = half(actor_obs[b * 2448u + 128u + tid]);
         }
         return;
     }
@@ -1863,7 +1863,7 @@ kernel void concat_ctx_priv_f16(
 
 // ============================================================================
 // 7. RetaimNet-v7 Locked Architecture Kernels (Stacks A1, A2, A5)
-//    - pack_global_and_equip_v7_f16: pack [B, 132] global + un-summed [B*24, 96] equip & [B*24] mask
+//    - pack_global_and_equip_v7_f16: pack [B, 144] global + un-summed [B*24, 96] equip & [B*24] mask
 //    - gather_chars_f16: extract e_tok_raw[:, 0..6, :] -> h_chars [B*6, D]
 //    - sheaf_equip_reduce_f16: delta_c = sum_s (tanh(r_h + r_e) * v_e * eq_present) -> [B*6, D]
 //    - pack_r0_chars_f16: pack [B_r0*6, 96] static char [id_emb, static_sem] for R0-HyperNet
@@ -1896,9 +1896,9 @@ kernel void pack_global_and_equip_v7_f16(
     }
 
     if (kind == 0u) {
-        g_feat[b * 132u + tid] = half(actor_obs[b * 2436u + tid]);
-        if (tid < 4u) {
-            g_feat[b * 132u + 128u + tid] = half(actor_obs[b * 2436u + 128u + tid]);
+        g_feat[b * 144u + tid] = half(actor_obs[b * 2448u + tid]);
+        if (tid < 16u) {
+            g_feat[b * 144u + 128u + tid] = half(actor_obs[b * 2448u + 128u + tid]);
         }
         return;
     }
@@ -2223,7 +2223,7 @@ kernel void bus_incidence_pass_f16(
 
     // Cooperatively load P_mat[32][32], CG_mat[32][32], and V_tile[32][32] (8 rows per simdgroup, 32 lanes = 32 cols)
     for (uint t = sg; t < S; t += 4u) {
-        const float present = (actor_obs[b * 2436u + 132u + t * 24u] >= 0.5f) ? 1.0f : 0.0f;
+        const float present = (actor_obs[b * 2448u + 144u + t * 24u] >= 0.5f) ? 1.0f : 0.0f;
         const int raw_id = token_ids[b * 96u + t];
         const uint d_idx = uint(clamp(raw_id, 0, int(p.dense_vocab_size) - 1));
         const int mapped = dense_to_vocab[d_idx];

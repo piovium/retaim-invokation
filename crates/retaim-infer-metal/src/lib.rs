@@ -1758,7 +1758,10 @@ mod tests {
                 push_w(&format!("adt_mod.{i}.weight"), vec![d, 4]);
             }
 
-            push_w("global_fc.weight", vec![d, 132]);
+            push_w(
+                "global_fc.weight",
+                vec![d, retaim_core::encoder::GLOBAL_FEAT_DIM],
+            );
             push_w("global_fc.bias", vec![d]);
             push_w("token_fc.weight", vec![d, 120]);
             push_w("core_pos_emb.weight", vec![32, d]);

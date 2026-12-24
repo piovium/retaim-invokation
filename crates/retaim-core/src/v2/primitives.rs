@@ -541,6 +541,9 @@ pub fn defeat_character_v2(
         }
     }
     p.has_defeated = true;
+    if state.phase == crate::v2::types::PhaseKind::Action {
+        state.opp_pub.action_caused_ko = true;
+    }
     // Remove roundSkillLog entries for defeated character
     let mut i = 0;
     while i < p.round_skill_log.len() {
@@ -693,6 +696,7 @@ pub fn remove_entity_to_graveyard(
                 .dice_total();
             let p = &mut state.players[who as usize];
             let ent = p.hands.remove(pos);
+            let new_len = p.hands.len();
             let mut vars = [0i32; 6];
             vars[..4].copy_from_slice(&ent.vars);
             let area = EntityArea {
@@ -711,6 +715,7 @@ pub fn remove_entity_to_graveyard(
                 });
             }
             p.listen_dirty = true;
+            state.opp_pub.on_hand_remove(who, pos, new_len);
             return Some((area, ent.def_idx, snap_cost));
         }
         if let Some(pos) = p.pile.iter().position(|e| e.uid == uid) {

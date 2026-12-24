@@ -47,10 +47,10 @@ def _ensure_native_stub_if_missing() -> None:
     sys.modules["retaim_train"] = pkg
 
     native_stub = types.ModuleType("retaim_train._retaim_native")
-    native_stub.ARCH_NAME = "v6.0-final-alt-a1-qwen-g132"
+    native_stub.ARCH_NAME = "v9.0-gts-core-g144"
     native_stub.VOCAB_HASH_HEX = "0" * 16
-    native_stub.ACTOR_OBS_DIM = 2436
-    native_stub.GLOBAL_FEAT_DIM = 132
+    native_stub.ACTOR_OBS_DIM = 2448
+    native_stub.GLOBAL_FEAT_DIM = 144
     native_stub.NUM_ENTITY_TOKENS = 96
     native_stub.CORE_TOKENS = 32
     native_stub.CONTEXT_TOKENS = 64
@@ -78,10 +78,10 @@ def _ensure_native_stub_if_missing() -> None:
     native_stub.HAND_BANK_FEAT_END = 19
     native_stub.SELECT_CANDS_TOK_START = 32
     native_stub.MY_SUMMONS_TOK_START = 37
-    native_stub.OPP_KNOWN_HAND_TOK_START = 83
+    native_stub.OPP_KNOWN_HAND_TOK_START = 77
     native_stub.MAX_OPP_KNOWN_HAND = 4
     native_stub.OPP_DECK_TOK_IDX = 95
-    native_stub.SAFETENSORS_DIMS_STR = "2436,96,24,122,64,64"
+    native_stub.SAFETENSORS_DIMS_STR = "2448,96,24,122,64,64"
     native_stub.upstream_info = lambda: ("stub", "stub")
     native_stub.hl_bin_centers = lambda: [float(-1.5 + 3.0 * i / 30.0) for i in range(31)]
     native_stub.dense_to_vocab_lut = lambda: list(range(5400))

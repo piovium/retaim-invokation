@@ -931,6 +931,7 @@ pub fn perform_switch_hands(state: &mut GameStateV2, who: u8, mask: u16, mark_pe
 
     {
         let p = &mut state.players[who as usize];
+        let old_len = p.hands.len();
         let mut kept = FixedVec::<CardInst, MAX_HANDS>::new();
         for (i, &c) in p.hands.iter().enumerate() {
             if i < 16 && (mask & (1u16 << i)) != 0 {
@@ -941,6 +942,7 @@ pub fn perform_switch_hands(state: &mut GameStateV2, who: u8, mask: u16, mark_pe
             }
         }
         p.hands = kept;
+        state.opp_pub.on_switch_hands_keep(who, mask, old_len);
     }
 
     let count = swap_in.len();
@@ -959,6 +961,7 @@ pub fn perform_switch_hands(state: &mut GameStateV2, who: u8, mask: u16, mark_pe
         let idx = (state.rng.step() as usize) % (pile_len + 1);
         let mut moved = card;
         moved.entry_status = super::types::EntryStatusKind::Settled;
+        moved.is_revealed = false;
         pile_insert_at(&mut state.players[who as usize].pile, idx, moved);
     }
 
@@ -978,9 +981,11 @@ pub fn perform_switch_hands(state: &mut GameStateV2, who: u8, mask: u16, mark_pe
         let draw_idx = if top_idx >= p.pile.len() { 0 } else { top_idx };
         let mut drawn = p.pile.remove(draw_idx);
         drawn.entry_status = drawn_status;
+        let slot = p.hands.len();
         p.hands.push(drawn);
+        state.opp_pub.on_hand_push(who, slot, state.round);
     }
-    p.listen_dirty = true;
+    state.players[who as usize].listen_dirty = true;
 }
 
 /// Apply one reroll step (`primitive_operations.ts:1142-1168`).

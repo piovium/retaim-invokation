@@ -2882,6 +2882,7 @@ impl<'a> EngineCtx<'a> {
         card.entry_status = entry_status;
         let ed_lmask = self.reg.entities[card.def_idx as usize].hand_listen_mask;
         let p = &mut self.state.players[who as usize];
+        let slot = p.hands.len();
         p.hands.push(card);
         p.listen_mask |= ed_lmask;
         p.hand_pile_listen_mask |= ed_lmask;
@@ -2908,6 +2909,8 @@ impl<'a> EngineCtx<'a> {
                     vars: vars6,
                 });
             self.state.players[who as usize].listen_dirty = true;
+        } else {
+            self.state.opp_pub.on_hand_push(who, slot, self.state.round);
         }
     }
 
@@ -2944,7 +2947,10 @@ impl<'a> EngineCtx<'a> {
                 .position(|c| c.uid == u)
             {
                 let mut c = self.state.players[who as usize].hands.remove(pos);
+                let new_len = self.state.players[who as usize].hands.len();
+                self.state.opp_pub.on_hand_remove(who, pos, new_len);
                 c.entry_status = EntryStatusKind::Settled;
+                c.is_revealed = false;
                 cards.push(c);
             }
         }
@@ -3086,6 +3092,8 @@ impl<'a> EngineCtx<'a> {
             .iter()
             .position(|c| c.uid == card_uid)?;
         let mut card = self.state.players[from_who as usize].hands.remove(pos);
+        let new_len = self.state.players[from_who as usize].hands.len();
+        self.state.opp_pub.on_hand_remove(from_who, pos, new_len);
         // Stolen hand cards are publicly known to both players (exact ShadowSession parity).
         card.is_revealed = true;
         // Move card's attachments to new owner too
@@ -3139,8 +3147,11 @@ impl<'a> EngineCtx<'a> {
                 let _ = new_a1.push(a);
             }
         }
+        let n0 = h1.len();
+        let n1 = h0.len();
         self.state.players[0].hands = h1;
         self.state.players[1].hands = h0;
+        self.state.opp_pub.on_hand_swap(n0, n1, self.state.round);
         self.state.players[0].attachments = new_a0;
         self.state.players[1].attachments = new_a1;
         self.state.players[0].invalidate_listen();
@@ -3579,6 +3590,10 @@ impl<'a> EngineCtx<'a> {
                     .position(|c| c.uid == card_uid)
                 {
                     let c = self.state.players[src_who].hands.remove(pos);
+                    let new_len = self.state.players[src_who].hands.len();
+                    self.state
+                        .opp_pub
+                        .on_hand_remove(card_info.area.who, pos, new_len);
                     vars3.copy_from_slice(&c.vars[..3]);
                     strip_card_attachments(self.state, card_info.area.who, card_uid);
                     removed_ok = true;
@@ -3695,6 +3710,7 @@ impl<'a> EngineCtx<'a> {
         };
         let mut vars6 = [0i32; 6];
         let mut removed = false;
+        let mut prev_is_revealed = false;
         match info.area.kind {
             AreaKind::Characters => {
                 for ch in &mut self.state.players[src_who].characters {
@@ -3746,6 +3762,11 @@ impl<'a> EngineCtx<'a> {
                     .position(|c| c.uid == uid)
                 {
                     let c = self.state.players[src_who].hands.remove(pos);
+                    let new_len = self.state.players[src_who].hands.len();
+                    self.state
+                        .opp_pub
+                        .on_hand_remove(info.area.who, pos, new_len);
+                    prev_is_revealed = c.is_revealed;
                     vars6[..4].copy_from_slice(&c.vars);
                     strip_card_attachments(self.state, info.area.who, uid);
                     removed = true;
@@ -3795,13 +3816,22 @@ impl<'a> EngineCtx<'a> {
                     .initial_pile_defs
                     .as_slice()
                     .contains(&def_idx);
+                let is_revealed = src_who != dst
+                    || matches!(
+                        info.area.kind,
+                        AreaKind::Characters
+                            | AreaKind::Supports
+                            | AreaKind::Summons
+                            | AreaKind::CombatStatuses
+                    )
+                    || prev_is_revealed;
                 let card = CardInst {
                     uid,
                     def_idx,
                     entry_status: EntryStatusKind::Pending,
                     not_initial: !in_init,
                     uninit_vars: false,
-                    is_revealed: true,
+                    is_revealed,
                     vars: v4,
                 };
                 self.insert_card_into_hands(target_who, card, EntryStatusKind::Pending, false);
@@ -3823,6 +3853,8 @@ impl<'a> EngineCtx<'a> {
             return false;
         };
         let c = self.state.players[who as usize].hands.remove(idx);
+        let new_len = self.state.players[who as usize].hands.len();
+        self.state.opp_pub.on_hand_remove(who, idx, new_len);
         strip_card_attachments(self.state, who, card_uid);
         let ed = &self.reg.entities[c.def_idx as usize];
         let vars = compute_inserted_vars::<4>(ed.var_configs, None, &[], false);

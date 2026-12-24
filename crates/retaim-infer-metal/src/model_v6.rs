@@ -47,8 +47,8 @@ pub(crate) const REGISTER_TOK_IDX: usize = CORE_TOKENS - 1; // 31
 const _: () = assert!(TOKEN_IN_DIM == 120);
 const _: () = assert!(TOKEN_IN_PADDED_DIM == 128);
 const _: () = assert!(CHAR_EQUIP_IN_DIM == 96);
-const _: () = assert!(GLOBAL_FEAT_DIM == 132);
-const _: () = assert!(ACTOR_OBS_DIM == 2436);
+const _: () = assert!(GLOBAL_FEAT_DIM == 144);
+const _: () = assert!(ACTOR_OBS_DIM == 2448);
 const _: () = assert!(NUM_ENTITY_TOKENS == 96);
 const _: () = assert!(CORE_TOKENS == 32);
 const _: () = assert!(CONTEXT_TOKENS == 64);

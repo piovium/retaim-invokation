@@ -16,7 +16,9 @@ use retaim_core::action::{
     IDX_SELECT_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
     NUM_REROLL_PRESETS,
 };
+use retaim_core::encoder::{ACTIVE_SKILLS_TOK_START, GLOBAL_FEAT_DIM, TOKEN_FEAT_DIM};
 use retaim_core::v2::canonical::serialize_canonical_json;
+use retaim_core::v2::game::LegalActionV2;
 use retaim_proto::bridge::{
     ShadowSession, decode_notification_b64, decode_request_b64, encode_response_b64,
     rl_index_to_pb_response,
@@ -539,6 +541,78 @@ fn main() {
                             view.shadow_mask_bits,
                             view.mask_bits,
                         ));
+                        // Verify effective_skill_cost_delta (`ACTIVE_SKILLS::row[20]`) parity vs wire `pb::ActionRequest`.
+                        if let Some(pb::request::Request::Action(act_req)) = req.request.as_ref()
+                            && st.player.len() >= 2
+                        {
+                            let p_me = &st.player[my_who & 1];
+                            let p_opp = &st.player[(my_who ^ 1) & 1];
+                            let shadow_legal = shadow.legal_actions(&REGISTRY_V2);
+                            for a in &act_req.action {
+                                if a.validity != pb::ActionValidity::Valid as i32
+                                    || !matches!(a.action, Some(pb::action::Action::UseSkill(_)))
+                                {
+                                    continue;
+                                }
+                                let Some(rl_idx) =
+                                    retaim_proto::action_map::pb_action_to_rl_index(p_me, p_opp, a)
+                                else {
+                                    continue;
+                                };
+                                let pb_dice_total: u8 = a
+                                    .required_cost
+                                    .iter()
+                                    .filter(|r| {
+                                        (0..=pb::DiceRequirementType::Aligned as i32)
+                                            .contains(&r.r#type)
+                                    })
+                                    .map(|r| r.count.max(0) as u8)
+                                    .sum();
+                                let want_tech = rl_idx == IDX_TECHNIQUE;
+                                let want_slot = if want_tech {
+                                    0u8
+                                } else {
+                                    (rl_idx - IDX_SKILL_BASE) as u8
+                                };
+                                if let Some(LegalActionV2::UseSkill {
+                                    cost, skill_idx, ..
+                                }) = shadow_legal.iter().find(|la| {
+                                    matches!(
+                                        la,
+                                        LegalActionV2::UseSkill {
+                                            is_technique,
+                                            skill_slot,
+                                            ..
+                                        } if *is_technique == want_tech
+                                            && (want_tech || *skill_slot == want_slot)
+                                    )
+                                }) {
+                                    let sh_dice_total = cost.dice_total();
+                                    if sh_dice_total != pb_dice_total {
+                                        parity_errors.push(format!(
+                                            "skill_cost_dice_total[rl={rl_idx}]: shadow={sh_dice_total} pb={pb_dice_total}"
+                                        ));
+                                    }
+                                    let tok_slot = if want_tech { 4 } else { want_slot as usize };
+                                    let base_dice = REGISTRY_V2.skills[*skill_idx as usize]
+                                        .init_cfg
+                                        .map_or(0u8, |ic| ic.required_cost.dice_total());
+                                    let expected_delta = (i32::from(pb_dice_total)
+                                        - i32::from(base_dice))
+                                    .clamp(-6, 6)
+                                        as f32
+                                        / 3.0;
+                                    let got_delta = view.actor_obs[GLOBAL_FEAT_DIM
+                                        + (ACTIVE_SKILLS_TOK_START + tok_slot) * TOKEN_FEAT_DIM
+                                        + 20];
+                                    if (got_delta - expected_delta).abs() > 1e-6 {
+                                        parity_errors.push(format!(
+                                            "active_skill_cost_delta[slot={tok_slot}]: got={got_delta} expected={expected_delta}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         parity_errors.push("shadow_game is None".to_string());
                     }

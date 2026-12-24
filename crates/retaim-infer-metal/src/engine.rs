@@ -1703,7 +1703,7 @@ mod imp {
             Ok(())
         }
 
-        /// Encode `pack_global_and_equip_f16`: packs `g_feat [B, 132]` + `char_eq_in [B*6, 96]`.
+        /// Encode `pack_global_and_equip_f16`: packs `g_feat [B, 144]` + `char_eq_in [B*6, 96]`.
         #[allow(clippy::too_many_arguments)]
         pub fn pack_global_and_equip_f16(
             &mut self,
@@ -1999,7 +1999,7 @@ mod imp {
             Ok(())
         }
 
-        /// Encode `pack_global_and_equip_v7_f16`: packs `g_feat [B, 132]` + un-summed `eq_in [B*24, 96]` + `eq_present [B*24]`.
+        /// Encode `pack_global_and_equip_v7_f16`: packs `g_feat [B, 144]` + un-summed `eq_in [B*24, 96]` + `eq_present [B*24]`.
         #[allow(clippy::too_many_arguments)]
         pub fn pack_global_and_equip_v7_f16(
             &mut self,

@@ -177,6 +177,8 @@ pub struct GameV2 {
     /// When `Some(salt)`, `enter_roll_phase` reseeds `state.rng` from `(salt, state.round)`
     /// after `modifyRoll` (preserving `fixed_dice`) and before rolling the 16 random dice.
     pub search_round_rng_salt: Option<u32>,
+    /// Transient latch tracking whether `self.history.entries[0]` is still resolving an Action.
+    pub in_action_window: bool,
 }
 
 impl GameV2 {
@@ -211,6 +213,7 @@ impl GameV2 {
             round_first_player: 0,
             first_end_player: 255,
             public_played_buckets: [[0; 32]; 2],
+            opp_pub: super::state::OppPublicTracker::new(),
             winner: 255,
             waiting: WaitingV2::SwitchHands { who: 0 },
             step_count: 0,
@@ -329,12 +332,17 @@ impl GameV2 {
                 }
                 let mut card = p.pile.remove(0);
                 card.entry_status = EntryStatusKind::Settled;
+                let slot = p.hands.len();
                 p.hands.push(card);
+                state.opp_pub.on_hand_push(who, slot, 0);
             }
-            for c in p.pile.iter_mut() {
+            if !state.players[who as usize].hands.is_empty() {
+                state.opp_pub.init_slot0_slot[who as usize] = 0;
+            }
+            for c in state.players[who as usize].pile.iter_mut() {
                 c.entry_status = EntryStatusKind::Settled;
             }
-            p.listen_dirty = true;
+            state.players[who as usize].listen_dirty = true;
         }
 
         ensure_listen_masks(reg, &mut state);
@@ -350,6 +358,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            in_action_window: false,
         })
     }
 
@@ -366,6 +375,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            in_action_window: false,
         };
         match game.state.phase {
             PhaseKind::InitHands => {
@@ -385,7 +395,12 @@ impl GameV2 {
                             }
                             let mut card = p.pile.remove(0);
                             card.entry_status = EntryStatusKind::Settled;
+                            let slot = p.hands.len();
                             p.hands.push(card);
+                            game.state.opp_pub.on_hand_push(who, slot, game.state.round);
+                        }
+                        if !game.state.players[who as usize].hands.is_empty() {
+                            game.state.opp_pub.init_slot0_slot[who as usize] = 0;
                         }
                     }
                     game.state.players[0].listen_dirty = true;
@@ -450,6 +465,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            in_action_window: false,
         };
         game.state.waiting = waiting;
         match waiting {
@@ -572,6 +588,10 @@ impl GameV2 {
                     return Ok(());
                 }
                 perform_switch_hands(&mut self.state, who, mask, false);
+                if self.state.phase == PhaseKind::InitHands {
+                    self.state.opp_pub.init_mulligan_count[who as usize] =
+                        (mask & 0x1F).count_ones() as u8;
+                }
                 if let Some(ContFrame::InitHands { next_who }) = self.stack.pop_frame() {
                     if next_who < 2 {
                         self.stack.push_frame(ContFrame::InitHands {
@@ -819,6 +839,7 @@ impl GameV2 {
         dst.allow_tuning_any_dice = self.allow_tuning_any_dice;
         dst.history = self.history;
         dst.search_round_rng_salt = self.search_round_rng_salt;
+        dst.in_action_window = self.in_action_window;
     }
 
     /// Compute all legal actions for the active player when `self.state.waiting == WaitingV2::Action`,
@@ -1732,11 +1753,192 @@ impl GameV2 {
         Ok(())
     }
 
+    /// Compute effective dice-cost deltas (`eff - base`, clamped to `-6..=6`) for each legal
+    /// visible innate skill (`0..4`) and Technique (`4`) under `WaitingV2::Action { who }`.
+    /// O(1) fast path when neither player has any `ModifyAction` listeners or `ext` mutations.
+    pub(crate) fn compute_legal_skill_cost_deltas(
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        who: u8,
+        legal_bits: u128,
+    ) -> [i8; 5] {
+        use crate::action::{IDX_SKILL_BASE, IDX_TECHNIQUE};
+        const SKILL_AND_TECH_BITS: u128 = (0xFu128 << IDX_SKILL_BASE) | (1u128 << IDX_TECHNIQUE);
+        let mut out = [0i8; 5];
+        if !matches!(state.waiting, WaitingV2::Action { who: w } if w == who)
+            || (legal_bits & SKILL_AND_TECH_BITS) == 0
+        {
+            return out;
+        }
+        let p0 = &state.players[0];
+        let p1 = &state.players[1];
+        if !p0.listen_dirty
+            && !p1.listen_dirty
+            && state.extensions.active_mask == 0
+            && ((p0.listen_mask | p1.listen_mask) & MODIFY_ACTION_BITS) == 0
+        {
+            return out;
+        }
+        let p = &state.players[who as usize];
+        let Some(act_slot) = p.active_slot() else {
+            return out;
+        };
+        let active_ch = &p.characters[act_slot];
+        if is_skill_disabled(reg, active_ch) {
+            return out;
+        }
+        let mut scratch_state: Option<GameStateV2> = None;
+        let mod_cache = {
+            if p0.listen_dirty || p1.listen_dirty {
+                let st = scratch_state.insert(*state);
+                ensure_listen_masks(reg, st);
+                if ((st.players[0].listen_mask | st.players[1].listen_mask) & MODIFY_ACTION_BITS)
+                    == 0
+                {
+                    return out;
+                }
+                ModifyActionCache::build(reg, st)
+            } else {
+                ModifyActionCache::build(reg, state)
+            }
+        };
+        let Some(cache) = mod_cache else {
+            return out;
+        };
+        let eval_state = scratch_state.as_ref().unwrap_or(state);
+        if !cache.may_match(who, 2) && !cache.may_match(who, 3) {
+            return out;
+        }
+        let useful_mask = p.useful_elem_mask(reg);
+        let mut mod_scratch: Option<GameStateV2> = None;
+        let mut tech_slot = 0u8;
+        let mut innate_slot = 0u8;
+        let skills = initiative_skills_of_player(reg, eval_state, who, false);
+        for &(caller_uid, caller_def_idx, skill_idx, is_technique) in skills.iter() {
+            let slot = if is_technique {
+                let s = tech_slot;
+                tech_slot += 1;
+                s
+            } else {
+                let s = innate_slot;
+                innate_slot += 1;
+                s
+            };
+            if is_technique && slot > 0 {
+                continue;
+            }
+            if !is_technique && slot >= 4 {
+                continue;
+            }
+            let out_slot = if is_technique { 4usize } else { slot as usize };
+            let bit_idx = if is_technique {
+                IDX_TECHNIQUE
+            } else {
+                IDX_SKILL_BASE + out_slot
+            };
+            if ((legal_bits >> bit_idx) & 1) == 0 {
+                continue;
+            }
+            let sk = &reg.skills[skill_idx as usize];
+            let Some(ic) = sk.init_cfg else {
+                continue;
+            };
+            let action_kind = if is_technique { 3 } else { 2 };
+            if !cache.may_match(who, action_kind) {
+                continue;
+            }
+            let caller_area = EntityArea {
+                who,
+                kind: AreaKind::Characters,
+                host_uid: if is_technique {
+                    active_ch.uid
+                } else {
+                    Uid::NONE
+                },
+            };
+            let skill_ref = SkillRef {
+                caller_uid,
+                caller_area,
+                caller_def_idx,
+                skill_idx,
+                owner_kind: sk.owner_kind,
+                skill_kind: sk.skill_kind,
+                ..SkillRef::default()
+            };
+            let (is_charged, is_plunging) =
+                is_charged_plunging(reg, eval_state, who, skill_idx, PlungingKind::Eligible);
+            let candidates = get_skill_target_candidates(reg, eval_state, who, skill_idx);
+            for &(targets, target_len) in candidates.iter() {
+                if !eval_filter_readonly(
+                    reg,
+                    eval_state,
+                    skill_ref,
+                    who,
+                    targets,
+                    target_len,
+                    is_charged,
+                    is_plunging,
+                ) {
+                    continue;
+                }
+                let target_uid = if target_len > 0 {
+                    targets[0]
+                } else {
+                    Uid::NONE
+                };
+                let target_area = find_entity_info(reg, eval_state, target_uid)
+                    .map_or(EntityArea::NONE, |i| i.area);
+                let mod_arg = ModifyActionArg {
+                    who,
+                    action_kind,
+                    card_or_skill_uid: caller_uid,
+                    card_or_skill_def: caller_def_idx,
+                    skill_idx,
+                    caller_uid,
+                    caller_area,
+                    target_uid,
+                    target_area,
+                    cost: ic.required_cost,
+                    is_fast: ic.should_fast,
+                    is_charged,
+                    is_plunging,
+                    snapshot_dice_cost: ic.required_cost.dice_total(),
+                };
+                let (eff_cost, _is_fast) = cache.precalculate(
+                    reg,
+                    &DEFAULT_FAST_OP_NUMS,
+                    eval_state,
+                    mod_arg,
+                    &mut mod_scratch,
+                );
+                if can_afford_action(reg, eval_state, who, active_ch, eff_cost, useful_mask) {
+                    let delta =
+                        i32::from(eff_cost.dice_total()) - i32::from(ic.required_cost.dice_total());
+                    out[out_slot] = delta.clamp(-6, 6) as i8;
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    #[inline(always)]
+    pub(crate) fn flush_action_caused_ko(&mut self) {
+        if self.in_action_window && self.state.opp_pub.action_caused_ko {
+            if self.history.len > 0 {
+                self.history.entries[0].meta |= super::rl::HistoryEntry::META_CAUSED_KO;
+            }
+            self.state.opp_pub.action_caused_ko = false;
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Internal Phase & Action Driver
     // -------------------------------------------------------------------------
 
     fn change_phase(&mut self, new_phase: PhaseKind) {
+        self.flush_action_caused_ko();
+        self.in_action_window = false;
         self.state.prev_phase = Some(self.state.phase);
         self.state.phase = new_phase;
         self.clear_removed_entities_and_phase_logs();
@@ -1893,6 +2095,8 @@ impl GameV2 {
     }
 
     fn enter_action_turn(&mut self, _reg: &RegistryV2, _nums: &FastOpNums) {
+        self.flush_action_caused_ko();
+        self.in_action_window = false;
         loop {
             if self.state.is_terminal() {
                 return;
@@ -2308,6 +2512,8 @@ impl GameV2 {
                     0,
                 )?;
                 if !skip {
+                    self.state.opp_pub.tuned_count[who as usize] =
+                        self.state.opp_pub.tuned_count[who as usize].saturating_add(1);
                     let (area, def_idx, snap_cost) = remove_entity_to_graveyard(
                         reg,
                         &mut self.state,
@@ -2551,6 +2757,7 @@ impl GameV2 {
             match step_resolver_frame(reg, nums, &mut self.state, &mut self.stack, &mut batch) {
                 ResolverStep::Continue => continue,
                 ResolverStep::Paused => {
+                    self.flush_action_caused_ko();
                     ensure_listen_masks(reg, &mut self.state);
                     return;
                 }
@@ -2640,12 +2847,16 @@ impl GameV2 {
                         );
                     }
                     DeferredStep::FinishActionTurn { fast } => {
+                        self.flush_action_caused_ko();
+                        self.in_action_window = false;
                         if !fast {
                             self.state.current_turn ^= 1;
                         }
                         self.finish_action_phase_iteration(reg, nums);
                     }
                     DeferredStep::FinishReplacedAction => {
+                        self.flush_action_caused_ko();
+                        self.in_action_window = false;
                         self.state.current_turn ^= 1;
                         self.finish_action_phase_iteration(reg, nums);
                     }

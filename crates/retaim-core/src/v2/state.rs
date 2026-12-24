@@ -850,6 +850,103 @@ pub enum CoreActionV2 {
     },
 }
 
+/// Compact 32-byte wire-safe tracker for publicly observable opponent hand tenure,
+/// opening-hand slot-0 retention, mulligan count, tuning count, and transient KO latch.
+/// Slot-indexed parallel to `players[w].hands` so `determinize_for_observer` shuffles never drift it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OppPublicTracker {
+    pub hand_entered_round: [[u8; MAX_HANDS]; 2],
+    pub init_slot0_slot: [u8; 2],
+    pub init_mulligan_count: [u8; 2],
+    pub tuned_count: [u8; 2],
+    pub action_caused_ko: bool,
+    pub _pad: [u8; 1],
+}
+
+const _: () = assert!(core::mem::size_of::<OppPublicTracker>() == 32);
+
+impl Default for OppPublicTracker {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OppPublicTracker {
+    #[inline(always)]
+    pub const fn new() -> Self {
+        Self {
+            hand_entered_round: [[0; MAX_HANDS]; 2],
+            init_slot0_slot: [u8::MAX; 2],
+            init_mulligan_count: [u8::MAX; 2],
+            tuned_count: [0; 2],
+            action_caused_ko: false,
+            _pad: [0; 1],
+        }
+    }
+
+    #[inline(always)]
+    pub fn on_hand_push(&mut self, who: u8, slot: usize, round: u16) {
+        if slot < MAX_HANDS {
+            self.hand_entered_round[(who & 1) as usize][slot] = round.min(255) as u8;
+        }
+    }
+
+    #[inline]
+    pub fn on_hand_remove(&mut self, who: u8, pos: usize, new_len: usize) {
+        let w = (who & 1) as usize;
+        let row = &mut self.hand_entered_round[w];
+        if pos < MAX_HANDS {
+            let end = new_len.min(MAX_HANDS - 1);
+            if pos < end {
+                row.copy_within((pos + 1)..=end, pos);
+            }
+            if end < MAX_HANDS {
+                row[end] = 0;
+            }
+        }
+        let s0 = &mut self.init_slot0_slot[w];
+        if usize::from(*s0) == pos {
+            *s0 = u8::MAX;
+        } else if *s0 != u8::MAX && usize::from(*s0) > pos {
+            *s0 = s0.saturating_sub(1);
+        }
+    }
+
+    #[inline]
+    pub fn on_hand_swap(&mut self, n0: usize, n1: usize, round: u16) {
+        let r = round.min(255) as u8;
+        for (w, n) in [(0usize, n0.min(MAX_HANDS)), (1usize, n1.min(MAX_HANDS))] {
+            self.hand_entered_round[w][..n].fill(r);
+            self.hand_entered_round[w][n..].fill(0);
+        }
+        self.init_slot0_slot = [u8::MAX; 2];
+    }
+
+    #[inline]
+    pub fn on_switch_hands_keep(&mut self, who: u8, mask: u16, old_len: usize) {
+        let w = (who & 1) as usize;
+        let lim = old_len.min(MAX_HANDS);
+        let old_row = self.hand_entered_round[w];
+        let old_s0 = usize::from(self.init_slot0_slot[w]);
+        let mut new_row = [0u8; MAX_HANDS];
+        let mut new_s0 = u8::MAX;
+        let mut write = 0usize;
+        for (i, &val) in old_row.iter().enumerate().take(lim) {
+            if i < 16 && (mask & (1u16 << i)) != 0 {
+                continue;
+            }
+            new_row[write] = val;
+            if i == old_s0 {
+                new_s0 = write as u8;
+            }
+            write += 1;
+        }
+        self.hand_entered_round[w] = new_row;
+        self.init_slot0_slot[w] = new_s0;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct GameStateV2 {
     pub players: [PlayerStateV2; 2],
@@ -866,6 +963,7 @@ pub struct GameStateV2 {
     /// Publicly committed PlayCard counts per player across the 32 universal threat buckets
     /// (incl. `EventCardPlayNoEffect` and `EquipOverridden` from hand, excl. `EquipmentReplaced`). Wire-safe and zero-alloc.
     pub public_played_buckets: [[u8; 32]; 2],
+    pub opp_pub: OppPublicTracker,
     pub winner: u8, // 0, 1, or 255 (none/draw)
     pub waiting: WaitingV2,
     pub step_count: u16,
@@ -888,6 +986,7 @@ impl GameStateV2 {
             round_first_player,
             first_end_player,
             public_played_buckets,
+            opp_pub,
             winner,
             waiting,
             step_count,
@@ -905,6 +1004,7 @@ impl GameStateV2 {
         dst.round_first_player = *round_first_player;
         dst.first_end_player = *first_end_player;
         dst.public_played_buckets = *public_played_buckets;
+        dst.opp_pub = *opp_pub;
         dst.winner = *winner;
         dst.waiting = *waiting;
         dst.step_count = *step_count;

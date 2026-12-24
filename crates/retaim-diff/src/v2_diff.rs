@@ -279,6 +279,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
         round_first_player: current_turn,
         first_end_player: 255,
         public_played_buckets: [[0; 32]; 2],
+        opp_pub: retaim_core::v2::state::OppPublicTracker::new(),
         winner,
         waiting: WaitingV2::GameOver,
         step_count: 0,

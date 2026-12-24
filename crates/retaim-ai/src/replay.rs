@@ -1162,6 +1162,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             allow_tuning_any_dice: [false, false],
             history: Default::default(),
             search_round_rng_salt: None,
+            in_action_window: false,
         };
 
         turns.push(HydratedTurn {

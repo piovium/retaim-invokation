@@ -17,7 +17,7 @@ use super::generated::hooks::{DEFAULT_FAST_OP_NUMS, FastOpNums};
 use super::state::{CoreActionV2, DicePoolV2, GameStateV2, MAX_HANDS, MAX_PILE, WaitingV2};
 use super::types::{DiceKind, INVALID_DEF, Uid, tag_bit};
 
-pub const MAX_HISTORY: usize = 8;
+pub const MAX_HISTORY: usize = crate::generated_schema::HISTORY_TOK_LEN;
 
 /// Observable action history event kinds (newest-first ring buffer on `GameV2`).
 pub mod history_kind {
@@ -38,7 +38,20 @@ pub struct HistoryEntry {
     pub def_idx: u16,
     pub param: u8,
     pub dice_spent: u8,
+    /// Match round at action start (clamped to `0..=255`).
+    pub round: u8,
+    /// Packed action metadata: bits `0..5` = `post_pay_dice_rem` (`0..=16`),
+    /// bit `5` = `caused_ko`, bit `6` = `opp_had_declared_end`.
+    pub meta: u8,
 }
+
+impl HistoryEntry {
+    pub const META_DICE_REM_MASK: u8 = 0x1F;
+    pub const META_CAUSED_KO: u8 = 1 << 5;
+    pub const META_OPP_DECLARED_END: u8 = 1 << 6;
+}
+
+const _: () = assert!(core::mem::size_of::<HistoryEntry>() == 8);
 
 /// Fixed newest-first ring buffer of the last 8 observable actions (72 bytes, `Copy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +76,8 @@ impl HistoryBuf {
                 def_idx: INVALID_DEF,
                 param: 0,
                 dice_spent: 0,
+                round: 0,
+                meta: 0,
             }; MAX_HISTORY],
             len: 0,
         }
@@ -375,6 +390,17 @@ impl GameV2 {
                 CoreActionV2::SelectOption { option_idx: idx }
             }
             WaitingV2::Action { who } => {
+                let pre_round = self.state.round.min(255) as u8;
+                let opp_dec_end = self.state.players[(who ^ 1) as usize].declared_end;
+                let pre_dice = self.state.players[who as usize].dice.total();
+                let make_meta = |dice_spent: u8| -> u8 {
+                    pre_dice.saturating_sub(dice_spent).min(16)
+                        | if opp_dec_end {
+                            HistoryEntry::META_OPP_DECLARED_END
+                        } else {
+                            0
+                        }
+                };
                 if matches!(action, Action::DeclareEnd) {
                     self.history.push_front(HistoryEntry {
                         kind: history_kind::DECLARE_END,
@@ -382,6 +408,8 @@ impl GameV2 {
                         def_idx: INVALID_DEF,
                         param: 0,
                         dice_spent: 0,
+                        round: pre_round,
+                        meta: make_meta(0),
                     });
                     CoreActionV2::DeclareEnd
                 } else {
@@ -411,12 +439,15 @@ impl GameV2 {
                             cost,
                             ..
                         }) => {
+                            let ds = cost.dice_total();
                             self.history.push_front(HistoryEntry {
                                 kind: history_kind::USE_SKILL,
                                 actor: who,
                                 def_idx: skill_idx,
                                 param: if is_technique { 4 } else { skill_slot },
-                                dice_spent: cost.dice_total(),
+                                dice_spent: ds,
+                                round: pre_round,
+                                meta: make_meta(ds),
                             });
                             CoreActionV2::UseSkill {
                                 skill_slot: if is_technique { u8::MAX } else { skill_slot },
@@ -438,12 +469,15 @@ impl GameV2 {
                         }) => {
                             let tslot =
                                 target_uid_to_rl_slot(&self.state, who, targets, target_len);
+                            let ds = cost.dice_total();
                             self.history.push_front(HistoryEntry {
                                 kind: history_kind::PLAY_CARD,
                                 actor: who,
                                 def_idx: card_def_idx,
                                 param: tslot,
-                                dice_spent: cost.dice_total(),
+                                dice_spent: ds,
+                                round: pre_round,
+                                meta: make_meta(ds),
                             });
                             CoreActionV2::PlayCard {
                                 hand_idx,
@@ -488,12 +522,15 @@ impl GameV2 {
                                     .unwrap_or(DiceKind::Void)
                                 }
                             };
+                            let ds = cost.dice_total();
                             self.history.push_front(HistoryEntry {
                                 kind: history_kind::ELEMENTAL_TUNING,
                                 actor: who,
                                 def_idx: card_def_idx,
                                 param: target_dice as u8,
-                                dice_spent: cost.dice_total(),
+                                dice_spent: ds,
+                                round: pre_round,
+                                meta: make_meta(ds),
                             });
                             CoreActionV2::ElementalTuning { hand_idx, burn_die }
                         }
@@ -503,12 +540,15 @@ impl GameV2 {
                             cost,
                             ..
                         }) => {
+                            let ds = cost.dice_total();
                             self.history.push_front(HistoryEntry {
                                 kind: history_kind::SWITCH_ACTIVE,
                                 actor: who,
                                 def_idx: char_def_idx,
                                 param: target_slot,
-                                dice_spent: cost.dice_total(),
+                                dice_spent: ds,
+                                round: pre_round,
+                                meta: make_meta(ds),
                             });
                             CoreActionV2::SwitchActive {
                                 slot: target_slot,
@@ -522,6 +562,8 @@ impl GameV2 {
                                 def_idx: INVALID_DEF,
                                 param: 0,
                                 dice_spent: 0,
+                                round: pre_round,
+                                meta: make_meta(0),
                             });
                             CoreActionV2::DeclareEnd
                         }
@@ -530,7 +572,14 @@ impl GameV2 {
             }
         };
 
+        if matches!(self.state.waiting, WaitingV2::Action { .. })
+            && !matches!(core_action, CoreActionV2::DeclareEnd)
+        {
+            self.in_action_window = true;
+            self.state.opp_pub.action_caused_ko = false;
+        }
         let res = self.step_with_nums(reg, nums, core_action);
+        self.flush_action_caused_ko();
         debug_assert!(res.is_ok(), "step_rl internal error: {res:?}");
         if res.is_err() && matches!(self.state.waiting, WaitingV2::Action { .. }) {
             let _ = self.step_with_nums(reg, nums, CoreActionV2::DeclareEnd);

@@ -973,6 +973,8 @@ fn heuristic_responder_handles_all_six_rpc_types_and_zero_leak_tuning() {
         def_idx: 42,
         param: 0,
         dice_spent: 1,
+        round: 1,
+        meta: 7,
     }];
     let mut obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
@@ -4203,6 +4205,8 @@ fn shadow_session_tracks_opp_public_and_generated_hand_slots_without_obs_leak() 
     if let Some(b) = played_bucket {
         expected_obs[100 + b] = 0.25;
     }
+    // Opponent publicly performed 1 ElementalTuning (`9002`) without revealing card identity.
+    expected_obs[139] = 0.125;
     assert_eq!(expected_obs, tracked_obs);
     assert_eq!(base_tok, tracked_tok);
     assert_eq!(base_eq, tracked_eq);
@@ -7355,8 +7359,248 @@ fn chained_select_card_advances_continuation_shadow_and_clears_on_drift() {
     session.observe_own_response(&st_drift, &req_sel2, choice_idx);
     assert!(
         session
-            .try_replay_continuation_shadow(&st_sel2, &req_sel2)
+            .try_replay_continuation_shadow(&st_drift, &req_sel2)
             .is_none(),
         "drifted SelectCard in observe_own_response must clear prev_own_action_shadow"
+    );
+}
+
+#[test]
+fn m2_2a_shadow_is_revealed_tenure_slot0_and_history_v9_parity() {
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, HISTORY_TOK_START, MY_HANDS_TOK_START,
+        NUM_ENTITY_TOKENS, TOKEN_FEAT_DIM, encode_actor_features,
+    };
+    use retaim_core::v2::rl::HistoryEntry;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut session = ShadowSession::new(0, None);
+    let mk_hand = |id: i32, did: i32| pb::EntityState {
+        id,
+        definition_id: did,
+        ..Default::default()
+    };
+    let mk_char = |id: i32, did: i32| pb::CharacterState {
+        id,
+        definition_id: did,
+        health: 10,
+        max_health: 10,
+        ..Default::default()
+    };
+
+    // Opening InitHands state: opponent hand cards carry definition_id == 0 on wire.
+    let st_init = pb::State {
+        phase: pb::PhaseType::InitHands as i32,
+        round_number: 0,
+        current_turn: 0,
+        player: vec![
+            pb::PlayerState {
+                character: vec![mk_char(1, 1101), mk_char(2, 1103), mk_char(3, 1501)],
+                hand_card: vec![mk_hand(100, 332004), mk_hand(101, 332001)],
+                ..Default::default()
+            },
+            pb::PlayerState {
+                character: vec![mk_char(4, 1201), mk_char(5, 1401), mk_char(6, 1601)],
+                hand_card: vec![mk_hand(200, 0), mk_hand(201, 0)],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_init.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Move card 100 from opp(1) to me(0) Hand -> MY_HANDS::row[11] is_revealed must be 1.0.
+    // Simultaneously draw card 202 into opp(1) Hand BEFORE StepRound (notif.state.round_number = 1,
+    // while self.last_round is still 0) -> entered_round MUST be 0, NOT 1!
+    let mut st_r1 = st_init.clone();
+    st_r1.phase = pb::PhaseType::Action as i32;
+    st_r1.round_number = 1;
+    st_r1.player[0].hand_card.push(mk_hand(200, 332004));
+    st_r1.player[1].hand_card = vec![mk_hand(201, 0), mk_hand(202, 0)];
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_r1.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            entity: Some(mk_hand(200, 332004)),
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Steal as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            entity: Some(mk_hand(202, 0)),
+                            from_who: 1,
+                            from_where: pb::EntityArea::Pile as i32,
+                            to_who: 1,
+                            to_where: pb::EntityArea::Hand as i32,
+                            reason: pb::MoveEntityReason::Draw as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                        pb::StepRoundEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            new_phase: pb::PhaseType::Action as i32,
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+
+    // Card 200 left opp hand -> opp_slot0_in_hand MUST be 0.0; card 201 & 202 entered at round 0!
+    // Also send a follow-up DeclareEnd from opp (1) so META_OPP_DECLARED_END latches on next action.
+    let mut st_after = st_r1.clone();
+    st_after.player[1].declared_end = true;
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::SetPlayerFlag(
+                    pb::SetPlayerFlagEm {
+                        who: 1,
+                        flag_name: pb::PlayerFlag::DeclaredEnd as i32,
+                        flag_value: true,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                        pb::ModifyEntityVarEm {
+                            entity_id: 4,
+                            variable_name: "alive".to_string(),
+                            variable_value: 0,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        caller_id: 1,
+                        caller_definition_id: 1101,
+                        skill_definition_id: 11011,
+                        skill_type: pb::SkillType::Normal as i32,
+                        triggered_on: Some("initiative".to_string()),
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![],
+        })),
+    };
+    let view = session.prepare_decision(&st_after, &act_req);
+    // Stolen card 200 at MY_HANDS slot 2 has is_revealed == 1.0 in row[11].
+    let stolen_base = GLOBAL_FEAT_DIM + (MY_HANDS_TOK_START + 2) * TOKEN_FEAT_DIM;
+    assert_eq!(view.actor_obs[stolen_base + 11], 1.0);
+    // Opp slot0 left hand -> 0.0; both opp cards entered at round 0 (tenure=1 at round=1).
+    assert_eq!(view.actor_obs[133], 0.0);
+    assert!((view.actor_obs[134] - 0.125).abs() < 1e-6);
+    assert!((view.actor_obs[136] - 0.2).abs() < 1e-6);
+    assert_eq!(view.actor_obs[137], 0.0);
+
+    let top = session.newest_first()[0];
+    assert_eq!(top.round, 1);
+    assert_ne!(top.meta & HistoryEntry::META_CAUSED_KO, 0);
+    assert_ne!(top.meta & HistoryEntry::META_OPP_DECLARED_END, 0);
+    let h_base = GLOBAL_FEAT_DIM + HISTORY_TOK_START * TOKEN_FEAT_DIM;
+    assert_eq!(view.actor_obs[h_base + 13], 1.0);
+    assert_eq!(view.actor_obs[h_base + 14], 1.0);
+
+    // Confirm returning a stolen/revealed card to pile clears is_revealed.
+    let mut st_undrawn = st_after.clone();
+    st_undrawn.player[0].hand_card.pop();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_undrawn.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        entity: Some(mk_hand(200, 332004)),
+                        from_who: 0,
+                        from_where: pb::EntityArea::Hand as i32,
+                        to_who: 0,
+                        to_where: pb::EntityArea::Pile as i32,
+                        reason: pb::MoveEntityReason::Undraw as i32,
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let mut st_redrawn = st_undrawn;
+    st_redrawn.player[0].hand_card.push(mk_hand(200, 332004));
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_redrawn.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        entity: Some(mk_hand(200, 332004)),
+                        from_who: 0,
+                        from_where: pb::EntityArea::Pile as i32,
+                        to_who: 0,
+                        to_where: pb::EntityArea::Hand as i32,
+                        reason: pb::MoveEntityReason::Draw as i32,
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let view2 = session.prepare_decision(&st_redrawn, &act_req);
+    let mut obs_check = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok_check = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq_check = [0i32; CHAR_EQUIP_SLOTS];
+    encode_actor_features(
+        &retaim_core::REGISTRY_V2,
+        &view2.shadow_game.as_ref().unwrap().state,
+        session.newest_first(),
+        0,
+        &mut obs_check,
+        &mut tok_check,
+        &mut eq_check,
+    );
+    assert_eq!(
+        obs_check[stolen_base + 11],
+        0.0,
+        "redrawn card from pile must clear stale is_revealed"
     );
 }

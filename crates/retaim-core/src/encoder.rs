@@ -70,8 +70,10 @@ pub const MAX_ACTIVE_SKILLS: usize = 5;
 pub const MAX_OPP_ACTIVE_SKILLS: usize = 4;
 pub const MAX_SELECT_CANDS: usize = 5;
 pub const MAX_ENCODED_STATUSES_PER_SIDE: usize = 8;
-pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize = 9;
+pub const MAX_ENCODED_CHAR_ENTITIES_PER_SIDE: usize =
+    crate::generated_schema::MY_CHAR_STATUS_TOK_LEN;
 pub const MAX_OPP_KNOWN_HAND: usize = 4;
+pub const MY_DECK_SLOTS: usize = 30;
 pub const NUM_THREAT_BUCKETS: usize = 32;
 
 /// Compile-time layout assertions (exact zero-overlap Core 32 + Context 64 partition).
@@ -119,7 +121,7 @@ const _: () = assert!(CHAR_ID_BASE as usize + NUM_V2_CHARS < ENTITY_ID_BASE as u
 const _: () = assert!(ENTITY_ID_BASE as usize + NUM_V2_ENTITIES < SKILL_ID_BASE as usize);
 const _: () = assert!(SKILL_ID_BASE as usize + NUM_V2_SKILLS < DENSE_VOCAB_SIZE);
 const _: () = assert!(DENSE_VOCAB_SIZE <= VOCAB_SIZE);
-const _: () = assert!(ACTOR_OBS_DIM == 2436);
+const _: () = assert!(ACTOR_OBS_DIM == 2448);
 const _: () = assert!(PRIVILEGED_DIM == 64);
 
 // Reciprocal constants to avoid IEEE-754 non-power-of-two `divss` instructions in hot encoding loops.
@@ -129,6 +131,7 @@ const INV_6: f32 = 1.0 / 6.0;
 const INV_10: f32 = 1.0 / 10.0;
 const INV_11: f32 = 1.0 / 11.0;
 const INV_12: f32 = 1.0 / 12.0;
+const INV_14: f32 = 1.0 / 14.0;
 const INV_15: f32 = 1.0 / 15.0;
 const INV_30: f32 = 1.0 / 30.0;
 
@@ -575,6 +578,21 @@ fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> u16 {
     }
 }
 
+/// Encode the actor's sorted starting 30-card deck as dense entity vocab IDs (`ENTITY_ID_BASE + def_idx`,
+/// zero-padded). Sorted ascending so `GameV2::new_game` (post-shuffle) and `ShadowSession` (share-code order)
+/// produce bit-identical `0.0 ULP` ID sequences for `R0-DeckCompiler [30]`.
+#[inline]
+pub fn encode_my_deck_ids(game: &GameV2, out: &mut [i32; MY_DECK_SLOTS]) {
+    out.fill(0);
+    let me = usize::from(game.state.current_actor().unwrap_or(0) & 1);
+    let defs = game.state.players[me].initial_pile_defs.as_slice();
+    let n = defs.len().min(MY_DECK_SLOTS);
+    for (i, &d) in defs[..n].iter().enumerate() {
+        out[i] = ENTITY_ID_BASE + i32::from(d);
+    }
+    out[..n].sort_unstable();
+}
+
 /// Encode the opponent's hidden hand as up to `OPP_HAND_SLOTS` (10) dense entity vocab IDs
 /// (`ENTITY_ID_BASE + def_idx`, zero-padded) strictly for training-time IAAC critic conditioning.
 #[inline]
@@ -1009,6 +1027,84 @@ pub fn encode_actor_features(
         actor_out[100 + b] = (cnt.min(8) as f32) * 0.25;
     }
 
+    // [132..144]: 12 wire-safe public cadence, opponent hand-tenure & death-switch globals (0.0 ULP).
+    let is_death_switch = matches!(
+        state.waiting,
+        WaitingV2::ChooseActive { is_init: false, .. }
+    ) && p_me
+        .active_slot()
+        .is_some_and(|s| !p_me.characters[s].alive);
+    let opp_hands_len = p_opp.hands.len();
+    let mut tenure_sum = 0u32;
+    let mut tenure_max = 0u16;
+    let mut kept_r0 = 0u32;
+    let mut fresh_now = 0u32;
+    for i in 0..opp_hands_len.min(crate::v2::state::MAX_HANDS) {
+        let er = u16::from(state.opp_pub.hand_entered_round[opp][i]);
+        let tenure = state.round.saturating_sub(er).min(8);
+        tenure_sum += u32::from(tenure);
+        if tenure > tenure_max {
+            tenure_max = tenure;
+        }
+        if er == 0 {
+            kept_r0 += 1;
+        }
+        if er == state.round {
+            fresh_now += 1;
+        }
+    }
+    let opp_mull = state.opp_pub.init_mulligan_count[opp];
+    let my_active_def = p_me
+        .active_slot()
+        .map(|s| p_me.characters[s].def_idx)
+        .unwrap_or(INVALID_DEF);
+    let opp_active_def = p_opp
+        .active_slot()
+        .map(|s| p_opp.characters[s].def_idx)
+        .unwrap_or(INVALID_DEF);
+    let mut my_round_skills = 0u32;
+    let mut my_active_used = false;
+    for entry in p_me.round_skill_log.as_slice() {
+        if entry.skill_idx != INVALID_SKILL {
+            my_round_skills += 1;
+            if entry.char_def_idx == my_active_def {
+                my_active_used = true;
+            }
+        }
+    }
+    let mut opp_round_skills = 0u32;
+    let mut opp_active_used = false;
+    for entry in p_opp.round_skill_log.as_slice() {
+        if entry.skill_idx != INVALID_SKILL {
+            opp_round_skills += 1;
+            if entry.char_def_idx == opp_active_def {
+                opp_active_used = true;
+            }
+        }
+    }
+    actor_out[132] = f32::from(u8::from(is_death_switch));
+    actor_out[133] = f32::from(u8::from(
+        usize::from(state.opp_pub.init_slot0_slot[opp]) < opp_hands_len,
+    ));
+    actor_out[134] = if opp_hands_len > 0 {
+        (tenure_sum as f32) / (opp_hands_len as f32) * 0.125
+    } else {
+        0.0
+    };
+    actor_out[135] = (tenure_max as f32) * 0.125;
+    actor_out[136] = (kept_r0 as f32) * INV_10;
+    actor_out[137] = (fresh_now as f32) * INV_10;
+    actor_out[138] = if opp_mull <= 5 {
+        (opp_mull as f32) * INV_5
+    } else {
+        0.0
+    };
+    actor_out[139] = (state.opp_pub.tuned_count[opp].min(16) as f32) * 0.125;
+    actor_out[140] = (my_round_skills.min(8) as f32) * 0.125;
+    actor_out[141] = (opp_round_skills.min(8) as f32) * 0.125;
+    actor_out[142] = f32::from(u8::from(my_active_used));
+    actor_out[143] = f32::from(u8::from(opp_active_used));
+
     // ---- 2. Core 32 Tokens [0..32] ----
     encode_characters(
         reg,
@@ -1089,7 +1185,7 @@ pub fn encode_actor_features(
             HAND_SLOT_LUT[h],
             (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
             bit_f32(flags, EF_LEGEND),
-            bit_f32(flags, EF_COST_MOD),
+            f32::from(u8::from(hc.is_revealed)),
             f32::from(u8::from(is_non_initial)),
             conductive as f32 * 0.25,
             f32::from(u8::from(bank == target_bank::MY_CHARS)),
@@ -1113,10 +1209,13 @@ pub fn encode_actor_features(
     }
 
     // 2c. My active character's 4 innate skills + slot 4 Technique [16..21]
+    let eff_skill_cost_delta =
+        crate::v2::game::GameV2::compute_legal_skill_cost_deltas(reg, state, me as u8, legal_bits);
     encode_my_active_skills(
         reg,
         p_me,
         legal_bits,
+        eff_skill_cost_delta,
         is_v2_reg,
         actor_out,
         token_ids_out,
@@ -1261,7 +1360,7 @@ pub fn encode_actor_features(
         OPP_COMBAT_STATUS_TOK_START,
     );
 
-    // 3f. My 9 + Opp 9 unified character entities [65..83] (status-first, Equipment fallback)
+    // 3f. My 6 + Opp 6 unified character entities [65..77] (status-first, stateful/unslotted Equipment fallback)
     encode_char_statuses(
         reg,
         p_me,
@@ -1269,6 +1368,8 @@ pub fn encode_actor_features(
         is_v2_reg,
         actor_out,
         token_ids_out,
+        char_equip_ids_out,
+        MY_CHARS_TOK_START,
         MY_CHAR_STATUS_TOK_START,
     );
     encode_char_statuses(
@@ -1278,23 +1379,28 @@ pub fn encode_actor_features(
         is_v2_reg,
         actor_out,
         token_ids_out,
+        char_equip_ids_out,
+        OPP_CHARS_TOK_START,
         OPP_CHAR_STATUS_TOK_START,
     );
 
-    // 3g. Publicly revealed opponent hand cards [83..87] (strictly `is_revealed == true`, ZERO hand vars)
+    // 3g. Publicly revealed opponent hand cards [77..81] (strictly `is_revealed == true`, ZERO hand vars)
     encode_opp_known_hand(
         reg,
         p_opp,
+        state.round,
+        &state.opp_pub.hand_entered_round[opp],
         is_v2_reg,
         actor_out,
         token_ids_out,
         OPP_KNOWN_HAND_TOK_START,
     );
 
-    // 3h. Recent 8 observable action history tokens [87..95]
+    // 3h. Recent 14 observable action history tokens [81..95]
     encode_history(
         history,
         me as u8,
+        state.round,
         actor_out,
         token_ids_out,
         HISTORY_TOK_START,
@@ -1583,6 +1689,7 @@ fn encode_characters(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn write_skill_token(
     reg: &RegistryV2,
     sidx: u16,
@@ -1590,6 +1697,7 @@ fn write_skill_token(
     is_me: bool,
     is_legal: bool,
     is_alive: bool,
+    eff_cost_delta: i8,
     is_v2_reg: bool,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
@@ -1642,7 +1750,7 @@ fn write_skill_token(
         elem_cost as f32 * INV_3,
         void_cost as f32 * INV_3,
         aligned_cost as f32 * INV_3,
-        0.0,
+        (eff_cost_delta as f32) * INV_3,
         0.0,
         0.0,
         0.0,
@@ -1651,10 +1759,12 @@ fn write_skill_token(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn encode_my_active_skills(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     legal_bits: u128,
+    eff_skill_cost_delta: [i8; 5],
     is_v2_reg: bool,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
@@ -1705,6 +1815,7 @@ fn encode_my_active_skills(
             true,
             is_legal,
             act.alive,
+            eff_skill_cost_delta[s],
             is_v2_reg,
             actor_out,
             token_ids_out,
@@ -1756,6 +1867,7 @@ fn encode_opp_active_skills(
             false,
             false, // NEVER leak opp dice affordability
             act.alive,
+            0,
             is_v2_reg,
             actor_out,
             token_ids_out,
@@ -2009,6 +2121,7 @@ fn encode_combat_statuses(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn encode_char_statuses(
     reg: &RegistryV2,
     p: &PlayerStateV2,
@@ -2016,6 +2129,8 @@ fn encode_char_statuses(
     is_v2_reg: bool,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &[i32; CHAR_EQUIP_SLOTS],
+    char_tok_base: usize,
     tok_start: usize,
 ) {
     let side = if is_me { 1.0 } else { -1.0 };
@@ -2026,17 +2141,28 @@ fn encode_char_statuses(
         (act_slot + 1) % MAX_CHARS,
         (act_slot + 2) % MAX_CHARS,
     ];
-    // Status-first pass: encode non-Equipment statuses before falling back to Equipment
-    // (which already resides in `char_equip_ids[24]`) so active buffs/auras/shields are not crowded out.
+    // Status-first pass: encode non-Equipment statuses before falling back to stateful or unslotted
+    // Equipment (skipping zero-var static equipment already emitted in `char_equip_ids[24]`,
+    // while preserving all 168 stateful equipments and all 9 Hexenzirkel dual-Talent chars).
     'outer: for equip_pass in [false, true] {
         for s in slot_order {
             let ch = &p.characters[s];
             let is_act = f32::from(u8::from(ch.uid == p.active_char_uid && ch.uid.is_some()));
+            let eq_base = (char_tok_base + s) * 4;
             for (ent_idx, ce) in ch.entities.as_slice().iter().enumerate() {
                 let ed = &reg.entities[ce.def_idx as usize];
                 let is_eq = ed.kind == EntityKind::Equipment;
                 if is_eq != equip_pass {
                     continue;
+                }
+                let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
+                if equip_pass {
+                    let eq_id = ENTITY_ID_BASE + i32::from(ce.def_idx);
+                    if (pk[8] & PK8_IS_ZERO_VAR_STATIC_EQUIP) != 0
+                        && char_equip_ids_out[eq_base..eq_base + 4].contains(&eq_id)
+                    {
+                        continue;
+                    }
                 }
                 if written >= MAX_ENCODED_CHAR_ENTITIES_PER_SIDE {
                     break 'outer;
@@ -2044,7 +2170,6 @@ fn encode_char_statuses(
                 let tok = tok_start + written;
                 let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
                 token_ids_out[tok] = ENTITY_ID_BASE + i32::from(ce.def_idx);
-                let pk = entity_packed(reg, is_v2_reg, ce.def_idx);
                 let (vis, has_upr, hint_icon, desc_counter, desc_secondary) =
                     wire_safe_entity_vars(ed, &ce.vars, pk[9]);
                 let row: [f32; TOKEN_FEAT_DIM] = [
@@ -2089,9 +2214,12 @@ fn encode_char_statuses(
 /// Encode up to 4 publicly revealed opponent hand cards (`card.is_revealed == true`).
 /// Zero hidden-info leak: skips all unrevealed cards and NEVER reads hand `vars` or `not_initial`.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn encode_opp_known_hand(
     reg: &RegistryV2,
     p_opp: &PlayerStateV2,
+    cur_round: u16,
+    hand_entered_round: &[u8; crate::v2::state::MAX_HANDS],
     is_v2_reg: bool,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
@@ -2135,7 +2263,12 @@ fn encode_opp_known_hand(
             f32::from(u8::from(bank == target_bank::OPP_SUMMONS)),
             bit_f32(flags, EF_END_PHASE),
             bit_f32(lf, LF_ONGOING),
-            0.0,
+            (cur_round
+                .saturating_sub(u16::from(
+                    hand_entered_round[h.min(crate::v2::state::MAX_HANDS - 1)],
+                ))
+                .min(8) as f32)
+                * 0.125,
             0.0,
             0.0,
         ];
@@ -2263,6 +2396,7 @@ fn encode_deck_summary(
 fn encode_history(
     history: &[HistoryEntry],
     me: u8,
+    cur_round: u16,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     tok_start: usize,
@@ -2282,7 +2416,13 @@ fn encode_history(
             (h.param as f32) * 0.25
         };
         row[4] = (h.dice_spent as f32) * INV_5;
-        row[5] = (i as f32) * 0.125;
+        row[5] = (i as f32) * INV_14;
+        row[11] = (cur_round.saturating_sub(u16::from(h.round)).min(8) as f32) * 0.125;
+        row[12] = ((h.meta & HistoryEntry::META_DICE_REM_MASK).min(16) as f32) * 0.0625;
+        row[13] = f32::from(u8::from((h.meta & HistoryEntry::META_CAUSED_KO) != 0));
+        row[14] = f32::from(u8::from(
+            (h.meta & HistoryEntry::META_OPP_DECLARED_END) != 0,
+        ));
         actor_out[base..base + TOKEN_FEAT_DIM].copy_from_slice(&row);
         let id_base = HISTORY_ID_BASE[(h.kind & 7) as usize];
         let masked_opp_tune =
@@ -2692,8 +2832,8 @@ mod tests {
         let equip_def = REGISTRY_V2
             .entities
             .iter()
-            .position(|e| e.kind == EntityKind::Equipment)
-            .expect("equipment exists") as u16;
+            .position(|e| e.kind == EntityKind::Equipment && !e.var_configs.is_empty())
+            .expect("stateful equipment exists") as u16;
 
         game.state.players[0].active_char_uid = game.state.players[0].characters[1].uid;
         let c1 = &mut game.state.players[0].characters[1].entities;
@@ -2750,31 +2890,107 @@ mod tests {
 
         let st_id = ENTITY_ID_BASE + i32::from(status_def);
         let eq_id = ENTITY_ID_BASE + i32::from(equip_def);
-        // Status-first pass emits all 7 statuses (c1[0], c1[2], c2[0..5]) before falling back to
-        // Equipment (c1[1], c1[3]) inside the 9-slot budget (`MY_CHAR_STATUS_TOK_START = 65..74`).
-        let expected = [
-            st_id, st_id, st_id, st_id, st_id, st_id, st_id, eq_id, eq_id,
-        ];
+        // Status-first pass emits statuses before stateful Equipment inside the 6-slot budget
+        // (`MY_CHAR_STATUS_TOK_START = 65..71`).
+        let expected = [st_id, st_id, st_id, st_id, st_id, st_id];
         assert_eq!(
-            &tids[MY_CHAR_STATUS_TOK_START..MY_CHAR_STATUS_TOK_START + 9],
+            &tids[MY_CHAR_STATUS_TOK_START..MY_CHAR_STATUS_TOK_START + 6],
             &expected
         );
         assert_eq!(tids[OPP_CHAR_STATUS_TOK_START], 0);
 
-        let expected_is_eq = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
-        let expected_ent_idx = [0usize, 2, 0, 1, 2, 3, 4, 1, 3];
-        for i in 0..9usize {
+        let expected_ent_idx = [0usize, 2, 0, 1, 2, 3];
+        for (i, &exp_idx) in expected_ent_idx.iter().enumerate() {
             let base = GLOBAL_FEAT_DIM + (MY_CHAR_STATUS_TOK_START + i) * TOKEN_FEAT_DIM;
-            assert_eq!(
-                actor[base + 15],
-                expected_is_eq[i],
-                "is_equipment at slot {i}"
-            );
+            assert_eq!(actor[base + 15], 0.0, "is_equipment at slot {i}");
             assert!(
-                (actor[base + 14] - (expected_ent_idx[i] as f32) * INV_11).abs() < 1e-6,
+                (actor[base + 14] - (exp_idx as f32) * INV_11).abs() < 1e-6,
                 "original trigger order index at slot {i}"
             );
         }
+
+        // Verify stateful equipment still appears when status count < 6, while zero-var static
+        // equipment already present in `char_equip_ids` is skipped and Hexenzirkel dual-Talent
+        // keeps its overwritten 1st Talent in `MY_CHAR_STATUS`.
+        game.state.players[0].characters[2].entities.clear();
+        let zero_var_eq = REGISTRY_V2
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == EntityKind::Equipment
+                    && e.var_configs.is_empty()
+                    && (e.tags & tag_bit::WEAPON) != 0
+            })
+            .expect("zero-var weapon exists") as u16;
+        let talent1 = REGISTRY_V2
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == EntityKind::Equipment
+                    && e.var_configs.is_empty()
+                    && (e.tags & tag_bit::TALENT) != 0
+            })
+            .expect("zero-var talent1 exists") as u16;
+        let talent2 = REGISTRY_V2
+            .entities
+            .iter()
+            .enumerate()
+            .skip(usize::from(talent1) + 1)
+            .find(|(_, e)| {
+                e.kind == EntityKind::Equipment
+                    && e.var_configs.is_empty()
+                    && (e.tags & tag_bit::TALENT) != 0
+            })
+            .map(|(i, _)| i as u16)
+            .expect("zero-var talent2 exists");
+        let c1 = &mut game.state.players[0].characters[1].entities;
+        c1.push(CharEntityInst {
+            uid: Uid(105),
+            def_idx: zero_var_eq,
+            entry_status: EntryStatusKind::Settled,
+            vars: [0, 0, 0],
+        });
+        c1.push(CharEntityInst {
+            uid: Uid(106),
+            def_idx: talent1,
+            entry_status: EntryStatusKind::Settled,
+            vars: [0, 0, 0],
+        });
+        c1.push(CharEntityInst {
+            uid: Uid(107),
+            def_idx: talent2,
+            entry_status: EntryStatusKind::Settled,
+            vars: [0, 0, 0],
+        });
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            &[],
+            0,
+            &mut actor,
+            &mut tids,
+            &mut eq,
+        );
+        let status_slice = &tids[MY_CHAR_STATUS_TOK_START..MY_CHAR_STATUS_TOK_START + 6];
+        let zv_id = ENTITY_ID_BASE + i32::from(zero_var_eq);
+        let t1_id = ENTITY_ID_BASE + i32::from(talent1);
+        let t2_id = ENTITY_ID_BASE + i32::from(talent2);
+        assert!(
+            status_slice.contains(&eq_id),
+            "stateful equip must remain in CHAR_STATUS"
+        );
+        assert!(
+            !status_slice.contains(&zv_id),
+            "zero-var static weapon already in char_equip_ids must be skipped"
+        );
+        assert!(
+            status_slice.contains(&t1_id),
+            "overwritten 1st Talent of dual-Talent char must remain in CHAR_STATUS"
+        );
+        assert!(
+            !status_slice.contains(&t2_id),
+            "2nd Talent stored in char_equip_ids must be skipped"
+        );
     }
 
     #[test]
@@ -3008,6 +3224,8 @@ mod tests {
             def_idx: strategize,
             param: 1,
             dice_spent: 1,
+            round: 2,
+            meta: 4,
         }];
 
         let encode = |st: &GameStateV2, hist: &[HistoryEntry]| {
@@ -3085,12 +3303,31 @@ mod tests {
             def_idx: legend_def,
             param: 1,
             dice_spent: 1,
+            round: 2,
+            meta: 4,
         }];
 
         let (a1, t1, e1) = encode(&mut_st, &mut_hist);
         assert_eq!(a0, a1, "actor_obs leaked hidden/non-wire field");
         assert_eq!(t0, t1, "token_ids leaked hidden/non-wire field");
         assert_eq!(e0, e1, "char_equip_ids leaked hidden/non-wire field");
+
+        // 9b. Verify v9 globals [132..144], MY_HANDS::row[11], ACTIVE_SKILLS::row[20], and HISTORY[14]
+        //     are populated cleanly and `encode_my_deck_ids` is invariant to initial_pile_defs order.
+        let mut d0 = [0i32; MY_DECK_SLOTS];
+        let mut d1 = [0i32; MY_DECK_SLOTS];
+        encode_my_deck_ids(&base, &mut d0);
+        let mut shuffled_base = base;
+        shuffled_base.state.players[0]
+            .initial_pile_defs
+            .as_mut_slice()
+            .reverse();
+        encode_my_deck_ids(&shuffled_base, &mut d1);
+        assert_eq!(d0, d1, "encode_my_deck_ids must be sorted ascending");
+        let h_base = GLOBAL_FEAT_DIM + HISTORY_TOK_START * TOKEN_FEAT_DIM;
+        assert_eq!(a0[h_base + 12], 4.0 * 0.0625);
+        assert_eq!(a0[132], 0.0);
+        assert_eq!(a0[133], 1.0);
 
         // 10. SelectCard.kind invariance
         let mut sel0 = base.state;
@@ -3287,6 +3524,8 @@ mod tests {
                 def_idx: alt_card_defs[0],
                 param: 2,
                 dice_spent: 1,
+                round: 2,
+                meta: 3,
             }];
             let ref_enc = encode_bits(&st, &hist_base);
 
@@ -3336,6 +3575,8 @@ mod tests {
                 def_idx: alt_card_defs[((seed as usize) + 11) % alt_card_defs.len()],
                 param: 2,
                 dice_spent: 1,
+                round: 2,
+                meta: 3,
             }];
             let mut_enc = encode_bits(&mut_st, &hist_mut);
             assert_eq!(

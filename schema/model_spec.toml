@@ -5,8 +5,8 @@
 # shared SO-ISMCTS search CLI flags across Rust, Python, and TypeScript.
 # Run `cargo xtask codegen` after editing; verified by `cargo xtask codegen --check`.
 
-schema_version = 6
-arch_name = "v6.0-final-alt-a1-qwen-g132"
+schema_version = 9
+arch_name = "v9.0-gts-core-g144"
 
 [dims]
 vocab_size = 8192
@@ -15,7 +15,7 @@ dense_char_id_base = 1
 dense_entity_id_base = 200
 dense_skill_id_base = 1600
 static_sem_dim = 64
-global_feat_dim = 132
+global_feat_dim = 144
 token_feat_dim = 24
 char_equip_slots = 24
 privileged_dim = 64
@@ -92,11 +92,11 @@ len = 8
 
 [[tokens.context]]
 name = "MY_CHAR_STATUS"
-len = 9
+len = 6
 
 [[tokens.context]]
 name = "OPP_CHAR_STATUS"
-len = 9
+len = 6
 
 [[tokens.context]]
 name = "OPP_KNOWN_HAND"
@@ -104,7 +104,7 @@ len = 4
 
 [[tokens.context]]
 name = "HISTORY"
-len = 8
+len = 14
 
 [[tokens.context]]
 name = "OPP_DECK"

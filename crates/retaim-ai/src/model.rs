@@ -79,8 +79,8 @@ pub(crate) const HEAD_META_DIM: usize = 1 + 1 + NUM_REROLL_PRESETS + SELECT_CAND
 pub(crate) const MY_SUMMONS_CTX_START: usize = MY_SUMMONS_TOK_START - CORE_TOKENS;
 pub(crate) const SELECT_CANDS_CTX_START: usize = SELECT_CANDS_TOK_START - CORE_TOKENS;
 
-const _: () = assert!(GLOBAL_FEAT_DIM == 132);
-const _: () = assert!(ACTOR_OBS_DIM == 2436);
+const _: () = assert!(GLOBAL_FEAT_DIM == 144);
+const _: () = assert!(ACTOR_OBS_DIM == 2448);
 const _: () = assert!(STATIC_SEM_DIM == 64);
 const _: () = assert!(REGISTER_TOK_IDX + 1 == CORE_TOKENS);
 const _: () = assert!(MY_SUMMONS_TOK_START >= CORE_TOKENS);
@@ -1182,7 +1182,7 @@ impl RetaimNet {
         }
     }
 
-    /// Encode `[B, 2436]` + `[B, 96]` dense token IDs + `[B, 24]` dense char equip IDs into
+    /// Encode `[B, 2448]` + `[B, 96]` dense token IDs + `[B, 24]` dense char equip IDs into
     /// `(ctx [B, D], core_out [B, 32, D], ptr_ctx [B, 9, D], hand_bank_oh [B, 10, 5])`.
     fn encode_backbone(
         &self,
