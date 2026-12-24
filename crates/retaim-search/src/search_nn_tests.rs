@@ -2665,7 +2665,11 @@ fn final_selection_keeps_both_finalists_so_dro_beta_is_reachable() {
                 let row_mask = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
                 for i in 0..ACTION_SPACE_SIZE {
                     row[i] = if row_mask[i] > 0.5 {
-                        -2.0
+                        if i == retaim_core::action::IDX_DECLARE_END {
+                            0.0
+                        } else {
+                            -20.0
+                        }
                     } else {
                         f32::NEG_INFINITY
                     };
@@ -3025,6 +3029,7 @@ fn belief_hand_order_shuffles_pile_suffix_across_seeds() {
             Some(&pool),
             Some(pref),
             true,
+            None,
             &mut rng,
         );
         first_pile_defs.push(det.state.players[1].pile.as_slice()[0].def_idx);
@@ -3139,6 +3144,7 @@ fn sample_belief_det_small_dice_subtracts_pinned_counts() {
             Some(&pool),
             None,
             true,
+            None,
             &mut rng,
         );
         total_omni += u32::from(det.state.players[1].dice.count(DiceKind::OmniOrAligned));
@@ -3811,7 +3817,7 @@ fn mg_round_cutoff_treats_next_round_as_leaf_without_expanding() {
     let mut g_off = game;
     let mut path = Vec::new();
     let mut stats = SearchStats::default();
-    let (ln_off, _, term_off) = tree_off
+    let (ln_off, _, term_off, _) = tree_off
         .descend_from_root_edge_inner(
             reg,
             &mut g_off,
@@ -3846,7 +3852,7 @@ fn mg_round_cutoff_treats_next_round_as_leaf_without_expanding() {
         .find_root_edge(IDX_DECLARE_END)
         .expect("DeclareEnd edge");
     let mut g_on = game;
-    let (ln_on, _, term_on) = tree_on
+    let (ln_on, _, term_on, _) = tree_on
         .descend_from_root_edge_inner(
             reg, &mut g_on, root_ei_on, 0, 1.5, &mut path, true, false, false, 1, true, 0.0,
             &mut stats,
@@ -3900,7 +3906,7 @@ fn mg_round_cutoff_does_not_truncate_round_zero_init_actives() {
     let mut g = game;
     let mut path = Vec::new();
     let mut stats = SearchStats::default();
-    let (leaf_node, _, term) = tree
+    let (leaf_node, _, term, _) = tree
         .descend_from_root_edge_inner(
             reg, &mut g, root_ei, 1, 1.5, &mut path, true, false, false, 0, true, 0.0, &mut stats,
         )
@@ -4819,5 +4825,777 @@ fn large_gpu_wave_does_not_starve_budget_on_skipped_inflight() {
         dec.sims_used,
         dec.stats.skipped_inflight,
         dec.stats.stop_reason
+    );
+}
+
+#[test]
+fn f16_match_eval_cache_roundtrips_and_caps() {
+    let mut cache = MatchEvalCache::with_capacity(8);
+    let mut lp = [0.0f32; ACTION_SPACE_SIZE];
+    lp[0] = -0.25;
+    lp[1] = -1.5;
+    lp[2] = -1e9;
+    cache.insert(42, (lp, 0.375));
+    let (got_lp, got_v) = cache.get(&42).expect("cache hit");
+    assert!((got_lp[0] - (-0.25)).abs() < 1e-3);
+    assert!((got_lp[1] - (-1.5)).abs() < 1e-3);
+    assert!(!got_lp[2].is_finite() && got_lp[2].is_sign_negative());
+    assert!((got_v - 0.375).abs() < 1e-6);
+}
+
+#[test]
+fn p0_6b_standby_aware_reroll_prefers_standby_when_active_covered() {
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    // Diluc (Pyro=3), Xingqiu (Hydro=2), Fischl (Electro=4)
+    let mut game = GameV2::new_game(
+        reg,
+        [1301, 1202, 1401],
+        &deck,
+        [1101, 1201, 1301],
+        &deck,
+        GameConfigV2::default(),
+        17,
+    )
+    .unwrap();
+    game.state.waiting = WaitingV2::RerollDice {
+        who: 0,
+        remaining: 1,
+    };
+    game.state.phase = PhaseKind::Roll;
+    game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    // 3 Pyro (active), 1 Hydro (standby), 1 Cryo (off-element), 1 Omni -> active+omni = 4 >= 3
+    game.state.players[0].dice.add(DiceKind::Pyro, 3);
+    game.state.players[0].dice.add(DiceKind::Hydro, 1);
+    game.state.players[0].dice.add(DiceKind::Cryo, 1);
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 1);
+    let bits = game.legal_action_bits(reg);
+    let picked = pick_interior_reroll_action(reg, &game, bits).expect("reroll preset");
+    let keep_mask =
+        reroll_preset_to_keep_mask_v2(reg, &game.state, 0, (picked - IDX_REROLL_BASE) as u8);
+    assert_ne!(
+        keep_mask & (1u8 << (DiceKind::Pyro as u8 - 1)),
+        0,
+        "must keep active Pyro"
+    );
+    assert_ne!(
+        keep_mask & (1u8 << (DiceKind::Hydro as u8 - 1)),
+        0,
+        "must keep standby Hydro singleton when active+omni >= 3 (keep_mask={keep_mask:#x})"
+    );
+    assert_eq!(
+        keep_mask & (1u8 << (DiceKind::Cryo as u8 - 1)),
+        0,
+        "must reroll off-element Cryo singleton"
+    );
+}
+
+#[test]
+fn p0_1b_init_actives_seat1_is_invariant_to_seat0_hidden_choice() {
+    struct DetEval;
+    impl SearchEvaluator for DetEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { -0.1 * (i as f32) } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        if i == 2 { 1.0 } else { -0.5 }
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let make_seat1_game = |seat0_pick: usize| {
+        let mut g = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            91,
+        )
+        .unwrap();
+        let _ = g.step_rl(reg, Action::SwitchHands(0));
+        let _ = g.step_rl(reg, Action::SwitchHands(0));
+        let _ = g.step_rl(reg, Action::ChooseActive(seat0_pick as u8));
+        assert_eq!(
+            g.state.waiting,
+            WaitingV2::ChooseActive {
+                who: 1,
+                is_init: true,
+            }
+        );
+        g
+    };
+    let g_s0_0 = make_seat1_game(0);
+    let g_s0_2 = make_seat1_game(2);
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 8,
+        max_considered_actions: 3,
+        ..BeliefSearchConfig::default()
+    };
+    let dec0 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &g_s0_0,
+        &DetEval,
+        cfg.clone(),
+        123,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    let dec2 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg, &g_s0_2, &DetEval, cfg, 123, None, None, None, None, None,
+    );
+    assert_eq!(dec0.action_idx, dec2.action_idx);
+    assert_eq!(dec0.sims_used, dec2.sims_used);
+    assert!((dec0.best_q - dec2.best_q).abs() < 1e-6);
+    assert!(dec0.action_idx < 3);
+}
+
+#[test]
+fn search_carryover_hits_on_unchanged_opp_and_invalidates_on_draw() {
+    struct ConstEval;
+    impl SearchEvaluator for ConstEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { 0.0 } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        31,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    game.state.players[0].invalidate_listen();
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 8,
+        max_considered_actions: 4,
+        ..BeliefSearchConfig::default()
+    };
+    let mut carry = SearchCarryover::default();
+    let d1 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        1,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(!d1.stats.carryover_hit);
+    let d2 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        2,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        d2.stats.carryover_hit,
+        "identical fast-action state must hit carryover"
+    );
+    // Simulate own draw (shrinks `my_pile_len`) -> MUST invalidate carryover!
+    let _ = game.state.players[0].pile.pop();
+    let d3 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg,
+        3,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        !d3.stats.carryover_hit,
+        "own draw must invalidate carryover"
+    );
+}
+
+#[test]
+fn sample_belief_determinization_scrubs_seat0_init_active_even_without_marginalization() {
+    struct DetEval;
+    impl SearchEvaluator for DetEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { -0.01 * (i as f32) } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+                out[r * LEAVES_STRIDE + ACTION_SPACE_SIZE] = 0.0;
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let make_seat1_game = |seat0_pick: usize| {
+        let mut g = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            91,
+        )
+        .unwrap();
+        let _ = g.step_rl(reg, Action::SwitchHands(0));
+        let _ = g.step_rl(reg, Action::SwitchHands(0));
+        let _ = g.step_rl(reg, Action::ChooseActive(seat0_pick as u8));
+        g
+    };
+    let g0 = make_seat1_game(0);
+    let g2 = make_seat1_game(2);
+    let belief = [0.0f32; PRIVILEGED_DIM];
+    let mut r0 = MinStdRng::new(55);
+    let mut r2 = MinStdRng::new(55);
+    let d0 = sample_belief_determinization_with_pool(reg, &g0, 1, &belief, None, true, &mut r0);
+    let d2 = sample_belief_determinization_with_pool(reg, &g2, 1, &belief, None, true, &mut r2);
+    assert_eq!(d0.stack.top_frame(), d2.stack.top_frame());
+    let mut cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 8,
+        max_considered_actions: 3,
+        ..BeliefSearchConfig::default()
+    };
+    cfg.disable_m1_features();
+    let dec0 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &g0,
+        &DetEval,
+        cfg.clone(),
+        123,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    let dec2 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg, &g2, &DetEval, cfg, 123, None, None, None, None, None,
+    );
+    assert_eq!(dec0.action_idx, dec2.action_idx);
+    assert_eq!(dec0.sims_used, dec2.sims_used);
+    assert!((dec0.best_q - dec2.best_q).abs() < 1e-6);
+}
+
+#[test]
+fn carryover_sets_listen_dirty_and_invalidates_on_opp_legend_or_board_change() {
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        31,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[1].listen_dirty = false;
+    let fp0 = compute_carryover_fingerprint(&game, 0, 2, true, None);
+    let mut carry = SearchCarryover::default();
+    capture_carryover(
+        &[game, game],
+        0,
+        fp0,
+        CarryoverOppStats::default(),
+        &mut carry,
+    );
+    let mut rng = MinStdRng::new(7);
+    let transplanted = try_transplant_carryover(reg, &game, 0, fp0, &carry, &mut rng)
+        .expect("matching fingerprint must transplant");
+    assert_eq!(transplanted.len(), 2);
+    for det in &transplanted {
+        assert!(
+            det.state.players[1].listen_dirty,
+            "transplanted opp particle must mark listen_dirty = true"
+        );
+    }
+    // Legend used invalidates fingerprint.
+    let mut g_leg = game;
+    g_leg.state.players[1].legend_used = true;
+    assert_ne!(compute_carryover_fingerprint(&g_leg, 0, 2, true, None), fp0);
+    // Standby HP change invalidates fingerprint.
+    let mut g_hp = game;
+    g_hp.state.players[1].characters[2].hp -= 1;
+    assert_ne!(compute_carryover_fingerprint(&g_hp, 0, 2, true, None), fp0);
+    // Public played bucket change invalidates fingerprint.
+    let mut g_pub = game;
+    g_pub.state.public_played_buckets[1][0] += 1;
+    assert_ne!(compute_carryover_fingerprint(&g_pub, 0, 2, true, None), fp0);
+}
+
+#[test]
+fn p0_4_structural_safety_floor_keeps_declare_end_and_switch() {
+    struct SkewEval;
+    impl SearchEvaluator for SkewEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                if mv > 0.5 {
+                    out[i] = if i == IDX_DECLARE_END {
+                        -5.5
+                    } else if (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&i) {
+                        -12.0
+                    } else {
+                        -0.1 * (i as f32)
+                    };
+                } else {
+                    out[i] = -1e9;
+                }
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        if i == IDX_DECLARE_END { 0.9 } else { -0.5 }
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        45,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 2);
+    game.state.players[1].dice = DicePoolV2::EMPTY;
+    game.state.players[1].dice.add(DiceKind::OmniOrAligned, 4);
+    game.state.players[1].declared_end = false;
+    game.state.players[0].characters[0].hp = 4;
+    game.state.players[0].invalidate_listen();
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 16,
+        max_considered_actions: 2,
+        root_min_keep: 2,
+        ..BeliefSearchConfig::default()
+    };
+    let dec = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg, &game, &SkewEval, cfg, 9, None, None, None, None, None,
+    );
+    let visited_count = dec.top_candidates[..dec.top_len]
+        .iter()
+        .filter(|c| c.visits > 0)
+        .count();
+    assert!(
+        visited_count <= 2,
+        "P0-4 must never visit more than max_considered_actions=2 (got {visited_count}: {:?})",
+        &dec.top_candidates[..dec.top_len]
+    );
+    assert!(
+        dec.top_candidates[..dec.top_len]
+            .iter()
+            .any(|c| c.action_idx == IDX_DECLARE_END && c.visits > 0)
+            || dec.action_idx == IDX_DECLARE_END,
+        "P0-4 safety floor must retain IDX_DECLARE_END when rel_lp >= -6.0 & my dice <= 2"
+    );
+    assert!(
+        !dec.top_candidates[..dec.top_len]
+            .iter()
+            .any(|c| (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&c.action_idx) && c.visits > 0),
+        "P0-4 must NOT visit -12.0 logit SwitchActive action"
+    );
+}
+
+#[test]
+fn p0_1b_init_actives_samples_from_opp_view_policy_and_separates_seat0_leads() {
+    use retaim_core::encoder::{GLOBAL_FEAT_DIM, OPP_CHARS_TOK_START, TOKEN_FEAT_DIM};
+
+    struct LeadPolicyEval;
+    impl SearchEvaluator for LeadPolicyEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { -0.01 * (i as f32) } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            obs: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let opp0_active_off = GLOBAL_FEAT_DIM + OPP_CHARS_TOK_START * TOKEN_FEAT_DIM + 3;
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                let row_m = &m[r * ACTION_SPACE_SIZE..(r + 1) * ACTION_SPACE_SIZE];
+                let row_o = &obs[r * ACTOR_OBS_DIM..(r + 1) * ACTOR_OBS_DIM];
+                let is_init_choose = row_m[0] > 0.5
+                    && row_m[1] > 0.5
+                    && row_m[2] > 0.5
+                    && row_m[IDX_DECLARE_END] < 0.5;
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if row_m[i] > 0.5 {
+                        if is_init_choose {
+                            if i == 0 { 10.0 } else { -10.0 }
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        -1e9
+                    };
+                }
+                if !is_init_choose {
+                    // Reward +0.9 ONLY when opponent's opening active is slot 0 (fails if pinned to slot 2!).
+                    out[r * LEAVES_STRIDE + ACTION_SPACE_SIZE] = if row_o[opp0_active_off] > 0.5 {
+                        0.9
+                    } else {
+                        -0.9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+                out[r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE] =
+                    base[r * LEAVES_STRIDE + ACTION_SPACE_SIZE];
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut g = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        91,
+    )
+    .unwrap();
+    let _ = g.step_rl(reg, Action::SwitchHands(0));
+    let _ = g.step_rl(reg, Action::SwitchHands(0));
+    assert_eq!(
+        g.state.waiting,
+        WaitingV2::ChooseActive {
+            who: 0,
+            is_init: true,
+        }
+    );
+
+    // Part A (P0 regression): opp-view policy assigns ~100% mass to slot 0, so leaf value MUST be > 0.5.
+    let cfg = BeliefSearchConfig {
+        num_worlds: 8,
+        sims_per_world: 16,
+        max_considered_actions: 2,
+        ..BeliefSearchConfig::default()
+    };
+    let dec = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &g,
+        &LeadPolicyEval,
+        cfg,
+        77,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        dec.best_q > 0.5,
+        "P0-1b must sample opponent opening lead from opp-view policy (got best_q={}, expected > 0.5; missing `break` pins slot 2 -> -0.9)",
+        dec.best_q
+    );
+
+    // Part B (P1 regression): Seat-0 InitActives MUST route different revealed opponent leads to distinct depth-1 nodes.
+    let mut g_opp0 = g;
+    let mut g_opp1 = g;
+    let _ = g_opp0.stack.pop_frame();
+    let _ = g_opp0
+        .stack
+        .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+            chosen: [255, 0],
+            next_who: 0,
+        });
+    let _ = g_opp1.stack.pop_frame();
+    let _ = g_opp1
+        .stack
+        .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+            chosen: [255, 1],
+            next_who: 0,
+        });
+    let mut tree = SoTree::new(0, 64);
+    let lp = [0.0f32; ACTION_SPACE_SIZE];
+    let bits = g.legal_action_bits(reg);
+    tree.expand_node(0, 0, reg, &g.state, &lp, bits, 0.0);
+    let root_ei = tree.nodes[0].first_edge as usize;
+    let mut path0 = Vec::new();
+    let mut path1 = Vec::new();
+    let mut stats = SearchStats::default();
+    let res0 = tree
+        .descend_from_root_edge_inner(
+            reg,
+            &mut g_opp0,
+            root_ei,
+            0,
+            1.5,
+            &mut path0,
+            false,
+            true,
+            false,
+            g.state.round,
+            false,
+            0.0,
+            &mut stats,
+        )
+        .expect("descent 0");
+    let res1 = tree
+        .descend_from_root_edge_inner(
+            reg,
+            &mut g_opp1,
+            root_ei,
+            1,
+            1.5,
+            &mut path1,
+            false,
+            true,
+            false,
+            g.state.round,
+            false,
+            0.0,
+            &mut stats,
+        )
+        .expect("descent 1");
+    assert_ne!(
+        res0.0, res1.0,
+        "Seat-0 InitActives must partition distinct revealed opponent leads into separate depth-1 nodes"
     );
 }

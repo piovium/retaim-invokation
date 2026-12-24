@@ -18,7 +18,7 @@ use crate::pb;
 
 pub use crate::action_map::{
     choose_heuristic_response, fill_mask_from_pb_request, pb_action_to_rl_index,
-    rl_index_to_pb_response,
+    rl_index_to_pb_response, rl_index_to_pb_response_with_pv,
 };
 pub use crate::codec::{decode_notification_b64, decode_request_b64, encode_response_b64};
 pub use crate::session::{CardOrigin, DecisionView, EntityRecord, ShadowSession};

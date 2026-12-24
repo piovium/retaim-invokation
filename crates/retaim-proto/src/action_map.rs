@@ -143,6 +143,18 @@ pub fn rl_index_to_pb_response(
     req: &pb::Request,
     chosen_rl_idx: usize,
 ) -> pb::Response {
+    rl_index_to_pb_response_with_pv(state, my_who, req, chosen_rl_idx, None)
+}
+
+/// PV-aware variant of [`rl_index_to_pb_response`] passing SO-ISMCTS's predicted next action
+/// to [`crate::dice_opt::choose_optimal_used_dice_with_pv`].
+pub fn rl_index_to_pb_response_with_pv(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+    chosen_rl_idx: usize,
+    pv_followup_rl_idx: Option<usize>,
+) -> pb::Response {
     let me = my_who & 1;
     let opp = me ^ 1;
     let p_me = state.player.get(me);
@@ -167,9 +179,14 @@ pub fn rl_index_to_pb_response(
                                 response: Some(pb::response::Response::Action(
                                     pb::ActionResponse {
                                         chosen_action_index: i as i32,
-                                        used_dice: crate::dice_opt::choose_optimal_used_dice(
-                                            pm, act_req, a,
-                                        ),
+                                        used_dice:
+                                            crate::dice_opt::choose_optimal_used_dice_with_pv(
+                                                pm,
+                                                po,
+                                                act_req,
+                                                a,
+                                                pv_followup_rl_idx,
+                                            ),
                                     },
                                 )),
                             };
@@ -183,7 +200,13 @@ pub fn rl_index_to_pb_response(
                     return pb::Response {
                         response: Some(pb::response::Response::Action(pb::ActionResponse {
                             chosen_action_index: i as i32,
-                            used_dice: crate::dice_opt::choose_optimal_used_dice(pm, act_req, a),
+                            used_dice: crate::dice_opt::choose_optimal_used_dice_with_pv(
+                                pm,
+                                po,
+                                act_req,
+                                a,
+                                pv_followup_rl_idx,
+                            ),
                         })),
                     };
                 }

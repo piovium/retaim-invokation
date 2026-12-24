@@ -13,9 +13,10 @@
 // - Zero-virtual-loss root waves via Gumbel Sequential Halving (`g = 0` deterministic test-time ranking)
 // - Hard `Instant` deadline bounding compatible with live `SSERpc.timer` + finer GPU buckets `[8, 16, 24, 32, 48, 64]`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use half::f16;
 use rayon::prelude::*;
 use retaim_core::action::{
     ACTION_SPACE_SIZE, Action, IDX_DECLARE_END, IDX_MULLIGAN_BASE, IDX_PLAY_BASE, IDX_REROLL_BASE,
@@ -28,7 +29,7 @@ use retaim_core::deck_pool::{
 };
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, NUM_THREAT_BUCKETS, PRIVILEGED_DIM,
-    encode_actor_f32_mask, encode_critic_priv, threat_bucket_for_def,
+    encode_actor_f32_mask_with_bits, encode_critic_priv, threat_bucket_for_def,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::{EntityDefV2, RegistryV2, SkillDefV2};
@@ -49,14 +50,14 @@ use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
 const MAX_WAVE_LEAVES: usize = 64;
-/// Maximum entries kept in a match-scoped stateless `MatchEvalCache` (~8.5 MB/room).
+/// Maximum entries kept in a match-scoped stateless `MatchEvalCache` (~4.3 MB/room in FP16).
 pub const MATCH_EVAL_CACHE_CAP: usize = 16_384;
 
-/// Match-scoped bounded evaluation cache storing strictly stateless `(obs+mask+r0) -> (log_probs, v_pub)`.
+/// Match-scoped bounded evaluation cache storing strictly stateless `(obs+mask+r0) -> (log_probs_f16, v_pub)`.
 /// NEVER stores `particles` or `SoTree` state; safe to reuse across RPCs under immutable weights.
 #[derive(Clone, Debug, Default)]
 pub struct MatchEvalCache {
-    map: HashMap<u64, ([f32; ACTION_SPACE_SIZE], f32)>,
+    map: HashMap<u64, ([f16; ACTION_SPACE_SIZE], f32)>,
 }
 
 impl MatchEvalCache {
@@ -82,8 +83,13 @@ impl MatchEvalCache {
     }
 
     #[inline]
-    pub fn get(&self, key: &u64) -> Option<&([f32; ACTION_SPACE_SIZE], f32)> {
-        self.map.get(key)
+    pub fn get(&self, key: &u64) -> Option<([f32; ACTION_SPACE_SIZE], f32)> {
+        let (lp16, v) = self.map.get(key)?;
+        let mut lp = [0.0f32; ACTION_SPACE_SIZE];
+        for (dst, &src) in lp.iter_mut().zip(lp16.iter()) {
+            *dst = src.to_f32();
+        }
+        Some((lp, *v))
     }
 
     #[inline]
@@ -91,7 +97,281 @@ impl MatchEvalCache {
         if self.map.len() >= MATCH_EVAL_CACHE_CAP && !self.map.contains_key(&key) {
             self.map.clear();
         }
-        self.map.insert(key, val);
+        let mut lp16 = [f16::ZERO; ACTION_SPACE_SIZE];
+        for (dst, &src) in lp16.iter_mut().zip(val.0.iter()) {
+            *dst = f16::from_f32(src);
+        }
+        self.map.insert(key, (lp16, val.1));
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CarriedParticle {
+    opp_hands: Vec<(DefIdx, bool, bool)>,
+    opp_pile: Vec<(DefIdx, bool)>,
+    opp_initial_pile_defs: Vec<DefIdx>,
+    opp_dice: DicePoolV2,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CarryoverOppStats {
+    opp_seen_n: u16,
+    opp_hidden_rem: u16,
+    opp_unseen_budget: u16,
+    opp_n_tmpls: u16,
+    opp_fallback_used: bool,
+    opp_pair_fallback_used: bool,
+    opp_post_cands: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CarryoverFingerprint {
+    observer: u8,
+    round: u16,
+    current_turn: u8,
+    first_end_player: u8,
+    opp_hand_len: u8,
+    opp_pile_len: u8,
+    opp_dice_total: u8,
+    opp_declared_end: bool,
+    opp_legend_used: bool,
+    opp_round_skills: u8,
+    opp_techniques_played: u16,
+    opp_card_played_len: u16,
+    opp_active_uid: Uid,
+    opp_active_hp: i16,
+    opp_chars: [(i16, i16, bool, u8); 3],
+    opp_board_hash: u64,
+    my_pile_len: u8,
+    k_particles: u8,
+    blind_opp_deck: bool,
+    evidence_hash: u64,
+}
+
+/// Particle-only cross-RPC carryover for zero-opp-change / zero-own-draw fast-action chains.
+/// NEVER reuses stale `GameV2` snapshots or `SoTree` nodes: on hit, transplants only hidden
+/// opponent deck/hand/dice assignments onto the live `game` state and shuffles own pile.
+#[derive(Clone, Debug, Default)]
+pub struct SearchCarryover {
+    fp: Option<CarryoverFingerprint>,
+    opp_stats: CarryoverOppStats,
+    particles: Vec<CarriedParticle>,
+}
+
+impl SearchCarryover {
+    pub fn clear(&mut self) {
+        self.fp = None;
+        self.opp_stats = CarryoverOppStats::default();
+        self.particles.clear();
+    }
+}
+
+fn fnv1a_u64_mix(mut h: u64, x: u64) -> u64 {
+    h ^= x;
+    h.wrapping_mul(0x0000_0100_0000_01B3)
+}
+
+fn compute_carryover_fingerprint(
+    game: &GameV2,
+    observer: u8,
+    k_particles: usize,
+    blind_opp_deck: bool,
+    evidence: Option<&OppDeckEvidence>,
+) -> CarryoverFingerprint {
+    let me = (observer & 1) as usize;
+    let opp = me ^ 1;
+    let p_me = &game.state.players[me];
+    let p_opp = &game.state.players[opp];
+    let opp_active_hp = p_opp
+        .characters
+        .iter()
+        .find(|c| c.uid == p_opp.active_char_uid)
+        .map_or(0, |c| c.hp as i16);
+    let mut eh = 0xcbf2_9ce4_8422_2325_u64;
+    if let Some(ev) = evidence {
+        eh = fnv1a_u64_mix(eh, 1);
+        for &(oid, cnt) in &ev.seen_initial_counts {
+            eh = fnv1a_u64_mix(eh, (u64::from(oid) << 8) | u64::from(cnt));
+        }
+        eh = fnv1a_u64_mix(eh, u64::from(ev.hidden_initial_removed));
+        for &(slot, ref ids, is_ni) in &ev.known_hand_slots {
+            eh = fnv1a_u64_mix(eh, ((slot as u64) << 1) | u64::from(is_ni));
+            for &id in ids {
+                eh = fnv1a_u64_mix(eh, u64::from(id));
+            }
+        }
+        for &m in &ev.min_known_dice {
+            eh = fnv1a_u64_mix(eh, u64::from(m));
+        }
+        let lh_tag = match ev.legend_hint {
+            OppLegendHint::Unconstrained => 0u64,
+            OppLegendHint::Impossible => 1u64,
+            OppLegendHint::OnlyHandSlot(s) => 2u64 | ((s as u64) << 8),
+        };
+        eh = fnv1a_u64_mix(eh, lh_tag);
+    }
+    for (slot, hc) in p_opp.hands.as_slice().iter().enumerate() {
+        if hc.is_revealed {
+            eh = fnv1a_u64_mix(
+                eh,
+                ((slot as u64) << 24)
+                    | (u64::from(hc.def_idx) << 4)
+                    | (u64::from(hc.not_initial) << 1)
+                    | 1,
+            );
+        }
+    }
+    let opp_chars: [(i16, i16, bool, u8); 3] = std::array::from_fn(|i| {
+        let c = &p_opp.characters[i];
+        (
+            c.hp as i16,
+            c.energy as i16,
+            c.alive,
+            c.entities.len().min(u8::MAX as usize) as u8,
+        )
+    });
+    let mut bh = 0xcbf2_9ce4_8422_2325_u64;
+    bh = fnv1a_u64_mix(bh, p_opp.supports.len() as u64);
+    for sp in p_opp.supports.as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(sp.def_idx));
+        bh = fnv1a_u64_mix(bh, sp.vars[0] as u64);
+        bh = fnv1a_u64_mix(bh, sp.vars[1] as u64);
+    }
+    bh = fnv1a_u64_mix(bh, p_opp.summons.len() as u64);
+    for sm in p_opp.summons.as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(sm.def_idx));
+        bh = fnv1a_u64_mix(bh, sm.vars[0] as u64);
+        bh = fnv1a_u64_mix(bh, sm.vars[1] as u64);
+    }
+    bh = fnv1a_u64_mix(bh, p_opp.combat_statuses.len() as u64);
+    for cs in p_opp.combat_statuses.as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(cs.def_idx));
+        bh = fnv1a_u64_mix(bh, cs.vars[0] as u64);
+        bh = fnv1a_u64_mix(bh, cs.vars[1] as u64);
+    }
+    for &b in &game.state.public_played_buckets[opp] {
+        bh = fnv1a_u64_mix(bh, u64::from(b));
+    }
+    CarryoverFingerprint {
+        observer: observer & 1,
+        round: game.state.round,
+        current_turn: game.state.current_turn,
+        first_end_player: game.state.first_end_player,
+        opp_hand_len: p_opp.hands.len().min(u8::MAX as usize) as u8,
+        opp_pile_len: p_opp.pile.len().min(u8::MAX as usize) as u8,
+        opp_dice_total: p_opp.dice.total(),
+        opp_declared_end: p_opp.declared_end,
+        opp_legend_used: p_opp.legend_used,
+        opp_round_skills: p_opp.round_skill_log.len().min(u8::MAX as usize) as u8,
+        opp_techniques_played: game.state.extensions.techniques_played_count[opp],
+        opp_card_played_len: game.state.extensions.card_played[opp]
+            .len()
+            .min(u16::MAX as usize) as u16,
+        opp_active_uid: p_opp.active_char_uid,
+        opp_active_hp,
+        opp_chars,
+        opp_board_hash: bh,
+        my_pile_len: p_me.pile.len().min(u8::MAX as usize) as u8,
+        k_particles: k_particles.min(u8::MAX as usize) as u8,
+        blind_opp_deck,
+        evidence_hash: eh,
+    }
+}
+
+fn try_transplant_carryover(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    fp: CarryoverFingerprint,
+    carry: &SearchCarryover,
+    rng: &mut MinStdRng,
+) -> Option<Vec<GameV2>> {
+    if carry.fp != Some(fp) || carry.particles.len() != usize::from(fp.k_particles) {
+        return None;
+    }
+    let opp = ((observer & 1) ^ 1) as usize;
+    let hand_len = game.state.players[opp].hands.len();
+    let pile_len = game.state.players[opp].pile.len();
+    let mut out = Vec::with_capacity(carry.particles.len());
+    for cp in &carry.particles {
+        if cp.opp_hands.len() != hand_len || cp.opp_pile.len() != pile_len {
+            return None;
+        }
+        let mut det = *game;
+        det.state.rng = RngV2::new_exact(rng.next_u32().max(1));
+        let p_opp = &mut det.state.players[opp];
+        p_opp.dice = cp.opp_dice;
+        for (hc, &(didx, not_init, is_rev)) in p_opp
+            .hands
+            .as_mut_slice()
+            .iter_mut()
+            .zip(cp.opp_hands.iter())
+        {
+            hc.def_idx = didx;
+            hc.not_initial = not_init;
+            hc.is_revealed = is_rev;
+            hc.uninit_vars = false;
+            hc.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                reg.entities[usize::from(didx)].var_configs,
+                None,
+                &[],
+                false,
+            );
+        }
+        for (pc, &(didx, not_init)) in p_opp.pile.as_mut_slice().iter_mut().zip(cp.opp_pile.iter())
+        {
+            pc.def_idx = didx;
+            pc.not_initial = not_init;
+            pc.is_revealed = false;
+            pc.uninit_vars = false;
+            pc.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                reg.entities[usize::from(didx)].var_configs,
+                None,
+                &[],
+                false,
+            );
+        }
+        p_opp.initial_pile_defs.clear();
+        for &didx in &cp.opp_initial_pile_defs {
+            let _ = p_opp.initial_pile_defs.push(didx);
+        }
+        p_opp.listen_dirty = true;
+        shuffle_own_pile(&mut det, observer, rng);
+        out.push(det);
+    }
+    Some(out)
+}
+
+fn capture_carryover(
+    particles: &[GameV2],
+    observer: u8,
+    fp: CarryoverFingerprint,
+    opp_stats: CarryoverOppStats,
+    carry: &mut SearchCarryover,
+) {
+    let opp = ((observer & 1) ^ 1) as usize;
+    carry.fp = Some(fp);
+    carry.opp_stats = opp_stats;
+    carry.particles.clear();
+    carry.particles.reserve(particles.len());
+    for det in particles {
+        let p_opp = &det.state.players[opp];
+        carry.particles.push(CarriedParticle {
+            opp_hands: p_opp
+                .hands
+                .as_slice()
+                .iter()
+                .map(|c| (c.def_idx, c.not_initial, c.is_revealed))
+                .collect(),
+            opp_pile: p_opp
+                .pile
+                .as_slice()
+                .iter()
+                .map(|c| (c.def_idx, c.not_initial))
+                .collect(),
+            opp_initial_pile_defs: p_opp.initial_pile_defs.as_slice().to_vec(),
+            opp_dice: p_opp.dice,
+        });
     }
 }
 const LETHAL_DFS_MAX_DEPTH: usize = 9;
@@ -167,6 +447,33 @@ pub struct BeliefSearchConfig {
     pub disable_def_guard: bool,
     /// Maximum depth for bounded lethal DFS (`0` disables; defaults to `LETHAL_DFS_MAX_DEPTH = 9`).
     pub max_lethal_depth: usize,
+    /// M1 `P0-4`: preserve legal `DeclareEnd` / top-prior `SwitchActive` safety floor before pruning.
+    pub structural_safety_floor: bool,
+    /// M1 `P0-1b`: batched opponent-view `InitActives` particle marginalization (zero Seat-1 leak).
+    pub init_actives_marginalize: bool,
+    /// M1: particle-only cross-RPC carryover across fast-action chains.
+    pub particle_carryover: bool,
+    /// M1: Probe-Then-Commit VOI (`1/sqrt(active_rooms)` scaling + `voi_probe_commit` early exit).
+    pub probe_voi: bool,
+    /// M1: OT-residual adaptive EB weight `w_mps` (overrides static `mps_prior_weight > 0`).
+    pub adaptive_mps_weight: bool,
+    /// M1: `Blue-Noise Delta-Sigma` stratified MPS/template particle sampling (+ post-shuffle).
+    pub blue_noise_particles: bool,
+    /// M1: clamped `+beta ln q(x)` Forensic LR background-rate normalization on OT tech-swap branch.
+    pub forensic_lr: bool,
+}
+
+impl BeliefSearchConfig {
+    /// Disable all M1 search/belief upgrades (used only by arena `--legacy-search-{a,b}` A/B).
+    pub fn disable_m1_features(&mut self) {
+        self.structural_safety_floor = false;
+        self.init_actives_marginalize = false;
+        self.particle_carryover = false;
+        self.probe_voi = false;
+        self.adaptive_mps_weight = false;
+        self.blue_noise_particles = false;
+        self.forensic_lr = false;
+    }
 }
 
 impl Default for BeliefSearchConfig {
@@ -195,6 +502,13 @@ impl Default for BeliefSearchConfig {
             mps_prior_path: None,
             disable_def_guard: false,
             max_lethal_depth: LETHAL_DFS_MAX_DEPTH,
+            structural_safety_floor: true,
+            init_actives_marginalize: true,
+            particle_carryover: true,
+            probe_voi: true,
+            adaptive_mps_weight: true,
+            blue_noise_particles: true,
+            forensic_lr: true,
         }
     }
 }
@@ -869,7 +1183,7 @@ impl SoTree {
     ) -> (Option<usize>, GameV2, u8, Option<f32>) {
         let mut dummy_stats = SearchStats::default();
         let root_round = det_game.state.round;
-        let (leaf_node, actor, term_opt) = self
+        let (leaf_node, actor, term_opt, _bits) = self
             .descend_from_root_edge_inner(
                 reg,
                 &mut det_game,
@@ -905,7 +1219,7 @@ impl SoTree {
         mg_round_cutoff: bool,
         na_st_mpc_rho: f32,
         stats: &mut SearchStats,
-    ) -> Option<(Option<usize>, u8, Option<f32>)> {
+    ) -> Option<(Option<usize>, u8, Option<f32>, u128)> {
         path.clear();
         let root_actor = self.nodes[0].actor;
         let root_act_idx = self.edges[root_edge_idx].action_idx as usize;
@@ -914,6 +1228,10 @@ impl SoTree {
 
         let pre_rng = det_game.state.rng;
         let pre_pile_len = det_game.state.players[(root_actor & 1) as usize].pile.len();
+        let was_init_active = matches!(
+            det_game.state.waiting,
+            WaitingV2::ChooseActive { is_init: true, .. }
+        );
         if let Some(act) =
             Action::from_index(root_act_idx, det_game.state.waiting.is_choose_active())
         {
@@ -925,16 +1243,16 @@ impl SoTree {
 
         if det_game.state.is_terminal() {
             let tv = terminal_val_for(&det_game.state, root_actor);
-            return Some((None, root_actor, Some(tv)));
+            return Some((None, root_actor, Some(tv), 0));
         }
 
         let next_actor = det_game.state.current_actor().unwrap_or(0);
         if mg_round_cutoff && root_round >= 1 && det_game.state.round > root_round {
-            return Some((None, next_actor, None));
+            return Some((None, next_actor, None, cur_bits));
         }
 
         let okey = outcome_bucket_key(&det_game.state);
-        let (rkey, child_pid) = child_route_key_stoch(
+        let (mut rkey, child_pid) = child_route_key_stoch(
             okey,
             next_actor,
             root_actor,
@@ -942,10 +1260,18 @@ impl SoTree {
             particle_id,
             !resample_rng_per_wave && root_step_stoch,
         );
+        if was_init_active {
+            let opp = ((root_actor & 1) ^ 1) as usize;
+            let opp_slot = det_game.state.players[opp]
+                .active_slot()
+                .unwrap_or(0)
+                .min(2) as u32;
+            rkey |= (opp_slot + 1) << 24;
+        }
         let (mut cur, created) =
             self.get_or_insert_child(root_edge_idx, rkey, next_actor, child_pid);
         if created {
-            return Some((Some(cur), next_actor, None));
+            return Some((Some(cur), next_actor, None, cur_bits));
         }
 
         let na_active = na_st_mpc_rho.is_finite() && na_st_mpc_rho > 0.0;
@@ -958,7 +1284,7 @@ impl SoTree {
             let n_expanded = self.nodes[cur].expanded;
             if !n_expanded {
                 if self.nodes[cur].actor != cur_actor {
-                    return Some((None, cur_actor, None));
+                    return Some((None, cur_actor, None, cur_bits));
                 }
                 if skip_in_flight_expand && self.nodes[cur].in_flight_expand {
                     for &(_, ei) in path.iter() {
@@ -967,14 +1293,14 @@ impl SoTree {
                     return None;
                 }
                 self.nodes[cur].in_flight_expand = true;
-                return Some((Some(cur), cur_actor, None));
+                return Some((Some(cur), cur_actor, None, cur_bits));
             }
             if self.nodes[cur].actor != cur_actor {
-                return Some((None, cur_actor, None));
+                return Some((None, cur_actor, None, cur_bits));
             }
 
             if cur_bits == 0 {
-                return Some((None, cur_actor, Some(0.0)));
+                return Some((None, cur_actor, Some(0.0), 0));
             }
             let is_opp_node = cur_actor != root_actor;
             let n_reps = build_legal_semantic_reps(
@@ -1199,7 +1525,7 @@ impl SoTree {
             }
 
             let Some((chosen_edge, act_idx)) = best_edge else {
-                return Some((None, cur_actor, None));
+                return Some((None, cur_actor, None, cur_bits));
             };
 
             path.push((cur, chosen_edge));
@@ -1217,12 +1543,12 @@ impl SoTree {
 
             if det_game.state.is_terminal() {
                 let tv = terminal_val_for(&det_game.state, cur_actor);
-                return Some((None, cur_actor, Some(tv)));
+                return Some((None, cur_actor, Some(tv), 0));
             }
 
             let next_actor = det_game.state.current_actor().unwrap_or(0);
             if mg_round_cutoff && root_round >= 1 && det_game.state.round > root_round {
-                return Some((None, next_actor, None));
+                return Some((None, next_actor, None, cur_bits));
             }
 
             let okey = outcome_bucket_key(&det_game.state);
@@ -1237,13 +1563,13 @@ impl SoTree {
             let (child_idx, created) =
                 self.get_or_insert_child(chosen_edge, rkey, next_actor, child_pid);
             if created {
-                return Some((Some(child_idx), next_actor, None));
+                return Some((Some(child_idx), next_actor, None, cur_bits));
             }
             cur = child_idx;
         }
 
         let actor = det_game.state.current_actor().unwrap_or(0);
-        Some((None, actor, None))
+        Some((None, actor, None, cur_bits))
     }
 
     fn apply_virtual_loss(&mut self, path: &[(usize, usize)]) {
@@ -1323,6 +1649,15 @@ fn pick_interior_reroll_action(reg: &RegistryV2, game: &GameV2, bits: u128) -> O
         .map_or(0usize, |c| {
             tag_bit::element_from_tags(reg.characters[c.def_idx as usize].tags) as usize
         });
+    let mut standby_mask = 0u8;
+    for c in &p.characters {
+        if c.alive && c.uid != p.active_char_uid {
+            let e = tag_bit::element_from_tags(reg.characters[c.def_idx as usize].tags) as usize;
+            if (1..=7).contains(&e) {
+                standby_mask |= 1u8 << (e - 1);
+            }
+        }
+    }
     let mut best_a: Option<usize> = None;
     let mut best_score = i32::MIN;
     let mut scan = bits;
@@ -1337,22 +1672,39 @@ fn pick_interior_reroll_action(reg: &RegistryV2, game: &GameV2, bits: u128) -> O
         // `reroll_keep_mask_to_pool` returns dice TO BE REROLLED (and omits Omni); compute kept
         // dice directly from `obs_dice` and `keep_mask` (bit `e - 1` = keep element `e`).
         let omni = i32::from(obs_dice.count(DiceKind::OmniOrAligned));
-        let mut act_cnt = 0i32;
-        let mut pairs = 0i32;
-        let mut junk_singletons = 0i32;
+        let act_cnt =
+            if (1..=7).contains(&active_elem) && (keep_mask & (1u8 << (active_elem - 1))) != 0 {
+                i32::from(obs_dice.count(DiceKind::from_u8(active_elem as u8)))
+            } else {
+                0
+            };
+        let keep_stby_single = act_cnt + omni >= 3 || active_elem == 0;
+        let mut standby_pairs = 0i32;
+        let mut standby_singles = 0i32;
+        let mut off_pairs = 0i32;
+        let mut off_singles = 0i32;
         for e in 1..=7usize {
-            if (keep_mask & (1u8 << (e - 1))) != 0 {
-                let c = i32::from(obs_dice.count(DiceKind::from_u8(e as u8)));
-                if e == active_elem {
-                    act_cnt += c;
-                } else {
-                    pairs += c / 2;
-                    junk_singletons += c % 2;
-                }
+            if e == active_elem || (keep_mask & (1u8 << (e - 1))) == 0 {
+                continue;
+            }
+            let c = i32::from(obs_dice.count(DiceKind::from_u8(e as u8)));
+            if (standby_mask & (1u8 << (e - 1))) != 0 {
+                standby_pairs += c / 2;
+                standby_singles += c % 2;
+            } else {
+                off_pairs += c / 2;
+                off_singles += c % 2;
             }
         }
-        // Favor Omni > active element > pairs, penalizing kept off-element singletons.
-        let score = omni * 100 + act_cnt * 24 + pairs * 12 - junk_singletons * 4;
+        // Favor Omni > active element > standby pairs > off-element pairs; keep standby singletons
+        // conditionally when active+omni >= 3 (or no active element) to support fast swap plays.
+        let stby_single_w = if keep_stby_single { 4 } else { -1 };
+        let score = omni * 100
+            + act_cnt * 24
+            + standby_pairs * 16
+            + standby_singles * stby_single_w
+            + off_pairs * 12
+            - off_singles * 4;
         if score > best_score {
             best_score = score;
             best_a = Some(a);
@@ -1521,6 +1873,8 @@ impl OppLegalCardPool {
             false,
             0.0,
             None,
+            false,
+            false,
         )
     }
 
@@ -1534,6 +1888,8 @@ impl OppLegalCardPool {
         weight_opp_templates: bool,
         mps_prior_weight: f32,
         mps_prior_path: Option<&str>,
+        adaptive_mps: bool,
+        forensic_lr: bool,
     ) -> Self {
         let opp = ((observer & 1) ^ 1) as usize;
         let p_opp = &game.state.players[opp];
@@ -1640,13 +1996,15 @@ impl OppLegalCardPool {
             MAX_INITIAL_PILE.saturating_sub(total_seen_initial.saturating_add(hidden_removed));
 
         let team_prior = crate::opp_card_prior::TeamDeckPrior::lookup(team_char_ids);
-        let mut posterior = crate::opp_card_prior::OppDeckPosterior::from_evidence_with_options(
-            team_char_ids,
-            &seen_oid_pairs,
-            legend_already_seen,
-            opp_burst_tilt,
-            weight_opp_templates,
-        );
+        let mut posterior =
+            crate::opp_card_prior::OppDeckPosterior::from_evidence_with_full_options(
+                team_char_ids,
+                &seen_oid_pairs,
+                legend_already_seen,
+                opp_burst_tilt,
+                weight_opp_templates,
+                forensic_lr,
+            );
         let clamped_mps_w = if mps_prior_weight.is_finite() {
             mps_prior_weight.clamp(0.0, 1.0)
         } else {
@@ -1655,7 +2013,11 @@ impl OppLegalCardPool {
         if clamped_mps_w > 0.0
             && let Some(cached_mps) = crate::mps_prior::load_cached_mps_prior(mps_prior_path)
         {
-            posterior.attach_mps_prior(team_char_ids, &cached_mps, clamped_mps_w);
+            if adaptive_mps {
+                posterior.attach_mps_prior_adaptive(team_char_ids, &cached_mps, clamped_mps_w);
+            } else {
+                posterior.attach_mps_prior(team_char_ids, &cached_mps, clamped_mps_w);
+            }
         }
         let opp_n_tmpls = posterior.n_exact_templates().max(team_prior.n_templates());
         let opp_fallback_used = team_prior.fallback_used();
@@ -1872,6 +2234,7 @@ fn sample_belief_determinization_with_pool(
         pool_opt,
         prepped_ref,
         blind_opp_deck,
+        None,
         rng,
     )
 }
@@ -1885,6 +2248,7 @@ fn sample_belief_determinization_with_prepped(
     pool_opt: Option<&OppLegalCardPool>,
     prepped_opt: Option<(&[crate::opp_card_prior::LegalCardSlot], Option<&[f32]>)>,
     blind_opp_deck: bool,
+    stratified_u: Option<(f32, f32)>,
     rng: &mut MinStdRng,
 ) -> GameV2 {
     let mut det = *game;
@@ -1892,6 +2256,43 @@ fn sample_belief_determinization_with_prepped(
     let opp = me ^ 1;
     // Always reseed RNG per determinization so rerolls, future rolls, and random draws vary across worlds.
     det.state.rng = RngV2::new_exact(rng.next_u32().max(1));
+
+    // P0-1: unconditionally scrub Seat 0's secret opening lead from `ContFrame::InitActives`
+    // under `blind_opp_deck`, even when `init_actives_marginalize` is disabled (`--legacy-search`).
+    if blind_opp_deck
+        && matches!(
+            det.state.waiting,
+            WaitingV2::ChooseActive { who, is_init: true } if who == (observer & 1)
+        )
+        && matches!(
+            det.stack.top_frame(),
+            Some(retaim_core::v2::events::ContFrame::InitActives { chosen, .. })
+                if chosen[opp] != 255
+        )
+    {
+        let mut alive_slots = [0u8; 3];
+        let mut n_alive = 0usize;
+        for (s, ch) in det.state.players[opp].characters.iter().enumerate() {
+            if ch.alive {
+                alive_slots[n_alive] = s as u8;
+                n_alive += 1;
+            }
+        }
+        let pick = if n_alive > 0 {
+            alive_slots[(rng.next_u32() as usize) % n_alive]
+        } else {
+            0
+        };
+        let mut new_chosen = [255u8; 2];
+        new_chosen[opp] = pick;
+        let _ = det.stack.pop_frame();
+        let _ = det
+            .stack
+            .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+                chosen: new_chosen,
+                next_who: observer & 1,
+            });
+    }
 
     // 1. Sample opponent dice from Belief Head `[0..8]` (trained against `count * 0.25`) while conserving total dice count.
     //    Under ST-IBI (`blind_opp_deck`), pin `min_known_dice` FIRST (cleared safely if sum > total_dice)
@@ -2126,12 +2527,13 @@ fn sample_belief_determinization_with_prepped(
                     (owned_fallback.0.as_slice(), owned_fallback.1.as_deref())
                 }
             };
-            let coherent_oids = pool.posterior.sample_coherent_deck_with_belief(
+            let coherent_oids = pool.posterior.sample_coherent_deck_with_belief_stratified(
                 initial_cap,
                 weighted_slots,
                 &pool.avail_idx,
                 hand_bw,
                 forbid_unpinned_legend || pool.legend_already_seen,
+                stratified_u,
                 rng,
             );
             for oid in coherent_oids {
@@ -4649,6 +5051,9 @@ pub struct SearchStats {
     pub opp_post_cands: u16,
     pub def_guard_checked: u8,
     pub def_guard_timed_out: u8,
+    pub carryover_hit: bool,
+    pub intra_pid_tt_probes: u32,
+    pub intra_pid_tt_hits: u32,
 }
 
 impl Default for SearchStats {
@@ -4687,6 +5092,9 @@ impl Default for SearchStats {
             opp_post_cands: 0,
             def_guard_checked: 0,
             def_guard_timed_out: 0,
+            carryover_hit: false,
+            intra_pid_tt_probes: 0,
+            intra_pid_tt_hits: 0,
         }
     }
 }
@@ -4739,15 +5147,14 @@ pub fn belief_puct_search_blind_detailed_with_eval_cache<E: SearchEvaluator + ?S
     reg: &RegistryV2,
     game: &GameV2,
     eval: &E,
-    mut cfg: BeliefSearchConfig,
+    cfg: BeliefSearchConfig,
     seed: u32,
     deadline: Option<Instant>,
     root_mask_bits: Option<u128>,
     evidence: Option<&OppDeckEvidence>,
     cache: Option<&mut MatchEvalCache>,
 ) -> SearchDecision {
-    cfg.blind_opp_deck = true;
-    belief_puct_search_detailed_masked_with_evidence_eval_cache(
+    belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
         reg,
         game,
         eval,
@@ -4757,7 +5164,42 @@ pub fn belief_puct_search_blind_detailed_with_eval_cache<E: SearchEvaluator + ?S
         root_mask_bits,
         evidence,
         cache,
+        None,
     )
+}
+
+/// Blind search variant reusing both a stateless [`MatchEvalCache`] and particle-only
+/// [`SearchCarryover`] across fast-action chains (never reuses stale public state or `SoTree`).
+#[allow(clippy::too_many_arguments)]
+pub fn belief_puct_search_blind_detailed_with_eval_cache_and_carryover<
+    E: SearchEvaluator + ?Sized,
+>(
+    reg: &RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    mut cfg: BeliefSearchConfig,
+    seed: u32,
+    deadline: Option<Instant>,
+    root_mask_bits: Option<u128>,
+    evidence: Option<&OppDeckEvidence>,
+    cache: Option<&mut MatchEvalCache>,
+    carryover: Option<&mut SearchCarryover>,
+) -> SearchDecision {
+    cfg.blind_opp_deck = true;
+    belief_puct_search_core(
+        reg,
+        game,
+        eval,
+        cfg,
+        seed,
+        deadline,
+        root_mask_bits,
+        evidence,
+        cache,
+        carryover,
+        None,
+    )
+    .0
 }
 
 /// Generic core of Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS parameterized over any
@@ -4900,6 +5342,7 @@ pub fn belief_puct_search_blind_exit_with_eval_cache<E: SearchEvaluator + ?Sized
         None,
         None,
         external_cache,
+        None,
         Some(c_scale),
     );
     target_opt.unwrap_or(SearchExitTarget {
@@ -4935,6 +5378,7 @@ pub fn belief_puct_search_detailed_masked_with_evidence_eval_cache<E: SearchEval
         evidence,
         external_cache,
         None,
+        None,
     )
     .0
 }
@@ -4950,9 +5394,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     root_mask_bits: Option<u128>,
     evidence: Option<&OppDeckEvidence>,
     external_cache: Option<&mut MatchEvalCache>,
+    external_carryover: Option<&mut SearchCarryover>,
     exit_c_scale: Option<f32>,
 ) -> (SearchDecision, Option<SearchExitTarget>) {
-    let mut root_bits = game.legal_action_bits(reg);
+    let raw_root_bits = game.legal_action_bits(reg);
+    let mut root_bits = raw_root_bits;
     if let Some(mb) = root_mask_bits {
         let inter = root_bits & mb;
         if inter == 0 {
@@ -5088,8 +5534,36 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         return (decision, exit);
     }
 
-    // Build opponent rules-legal card pool ONCE per root decision when `blind_opp_deck` is enabled.
-    let mut opp_pool = cfg.blind_opp_deck.then(|| {
+    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
+    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
+    let is_init_active = matches!(
+        game.state.waiting,
+        WaitingV2::ChooseActive { is_init: true, .. }
+    );
+    let is_stochastic_root = is_mulligan || is_reroll;
+    let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
+    let mut rng = MinStdRng::new(seed.max(1));
+
+    // Check particle-only carryover BEFORE building `OppLegalCardPool` so hits skip the
+    // posterior + MPS forward-backward sweep completely.
+    let carry_eligible = cfg.particle_carryover
+        && !is_stochastic_root
+        && !is_init_active
+        && game.state.phase == PhaseKind::Action;
+    let carry_fp = carry_eligible.then(|| {
+        compute_carryover_fingerprint(game, observer, k_particles, cfg.blind_opp_deck, evidence)
+    });
+    let (carried_particles, carried_opp_stats) = match (carry_fp, external_carryover.as_deref()) {
+        (Some(fp), Some(co)) => {
+            let cp = try_transplant_carryover(reg, game, observer, fp, co, &mut rng);
+            let st = cp.as_ref().map(|_| co.opp_stats);
+            (cp, st)
+        }
+        _ => (None, None),
+    };
+
+    // Build opponent rules-legal card pool ONCE per root decision on carryover miss when `blind_opp_deck`.
+    let mut opp_pool = (cfg.blind_opp_deck && carried_particles.is_none()).then(|| {
         OppLegalCardPool::build_with_options(
             reg,
             game,
@@ -5099,6 +5573,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             cfg.weight_opp_templates,
             cfg.mps_prior_weight,
             cfg.mps_prior_path.as_deref(),
+            cfg.adaptive_mps_weight,
+            cfg.forensic_lr,
         )
     });
     let mut stats = SearchStats {
@@ -5113,15 +5589,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         stats.opp_fallback_used = pool.opp_fallback_used;
         stats.opp_pair_fallback_used = pool.opp_pair_fallback_used;
         stats.opp_post_cands = pool.opp_post_cands;
+    } else if let Some(cs) = carried_opp_stats {
+        stats.opp_seen_n = cs.opp_seen_n;
+        stats.opp_hidden_rem = cs.opp_hidden_rem;
+        stats.opp_unseen_budget = cs.opp_unseen_budget;
+        stats.opp_n_tmpls = cs.opp_n_tmpls;
+        stats.opp_fallback_used = cs.opp_fallback_used;
+        stats.opp_pair_fallback_used = cs.opp_pair_fallback_used;
+        stats.opp_post_cands = cs.opp_post_cands;
     }
 
-    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
-    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
-    let is_init_active = matches!(
-        game.state.waiting,
-        WaitingV2::ChooseActive { is_init: true, .. }
-    );
-    let is_stochastic_root = is_mulligan || is_reroll;
     let raw_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
     let mut total_budget = if is_stochastic_root {
         raw_budget.min(1024)
@@ -5130,7 +5607,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     } else {
         raw_budget
     };
-    let mut rng = MinStdRng::new(seed.max(1));
+    if cfg.probe_voi {
+        let rooms = eval.active_rooms().max(1);
+        if rooms > 1 {
+            let scaled = ((total_budget as f32) / (rooms as f32).sqrt()).round() as usize;
+            let floor = (cfg.max_considered_actions.max(2) * 4).max(64);
+            total_budget = scaled.max(floor).min(total_budget);
+        }
+    }
 
     let mut tmp_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tmp_tok = [0i32; NUM_ENTITY_TOKENS];
@@ -5153,9 +5637,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let root_v_pub: f32;
     let root_obs_hash: u64;
     {
-        let r_bits = encode_actor_f32_mask(
+        let r_bits = encode_actor_f32_mask_with_bits(
             reg,
             game,
+            raw_root_bits,
             &mut tmp_obs,
             &mut tmp_tok,
             &mut tmp_eq,
@@ -5397,6 +5882,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     } else if !is_init_active {
         // Action-root nucleus pruning: keep top-k covering 99% cumulative prob or p >= 0.005,
         // clamped to [root_min_keep.max(2), max_considered_actions].
+        let all_candidates = if cfg.structural_safety_floor {
+            Some(candidates.clone())
+        } else {
+            None
+        };
         let keep = action_root_nucleus_keep(
             &candidates,
             &root_lp,
@@ -5404,6 +5894,64 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             cfg.root_min_keep,
         );
         candidates.truncate(keep);
+        // M1 P0-4 (tightened): bounded pre-search structural safety floor before def_guard / halving.
+        // Never exceeds `max_considered_actions`, requires `rel_lp >= -6.0`, and gates SwitchActive
+        // on genuine lethal danger (`active_hp <= 4 || my_alive_chars == 1 || my_total_hp <= 12`).
+        if let Some(ref all_c) = all_candidates {
+            let max_c = cfg.max_considered_actions.max(2);
+            let pre_max_lp = candidates
+                .iter()
+                .map(|&(a, _)| root_lp[a])
+                .filter(|v| v.is_finite())
+                .fold(f32::NEG_INFINITY, f32::max);
+            let inject_bounded = |cands: &mut Vec<(usize, usize)>, pair: (usize, usize)| {
+                if cands.len() < max_c {
+                    cands.push(pair);
+                } else if let Some(last) = cands.last_mut()
+                    && last.0 != IDX_DECLARE_END
+                {
+                    *last = pair;
+                }
+            };
+            let me_p = &game.state.players[(observer & 1) as usize];
+            let opp_p = &game.state.players[((observer ^ 1) & 1) as usize];
+            let active_hp = me_p
+                .characters
+                .iter()
+                .find(|c| c.uid == me_p.active_char_uid && c.alive)
+                .map_or(0, |c| c.hp);
+            let my_alive_chars = me_p.characters.iter().filter(|c| c.alive).count();
+            let my_total_hp: i32 = me_p
+                .characters
+                .iter()
+                .filter(|c| c.alive)
+                .map(|c| c.hp)
+                .sum();
+            if !opp_p.declared_end
+                && me_p.dice.total() <= 2
+                && let Some(&end_pair) = all_c.iter().find(|&&(a, _)| a == IDX_DECLARE_END)
+                && !candidates.iter().any(|&(a, _)| a == IDX_DECLARE_END)
+                && root_lp[end_pair.0].is_finite()
+                && pre_max_lp.is_finite()
+                && (root_lp[end_pair.0] - pre_max_lp) >= -6.0
+            {
+                inject_bounded(&mut candidates, end_pair);
+            }
+            if active_hp > 0
+                && (active_hp <= 4 || my_alive_chars == 1 || my_total_hp <= 12)
+                && !opp_p.declared_end
+                && opp_p.dice.total() >= 3
+                && let Some(&sw_pair) = all_c
+                    .iter()
+                    .find(|&&(a, _)| (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&a))
+                && !candidates.iter().any(|&(a, _)| a == sw_pair.0)
+                && root_lp[sw_pair.0].is_finite()
+                && pre_max_lp.is_finite()
+                && (root_lp[sw_pair.0] - pre_max_lp) >= -6.0
+            {
+                inject_bounded(&mut candidates, sw_pair);
+            }
+        }
     } else {
         let m_init = candidates.len().min(cfg.max_considered_actions.max(2));
         candidates.truncate(m_init);
@@ -5543,17 +6091,20 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         stats.root_entropy = r_ent;
         (best_a, pm)
     };
-    let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
     let mut pq_sum: Vec<f64> = vec![0.0; n_root_edges * k_particles];
     let mut pq_sum2: Vec<f64> = vec![0.0; n_root_edges * k_particles];
     let mut pq_cnt: Vec<u32> = vec![0u32; n_root_edges * k_particles];
 
-    let num_phases = (candidates.len() as f32).log2().ceil().max(1.0) as usize;
+    let num_phases = if is_init_active && candidates.len() <= 3 {
+        1
+    } else {
+        (candidates.len() as f32).log2().ceil().max(1.0) as usize
+    };
     let sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
 
     struct PendingLeaf {
         leaf_node: Option<usize>,
-        leaf_state: GameStateV2,
+        det_idx: usize,
         leaf_actor: u8,
         root_ei: usize,
         pid: u8,
@@ -5568,6 +6119,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         leaf_actor: u8,
         root_ei: usize,
         pid: u8,
+        bits: u128,
         path: Vec<(usize, usize)>,
     }
 
@@ -5616,27 +6168,183 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         pool.posterior
             .apply_meucci_ep(&root_belief, opp_hand_len, pool.unseen_budget);
     }
-    // Pre-sample persistent K coherent opponent particle worlds once per root decision.
-    // Hoist weighted-slot preparation outside the loop to skip K redundant HashMap/Vec rebuilds.
-    let prepped_slots = opp_pool
-        .as_ref()
-        .map(|pool| precompute_weighted_slots(pool, &root_belief, cfg.belief_hand_order));
-    let prepped_ref = prepped_slots
-        .as_ref()
-        .map(|(ws, hbw)| (ws.as_slice(), hbw.as_deref()));
-    let mut particles: Vec<GameV2> = Vec::with_capacity(k_particles);
-    for _ in 0..k_particles {
-        particles.push(sample_belief_determinization_with_prepped(
-            reg,
-            game,
-            observer,
-            &root_belief,
-            opp_pool.as_ref(),
-            prepped_ref,
-            cfg.blind_opp_deck,
-            &mut rng,
-        ));
-    }
+    // Persistent K coherent opponent particle worlds (reused from carryover check above on hit).
+    let particles: Vec<GameV2> = if let Some(cp) = carried_particles {
+        stats.carryover_hit = true;
+        cp
+    } else {
+        let prepped_slots = opp_pool
+            .as_ref()
+            .map(|pool| precompute_weighted_slots(pool, &root_belief, cfg.belief_hand_order));
+        let prepped_ref = prepped_slots
+            .as_ref()
+            .map(|(ws, hbw)| (ws.as_slice(), hbw.as_deref()));
+        let w_mps = opp_pool
+            .as_ref()
+            .map_or(0.0f32, |pool| pool.posterior.mps_weight());
+        let n_mps_quota = if cfg.blue_noise_particles && w_mps > 0.0 {
+            if w_mps >= 0.99 {
+                k_particles
+            } else {
+                ((k_particles as f32) * w_mps)
+                    .round()
+                    .clamp(0.0, k_particles as f32) as usize
+            }
+        } else {
+            0
+        };
+        let n_tmpl = k_particles.saturating_sub(n_mps_quota).max(1);
+        let u0_tmpl = (rng.next_u32() as f32) / 2_147_483_647.0;
+        let mut fresh: Vec<GameV2> = Vec::with_capacity(k_particles);
+        for k_idx in 0..k_particles {
+            let stratified_u = if cfg.blue_noise_particles {
+                let um = if w_mps > 0.0 {
+                    if k_idx < n_mps_quota { 0.0 } else { 0.999 }
+                } else {
+                    0.999
+                };
+                let t_idx = k_idx.saturating_sub(n_mps_quota);
+                let ut = ((u0_tmpl + (t_idx as f32)) / (n_tmpl as f32)).clamp(0.0, 0.999_999);
+                Some((um, ut))
+            } else {
+                None
+            };
+            fresh.push(sample_belief_determinization_with_prepped(
+                reg,
+                game,
+                observer,
+                &root_belief,
+                opp_pool.as_ref(),
+                prepped_ref,
+                cfg.blind_opp_deck,
+                stratified_u,
+                &mut rng,
+            ));
+        }
+        // CRITICAL: shuffle after Blue-Noise quota generation so sequential `particle_cursor`
+        // waves never visit MPS-first / template-second in order.
+        if cfg.blue_noise_particles && fresh.len() > 1 {
+            rng.shuffle(&mut fresh);
+        }
+        // M1 P0-1b: simultaneous-move `InitActives` particle marginalization.
+        // UNCONDITIONALLY overwrites `chosen[opp]` on every particle (both seats!) to eliminate
+        // Arena Seat-1 hidden-info leaks where Seat 0's real choice already sat in `ContStack`.
+        // Evaluates up to 8 representative particles (`k_eval = k_len.min(8)`) to cut AMX overhead 4x.
+        if is_init_active && cfg.init_actives_marginalize && !fresh.is_empty() {
+            let opp = (observer ^ 1) & 1;
+            let k_len = fresh.len();
+            let k_eval = k_len.min(8);
+            let mut m_obs = vec![0.0f32; k_eval * ACTOR_OBS_DIM];
+            let mut m_tok = vec![0i32; k_eval * NUM_ENTITY_TOKENS];
+            let mut m_eq = vec![0i32; k_eval * CHAR_EQUIP_SLOTS];
+            let mut m_mask = vec![0.0f32; k_eval * ACTION_SPACE_SIZE];
+            let mut m_bits = vec![0u128; k_eval];
+            let mut o_buf = [0.0f32; ACTOR_OBS_DIM];
+            let mut t_buf = [0i32; NUM_ENTITY_TOKENS];
+            let mut e_buf = [0i32; CHAR_EQUIP_SLOTS];
+            let mut mk_buf = [0.0f32; ACTION_SPACE_SIZE];
+            for (pi, det) in fresh.iter().take(k_eval).enumerate() {
+                let mut opp_view = *det;
+                if matches!(
+                    opp_view.stack.top_frame(),
+                    Some(retaim_core::v2::events::ContFrame::InitActives { .. })
+                ) {
+                    let _ = opp_view.stack.pop_frame();
+                }
+                let _ =
+                    opp_view
+                        .stack
+                        .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+                            chosen: [255, 255],
+                            next_who: opp,
+                        });
+                opp_view.state.waiting = WaitingV2::ChooseActive {
+                    who: opp,
+                    is_init: true,
+                };
+                let obits = opp_view.legal_action_bits(reg);
+                m_bits[pi] = encode_actor_f32_mask_with_bits(
+                    reg,
+                    &opp_view,
+                    obits,
+                    &mut o_buf,
+                    &mut t_buf,
+                    &mut e_buf,
+                    &mut mk_buf,
+                );
+                m_obs[pi * ACTOR_OBS_DIM..(pi + 1) * ACTOR_OBS_DIM].copy_from_slice(&o_buf);
+                m_tok[pi * NUM_ENTITY_TOKENS..(pi + 1) * NUM_ENTITY_TOKENS].copy_from_slice(&t_buf);
+                m_eq[pi * CHAR_EQUIP_SLOTS..(pi + 1) * CHAR_EQUIP_SLOTS].copy_from_slice(&e_buf);
+                m_mask[pi * ACTION_SPACE_SIZE..(pi + 1) * ACTION_SPACE_SIZE]
+                    .copy_from_slice(&mk_buf);
+            }
+            let t_gpu0 = Instant::now();
+            let opp_rows = eval.eval_leaves(&m_obs, &m_tok, &m_eq, &m_mask, k_eval);
+            stats.gpu_ms = stats
+                .gpu_ms
+                .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
+            stats.gpu_evals = stats.gpu_evals.saturating_add(k_eval as u32);
+            for (pi, det) in fresh.iter_mut().enumerate() {
+                let src = pi % k_eval;
+                let row = &opp_rows[src * LEAVES_STRIDE..src * LEAVES_STRIDE + ACTION_SPACE_SIZE];
+                let sw_bits = m_bits[src] & ((1u128 << IDX_SKILL_BASE) - 1);
+                let mut lp_sw = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+                lp_sw.copy_from_slice(row);
+                let probs = masked_softmax_bits(&lp_sw, sw_bits);
+                let u = (rng.next_u32() as f32) / 2_147_483_647.0;
+                let mut cdf = 0.0f32;
+                let mut chosen_slot = 0u8;
+                let mut last_legal = 0u8;
+                let mut picked = false;
+                for slot in 0..3usize {
+                    if ((sw_bits >> (IDX_SWITCH_BASE + slot)) & 1) != 0 {
+                        last_legal = slot as u8;
+                        cdf += probs[IDX_SWITCH_BASE + slot];
+                        if u <= cdf {
+                            chosen_slot = slot as u8;
+                            picked = true;
+                            break;
+                        }
+                    }
+                }
+                if !picked {
+                    chosen_slot = last_legal;
+                }
+                let mut chosen = [255u8, 255u8];
+                chosen[opp as usize] = chosen_slot;
+                if matches!(
+                    det.stack.top_frame(),
+                    Some(retaim_core::v2::events::ContFrame::InitActives { .. })
+                ) {
+                    let _ = det.stack.pop_frame();
+                }
+                let _ = det
+                    .stack
+                    .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+                        chosen,
+                        next_who: observer & 1,
+                    });
+                det.state.waiting = WaitingV2::ChooseActive {
+                    who: observer & 1,
+                    is_init: true,
+                };
+            }
+        }
+        if let (Some(fp), Some(co)) = (carry_fp, external_carryover) {
+            let co_stats = CarryoverOppStats {
+                opp_seen_n: stats.opp_seen_n,
+                opp_hidden_rem: stats.opp_hidden_rem,
+                opp_unseen_budget: stats.opp_unseen_budget,
+                opp_n_tmpls: stats.opp_n_tmpls,
+                opp_fallback_used: stats.opp_fallback_used,
+                opp_pair_fallback_used: stats.opp_pair_fallback_used,
+                opp_post_cands: stats.opp_post_cands,
+            };
+            capture_carryover(&fresh, observer, fp, co_stats, co);
+        }
+        fresh
+    };
+    let mut intra_pid_seen: HashSet<(u8, u64)> = HashSet::with_capacity(total_budget.min(2048));
     let root_round = game.state.round;
     let resample_rng_per_wave = is_stochastic_root || is_init_active;
     let mut particle_cursor = 0usize;
@@ -5677,7 +6385,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     2usize
                 } else if cand_done < 32 {
                     4usize
-                } else if m_cur == 2 {
+                } else if m_cur == 2 || m_cur == 3 {
                     // Unlock wider waves strictly when all surviving finalists partition by
                     // particle_id (combat/stochastic roots) to avoid VL collapse on shared fast nodes.
                     let all_partitioned = candidates.iter().all(|&(_, ei)| {
@@ -5697,13 +6405,19 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         true
                     });
                     if all_partitioned {
-                        16.min(k_particles)
+                        if m_cur == 2 {
+                            16.min(k_particles)
+                        } else {
+                            10.min(k_particles)
+                        }
+                    } else if m_cur == 3 {
+                        5
                     } else {
                         4
                     }
                 } else {
                     match m_cur {
-                        3 | 5 | 6 => 5,
+                        5 | 6 => 5,
                         _ => 4,
                     }
                 }
@@ -5740,6 +6454,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let mut wave_pids_dispatched = 0usize;
 
             pending.clear();
+            let mut det_used = 0usize;
             batch_hashes.clear();
             batch_obs.clear();
             batch_tok.clear();
@@ -5777,12 +6492,15 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
                     }
                 }
-                if det_scratch.len() < tasks.len() {
+                let det_base = det_used;
+                let det_end = det_base + tasks.len();
+                if det_scratch.len() < det_end {
                     let seed_game = particles[0];
-                    det_scratch.resize(tasks.len(), seed_game);
+                    det_scratch.resize(det_end, seed_game);
                 }
+                det_used = det_end;
                 for (ti, &(_, pid, task_seed)) in tasks.iter().enumerate() {
-                    let det = &mut det_scratch[ti];
+                    let det = &mut det_scratch[det_base + ti];
                     particles[pid as usize].clone_into(det);
                     if resample_rng_per_wave {
                         let mut local_rng = MinStdRng::new(task_seed);
@@ -5807,8 +6525,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         stats.stop_reason = "deadline";
                         break;
                     }
-                    let det = &mut det_scratch[ti];
-                    let Some((leaf_node, leaf_actor, term_opt)) = tree
+                    let det = &mut det_scratch[det_base + ti];
+                    let Some((leaf_node, leaf_actor, term_opt, leaf_bits)) = tree
                         .descend_from_root_edge_inner(
                             reg,
                             det,
@@ -5851,17 +6569,18 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     tree.apply_virtual_loss(&path_scratch);
                     to_encode.push(ToEncode {
                         leaf_node,
-                        det_idx: ti,
+                        det_idx: det_base + ti,
                         leaf_actor,
                         root_ei,
                         pid,
+                        bits: leaf_bits,
                         path: path_scratch.clone(),
                     });
                 }
 
                 if !to_encode.is_empty() {
                     // Stage 3: encode & hash non-terminal leaves (rayon-parallel for >= 16 leaves)
-                    let det_slice = &det_scratch[..tasks.len()];
+                    let det_slice = &det_scratch[..det_used];
                     let encode_one = |item: &ToEncode| -> EncodedLeaf {
                         let mut obs = [0.0f32; ACTOR_OBS_DIM];
                         let mut tok = [0i32; NUM_ENTITY_TOKENS];
@@ -5869,8 +6588,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let mut mask = [0.0f32; ACTION_SPACE_SIZE];
                         let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
                         let leaf_game = &det_slice[item.det_idx];
-                        let bits = encode_actor_f32_mask(
-                            reg, leaf_game, &mut obs, &mut tok, &mut eq, &mut mask,
+                        let bits = encode_actor_f32_mask_with_bits(
+                            reg, leaf_game, item.bits, &mut obs, &mut tok, &mut eq, &mut mask,
                         );
                         let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
                         let is_opp = use_opp_oracle && item.leaf_actor != observer;
@@ -5897,13 +6616,17 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
                     // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
                     for (item, enc) in to_encode.drain(..).zip(encoded) {
+                        stats.intra_pid_tt_probes = stats.intra_pid_tt_probes.saturating_add(1);
+                        if !intra_pid_seen.insert((item.pid, enc.hash)) {
+                            stats.intra_pid_tt_hits = stats.intra_pid_tt_hits.saturating_add(1);
+                        }
                         let leaf_state = &det_slice[item.det_idx].state;
                         if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
                             stats.cache_hits = stats.cache_hits.saturating_add(1);
                             let rv = if item.leaf_actor == observer {
-                                *cached_val
+                                cached_val
                             } else {
-                                -*cached_val
+                                -cached_val
                             } as f64;
                             if item.root_ei < n_root_edges && (item.pid as usize) < k_particles {
                                 let idx = item.root_ei * k_particles + (item.pid as usize);
@@ -5917,13 +6640,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                                     item.leaf_actor,
                                     reg,
                                     leaf_state,
-                                    cached_lp,
+                                    &cached_lp,
                                     enc.bits,
-                                    *cached_val,
+                                    cached_val,
                                 );
                             }
                             tree.revert_virtual_loss(&item.path);
-                            tree.backup(&item.path, item.leaf_actor, *cached_val);
+                            tree.backup(&item.path, item.leaf_actor, cached_val);
                             continue;
                         }
                         let batch_slot = if let Some(existing) =
@@ -5946,7 +6669,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         };
                         pending.push(PendingLeaf {
                             leaf_node: item.leaf_node,
-                            leaf_state: *leaf_state,
+                            det_idx: item.det_idx,
                             leaf_actor: item.leaf_actor,
                             root_ei: item.root_ei,
                             pid: item.pid,
@@ -6065,7 +6788,15 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                     }
                     if let Some(ln) = p.leaf_node {
-                        tree.expand_node(ln, p.leaf_actor, reg, &p.leaf_state, lrow, p.bits, val);
+                        tree.expand_node(
+                            ln,
+                            p.leaf_actor,
+                            reg,
+                            &det_scratch[p.det_idx].state,
+                            lrow,
+                            p.bits,
+                            val,
+                        );
                     }
                     tree.revert_virtual_loss(&p.path);
                     tree.backup(&p.path, p.leaf_actor, val);
@@ -6084,13 +6815,19 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 zero_progress_waves = 0;
             }
 
-            // Safe intra-phase early stopping (fixes dead post-truncate check on m_cur == 2).
-            if (deadline.is_some() || cfg.adaptive_budget)
+            // Probe-Then-Commit VOI fast exit + safe intra-phase early stopping.
+            let check_voi = cfg.probe_voi
+                && !is_stochastic_root
+                && !is_init_active
+                && m_cur >= 2
+                && cand_done_after >= 32
+                && (cand_done_after / 32) > (prev_cand_done / 32);
+            let check_std = (deadline.is_some() || cfg.adaptive_budget)
                 && total_budget >= 512
                 && m_cur >= 2
                 && cand_done_after >= 128
-                && (cand_done_after / 128) > (prev_cand_done / 128)
-            {
+                && (cand_done_after / 128) > (prev_cand_done / 128);
+            if check_voi || check_std {
                 let mut best_a = candidates[0].0;
                 let mut best_ei = candidates[0].1;
                 let mut best_q = f32::NEG_INFINITY;
@@ -6128,15 +6865,32 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     best_ei,
                     second_ei,
                 );
-                if let Some(reason) = adaptive_early_stop_reason(
-                    best_v,
-                    second_v,
-                    q_gap,
-                    p_max,
-                    best_a == top_prior_action,
-                    cur_paired_q_std,
-                    cfg.adaptive_budget,
-                ) {
+                let best_not_penalized =
+                    best_ei >= def_penalized_edges.len() || !def_penalized_edges[best_ei];
+                if check_voi
+                    && best_v >= (k_particles as u32).saturating_mul(2).max(64)
+                    && second_v >= (k_particles as u32).max(32)
+                    && stats.max_depth >= 2
+                    && best_a == top_prior_action
+                    && p_max >= 0.96
+                    && q_gap >= 0.28
+                    && cur_paired_q_std.is_some_and(|s| s < 0.12)
+                    && best_not_penalized
+                {
+                    stats.stop_reason = "voi_probe_commit";
+                    break 'phase_loop;
+                }
+                if check_std
+                    && let Some(reason) = adaptive_early_stop_reason(
+                        best_v,
+                        second_v,
+                        q_gap,
+                        p_max,
+                        best_a == top_prior_action,
+                        cur_paired_q_std,
+                        cfg.adaptive_budget,
+                    )
+                {
                     stats.stop_reason = reason;
                     break 'phase_loop;
                 }

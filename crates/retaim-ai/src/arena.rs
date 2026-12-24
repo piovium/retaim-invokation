@@ -7,6 +7,7 @@
 // - Wilson 95% CI, Elo delta + 95% CI, pair outcomes (`2-0 / 1-1 / 0-2`), exact two-sided McNemar
 // - Per-side mean move latency and terminal MC `V_pub` calibration (Brier score & 10-bin ECE)
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -15,20 +16,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
-use retaim_core::deck_pool::DeckPool;
+use retaim_core::deck_pool::{DeckPool, card_max_copies, is_obtainable_action_card};
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_f32_mask, expand_bits_to_bool,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_f32_mask_with_bits,
+    expand_bits_to_bool,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
+use retaim_core::v2::types::Uid;
 use serde_json::json;
 
 use crate::checkpoint::argmax_masked;
 use crate::inference::{DirectEvaluator, SearchEvaluator};
 use crate::model_v7::BurnSearchModel;
 use crate::search_nn::{
-    BeliefSearchConfig, MatchEvalCache, belief_puct_search_detailed_masked_with_evidence_eval_cache,
+    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover,
+    belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
 };
 
 const MAX_STEPS_PER_GAME: u32 = 1200;
@@ -77,33 +81,41 @@ pub struct ArenaSideConfig {
     pub mps_prior_weight: f32,
     /// Optional explicit path to an RMPS v1 binary.
     pub mps_prior_path: Option<String>,
+    /// Arena-only toggle disabling all M1 search/belief upgrades for A/B benchmarking.
+    pub legacy_search: bool,
 }
 
 impl ArenaSideConfig {
     pub fn to_belief_search_config(&self) -> Option<BeliefSearchConfig> {
-        (self.sims_per_world > 0).then(|| BeliefSearchConfig {
-            num_worlds: self.num_worlds.max(1),
-            sims_per_world: self.sims_per_world,
-            c_puct: self.c_puct,
-            max_considered_actions: self.max_considered_actions.max(1),
-            deadline_ms: self.deadline_ms,
-            blind_opp_deck: true,
-            use_opp_oracle_leaf: self.use_opp_oracle_leaf,
-            ood_tail_threshold: self.ood_tail_threshold,
-            root_min_keep: self.root_min_keep.max(2),
-            opp_burst_tilt: self.opp_burst_tilt,
-            adaptive_budget: self.adaptive_budget,
-            belief_hand_order: self.belief_hand_order,
-            weight_opp_templates: self.weight_opp_templates,
-            meucci_ep: self.meucci_ep,
-            rpo_mcts: self.rpo_mcts,
-            dro_beta: self.dro_beta,
-            mg_round_cutoff: self.mg_round_cutoff,
-            na_st_mpc_rho: self.na_st_mpc_rho,
-            quantal_eps_pool: self.quantal_eps_pool,
-            mps_prior_weight: self.mps_prior_weight,
-            mps_prior_path: self.mps_prior_path.clone(),
-            ..BeliefSearchConfig::default()
+        (self.sims_per_world > 0).then(|| {
+            let mut cfg = BeliefSearchConfig {
+                num_worlds: self.num_worlds.max(1),
+                sims_per_world: self.sims_per_world,
+                c_puct: self.c_puct,
+                max_considered_actions: self.max_considered_actions.max(1),
+                deadline_ms: self.deadline_ms,
+                blind_opp_deck: true,
+                use_opp_oracle_leaf: self.use_opp_oracle_leaf,
+                ood_tail_threshold: self.ood_tail_threshold,
+                root_min_keep: self.root_min_keep.max(2),
+                opp_burst_tilt: self.opp_burst_tilt,
+                adaptive_budget: self.adaptive_budget,
+                belief_hand_order: self.belief_hand_order,
+                weight_opp_templates: self.weight_opp_templates,
+                meucci_ep: self.meucci_ep,
+                rpo_mcts: self.rpo_mcts,
+                dro_beta: self.dro_beta,
+                mg_round_cutoff: self.mg_round_cutoff,
+                na_st_mpc_rho: self.na_st_mpc_rho,
+                quantal_eps_pool: self.quantal_eps_pool,
+                mps_prior_weight: self.mps_prior_weight,
+                mps_prior_path: self.mps_prior_path.clone(),
+                ..BeliefSearchConfig::default()
+            };
+            if self.legacy_search {
+                cfg.disable_m1_features();
+            }
+            cfg
         })
     }
 
@@ -169,8 +181,9 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let leg_tag = if self.legacy_search { ", legacy" } else { "" };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag}{leg_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -482,7 +495,123 @@ impl MoveScratch {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SearchTelemetryAccum {
+    searches: u64,
+    carry_hits: u64,
+    tt_probes: u64,
+    tt_hits: u64,
+}
+
+impl SearchTelemetryAccum {
+    fn merge(&mut self, other: Self) {
+        self.searches = self.searches.saturating_add(other.searches);
+        self.carry_hits = self.carry_hits.saturating_add(other.carry_hits);
+        self.tt_probes = self.tt_probes.saturating_add(other.tt_probes);
+        self.tt_hits = self.tt_hits.saturating_add(other.tt_hits);
+    }
+
+    fn carry_rate(self) -> f64 {
+        if self.searches > 0 {
+            (self.carry_hits as f64) / (self.searches as f64)
+        } else {
+            0.0
+        }
+    }
+
+    fn tt_hit_rate(self) -> f64 {
+        if self.tt_probes > 0 {
+            (self.tt_hits as f64) / (self.tt_probes as f64)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Strictly public opponent card-appearance tracker for blind `arena` matches.
+/// NEVER inspects hidden opponent `hands`, `pile`, or `initial_pile_defs`.
+#[derive(Clone, Debug, Default)]
+struct ArenaPublicEvidenceTracker {
+    seen_uids: [HashSet<Uid>; 2],
+    seen_counts: [BTreeMap<u32, u8>; 2],
+    hidden_initial_removed: [u8; 2],
+}
+
+impl ArenaPublicEvidenceTracker {
+    fn observe_pre_action(&mut self, game: &GameV2, actor: usize, action: Action) {
+        let who = actor & 1;
+        match action {
+            Action::PlayCard { hand_idx, .. } => {
+                if let Some(hc) = game.state.players[who]
+                    .hands
+                    .as_slice()
+                    .get(usize::from(hand_idx))
+                    && !hc.not_initial
+                    && self.seen_uids[who].insert(hc.uid)
+                    && let Some(ed) = REGISTRY_V2.entities.get(usize::from(hc.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    let max_c = card_max_copies(ed) as u8;
+                    let e = self.seen_counts[who].entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1).min(max_c);
+                }
+            }
+            Action::ElementalTuning { hand_idx, .. } => {
+                if let Some(hc) = game.state.players[who]
+                    .hands
+                    .as_slice()
+                    .get(usize::from(hand_idx))
+                    && !hc.not_initial
+                    && self.seen_uids[who].insert(hc.uid)
+                {
+                    self.hidden_initial_removed[who] =
+                        self.hidden_initial_removed[who].saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn evidence_for_observer(&self, observer: usize, game: &GameV2) -> OppDeckEvidence {
+        let opp = (observer & 1) ^ 1;
+        let mut counts = self.seen_counts[opp].clone();
+        // Union with currently visible board supports/attachments (public info only).
+        let p_opp = &game.state.players[opp];
+        let mut board_counts: BTreeMap<u32, u8> = BTreeMap::new();
+        for ch in &p_opp.characters {
+            for ent in ch.entities.as_slice() {
+                if let Some(ed) = REGISTRY_V2.entities.get(usize::from(ent.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    let e = board_counts.entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+                }
+            }
+        }
+        for sp in p_opp.supports.as_slice() {
+            if let Some(ed) = REGISTRY_V2.entities.get(usize::from(sp.def_idx))
+                && is_obtainable_action_card(ed)
+            {
+                let e = board_counts.entry(ed.official_id).or_insert(0);
+                *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+            }
+        }
+        for (oid, bc) in board_counts {
+            let e = counts.entry(oid).or_insert(0);
+            if bc > *e {
+                *e = bc;
+            }
+        }
+        OppDeckEvidence {
+            seen_initial_counts: counts.into_iter().collect(),
+            hidden_initial_removed: self.hidden_initial_removed[opp],
+            ..OppDeckEvidence::default()
+        }
+    }
+}
+
 /// Choose a strictly legal action and optional NN `p_win = 0.5 * (V_pub + 1)` prediction.
+#[allow(clippy::too_many_arguments)]
 fn choose_action<E: SearchEvaluator>(
     game: &GameV2,
     eval: &E,
@@ -491,12 +620,15 @@ fn choose_action<E: SearchEvaluator>(
     move_seed: u32,
     scratch: &mut MoveScratch,
     eval_cache: Option<&mut MatchEvalCache>,
+    carryover: Option<&mut SearchCarryover>,
+    evidence: Option<&OppDeckEvidence>,
+    tel: &mut SearchTelemetryAccum,
 ) -> (usize, Option<f32>) {
     if let Some(scfg) = search_cfg {
         let deadline = scfg
             .deadline_ms
             .map(|ms| Instant::now() + Duration::from_millis(ms));
-        let dec = belief_puct_search_detailed_masked_with_evidence_eval_cache(
+        let dec = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
             &REGISTRY_V2,
             game,
             eval,
@@ -504,9 +636,20 @@ fn choose_action<E: SearchEvaluator>(
             move_seed,
             deadline,
             None,
-            None,
+            evidence,
             eval_cache,
+            carryover,
         );
+        tel.searches = tel.searches.saturating_add(1);
+        if dec.stats.carryover_hit {
+            tel.carry_hits = tel.carry_hits.saturating_add(1);
+        }
+        tel.tt_probes = tel
+            .tt_probes
+            .saturating_add(u64::from(dec.stats.intra_pid_tt_probes));
+        tel.tt_hits = tel
+            .tt_hits
+            .saturating_add(u64::from(dec.stats.intra_pid_tt_hits));
         let bits = game.legal_action_bits(&REGISTRY_V2);
         expand_bits_to_bool(bits, &mut scratch.mask_bool);
         let idx = if dec.action_idx < ACTION_SPACE_SIZE && scratch.mask_bool[dec.action_idx] {
@@ -526,9 +669,10 @@ fn choose_action<E: SearchEvaluator>(
         if bits.count_ones() == 1 {
             return (bits.trailing_zeros() as usize, None);
         }
-        let bits = encode_actor_f32_mask(
+        let bits = encode_actor_f32_mask_with_bits(
             &REGISTRY_V2,
             game,
+            bits,
             &mut scratch.actor_obs,
             &mut scratch.token_ids,
             &mut scratch.char_equip_ids,
@@ -567,7 +711,16 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
     scratch: &mut MoveScratch,
     preds_a: &mut Vec<f32>,
     preds_b: &mut Vec<f32>,
-) -> (GameOutcome, u16, u64, u64, u128, u128) {
+) -> (
+    GameOutcome,
+    u16,
+    u64,
+    u64,
+    u128,
+    u128,
+    SearchTelemetryAccum,
+    SearchTelemetryAccum,
+) {
     preds_a.clear();
     preds_b.clear();
     let mut game = GameV2::new_game(
@@ -586,9 +739,14 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
     let mut moves_b = 0u64;
     let mut ns_a = 0u128;
     let mut ns_b = 0u128;
-    // Independent per-game eval caches (never shared across Side A and Side B).
+    let mut tel_a = SearchTelemetryAccum::default();
+    let mut tel_b = SearchTelemetryAccum::default();
+    // Independent per-game eval caches & particle carryovers (never shared across Side A/B).
     let mut cache_a = scfg_a.map(|_| MatchEvalCache::with_capacity(2048));
     let mut cache_b = scfg_b.map(|_| MatchEvalCache::with_capacity(2048));
+    let mut carry_a = scfg_a.map(|_| SearchCarryover::default());
+    let mut carry_b = scfg_b.map(|_| SearchCarryover::default());
+    let mut pub_ev = ArenaPublicEvidenceTracker::default();
 
     while !game.state.is_terminal() && step_i < MAX_STEPS_PER_GAME {
         let actor = game.state.current_actor().unwrap_or(0);
@@ -598,6 +756,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
             .wrapping_add(step_i.wrapping_mul(997))
             .wrapping_add(u32::from(actor).wrapping_mul(31))
             .wrapping_add(1);
+        let ev = pub_ev.evidence_for_observer(actor as usize, &game);
         let t0 = Instant::now();
         let (chosen_idx, p_win) = if is_a {
             choose_action(
@@ -608,6 +767,9 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
                 move_seed,
                 scratch,
                 cache_a.as_mut(),
+                carry_a.as_mut(),
+                Some(&ev),
+                &mut tel_a,
             )
         } else {
             choose_action(
@@ -618,6 +780,9 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
                 move_seed,
                 scratch,
                 cache_b.as_mut(),
+                carry_b.as_mut(),
+                Some(&ev),
+                &mut tel_b,
             )
         };
         let dt = t0.elapsed().as_nanos();
@@ -636,6 +801,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
         }
         let action = Action::from_index(chosen_idx, game.state.waiting.is_choose_active())
             .unwrap_or(Action::DeclareEnd);
+        pub_ev.observe_pre_action(&game, actor as usize, action);
         game.step_rl(&REGISTRY_V2, action);
         step_i += 1;
     }
@@ -645,7 +811,16 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
         0 | 1 => GameOutcome::LossA,
         _ => GameOutcome::Draw,
     };
-    (outcome, game.state.round, moves_a, moves_b, ns_a, ns_b)
+    (
+        outcome,
+        game.state.round,
+        moves_a,
+        moves_b,
+        ns_a,
+        ns_b,
+        tel_a,
+        tel_b,
+    )
 }
 
 fn format_opt_f64(val: Option<f64>) -> String {
@@ -772,6 +947,8 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
                         let mut l_nb = 0u128;
                         let mut l_cal_a = CalibrationAccum::default();
                         let mut l_cal_b = CalibrationAccum::default();
+                        let mut l_tel_a = SearchTelemetryAccum::default();
+                        let mut l_tel_b = SearchTelemetryAccum::default();
                         for (seat_idx, slot) in outs.iter_mut().enumerate() {
                             let a_seat = seat_idx as u8;
                             let (d0, d1) = if asymmetric_decks && seat_idx == 1 {
@@ -779,7 +956,7 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
                             } else {
                                 (da, db)
                             };
-                            let (outcome, round, ma, mb, tna, tnb) = play_single_game(
+                            let (outcome, round, ma, mb, tna, tnb, ta, tb) = play_single_game(
                                 eval_a,
                                 eval_b,
                                 scfg_a,
@@ -800,6 +977,8 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
                             l_mb = l_mb.saturating_add(mb);
                             l_na = l_na.saturating_add(tna);
                             l_nb = l_nb.saturating_add(tnb);
+                            l_tel_a.merge(ta);
+                            l_tel_b.merge(tb);
                             let ya = outcome.score_a() as f32;
                             l_cal_a.flush_game(&preds_a, ya);
                             l_cal_b.flush_game(&preds_b, 1.0 - ya);
@@ -847,6 +1026,7 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
                         }
                         local.push((
                             pair_idx, outs, l_rounds, l_ma, l_mb, l_na, l_nb, l_cal_a, l_cal_b,
+                            l_tel_a, l_tel_b,
                         ));
                     }
                     local
@@ -882,6 +1062,8 @@ type MtPairResult = (
     u128,
     CalibrationAccum,
     CalibrationAccum,
+    SearchTelemetryAccum,
+    SearchTelemetryAccum,
 );
 
 #[allow(clippy::type_complexity)]
@@ -952,6 +1134,8 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
     let mut ns_b = 0u128;
     let mut cal_a = CalibrationAccum::default();
     let mut cal_b = CalibrationAccum::default();
+    let mut tel_a = SearchTelemetryAccum::default();
+    let mut tel_b = SearchTelemetryAccum::default();
 
     if asymmetric_decks {
         println!(
@@ -981,7 +1165,11 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
             scfg_a.as_ref(),
             scfg_b.as_ref(),
         );
-        for (pair_idx, outs, l_rounds, l_ma, l_mb, l_na, l_nb, l_cal_a, l_cal_b) in sorted {
+        for (pair_idx, outs, l_rounds, l_ma, l_mb, l_na, l_nb, l_cal_a, l_cal_b, l_ta, l_tb) in
+            sorted
+        {
+            tel_a.merge(l_ta);
+            tel_b.merge(l_tb);
             for (seat_idx, &outcome) in outs.iter().enumerate() {
                 match outcome {
                     GameOutcome::WinA => a_wins += 1,
@@ -1036,7 +1224,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 } else {
                     (da, db)
                 };
-                let (outcome, round, ma, mb, tna, tnb) = play_single_game(
+                let (outcome, round, ma, mb, tna, tnb, ta, tb) = play_single_game(
                     eval_a,
                     eval_b,
                     scfg_a.as_ref(),
@@ -1051,6 +1239,8 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     &mut preds_a,
                     &mut preds_b,
                 );
+                tel_a.merge(ta);
+                tel_b.merge(tb);
                 *slot = outcome;
                 match outcome {
                     GameOutcome::WinA => a_wins += 1,
@@ -1191,6 +1381,23 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
         "  Mean ms/move   : A = {:.2}ms ({} moves) | B = {:.2}ms ({} moves)",
         report.mean_ms_per_move_a, report.moves_a, report.mean_ms_per_move_b, report.moves_b,
     );
+    if tel_a.searches > 0 || tel_b.searches > 0 {
+        println!(
+            "  Search probes  : A carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) | B carry={:.1}% ({}/{}) tt={:.1}% ({}/{})",
+            tel_a.carry_rate() * 100.0,
+            tel_a.carry_hits,
+            tel_a.searches,
+            tel_a.tt_hit_rate() * 100.0,
+            tel_a.tt_hits,
+            tel_a.tt_probes,
+            tel_b.carry_rate() * 100.0,
+            tel_b.carry_hits,
+            tel_b.searches,
+            tel_b.tt_hit_rate() * 100.0,
+            tel_b.tt_hits,
+            tel_b.tt_probes,
+        );
+    }
     println!("  V_pub cal (p=0.5*(V+1)=sigmoid(p_win_logit)):");
     println!(
         "    Side A       : Brier = {} | 10-bin ECE = {} (n={})",
@@ -1265,6 +1472,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     "quantal_eps_pool": cfg.side_a.quantal_eps_pool,
                     "mps_prior_weight": cfg.side_a.mps_prior_weight,
                     "mps_prior_path": cfg.side_a.mps_prior_path,
+                    "legacy_search": cfg.side_a.legacy_search,
                 },
                 "side_b": {
                     "label": cfg.side_b.label(),
@@ -1289,6 +1497,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     "quantal_eps_pool": cfg.side_b.quantal_eps_pool,
                     "mps_prior_weight": cfg.side_b.mps_prior_weight,
                     "mps_prior_path": cfg.side_b.mps_prior_path,
+                    "legacy_search": cfg.side_b.legacy_search,
                 },
             },
             "results": {
@@ -1322,6 +1531,16 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "moves_b": report.moves_b,
                 "mean_ms_per_move_a": report.mean_ms_per_move_a,
                 "mean_ms_per_move_b": report.mean_ms_per_move_b,
+            },
+            "search_telemetry": {
+                "a_searches": tel_a.searches,
+                "a_carryover_hit_rate": tel_a.carry_rate(),
+                "a_intra_pid_tt_probes": tel_a.tt_probes,
+                "a_intra_pid_tt_hit_rate": tel_a.tt_hit_rate(),
+                "b_searches": tel_b.searches,
+                "b_carryover_hit_rate": tel_b.carry_rate(),
+                "b_intra_pid_tt_probes": tel_b.tt_probes,
+                "b_intra_pid_tt_hit_rate": tel_b.tt_hit_rate(),
             },
             "calibration_a": {
                 "metric": "terminal_mc_v_pub",
@@ -1536,5 +1755,51 @@ mod tests {
         let all_win = vec![1.0f64; 16];
         let (wlo, whi) = super::paired_score_ci_95(&all_win);
         assert!(wlo < 1.0 && (whi - wlo) > 0.01, "got [{wlo}, {whi}]");
+    }
+
+    #[test]
+    fn arena_public_evidence_tracker_never_peeks_hidden_hand_or_pile() {
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let game = retaim_core::v2::game::GameV2::new_game(
+            &retaim_core::REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            retaim_core::v2::state::GameConfigV2::default(),
+            42,
+        )
+        .expect("valid game");
+        let mut tracker = super::ArenaPublicEvidenceTracker::default();
+        let ev0 = tracker.evidence_for_observer(0, &game);
+        let ev1 = tracker.evidence_for_observer(1, &game);
+        assert!(
+            ev0.seen_initial_counts.is_empty(),
+            "unplayed hidden opp cards leaked into seat-0 evidence: {:?}",
+            ev0.seen_initial_counts
+        );
+        assert!(
+            ev1.seen_initial_counts.is_empty(),
+            "unplayed hidden opp cards leaked into seat-1 evidence: {:?}",
+            ev1.seen_initial_counts
+        );
+        // Tuning an initial card increments `hidden_initial_removed` without leaking card ID.
+        tracker.observe_pre_action(
+            &game,
+            1,
+            retaim_core::action::Action::ElementalTuning {
+                hand_idx: 0,
+                burn_die: retaim_core::types::DiceType::Cryo,
+            },
+        );
+        let ev0_tuned = tracker.evidence_for_observer(0, &game);
+        assert_eq!(ev0_tuned.hidden_initial_removed, 1);
+        assert!(
+            ev0_tuned.seen_initial_counts.is_empty(),
+            "tuned card ID must never leak into seen_initial_counts: {:?}",
+            ev0_tuned.seen_initial_counts
+        );
     }
 }

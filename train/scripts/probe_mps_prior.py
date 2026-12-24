@@ -633,7 +633,7 @@ class OppDeckPosteriorReplica:
         L = len(self.cat.site_oids)
         k_seen = sum(seen_counts.values())
         rem_budget = max(1, 30 - k_seen)
-        legal = legal_mask_for_team(self.cat, trio, filter_weapon=False)
+        legal = legal_mask_for_team(self.cat, trio, filter_weapon=True)
         legend_seen = any(self.cat.action_cards[oid]["is_legend"] for oid, c in seen_counts.items() if c > 0)
 
         # Fallback prior vector over remaining legal copies (matches `sample_coherent_deck`)
@@ -710,12 +710,14 @@ class U1Z2MpsDeckPrior(nn.Module):
         mode: str = "full",
         hidden_dim: int = 128,
         dropout: float = 0.15,
+        char_id_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         self.num_sites = num_sites
         self.n_legend_sites = n_legend_sites
         self.chi = 1 if mode == "factorized" else chi
         self.mode = mode
+        self.char_id_dropout = float(char_id_dropout)
         self.register_buffer("site_max_copies", torch.tensor(site_max_copies, dtype=torch.long))
         self.register_buffer("has_two", torch.tensor(site_max_copies >= 2, dtype=torch.float32))
         self.register_buffer("card_sem", torch.tensor(card_sem_mat, dtype=torch.float32))
@@ -758,7 +760,9 @@ class U1Z2MpsDeckPrior(nn.Module):
             self.w1_log = nn.Parameter(torch.randn(num_sites, self.chi) * 0.35)
             self.w2_log = nn.Parameter(torch.randn(num_sites, self.chi) * 0.35)
 
-    def init_biases_from_empirical(self, decks: list[DeckRecord], cat: GameCatalog) -> None:
+    def init_biases_from_empirical(
+        self, decks: list[DeckRecord], cat: GameCatalog, filter_weapon: bool = True
+    ) -> None:
         """Initialize bias1/bias2 to empirical log-odds so optimization starts well-calibrated."""
         L = self.num_sites
         c1 = np.full(L, 0.5, dtype=np.float64)
@@ -768,7 +772,7 @@ class U1Z2MpsDeckPrior(nn.Module):
         for d in decks:
             lm = team_leg_cache.get(d.trio)
             if lm is None:
-                lm = legal_mask_for_team(cat, d.trio, filter_weapon=False)
+                lm = legal_mask_for_team(cat, d.trio, filter_weapon=filter_weapon)
                 team_leg_cache[d.trio] = lm
             n_elig += lm
             cnt = Counter(d.cards)
@@ -790,6 +794,13 @@ class U1Z2MpsDeckPrior(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Returns `(vL [B, chi], log_u1 [B, L], log_u2 [B, L])`."""
         emb = self.char_emb(char_idx)  # [B, 3, 32]
+        if self.training and self.char_id_dropout > 0.0:
+            # Independent binary dropout with NO 1/(1-p) rescaling (unseen chars map to 0 in Rust).
+            keep = (
+                torch.rand(emb.shape[0], emb.shape[1], 1, device=emb.device)
+                >= self.char_id_dropout
+            ).to(emb.dtype)
+            emb = emb * keep
         e0, e1, e2 = emb[:, 0], emb[:, 1], emb[:, 2]
         pair_sym = e0 * e1 + e0 * e2 + e1 * e2
         x = torch.cat([emb.sum(dim=1), pair_sym, emb.amax(dim=1), team_feats], dim=-1)
@@ -965,14 +976,30 @@ class U1Z2MpsDeckPrior(nn.Module):
 
     @torch.no_grad()
     def get_team_params_np(
-        self, cat: GameCatalog, trio: tuple[int, int, int]
+        self,
+        cat: GameCatalog,
+        trio: tuple[int, int, int],
+        mask_slot: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         device = self.bias1.device
         c_idx, tf = team_features_np(cat, trio)
-        vL, log_u1, log_u2 = self.encode_teams(
-            torch.tensor(c_idx, dtype=torch.long, device=device).unsqueeze(0),
-            torch.tensor(tf, dtype=torch.float32, device=device).unsqueeze(0),
-        )
+        char_t = torch.tensor(c_idx, dtype=torch.long, device=device).unsqueeze(0)
+        tf_t = torch.tensor(tf, dtype=torch.float32, device=device).unsqueeze(0)
+        if mask_slot is None:
+            vL, log_u1, log_u2 = self.encode_teams(char_t, tf_t)
+        else:
+            # Simulate a brand-new patch char (ID unknown -> emb=0, dense tags preserved).
+            emb = self.char_emb(char_t)
+            emb = emb.clone()
+            emb[:, mask_slot, :] = 0.0
+            e0, e1, e2 = emb[:, 0], emb[:, 1], emb[:, 2]
+            pair_sym = e0 * e1 + e0 * e2 + e1 * e2
+            x = torch.cat([emb.sum(dim=1), pair_sym, emb.amax(dim=1), tf_t], dim=-1)
+            h = self.team_mlp(x)
+            aff = (self.card_proj(h) + self.sem_proj(h) @ self.card_sem.T).clamp(-8.0, 8.0)
+            log_u1 = (aff + self.bias1.unsqueeze(0)).clamp(-12.0, 8.0)
+            log_u2 = (2.0 * aff + self.bias2.unsqueeze(0)).clamp(-12.0, 8.0)
+            vL = F.softmax(self.vL_head(h), dim=-1)
         return (
             vL[0].cpu().numpy().astype(np.float64),
             np.exp(log_u1[0].cpu().numpy().astype(np.float64)),
@@ -1284,17 +1311,39 @@ def train_mps_model(
     weight_decay: float,
     device: torch.device,
     seed: int = 42,
+    char_id_dropout: float = 0.0,
+    filter_weapon: bool = True,
 ) -> tuple[U1Z2MpsDeckPrior, dict]:
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    # Filter training decks to exact U(1) x Z_2 support (<= 1 Legend, 97% of universal_v6)
+    # Filter training/val decks to exact U(1) x Z_2 support (<= 1 Legend, plus legal weapons if filter_weapon)
     z2_train = [
         d for d in train_decks if sum(1 for c in d.cards if cat.action_cards[c]["is_legend"]) <= 1
     ]
     z2_val = [
         d for d in val_decks if sum(1 for c in d.cards if cat.action_cards[c]["is_legend"]) <= 1
     ]
+    if filter_weapon:
+        leg_cache: dict[tuple[int, int, int], np.ndarray] = {}
+
+        def _deck_legal(d: DeckRecord) -> bool:
+            lm = leg_cache.get(d.trio)
+            if lm is None:
+                lm = legal_mask_for_team(cat, d.trio, filter_weapon=True)
+                leg_cache[d.trio] = lm
+            return all(bool(lm[cat.oid_to_site[oid]]) for oid in d.cards)
+
+        n_tr_pre, n_va_pre = len(z2_train), len(z2_val)
+        z2_train = [d for d in z2_train if _deck_legal(d)]
+        z2_val = [d for d in z2_val if _deck_legal(d)]
+        dropped_tr, dropped_va = n_tr_pre - len(z2_train), n_va_pre - len(z2_val)
+        if dropped_tr > 0 or dropped_va > 0:
+            print(
+                f"Filtered out-of-support weapon decks (filter_weapon=True): "
+                f"train_dropped={dropped_tr}, val_dropped={dropped_va}",
+                flush=True,
+            )
 
     # Group decks by unique team so logZ(T) is computed ONCE per unique team per epoch!
     team_groups: dict[tuple[int, int, int], list[DeckRecord]] = defaultdict(list)
@@ -1313,7 +1362,7 @@ def train_mps_model(
         ci, tf = team_features_np(cat, trio)
         team_cidx.append(ci)
         team_tf.append(tf)
-        team_leg.append(legal_mask_for_team(cat, trio, filter_weapon=False).astype(np.float32))
+        team_leg.append(legal_mask_for_team(cat, trio, filter_weapon=filter_weapon).astype(np.float32))
         d_list = team_groups[trio]
         mat = np.zeros((len(d_list), L), dtype=np.int64)
         ws = np.zeros(len(d_list), dtype=np.float32)
@@ -1339,7 +1388,9 @@ def train_mps_model(
         np.stack([team_features_np(cat, t)[1] for t in val_trios]), dtype=torch.float32, device=device
     )
     val_leg_t = torch.tensor(
-        np.stack([legal_mask_for_team(cat, t, filter_weapon=False).astype(np.float32) for t in val_trios]),
+        np.stack(
+            [legal_mask_for_team(cat, t, filter_weapon=filter_weapon).astype(np.float32) for t in val_trios]
+        ),
         dtype=torch.float32,
         device=device,
     )
@@ -1350,6 +1401,14 @@ def train_mps_model(
             val_deck_mat[i, cat.oid_to_site[oid]] += 1
     val_deck_t = torch.tensor(val_deck_mat, dtype=torch.long, device=device)
 
+    for ti, mat in enumerate(team_deck_counts):
+        assert int((mat[:, team_leg[ti] < 0.5]).sum()) == 0, (
+            f"out-of-support card in train trio {unique_trios[ti]}"
+        )
+    assert int((val_deck_t * (1 - val_leg_t[val_deck_tidx].long())).sum().item()) == 0, (
+        "out-of-support card in validation decks"
+    )
+
     model = U1Z2MpsDeckPrior(
         num_chars=len(cat.char_ids),
         team_feat_dim=team_tf_t.shape[1],
@@ -1359,8 +1418,9 @@ def train_mps_model(
         card_sem_mat=cat.card_sem_mat,
         chi=chi,
         mode=mode,
+        char_id_dropout=char_id_dropout,
     ).to(device)
-    model.init_biases_from_empirical(z2_train, cat)
+    model.init_biases_from_empirical(z2_train, cat, filter_weapon=filter_weapon)
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.05)
@@ -1553,7 +1613,7 @@ def eval_exact_offline_ot_eb_protocol(
                 r0 = r0_cache.get(key)
                 if r0 is None:
                     vL, u1, u2 = mdl.get_team_params_np(cat, deck.trio)
-                    legal = legal_mask_for_team(cat, deck.trio, filter_weapon=False)
+                    legal = legal_mask_for_team(cat, deck.trio, filter_weapon=True)
                     r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
                     r0_cache[key] = r0
                     _, _, lz0 = r0_forward_backward(r0, {})
@@ -1664,7 +1724,7 @@ def eval_benchmark_suite(
                 r0 = r0_cache.get(key)
                 if r0 is None:
                     vL, u1, u2 = mdl.get_team_params_np(cat, deck.trio)
-                    legal = legal_mask_for_team(cat, deck.trio, filter_weapon=False)
+                    legal = legal_mask_for_team(cat, deck.trio, filter_weapon=True)
                     r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
                     r0_cache[key] = r0
                     _, _, lz0 = r0_forward_backward(r0, {})
@@ -1753,7 +1813,7 @@ def benchmark_r0_exactness_and_latency(
     """Verify exact R0 normalization preservation & measure NumPy CPU sweep latency."""
     trio = sample_deck.trio
     vL, u1, u2 = mdl.get_team_params_np(cat, trio)
-    legal_full = legal_mask_for_team(cat, trio, filter_weapon=False)
+    legal_full = legal_mask_for_team(cat, trio, filter_weapon=True)
 
     # Full 493-site (no illegal contraction) vs R0-contracted legal chain
     r0_all_sites = r0_precontract_team(
@@ -1931,7 +1991,7 @@ def print_golden_reference(
     """Compute and print a 1-team golden reference check for Python-vs-Rust `< 1e-4` parity."""
     trio = sample_deck.trio
     vL, u1, u2 = mdl.get_team_params_np(cat, trio)
-    legal = legal_mask_for_team(cat, trio, filter_weapon=False)
+    legal = legal_mask_for_team(cat, trio, filter_weapon=True)
     r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
     seen_oids = Counter(sample_deck.cards[:5])
     seen_pairs = sorted((int(oid), int(c)) for oid, c in seen_oids.items())
@@ -1947,7 +2007,7 @@ def print_golden_reference(
         "v_left": [float(x) for x in vL],
         "top5_exp_remaining": top5,
     }
-    print("\n=== GOLDEN REFERENCE CHECK (Full-MPS chi=8) ===", flush=True)
+    print(f"\n=== GOLDEN REFERENCE CHECK (Full-MPS chi={mdl.chi}) ===", flush=True)
     print(f"  team_ids           = {golden['team_ids']}", flush=True)
     print(f"  seen_cards         = {golden['seen_cards']}", flush=True)
     print(f"  log_z              = {golden['log_z']:.6f}", flush=True)
@@ -1968,16 +2028,33 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "mps"])
     parser.add_argument("--out-json", type=str, default="")
+    parser.add_argument("--chi", type=int, default=8, help="Bond dimension for --export-only (default 8).")
+    parser.add_argument(
+        "--char-id-dropout",
+        type=float,
+        default=0.0,
+        help="Unscaled per-char-slot embedding dropout during training (default 0.0).",
+    )
+    parser.add_argument(
+        "--no-filter-weapon",
+        action="store_true",
+        help="Disable weapon-type legality filter during training (legacy v1 behavior).",
+    )
+    parser.add_argument(
+        "--compare-v2",
+        action="store_true",
+        help="Run fast holdout unseen-trio comparison: chi=8/drop=0.0, chi=12/drop=0.0, chi=8/drop=0.10 (wf=1).",
+    )
     parser.add_argument(
         "--export-bin",
         type=str,
         default="",
-        help="Optional path to export trained Full-MPS (chi=8) binary (RMPS v1).",
+        help="Optional path to export trained Full-MPS binary (RMPS v1).",
     )
     parser.add_argument(
         "--export-only",
         action="store_true",
-        help="Train ONLY Full-MPS (chi=8) on full universal_v6, export --export-bin, and exit.",
+        help="Train ONLY Full-MPS (--chi, --char-id-dropout) on full universal_v6, export --export-bin, and exit.",
     )
     args = parser.parse_args()
 
@@ -2015,10 +2092,16 @@ def main() -> None:
     # Spectrally seriate universal sites using ONLY `univ_no_holdout` (zero leakage!)
     reorder_universal_sites_spectral(cat, univ_no_holdout)
 
+    filter_weapon = not args.no_filter_weapon
+
     if args.export_only:
         if not args.export_bin:
             raise SystemExit("--export-only requires --export-bin <path>")
-        print("\n--- Training Full-MPS (chi=8) on FULL universal_v6 for export ---", flush=True)
+        print(
+            f"\n--- Training Full-MPS (chi={args.chi}, char_id_dropout={args.char_id_dropout}, "
+            f"filter_weapon={filter_weapon}) on FULL universal_v6 for export ---",
+            flush=True,
+        )
         u_all_trios = sorted({d.trio for d in univ_decks})
         perm_all = rng_split.permutation(len(u_all_trios))
         val_all_trios = {u_all_trios[i] for i in perm_all[: max(1, len(u_all_trios) // 20)]}
@@ -2029,26 +2112,141 @@ def main() -> None:
             train_all,
             val_all,
             mode="full",
-            chi=8,
+            chi=args.chi,
             epochs=args.epochs,
             lr=args.lr,
             weight_decay=args.wd,
             device=device,
             seed=args.seed,
+            char_id_dropout=args.char_id_dropout,
+            filter_weapon=filter_weapon,
         )
         params = mdl.export_numpy_params()
         export_path = Path(args.export_bin)
         n_bytes = export_mps_binary(cat, mdl, export_path)
         print(
-            f"Exported Full-MPS (chi=8) binary to {export_path} ({n_bytes:,} bytes, "
+            f"Exported Full-MPS (chi={args.chi}) binary to {export_path} ({n_bytes:,} bytes, "
             f"val_joint_nll={info['best_val_joint_nll']:.4f}, train_sec={info['train_sec']:.1f}s)",
             flush=True,
         )
         golden = print_golden_reference(cat, mdl, params, live_decks[0])
         if args.out_json:
             Path(args.out_json).write_text(
-                json.dumps({"train_meta": info, "export_bytes": n_bytes, "golden": golden}, indent=2)
+                json.dumps(
+                    {
+                        "chi": args.chi,
+                        "char_id_dropout": args.char_id_dropout,
+                        "filter_weapon": filter_weapon,
+                        "train_meta": info,
+                        "export_bytes": n_bytes,
+                        "golden": golden,
+                    },
+                    indent=2,
+                )
             )
+        return
+
+    if args.compare_v2:
+        u_trios = sorted({d.trio for d in univ_no_holdout})
+        perm_u = rng_split.permutation(len(u_trios))
+        val_u_trios = {u_trios[i] for i in perm_u[: max(1, len(u_trios) // 20)]}
+        train_u = [d for d in univ_no_holdout if d.trio not in val_u_trios]
+        val_u = [d for d in univ_no_holdout if d.trio in val_u_trios]
+        opp_no_holdout = OppDeckPosteriorReplica(cat, univ_no_holdout)
+        v2_configs = [
+            ("Full-MPS (chi=8, drop=0.0, wf=1)", "full", 8, 0.0, True),
+            ("Full-MPS (chi=12, drop=0.0, wf=1)", "full", 12, 0.0, True),
+            ("Full-MPS (chi=8, drop=0.10, wf=1)", "full", 8, 0.10, True),
+        ]
+        models_v2: dict[str, tuple[U1Z2MpsDeckPrior, dict[str, np.ndarray]]] = {}
+        meta_v2: dict[str, dict] = {}
+        for name, mode, chi, cdrop, wf in v2_configs:
+            print(f"\n--- Training {name} ---", flush=True)
+            mdl, info = train_mps_model(
+                cat,
+                train_u,
+                val_u,
+                mode=mode,
+                chi=chi,
+                epochs=args.epochs,
+                lr=args.lr,
+                weight_decay=args.wd,
+                device=device,
+                seed=args.seed,
+                char_id_dropout=cdrop,
+                filter_weapon=wf,
+            )
+            models_v2[name] = (mdl, mdl.export_numpy_params())
+            meta_v2[name] = info
+        ks = (0, 2, 5, 10)
+        res_unseen = eval_benchmark_suite(
+            cat,
+            holdout_live_decks,
+            opp_no_holdout,
+            models_v2,
+            ks=ks,
+            exclude_true_deck=True,
+            tech_swap_4=False,
+        )
+        print_table(
+            f"V2 COMPARISON: 20% HELD-OUT UNSEEN TRIOS ({len(holdout_trios)} trios, {len(holdout_live_decks)} decks)",
+            res_unseen,
+            ks,
+        )
+        res_swap = eval_benchmark_suite(
+            cat, live_decks, opp_no_holdout, models_v2, ks=ks, exclude_true_deck=True, tech_swap_4=True
+        )
+        print_table(
+            "V2 COMPARISON: 4-CARD TECH-SWAP (live_meta vs univ_no_holdout)",
+            res_swap,
+            ks,
+        )
+        # Zero-shot unseen-char probe: mask 1 character slot ID to unknown (emb=0, dense tags kept).
+        zs_res: dict[str, dict[str, float]] = {}
+        for name, (mdl, params) in models_v2.items():
+            mdl.eval()
+            tot_nll = 0.0
+            tot_c = 0
+            tot_ot = 0.0
+            tot_d = 0
+            for deck in holdout_live_decks:
+                legal = legal_mask_for_team(cat, deck.trio, filter_weapon=True)
+                for mslot in (0, 1, 2):
+                    vL, u1, u2 = mdl.get_team_params_np(cat, deck.trio, mask_slot=mslot)
+                    r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
+                    p_n, exp_rem, _ = r0_forward_backward(r0, {})
+                    exp_tot = p_n[:, 1] + 2.0 * p_n[:, 2]
+                    q_mps = exp_rem / max(exp_rem.sum(), 1e-12)
+                    for oid in deck.cards:
+                        tot_nll -= math.log(max(1e-4, q_mps[cat.oid_to_site[oid]]))
+                        tot_c += 1
+                    for oid in set(deck.cards):
+                        tot_ot -= math.log(min(1.0, max(1e-4, exp_tot[cat.oid_to_site[oid]] / 2.0)))
+                        tot_d += 1
+            zs_res[name] = {
+                "mean_marg_nll": tot_nll / max(tot_c, 1),
+                "mean_ot_eb_nll": tot_ot / max(tot_d, 1),
+            }
+        print("\n=== ZERO-SHOT UNSEEN-CHAR PROBE (1 slot emb=0, dense tags kept, k=0) ===", flush=True)
+        for name, r in zs_res.items():
+            print(
+                f"  {name:34s} | marg_nll={r['mean_marg_nll']:.4f} | ot_eb_nll={r['mean_ot_eb_nll']:.4f}",
+                flush=True,
+            )
+        if args.out_json:
+            Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out_json).write_text(
+                json.dumps(
+                    {
+                        "train_meta": meta_v2,
+                        "bench_2_unseen_trios": res_unseen,
+                        "bench_3_tech_swap_4": res_swap,
+                        "zero_shot_masked_char": zs_res,
+                    },
+                    indent=2,
+                )
+            )
+            print(f"\nSaved v2 comparison JSON to {args.out_json}", flush=True)
         return
 
     # Internal 5% validation split of `univ_no_holdout` for early stopping

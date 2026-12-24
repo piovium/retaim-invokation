@@ -4,8 +4,31 @@
 // Backend-agnostic neural evaluator trait consumed by SO-ISMCTS search and live bot policies.
 // Shared across Burn (`retaim-ai`), PyTorch CUDA (`retaim-py`), and native Metal backends.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::encoder::PRIVILEGED_DIM;
+
+/// RAII guard decrementing an evaluator's live `in_match_rooms` counter on drop.
+pub struct InMatchRoomGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl InMatchRoomGuard {
+    #[inline]
+    pub fn acquire(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self { counter }
+    }
+}
+
+impl Drop for InMatchRoomGuard {
+    #[inline]
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Stride of each row returned by [`SearchEvaluator::eval_root_with_belief`].
 pub const ROOT_BELIEF_STRIDE: usize = ACTION_SPACE_SIZE + 1 + PRIVILEGED_DIM;
@@ -46,6 +69,19 @@ pub trait SearchEvaluator {
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         false
+    }
+
+    /// Number of concurrently active in-match rooms sharing this evaluator (`>= 1`).
+    /// Used for Probe-Then-Commit VOI `1/sqrt(rooms)` budget scaling (never uses slot caps).
+    #[inline]
+    fn active_rooms(&self) -> usize {
+        1
+    }
+
+    /// Acquire an RAII guard marking one live room as `in_match` for VOI concurrency scaling.
+    #[inline]
+    fn enter_match_room(&self) -> Option<InMatchRoomGuard> {
+        None
     }
 
     /// Whether the backend benefits from larger GPU leaf waves (`max_reps = 2/4/8` and

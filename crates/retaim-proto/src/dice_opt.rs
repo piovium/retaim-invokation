@@ -6,7 +6,11 @@
 // (`packages/core/src/game/game.ts`).
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::v2::types::{DiceKind, ExactCost, tag_bit};
+use retaim_core::action::{
+    IDX_DECLARE_END, IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE,
+    PLAY_TARGETS_PER_CARD,
+};
+use retaim_core::v2::types::{DiceKind, ExactCost, INVALID_SKILL, TriggerOn, tag_bit};
 
 use crate::pb;
 
@@ -20,6 +24,8 @@ const MAX_PAYMENT_CANDIDATES: usize = 64;
 const WEIGHT_USE_SKILL: i64 = 100;
 const WEIGHT_PLAY_CARD: i64 = 60;
 const WEIGHT_SWITCH_ACTIVE: i64 = 20;
+/// Secondary PV follow-up bonus when SO-ISMCTS's principal variation predicts our next action.
+const WEIGHT_PV_FOLLOWUP: i64 = 40;
 
 /// Secondary tie-breaker utility weights on remaining dice counts.
 const BONUS_OMNI_DIE: i64 = 10;
@@ -508,24 +514,37 @@ fn parsed_cost_from_exact(exact_cost: &ExactCost) -> ParsedCost {
     parsed
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn synthesize_target_char_skills(
     p_me: &pb::PlayerState,
     target_char_id: i32,
     seen_keys: &mut Vec<(u8, i32)>,
     others: &mut Vec<(ParsedCost, i64)>,
 ) {
+    let _ = synthesize_target_char_skills_with_pv(p_me, target_char_id, None, seen_keys, others);
+}
+
+fn synthesize_target_char_skills_with_pv(
+    p_me: &pb::PlayerState,
+    target_char_id: i32,
+    pv_followup_rl_idx: Option<usize>,
+    seen_keys: &mut Vec<(u8, i32)>,
+    others: &mut Vec<(ParsedCost, i64)>,
+) -> bool {
     let Some(ch) = p_me
         .character
         .iter()
         .take(3)
         .find(|c| c.id == target_char_id && !c.defeated && c.health > 0)
     else {
-        return;
+        return false;
     };
     let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
-        return;
+        return false;
     };
     let cdef = &REGISTRY_V2.characters[cidx as usize];
+    let mut pv_applied = false;
+    let mut visible_slot = 0usize;
     for &sk_idx in cdef.declared_skills {
         let Some(sdef) = REGISTRY_V2.skills.get(sk_idx as usize) else {
             continue;
@@ -533,9 +552,11 @@ fn synthesize_target_char_skills(
         let Some(cfg) = sdef.init_cfg else {
             continue;
         };
-        if cfg.hidden {
+        if sdef.trigger_on != TriggerOn::Initiative || cfg.hidden {
             continue;
         }
+        let slot_idx = visible_slot;
+        visible_slot += 1;
         let req_energy = cfg.required_cost.counts[DiceKind::Energy as usize];
         if req_energy > 0 && ch.energy < i32::from(req_energy) {
             continue;
@@ -553,20 +574,84 @@ fn synthesize_target_char_skills(
             continue;
         }
         let cost = parsed_cost_from_exact(&cfg.required_cost);
+        let mut weight = WEIGHT_USE_SKILL;
+        if !pv_applied && slot_idx < 4 && pv_followup_rl_idx == Some(IDX_SKILL_BASE + slot_idx) {
+            weight += WEIGHT_PV_FOLLOWUP;
+            pv_applied = true;
+        }
         seen_keys.push(key);
-        others.push((cost, WEIGHT_USE_SKILL));
+        others.push((cost, weight));
+    }
+    if !pv_applied && pv_followup_rl_idx == Some(IDX_TECHNIQUE) {
+        for ent in &ch.entity {
+            if let Some(ei) = REGISTRY_V2.find_entity(ent.definition_id as u32) {
+                let ts = REGISTRY_V2.entities[ei as usize].technique_skill;
+                if ts != INVALID_SKILL
+                    && let Some(sdef) = REGISTRY_V2.skills.get(ts as usize)
+                    && let Some(cfg) = sdef.init_cfg
+                    && !cfg.hidden
+                {
+                    let key = (0u8, sdef.official_id as i32);
+                    if !seen_keys.contains(&key) {
+                        seen_keys.push(key);
+                        others.push((
+                            parsed_cost_from_exact(&cfg.required_cost),
+                            WEIGHT_USE_SKILL + WEIGHT_PV_FOLLOWUP,
+                        ));
+                        pv_applied = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    pv_applied
+}
+
+/// Translate a post-action RL index back to pre-action hand indices when `chosen` removes
+/// card slot `removed_hand_idx` from hand (shifting subsequent cards left by 1).
+fn remap_post_removal_pv_idx(pv_idx: usize, removed_hand_idx: Option<usize>) -> Option<usize> {
+    let Some(h) = removed_hand_idx else {
+        return Some(pv_idx);
+    };
+    if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&pv_idx) {
+        let rel = pv_idx - IDX_PLAY_BASE;
+        let pv_h = rel / PLAY_TARGETS_PER_CARD;
+        let bank = rel % PLAY_TARGETS_PER_CARD;
+        let pre_h = if pv_h >= h { pv_h + 1 } else { pv_h };
+        (pre_h < 10).then_some(IDX_PLAY_BASE + pre_h * PLAY_TARGETS_PER_CARD + bank)
+    } else if (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&pv_idx) {
+        let pv_h = pv_idx - IDX_TUNE_BASE;
+        let pre_h = if pv_h >= h { pv_h + 1 } else { pv_h };
+        (pre_h < 10).then_some(IDX_TUNE_BASE + pre_h)
+    } else {
+        Some(pv_idx)
     }
 }
 
 fn collect_other_valid_actions(
     p_me: &pb::PlayerState,
+    p_opp: Option<&pb::PlayerState>,
     act_req: &pb::ActionRequest,
     chosen: &pb::Action,
+    pv_followup_rl_idx: Option<usize>,
 ) -> Vec<(ParsedCost, i64)> {
     let is_tuning = matches!(
         chosen.action.as_ref(),
         Some(pb::action::Action::ElementalTuning(_))
     );
+    let removed_hand_idx = match chosen.action.as_ref() {
+        Some(pb::action::Action::PlayCard(pc)) => {
+            p_me.hand_card.iter().position(|c| c.id == pc.card_id)
+        }
+        Some(pb::action::Action::ElementalTuning(et)) => p_me
+            .hand_card
+            .iter()
+            .position(|c| c.id == et.removed_card_id),
+        _ => None,
+    };
+    let mapped_pv_idx =
+        pv_followup_rl_idx.and_then(|idx| remap_post_removal_pv_idx(idx, removed_hand_idx));
     let switch_target_id = match chosen.action.as_ref() {
         Some(pb::action::Action::SwitchActive(sw)) => Some(sw.character_id),
         _ => None,
@@ -579,9 +664,16 @@ fn collect_other_valid_actions(
     };
     let mut seen_keys: Vec<(u8, i32)> = Vec::new();
     let mut others: Vec<(ParsedCost, i64)> = Vec::new();
+    let mut pv_applied = false;
 
     if let Some(target_id) = switch_target_id {
-        synthesize_target_char_skills(p_me, target_id, &mut seen_keys, &mut others);
+        pv_applied = synthesize_target_char_skills_with_pv(
+            p_me,
+            target_id,
+            pv_followup_rl_idx,
+            &mut seen_keys,
+            &mut others,
+        );
     }
 
     for other in &act_req.action {
@@ -603,15 +695,32 @@ fn collect_other_valid_actions(
         if !ok_validity {
             continue;
         }
-        let Some((key, weight)) = action_dedup_key_and_weight(other) else {
+        let Some((key, base_weight)) = action_dedup_key_and_weight(other) else {
             continue;
         };
-        if chosen_key == Some(key) || seen_keys.contains(&key) {
+        if chosen_key == Some(key) {
+            continue;
+        }
+        let pv_hit = if !pv_applied && let (Some(po), Some(pv_idx)) = (p_opp, mapped_pv_idx) {
+            crate::action_map::pb_action_to_rl_index(p_me, po, other) == Some(pv_idx)
+        } else {
+            false
+        };
+        if let Some(pos) = seen_keys.iter().position(|&k| k == key) {
+            if pv_hit {
+                others[pos].1 += WEIGHT_PV_FOLLOWUP;
+                pv_applied = true;
+            }
             continue;
         }
         let cost = parse_cost(&other.required_cost);
         if cost.invalid {
             continue;
+        }
+        let mut weight = base_weight;
+        if pv_hit {
+            weight += WEIGHT_PV_FOLLOWUP;
+            pv_applied = true;
         }
         seen_keys.push(key);
         others.push((cost, weight));
@@ -664,6 +773,28 @@ pub fn choose_optimal_used_dice(
     act_req: &pb::ActionRequest,
     chosen: &pb::Action,
 ) -> Vec<i32> {
+    choose_optimal_used_dice_inner(p_me, None, act_req, chosen, None)
+}
+
+/// PV-aware variant of [`choose_optimal_used_dice`], boosting payment multisets that keep
+/// dice affordable for SO-ISMCTS's predicted next action `pv_followup_rl_idx`.
+pub fn choose_optimal_used_dice_with_pv(
+    p_me: &pb::PlayerState,
+    p_opp: &pb::PlayerState,
+    act_req: &pb::ActionRequest,
+    chosen: &pb::Action,
+    pv_followup_rl_idx: Option<usize>,
+) -> Vec<i32> {
+    choose_optimal_used_dice_inner(p_me, Some(p_opp), act_req, chosen, pv_followup_rl_idx)
+}
+
+fn choose_optimal_used_dice_inner(
+    p_me: &pb::PlayerState,
+    p_opp: Option<&pb::PlayerState>,
+    act_req: &pb::ActionRequest,
+    chosen: &pb::Action,
+    pv_followup_rl_idx: Option<usize>,
+) -> Vec<i32> {
     if chosen.auto_selected_dice.is_empty() || chosen.required_cost.is_empty() {
         return chosen.auto_selected_dice.clone();
     }
@@ -715,7 +846,8 @@ pub fn choose_optimal_used_dice(
     }
 
     let tuning_target_idx = tuning_constraint.and_then(|(_, td)| dice_to_color_idx(td));
-    let other_actions = collect_other_valid_actions(p_me, act_req, chosen);
+    let other_actions =
+        collect_other_valid_actions(p_me, p_opp, act_req, chosen, pv_followup_rl_idx);
 
     // Candidate 0 is always `auto_counts`; strictly-greater replacement keeps auto on ties.
     let mut best_counts = candidates[0];
@@ -1348,5 +1480,218 @@ mod tests {
             keys_full.contains(&(0, 17013)),
             "Burst must be synthesized when energy meets requirement"
         );
+    }
+
+    #[test]
+    fn pv_aware_dice_opt_breaks_ties_for_predicted_followup_and_stays_legal() {
+        let cryo = pb::DiceType::Cryo as i32;
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let p_me2 = pb::PlayerState {
+            active_character_id: Some(101),
+            character: vec![pb::CharacterState {
+                id: 101,
+                definition_id: 1301,
+                health: 10,
+                max_health: 10,
+                ..Default::default()
+            }],
+            hand_card: vec![
+                pb::EntityState {
+                    id: 1,
+                    definition_id: 332004,
+                    ..Default::default()
+                },
+                pb::EntityState {
+                    id: 2,
+                    definition_id: 332005,
+                    ..Default::default()
+                },
+                pb::EntityState {
+                    id: 3,
+                    definition_id: 332006,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![pyro, hydro, cryo],
+            ..Default::default()
+        };
+        let p_opp = pb::PlayerState::default();
+        let chosen = card_action(
+            1,
+            None,
+            vec![req(pb::DiceRequirementType::Void, 1)],
+            vec![cryo],
+        );
+        let card_hydro = card_action(
+            2,
+            None,
+            vec![req(pb::DiceRequirementType::Hydro, 1)],
+            vec![],
+        );
+        let card_cryo = card_action(3, None, vec![req(pb::DiceRequirementType::Cryo, 1)], vec![]);
+        let act_req = pb::ActionRequest {
+            action: vec![chosen.clone(), card_hydro.clone(), card_cryo.clone()],
+        };
+        let pv_cryo = crate::action_map::pb_action_to_rl_index(&p_me2, &p_opp, &card_cryo);
+        assert!(pv_cryo.is_some());
+        let paid_for_cryo =
+            choose_optimal_used_dice_with_pv(&p_me2, &p_opp, &act_req, &chosen, pv_cryo);
+        assert_ne!(paid_for_cryo, vec![cryo]);
+        assert!(check_dice_wire(
+            &paid_for_cryo,
+            &chosen.required_cost,
+            None,
+            &p_me2.dice
+        ));
+        let pv_hydro = crate::action_map::pb_action_to_rl_index(&p_me2, &p_opp, &card_hydro);
+        assert!(pv_hydro.is_some());
+        let paid_for_hydro =
+            choose_optimal_used_dice_with_pv(&p_me2, &p_opp, &act_req, &chosen, pv_hydro);
+        assert_ne!(paid_for_hydro, vec![hydro]);
+        assert!(check_dice_wire(
+            &paid_for_hydro,
+            &chosen.required_cost,
+            None,
+            &p_me2.dice
+        ));
+
+        let p_sw = pb::PlayerState {
+            active_character_id: Some(1),
+            character: vec![
+                pb::CharacterState {
+                    id: 1,
+                    definition_id: 1211,
+                    health: 10,
+                    max_health: 10,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 2,
+                    definition_id: 1701,
+                    health: 10,
+                    max_health: 10,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![hydro, hydro, cryo],
+            ..Default::default()
+        };
+        let sw = switch_action(2, vec![req(pb::DiceRequirementType::Void, 1)], vec![hydro]);
+        let mut keys = Vec::new();
+        let mut out = Vec::new();
+        let applied = synthesize_target_char_skills_with_pv(
+            &p_sw,
+            2,
+            Some(IDX_SKILL_BASE + 1),
+            &mut keys,
+            &mut out,
+        );
+        assert!(applied);
+        assert!(
+            out.iter()
+                .any(|&(_, w)| w == WEIGHT_USE_SKILL + WEIGHT_PV_FOLLOWUP)
+        );
+        let sw_paid = choose_optimal_used_dice_with_pv(
+            &p_sw,
+            &p_opp,
+            &pb::ActionRequest {
+                action: vec![sw.clone()],
+            },
+            &sw,
+            Some(IDX_SKILL_BASE + 1),
+        );
+        assert!(check_dice_wire(
+            &sw_paid,
+            &sw.required_cost,
+            None,
+            &p_sw.dice
+        ));
+    }
+
+    #[test]
+    fn pv_aware_dice_opt_remaps_hand_index_after_play_card_removal() {
+        let cryo = pb::DiceType::Cryo as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let pyro = pb::DiceType::Pyro as i32;
+        // Hand slots: 0 -> card 1 (chosen), 1 -> card 2 (Hydro, 1), 2 -> card 3 (Cryo, 1).
+        // After removing slot 0, post-action hand slot 1 is card 3 (Cryo)!
+        let p_me = pb::PlayerState {
+            active_character_id: Some(101),
+            character: vec![pb::CharacterState {
+                id: 101,
+                definition_id: 1301,
+                health: 10,
+                max_health: 10,
+                ..Default::default()
+            }],
+            hand_card: vec![
+                pb::EntityState {
+                    id: 1,
+                    definition_id: 332004,
+                    ..Default::default()
+                },
+                pb::EntityState {
+                    id: 2,
+                    definition_id: 332005,
+                    ..Default::default()
+                },
+                pb::EntityState {
+                    id: 3,
+                    definition_id: 332006,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![pyro, hydro, cryo],
+            ..Default::default()
+        };
+        let p_opp = pb::PlayerState::default();
+        let chosen = card_action(
+            1,
+            None,
+            vec![req(pb::DiceRequirementType::Void, 1)],
+            vec![pyro],
+        );
+        let card_hydro = card_action(
+            2,
+            None,
+            vec![req(pb::DiceRequirementType::Hydro, 1)],
+            vec![],
+        );
+        let card_cryo = card_action(3, None, vec![req(pb::DiceRequirementType::Cryo, 1)], vec![]);
+        let act_req = pb::ActionRequest {
+            action: vec![chosen.clone(), card_hydro, card_cryo],
+        };
+        let post_pv_card3 = IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD;
+        let paid =
+            choose_optimal_used_dice_with_pv(&p_me, &p_opp, &act_req, &chosen, Some(post_pv_card3));
+        assert_ne!(
+            paid,
+            vec![cryo],
+            "post-removal PV hand slot 1 must remap to pre-action slot 2 (Cryo card 3)"
+        );
+        assert!(check_dice_wire(
+            &paid,
+            &chosen.required_cost,
+            None,
+            &p_me.dice
+        ));
+        let others = collect_other_valid_actions(
+            &p_me,
+            Some(&p_opp),
+            &act_req,
+            &chosen,
+            Some(post_pv_card3),
+        );
+        let cryo_weight = others
+            .iter()
+            .find(|(c, _)| c.exact[(cryo - 1) as usize] == 1)
+            .map(|&(_, w)| w);
+        let hydro_weight = others
+            .iter()
+            .find(|(c, _)| c.exact[(hydro - 1) as usize] == 1)
+            .map(|&(_, w)| w);
+        assert_eq!(cryo_weight, Some(WEIGHT_PLAY_CARD + WEIGHT_PV_FOLLOWUP));
+        assert_eq!(hydro_weight, Some(WEIGHT_PLAY_CARD));
     }
 }

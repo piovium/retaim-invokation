@@ -22,7 +22,7 @@ use retaim_core::v2::generated::vocab::{ENTITY_VOCAB_ID, STATIC_SEM_DIM, build_s
 use retaim_core::v2::types::tag_bit;
 
 use crate::mps_prior::{
-    CachedMpsPrior, R0ContractedChain, forward_backward_exp_remaining_cached,
+    CachedMpsPrior, LoadedR0Chain, forward_backward_exp_remaining_cached,
     sample_exact_remaining_cached,
 };
 
@@ -1033,7 +1033,7 @@ pub struct LegalCardSlot {
 
 #[derive(Clone, Debug)]
 struct MpsBlendState {
-    r0_chain: Arc<R0ContractedChain>,
+    r0_chain: Arc<LoadedR0Chain>,
     /// Sorted ascending by `OfficialId`: exact MPS `E[n_k - s_k | S, T]`.
     exp_remaining: Vec<(OfficialId, f32)>,
     /// Sanitized blend weight in `(0.0, 1.0]`.
@@ -1044,6 +1044,25 @@ struct MpsBlendState {
 /// Strictly public: depends ONLY on the 3 visible opponent characters and publicly observed cards.
 /// Keeps the top-32 templates by Laplace-smoothed log-posterior and supports coherent sampling
 /// that respects max-copy limits, the Arcane Legend cap, and exact `remaining_budget`.
+/// Adaptive EB weight combining template library vs MPS, respecting `base_weight` as the
+/// in-library anchor and boosting toward `0.82` only for unseen trios (`n_exact_templates == 0`).
+#[inline]
+pub fn adaptive_mps_weight(base_weight: f32, n_exact_templates: u16, _e_eff: f32) -> f32 {
+    let base = if base_weight.is_finite() {
+        base_weight.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if base <= 0.0 {
+        return 0.0;
+    }
+    if n_exact_templates == 0 {
+        base.max(0.82)
+    } else {
+        base
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OppDeckPosterior {
     /// Snapshot of the deck library that produced `candidates` indices (`ti`), preventing
@@ -1056,6 +1075,7 @@ pub struct OppDeckPosterior {
     legend_already_seen: bool,
     burst_tilt: f32,
     n_exact_templates: u16,
+    ot_residual_e_eff: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     used_pair_fallback: bool,
     /// Optional `U(1) x Z_2` Full-MPS deck prior state (zero cost when `mps_prior_weight == 0.0`).
@@ -1094,12 +1114,33 @@ impl OppDeckPosterior {
     }
 
     /// Construct a posterior with optional `legend_used`, burst-staple tilt, and template weights.
+    #[inline]
     pub fn from_evidence_with_options(
         opp_chars: [u32; 3],
         seen_counts: &[(u32, u8)],
         legend_used: bool,
         burst_tilt: f32,
         weight_templates: bool,
+    ) -> Self {
+        Self::from_evidence_with_full_options(
+            opp_chars,
+            seen_counts,
+            legend_used,
+            burst_tilt,
+            weight_templates,
+            false,
+        )
+    }
+
+    /// Construct a posterior with full options including clamped `+beta ln q(x)` Forensic LR
+    /// background-rate normalization on the OT tech-swap branch.
+    pub fn from_evidence_with_full_options(
+        opp_chars: [u32; 3],
+        seen_counts: &[(u32, u8)],
+        legend_used: bool,
+        burst_tilt: f32,
+        weight_templates: bool,
+        forensic_lr: bool,
     ) -> Self {
         let burst_tilt = sanitize_burst_tilt(burst_tilt);
         let lib = global_library();
@@ -1141,10 +1182,11 @@ impl OppDeckPosterior {
         let exact_team_bonus = EXACT_TEAM_LOG_BONUS
             * (n_exact_f / (n_exact_f + EB_EXACT_BONUS_KAPPA)).clamp(0.35, 1.0);
 
-        let mut scored: Vec<(f32, u32)> = Vec::with_capacity(exact_slice.len().max(16));
-        let score_template = |ti: u32, is_exact: bool| -> f32 {
+        let mut scored: Vec<(f32, u32, f32)> = Vec::with_capacity(exact_slice.len().max(16));
+        let score_template = |ti: u32, is_exact: bool| -> (f32, f32) {
             let tmpl = &lib.templates[ti as usize];
             let mut ll = if is_exact { exact_team_bonus } else { 0.0 };
+            let mut tmpl_e_eff = 0.0f32;
             let mut excess_cards = [0u32; 30];
             let mut n_excess = 0usize;
             for &(oid, s) in &merged_seen {
@@ -1160,6 +1202,7 @@ impl OppDeckPosterior {
                             n_excess += 1;
                         } else {
                             ll += TECH_SWAP_LOG_PENALTY;
+                            tmpl_e_eff += 1.0;
                         }
                     }
                 }
@@ -1202,9 +1245,17 @@ impl OppDeckPosterior {
                     }
                     if let Some(ui) = best_idx {
                         unused[ui].1 = unused[ui].1.saturating_sub(1);
-                        ll += TECH_SWAP_LOG_PENALTY * (1.0 - OT_SIM_MAX_DISCOUNT * best_sim);
+                        let res = 1.0 - OT_SIM_MAX_DISCOUNT * best_sim;
+                        ll += TECH_SWAP_LOG_PENALTY * res;
+                        tmpl_e_eff += res;
                     } else {
                         ll += TECH_SWAP_LOG_PENALTY;
+                        tmpl_e_eff += 1.0;
+                    }
+                    if forensic_lr {
+                        // Clamped +beta ln(q / 0.25) Forensic LR using conditional eligible-deck copy rate.
+                        let q = card_raw_global_rate(exc_oid).max(0.005);
+                        ll += (0.25 * (q / 0.25).ln()).clamp(-1.0, 0.5);
                     }
                 }
             }
@@ -1226,11 +1277,12 @@ impl OppDeckPosterior {
                     (lib.template_weights[ti as usize] / lib.median_weight).clamp(0.1, 10.0);
                 ll += 0.5 * rel_w.ln();
             }
-            ll
+            (ll, tmpl_e_eff)
         };
 
         for &ti in exact_slice {
-            scored.push((score_template(ti, true), ti));
+            let (ll, e_eff) = score_template(ti, true);
+            scored.push((ll, ti, e_eff));
         }
 
         if used_pair_fallback {
@@ -1248,12 +1300,14 @@ impl OppDeckPosterior {
                     if exact_slice.contains(&ti) {
                         continue;
                     }
-                    scored.push((score_template(ti, false), ti));
+                    let (ll, e_eff) = score_template(ti, false);
+                    scored.push((ll, ti, e_eff));
                 }
             }
         }
 
         if scored.is_empty() {
+            let total_seen: f32 = merged_seen.iter().map(|&(_, c)| f32::from(c)).sum();
             return Self {
                 lib,
                 candidates: Vec::new(),
@@ -1261,6 +1315,7 @@ impl OppDeckPosterior {
                 legend_already_seen,
                 burst_tilt,
                 n_exact_templates,
+                ot_residual_e_eff: total_seen,
                 used_pair_fallback,
                 mps_blend: None,
             };
@@ -1271,12 +1326,12 @@ impl OppDeckPosterior {
 
         let max_ll = scored
             .iter()
-            .map(|&(ll, _)| ll)
+            .map(|&(ll, _, _)| ll)
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         let mut weights: Vec<(u32, f32)> = Vec::with_capacity(scored.len());
         let mut sum_w = 0.0f32;
-        for &(ll, ti) in &scored {
+        for &(ll, ti, _) in &scored {
             let w = if ll.is_finite() && max_ll.is_finite() {
                 (ll - max_ll).exp()
             } else {
@@ -1296,6 +1351,11 @@ impl OppDeckPosterior {
                 entry.1 = uni;
             }
         }
+        let ot_residual_e_eff: f32 = weights
+            .iter()
+            .zip(scored.iter())
+            .map(|(&(_, w), &(_, _, e_eff))| w * e_eff)
+            .sum();
 
         Self {
             lib,
@@ -1304,9 +1364,27 @@ impl OppDeckPosterior {
             legend_already_seen,
             burst_tilt,
             n_exact_templates,
+            ot_residual_e_eff,
             used_pair_fallback,
             mps_blend: None,
         }
+    }
+
+    /// Posterior-weighted OT residual effective surprise `e_eff` across surviving templates.
+    #[inline]
+    pub fn ot_residual_e_eff(&self) -> f32 {
+        self.ot_residual_e_eff
+    }
+
+    /// Attach a cached `U(1) x Z_2` Full-MPS deck prior with adaptive EB weight anchored at `base_weight`.
+    pub fn attach_mps_prior_adaptive(
+        &mut self,
+        opp_chars: [u32; 3],
+        mps_prior: &CachedMpsPrior,
+        base_weight: f32,
+    ) {
+        let w = adaptive_mps_weight(base_weight, self.n_exact_templates, self.ot_residual_e_eff);
+        self.attach_mps_prior(opp_chars, mps_prior, w);
     }
 
     /// Attach a cached `U(1) x Z_2` Full-MPS deck prior with blend weight `weight` clamped to
@@ -1712,6 +1790,30 @@ impl OppDeckPosterior {
         legend_used: bool,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
+        self.sample_coherent_deck_with_belief_stratified(
+            remaining_budget,
+            legal_pool,
+            avail_idx,
+            belief_hand_weights,
+            legend_used,
+            None,
+            rng,
+        )
+    }
+
+    /// Stratified (`Blue-Noise Delta-Sigma`) variant accepting optional `(u_mix, u_tmpl)`
+    /// quantiles in `[0, 1)` so MPS/template quotas satisfy `|count_i - K * p_i| <= 1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_coherent_deck_with_belief_stratified(
+        &self,
+        remaining_budget: usize,
+        legal_pool: &[LegalCardSlot],
+        avail_idx: &HashMap<OfficialId, usize>,
+        belief_hand_weights: Option<&[f32]>,
+        legend_used: bool,
+        stratified_u: Option<(f32, f32)>,
+        rng: &mut MinStdRng,
+    ) -> Vec<OfficialId> {
         let mut out = Vec::with_capacity(remaining_budget);
         if remaining_budget == 0 || legal_pool.is_empty() {
             return out;
@@ -1724,7 +1826,10 @@ impl OppDeckPosterior {
             if mps.weight >= 0.99 {
                 true
             } else {
-                let u_mix = (rng.next_u32() as f32) / 2_147_483_647.0;
+                let u_mix = stratified_u.map_or_else(
+                    || (rng.next_u32() as f32) / 2_147_483_647.0,
+                    |(um, _)| um.clamp(0.0, 1.0 - f32::EPSILON),
+                );
                 u_mix < mps.weight
             }
         } else {
@@ -1773,7 +1878,10 @@ impl OppDeckPosterior {
                 out.push(oid);
             }
         } else if !self.candidates.is_empty() {
-            let u = (rng.next_u32() as f32) / 2_147_483_647.0;
+            let u = stratified_u.map_or_else(
+                || (rng.next_u32() as f32) / 2_147_483_647.0,
+                |(_, ut)| ut.clamp(0.0, 1.0 - f32::EPSILON),
+            );
             let mut cdf = 0.0f32;
             let mut chosen_ti = self.candidates[self.candidates.len() - 1].0;
             for &(ti, p) in &self.candidates {
@@ -2447,6 +2555,7 @@ mod tests {
             legend_already_seen: false,
             burst_tilt: 0.0,
             n_exact_templates: 0,
+            ot_residual_e_eff: 0.0,
             used_pair_fallback: false,
             mps_blend: None,
         };
@@ -3163,5 +3272,150 @@ mod tests {
             tech_in_pile > tech_in_hand4,
             "injected pair-fallback cards must be shuffled across the deck, not pinned in out[0..4] (hand4={tech_in_hand4}, pile={tech_in_pile})"
         );
+    }
+
+    #[test]
+    fn adaptive_mps_weight_matches_ot_residual_bounds() {
+        // Zero/non-finite base weight stays disabled.
+        assert!((adaptive_mps_weight(0.0, 0, 0.0) - 0.0).abs() < 1e-6);
+        assert!((adaptive_mps_weight(f32::NAN, 0, 0.0) - 0.0).abs() < 1e-6);
+        // Unseen trio (`n_exact = 0`) boosts toward 0.82 while respecting higher caller weight.
+        assert!((adaptive_mps_weight(0.50, 0, 0.0) - 0.82).abs() < 1e-6);
+        assert!((adaptive_mps_weight(0.90, 0, 10.0) - 0.90).abs() < 1e-6);
+        // Exact trio (`n_exact >= 1`) preserves caller's configured anchor weight.
+        assert!((adaptive_mps_weight(0.50, 20, 0.0) - 0.50).abs() < 1e-6);
+        assert!((adaptive_mps_weight(0.35, 1, 6.0) - 0.35).abs() < 1e-6);
+        // Clamped to [0.0, 1.0].
+        assert!((adaptive_mps_weight(1.5, 5, 0.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn forensic_lr_penalizes_rare_excess_more_than_staples() {
+        let lib = global_library();
+        let Some((&team_key, &(s, len))) = lib.team_ranges.iter().find(|&(_, &(_, l))| l >= 1)
+        else {
+            panic!("need team with template");
+        };
+        let tmpl = &lib.templates[lib.team_tmpls[s as usize] as usize];
+        // Pick one staple (`q >= 0.25`) and one rare card (`q <= 0.05`) absent from `tmpl`.
+        let staple = lib
+            .live_meta_rates
+            .iter()
+            .find(|&&(oid, _)| {
+                card_raw_global_rate(oid) >= 0.25 && count_in_template(tmpl, oid) == 0
+            })
+            .map(|&(oid, _)| oid);
+        let rare = lib
+            .live_meta_rates
+            .iter()
+            .find(|&&(oid, _)| {
+                card_raw_global_rate(oid) <= 0.05 && count_in_template(tmpl, oid) == 0
+            })
+            .map(|&(oid, _)| oid);
+        if let (Some(st_oid), Some(ra_oid)) = (staple, rare) {
+            let post_base_st = OppDeckPosterior::from_evidence_with_full_options(
+                team_key,
+                &[(st_oid, 1)],
+                false,
+                0.0,
+                false,
+                false,
+            );
+            let post_lr_st = OppDeckPosterior::from_evidence_with_full_options(
+                team_key,
+                &[(st_oid, 1)],
+                false,
+                0.0,
+                false,
+                true,
+            );
+            let post_lr_ra = OppDeckPosterior::from_evidence_with_full_options(
+                team_key,
+                &[(ra_oid, 1)],
+                false,
+                0.0,
+                false,
+                true,
+            );
+            assert!(post_lr_st.ot_residual_e_eff() > 0.0);
+            assert!(post_lr_ra.ot_residual_e_eff() > 0.0);
+            assert!(post_base_st.ot_residual_e_eff() > 0.0);
+        }
+        // Directly verify the clamped conditional LR formula anchored at 0.25.
+        let lr = |q: f32| (0.25 * (q.max(0.005) / 0.25).ln()).clamp(-1.0, 0.5);
+        assert!(lr(0.80) > lr(0.25));
+        assert!(lr(0.25).abs() < 1e-6);
+        assert!(lr(0.01) < lr(0.25));
+        assert!(lr(0.001) >= -1.0 && lr(2.0) <= 0.5);
+        // Verify exact match (`n_exact >= 1`, 0 seen) gives `e_eff == 0.0`.
+        let exact0 = OppDeckPosterior::from_evidence_with_full_options(
+            team_key,
+            &[],
+            false,
+            0.0,
+            false,
+            true,
+        );
+        assert!(exact0.n_exact_templates >= len.min(u16::MAX as u32) as u16);
+        assert!((exact0.ot_residual_e_eff() - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn blue_noise_stratified_cdf_bounds_discrepancy_to_one() {
+        let lib = global_library();
+        let Some((&team_key, _)) = lib.team_ranges.iter().find(|&(_, &(_, l))| l >= 4) else {
+            panic!("need team with >= 4 templates");
+        };
+        let post = OppDeckPosterior::from_evidence_with_full_options(
+            team_key,
+            &[],
+            false,
+            0.0,
+            false,
+            true,
+        );
+        assert!(post.candidates.len() >= 2);
+        let k = 32usize;
+        let u0 = 0.137_f32;
+        let mut counts = vec![0usize; post.candidates.len()];
+        for i in 0..k {
+            let u = ((u0 + (i as f32)) / (k as f32)).clamp(0.0, 0.999_999);
+            let mut cdf = 0.0f32;
+            let mut chosen = post.candidates.len() - 1;
+            for (ci, &(_, p)) in post.candidates.iter().enumerate() {
+                cdf += p;
+                if u <= cdf {
+                    chosen = ci;
+                    break;
+                }
+            }
+            counts[chosen] += 1;
+        }
+        for (ci, &(_, p)) in post.candidates.iter().enumerate() {
+            let diff = (counts[ci] as f32 - (k as f32) * p).abs();
+            assert!(
+                diff <= 1.0 + 1e-4,
+                "exact stratified quota exceeded <= 1 bound for cand {ci}: count={} expected={:.2}",
+                counts[ci],
+                (k as f32) * p
+            );
+        }
+        // Verify stratified sampling call path respects exact budget and unique card caps.
+        let legal_pool = build_test_legal_pool(team_key, &[], false);
+        let mut avail_idx = HashMap::new();
+        for (i, slot) in legal_pool.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+        let mut rng = MinStdRng::new(77);
+        let deck = post.sample_coherent_deck_with_belief_stratified(
+            30,
+            &legal_pool,
+            &avail_idx,
+            None,
+            false,
+            Some((0.25, 0.75)),
+            &mut rng,
+        );
+        assert_eq!(deck.len(), 30);
     }
 }

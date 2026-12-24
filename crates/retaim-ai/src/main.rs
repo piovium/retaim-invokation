@@ -37,7 +37,9 @@ use retaim_core::share_code::decode_share_code;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use retaim_core::v2::types::PhaseKind;
-use retaim_proto::bridge::{ShadowSession, choose_heuristic_response, rl_index_to_pb_response};
+use retaim_proto::bridge::{
+    ShadowSession, choose_heuristic_response, rl_index_to_pb_response_with_pv,
+};
 use retaim_proto::client::{
     CreateRoomOptions, DeckPayload, DeleteRoomOutcome, RoomCleanupHandle, RpcTimer, ServerBotClient,
 };
@@ -61,8 +63,8 @@ use crate::model::{
 };
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::search_nn::{
-    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, belief_puct_search,
-    belief_puct_search_blind_detailed_with_eval_cache,
+    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover, belief_puct_search,
+    belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
     belief_puct_search_detailed_masked_with_evidence_eval,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
@@ -169,6 +171,9 @@ fn parse_arena_side_cfg(
         quantal_eps_pool: cfg.quantal_eps_pool,
         mps_prior_weight: cfg.mps_prior_weight,
         mps_prior_path: cfg.mps_prior_path,
+        legacy_search: args
+            .iter()
+            .any(|a| a == &format!("--legacy-search{suffix}")),
     }
 }
 
@@ -1200,12 +1205,18 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
     let last_round = std::cell::Cell::new(None::<i32>);
     let session = std::cell::RefCell::new(ShadowSession::new(0, Some(cfg.deck.clone())));
     let match_eval_cache = std::cell::RefCell::new(MatchEvalCache::with_capacity(2048));
+    let search_carryover = std::cell::RefCell::new(SearchCarryover::default());
+    let match_room_guard: std::cell::RefCell<Option<retaim_search::evaluator::InMatchRoomGuard>> =
+        std::cell::RefCell::new(None);
     let logger = std::cell::RefCell::new(MatchThoughtLogger::new(cfg.log_dir, client.room_id()));
     let cur_room_id = client.room_id();
     let match_res = client.run_match_full_stoppable(
         || shutdown_requested.load(Ordering::SeqCst) && !in_match.load(Ordering::SeqCst),
         |state, my_who, req, timer| {
             in_match.store(true, Ordering::SeqCst);
+            if match_room_guard.borrow().is_none() {
+                *match_room_guard.borrow_mut() = eval.enter_match_room();
+            }
             last_my_who.set(Some(my_who));
             last_round.set(Some(state.round_number));
             logger.borrow_mut().ensure_started(
@@ -1300,7 +1311,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         min_known_dice,
                         legend_hint,
                     };
-                    let dec = belief_puct_search_blind_detailed_with_eval_cache(
+                    let dec = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
                         &REGISTRY_V2,
                         shadow,
                         eval,
@@ -1310,6 +1321,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         Some(view.mask_bits),
                         Some(&opp_evidence),
                         Some(&mut *match_eval_cache.borrow_mut()),
+                        Some(&mut *search_carryover.borrow_mut()),
                     );
                     if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
                         search_dec = Some(dec);
@@ -1571,6 +1583,9 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         "opp_fallback_used": s.opp_fallback_used,
                         "opp_pair_fallback_used": s.opp_pair_fallback_used,
                         "opp_post_cands": s.opp_post_cands,
+                        "carryover_hit": s.carryover_hit,
+                        "intra_pid_tt_probes": s.intra_pid_tt_probes,
+                        "intra_pid_tt_hits": s.intra_pid_tt_hits,
                     })
                 });
                 let timer_json = timer.map(|t| {
@@ -1611,12 +1626,26 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             session
                 .borrow_mut()
                 .observe_own_response(state, req, chosen_idx);
-            rl_index_to_pb_response(state, my_who, req, chosen_idx)
+            let pv_followup = search_dec.as_ref().and_then(|dec| {
+                if dec.top_len > 0
+                    && dec.top_candidates[0].action_idx == chosen_idx
+                    && dec.top_candidates[0].pv_len > 0
+                    && dec.top_candidates[0].pv_actors[0] == my_who as u8
+                {
+                    Some(dec.top_candidates[0].pv_actions[0] as usize)
+                } else {
+                    None
+                }
+            });
+            rl_index_to_pb_response_with_pv(state, my_who, req, chosen_idx, pv_followup)
         },
         |notif, my_who| {
             last_my_who.set(Some(my_who));
             if let Some(state) = notif.state.as_ref() {
                 in_match.store(true, Ordering::SeqCst);
+                if match_room_guard.borrow().is_none() {
+                    *match_room_guard.borrow_mut() = eval.enter_match_room();
+                }
                 last_round.set(Some(state.round_number));
                 let mut lg = logger.borrow_mut();
                 lg.ensure_started(
@@ -1637,6 +1666,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
     );
 
     let was_in_match = in_match.load(Ordering::SeqCst);
+    // Release active-room permit before post-match HTTP logging / cleanup.
+    *match_room_guard.borrow_mut() = None;
     match match_res {
         Ok(winner) => {
             on_room_done();
@@ -2881,6 +2912,8 @@ fn main() {
             let mut bool_flags = vec![
                 "--raw-tactical-a",
                 "--raw-tactical-b",
+                "--legacy-search-a",
+                "--legacy-search-b",
                 "--relu-sq-a",
                 "--relu-sq-b",
                 "--no-ledger",

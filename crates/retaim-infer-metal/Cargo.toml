@@ -11,7 +11,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-half = "2.7.1"
+half = { workspace = true }
 memmap2 = "0.9.12"
 retaim-core = { workspace = true }
 retaim-env = { workspace = true }

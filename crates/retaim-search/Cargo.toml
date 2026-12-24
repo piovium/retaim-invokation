@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 retaim-core = { workspace = true }
 rayon = { workspace = true }
+half = { workspace = true }

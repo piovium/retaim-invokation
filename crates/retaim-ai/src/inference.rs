@@ -500,6 +500,8 @@ pub struct InferenceClient {
     prefer_large_gpu_waves: bool,
     /// Optional cap-based active-room count used to gate micro-coalescing on native Metal.
     active_rooms: Arc<std::sync::atomic::AtomicUsize>,
+    /// Live count of concurrently active `in_match` rooms (for VOI `1/sqrt(rooms)` scaling).
+    in_match_rooms: Arc<std::sync::atomic::AtomicUsize>,
     model_arch: String,
 }
 
@@ -565,6 +567,18 @@ impl SearchEvaluator for InferenceClient {
     #[inline]
     fn prefers_large_gpu_waves(&self) -> bool {
         self.prefer_large_gpu_waves
+    }
+
+    #[inline]
+    fn active_rooms(&self) -> usize {
+        self.in_match_rooms.load(Ordering::Relaxed).max(1)
+    }
+
+    #[inline]
+    fn enter_match_room(&self) -> Option<retaim_search::evaluator::InMatchRoomGuard> {
+        Some(retaim_search::evaluator::InMatchRoomGuard::acquire(
+            Arc::clone(&self.in_match_rooms),
+        ))
     }
 
     fn eval_root_with_belief(
@@ -722,6 +736,7 @@ impl InferenceServer {
             use_gpu_buckets: use_gpu,
             prefer_large_gpu_waves: use_gpu,
             active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch,
         };
         Ok((
@@ -782,6 +797,7 @@ impl InferenceServer {
             use_gpu_buckets: false,
             prefer_large_gpu_waves: true,
             active_rooms,
+            in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch,
         };
         Ok((
@@ -1605,6 +1621,7 @@ mod tests {
             use_gpu_buckets: false,
             prefer_large_gpu_waves: false,
             active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch: String::new(),
         };
         assert!(!client.is_alive());

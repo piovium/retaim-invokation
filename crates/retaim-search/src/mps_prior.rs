@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use retaim_core::deck_pool::{
     card_required_char_tag, card_required_element, talent_required_char_id,
@@ -38,8 +38,10 @@ pub const MPS_TEAM_FEAT_DIM: usize = 142;
 /// Default relative path auto-loaded when `mps_prior_weight > 0.0` and `mps_prior_path` is omitted.
 pub const DEFAULT_MPS_PRIOR_REL_PATH: &str = "runs/mps_prior_chi8.bin";
 
-/// Default bond dimension `chi = 8` (validated sweet spot on held-out trios & joint NLL).
+/// Default bond dimension `chi = 8` (RMPS v1 baseline).
 pub const MPS_CHI: usize = 8;
+/// Expanded bond dimension `chi = 12` (`Semantic-MPS v2`).
+pub const MPS_CHI_V2: usize = 12;
 /// Official deck size (`U(1)` conserved total card count).
 pub const DECK_SIZE: usize = 30;
 /// Number of `U(1)` cumulative count states (`0..=30`).
@@ -50,28 +52,25 @@ pub type BondVec = [f32; MPS_CHI];
 /// Row-major bond transfer matrix (`m[row][col]`) of shape `[MPS_CHI, MPS_CHI]`.
 pub type BondMat = [[f32; MPS_CHI]; MPS_CHI];
 
-const ZERO_VEC: BondVec = [0.0; MPS_CHI];
-const ZERO_MAT: BondMat = [[0.0; MPS_CHI]; MPS_CHI];
-
 #[inline]
-const fn eye_mat() -> BondMat {
-    let mut m = ZERO_MAT;
+const fn eye_mat<const CHI: usize>() -> [[f32; CHI]; CHI] {
+    let mut m = [[0.0f32; CHI]; CHI];
     let mut i = 0;
-    while i < MPS_CHI {
+    while i < CHI {
         m[i][i] = 1.0;
         i += 1;
     }
     m
 }
 
-/// Matrix-matrix product `C = A * B` for `[MPS_CHI, MPS_CHI]`.
+/// Matrix-matrix product `C = A * B` for `[CHI, CHI]`.
 #[inline]
-fn mat_mul(a: &BondMat, b: &BondMat) -> BondMat {
-    let mut c = ZERO_MAT;
-    for r in 0..MPS_CHI {
-        for k in 0..MPS_CHI {
+fn mat_mul<const CHI: usize>(a: &[[f32; CHI]; CHI], b: &[[f32; CHI]; CHI]) -> [[f32; CHI]; CHI] {
+    let mut c = [[0.0f32; CHI]; CHI];
+    for r in 0..CHI {
+        for k in 0..CHI {
             let ark = a[r][k];
-            for col in 0..MPS_CHI {
+            for col in 0..CHI {
                 c[r][col] += ark * b[k][col];
             }
         }
@@ -81,22 +80,22 @@ fn mat_mul(a: &BondMat, b: &BondMat) -> BondMat {
 
 /// Scale matrix `A` by scalar `s`.
 #[inline]
-fn mat_scale(a: &BondMat, s: f32) -> BondMat {
-    let mut out = ZERO_MAT;
-    for r in 0..MPS_CHI {
-        for c in 0..MPS_CHI {
+fn mat_scale<const CHI: usize>(a: &[[f32; CHI]; CHI], s: f32) -> [[f32; CHI]; CHI] {
+    let mut out = [[0.0f32; CHI]; CHI];
+    for r in 0..CHI {
+        for c in 0..CHI {
             out[r][c] = a[r][c] * s;
         }
     }
     out
 }
 
-/// Transpose `[MPS_CHI, MPS_CHI]` matrix for contiguous row access in backward sweeps.
+/// Transpose `[CHI, CHI]` matrix for contiguous row access in backward sweeps.
 #[inline]
-fn mat_transpose(a: &BondMat) -> BondMat {
-    let mut out = ZERO_MAT;
-    for r in 0..MPS_CHI {
-        for c in 0..MPS_CHI {
+fn mat_transpose<const CHI: usize>(a: &[[f32; CHI]; CHI]) -> [[f32; CHI]; CHI] {
+    let mut out = [[0.0f32; CHI]; CHI];
+    for r in 0..CHI {
+        for c in 0..CHI {
             out[c][r] = a[r][c];
         }
     }
@@ -105,11 +104,16 @@ fn mat_transpose(a: &BondMat) -> BondMat {
 
 /// Vector-matrix product `dst += scale * (v * M)` (`v: [1, chi]`, `M: [chi, chi]`).
 #[inline(always)]
-fn vec_mat_mul_add(v: &BondVec, m: &BondMat, scale: f32, dst: &mut BondVec) {
-    for r in 0..MPS_CHI {
+fn vec_mat_mul_add<const CHI: usize>(
+    v: &[f32; CHI],
+    m: &[[f32; CHI]; CHI],
+    scale: f32,
+    dst: &mut [f32; CHI],
+) {
+    for r in 0..CHI {
         let vr = v[r] * scale;
         let row = &m[r];
-        for c in 0..MPS_CHI {
+        for c in 0..CHI {
             dst[c] += vr * row[c];
         }
     }
@@ -117,25 +121,25 @@ fn vec_mat_mul_add(v: &BondVec, m: &BondMat, scale: f32, dst: &mut BondVec) {
 
 /// Vector-matrix product `out = v * M`.
 #[inline(always)]
-fn vec_mat_mul(v: &BondVec, m: &BondMat) -> BondVec {
-    let mut out = ZERO_VEC;
+fn vec_mat_mul<const CHI: usize>(v: &[f32; CHI], m: &[[f32; CHI]; CHI]) -> [f32; CHI] {
+    let mut out = [0.0f32; CHI];
     vec_mat_mul_add(v, m, 1.0, &mut out);
     out
 }
 
 /// Bilinear contraction `(v * M) . u`.
 #[inline(always)]
-fn vec_mat_dot(v: &BondVec, m: &BondMat, u: &BondVec) -> f32 {
+fn vec_mat_dot<const CHI: usize>(v: &[f32; CHI], m: &[[f32; CHI]; CHI], u: &[f32; CHI]) -> f32 {
     let tmp = vec_mat_mul(v, m);
     let mut sum = 0.0f32;
-    for c in 0..MPS_CHI {
+    for c in 0..CHI {
         sum += tmp[c] * u[c];
     }
     sum
 }
 
 #[inline(always)]
-fn max_abs_vec(v: &BondVec) -> f32 {
+fn max_abs_vec<const CHI: usize>(v: &[f32; CHI]) -> f32 {
     let mut m = 0.0f32;
     for &x in v {
         if x > m {
@@ -147,13 +151,13 @@ fn max_abs_vec(v: &BondVec) -> f32 {
 
 /// Shared non-negative site transfer matrices for one obtainable action card.
 #[derive(Clone, Debug)]
-pub struct MpsSiteCore {
+pub struct MpsSiteCore<const CHI: usize = MPS_CHI> {
     pub official_id: OfficialId,
     pub max_copies: u8,
     pub is_legend: bool,
-    pub w0: BondMat,
-    pub w1: BondMat,
-    pub w2: BondMat,
+    pub w0: [[f32; CHI]; CHI],
+    pub w1: [[f32; CHI]; CHI],
+    pub w2: [[f32; CHI]; CHI],
 }
 
 /// Team-conditioned neural encoder serialized inside RMPS v1 binaries.
@@ -182,8 +186,8 @@ pub struct MpsTeamEncoder {
 /// Full-vocabulary `U(1) x Z_2` Non-Negative MPS model.
 /// All Arcane Legend sites MUST occupy `[0..n_legend_sites)`.
 #[derive(Clone, Debug)]
-pub struct U1Z2MpsModel {
-    pub sites: Vec<MpsSiteCore>,
+pub struct U1Z2MpsModel<const CHI: usize = MPS_CHI> {
+    pub sites: Vec<MpsSiteCore<CHI>>,
     pub n_legend_sites: usize,
     pub team_encoder: Option<MpsTeamEncoder>,
 }
@@ -191,37 +195,37 @@ pub struct U1Z2MpsModel {
 /// One legal site after Round-0 illegal-site pre-contraction.
 /// Stores both `m*` and pre-transposed `m*_t` so forward and backward sweeps both stream row-major.
 #[derive(Clone, Debug)]
-pub struct R0ContractedSite {
+pub struct R0ContractedSite<const CHI: usize = MPS_CHI> {
     pub site_idx: usize,
     pub official_id: OfficialId,
     pub max_copies: u8,
-    pub m0: BondMat,
-    pub m1: BondMat,
-    pub m2: BondMat,
-    m0_t: BondMat,
-    m1_t: BondMat,
-    m2_t: BondMat,
+    pub m0: [[f32; CHI]; CHI],
+    pub m1: [[f32; CHI]; CHI],
+    pub m2: [[f32; CHI]; CHI],
+    m0_t: [[f32; CHI]; CHI],
+    m1_t: [[f32; CHI]; CHI],
+    m2_t: [[f32; CHI]; CHI],
 }
 
 /// Compact legal-only R0-contracted chain cached once per opponent team at Round 0.
 #[derive(Clone, Debug)]
-pub struct R0ContractedChain {
-    pub v_left: BondVec,
-    pub lead_leg: BondMat,
-    pub leg_sites: Vec<R0ContractedSite>,
-    pub lead_non: BondMat,
-    lead_non_t: BondMat,
-    pub non_sites: Vec<R0ContractedSite>,
+pub struct R0ContractedChain<const CHI: usize = MPS_CHI> {
+    pub v_left: [f32; CHI],
+    pub lead_leg: [[f32; CHI]; CHI],
+    pub leg_sites: Vec<R0ContractedSite<CHI>>,
+    pub lead_non: [[f32; CHI]; CHI],
+    lead_non_t: [[f32; CHI]; CHI],
+    pub non_sites: Vec<R0ContractedSite<CHI>>,
     pub total_sites: usize,
 }
 
 /// Reusable scratch buffers for zero-allocation repeated forward-backward sweeps.
 #[derive(Clone, Debug, Default)]
-pub struct MpsSweepScratch {
-    alpha_leg: Vec<[BondVec; 2]>,
-    alpha_non: Vec<[BondVec; Q_STATES]>,
-    beta_non: Vec<[BondVec; Q_STATES]>,
-    beta_leg: Vec<[BondVec; 2]>,
+pub struct MpsSweepScratch<const CHI: usize = MPS_CHI> {
+    alpha_leg: Vec<[[f32; CHI]; 2]>,
+    alpha_non: Vec<[[f32; CHI]; Q_STATES]>,
+    beta_non: Vec<[[f32; CHI]; Q_STATES]>,
+    beta_leg: Vec<[[f32; CHI]; 2]>,
     leg_c0: Vec<f32>,
     leg_c1: Vec<f32>,
     non_c0: Vec<f32>,
@@ -229,7 +233,7 @@ pub struct MpsSweepScratch {
     non_c2: Vec<f32>,
     leg_seen: Vec<u8>,
     non_seen: Vec<u8>,
-    cached_chain: Option<Arc<R0ContractedChain>>,
+    cached_chain: Option<Weak<LoadedR0Chain>>,
     cached_seen: Vec<(OfficialId, u8)>,
     cached_forbid_legends: bool,
     cached_log_z: f64,
@@ -363,8 +367,8 @@ impl<'a> ByteReader<'a> {
         Ok(out)
     }
 
-    fn read_bond_mat(&mut self) -> Result<BondMat, String> {
-        let mut m = ZERO_MAT;
+    fn read_bond_mat<const CHI: usize>(&mut self) -> Result<[[f32; CHI]; CHI], String> {
+        let mut m = [[0.0f32; CHI]; CHI];
         for row in &mut m {
             for val in row.iter_mut() {
                 let v = self.read_f32()?;
@@ -378,7 +382,7 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-impl U1Z2MpsModel {
+impl<const CHI: usize> U1Z2MpsModel<CHI> {
     /// Load a compact little-endian RMPS v1 binary buffer.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut r = ByteReader::new(bytes);
@@ -396,9 +400,9 @@ impl U1Z2MpsModel {
             ));
         }
         let chi = r.read_u32()? as usize;
-        if chi != MPS_CHI {
+        if chi != CHI {
             return Err(format!(
-                "unsupported RMPS bond dimension chi={chi} (compiled for chi={MPS_CHI})"
+                "unsupported RMPS bond dimension chi={chi} (expected chi={CHI})"
             ));
         }
         let n_sites = r.read_u32()? as usize;
@@ -557,13 +561,13 @@ impl U1Z2MpsModel {
                 + enc.aff_b.len()
                 + enc.bias1.len()
                 + enc.bias2.len())
-            + n_sites * (8 + 3 * MPS_CHI * MPS_CHI * 4);
+            + n_sites * (8 + 3 * CHI * CHI * 4);
         if enc.fc1_w.len() != enc.hidden_dim * in_dim
             || enc.fc1_b.len() != enc.hidden_dim
             || enc.fc2_w.len() != enc.hidden_dim * enc.hidden_dim
             || enc.fc2_b.len() != enc.hidden_dim
-            || enc.vl_w.len() != MPS_CHI * enc.hidden_dim
-            || enc.vl_b.len() != MPS_CHI
+            || enc.vl_w.len() != CHI * enc.hidden_dim
+            || enc.vl_b.len() != CHI
             || enc.aff_w.len() != n_sites * enc.hidden_dim
             || enc.aff_b.len() != n_sites
             || enc.bias1.len() != n_sites
@@ -576,7 +580,7 @@ impl U1Z2MpsModel {
         buf.extend_from_slice(RMPS_MAGIC);
         for v in [
             RMPS_VERSION,
-            MPS_CHI as u32,
+            CHI as u32,
             n_sites as u32,
             self.n_legend_sites as u32,
             n_chars as u32,
@@ -761,11 +765,14 @@ impl U1Z2MpsModel {
     }
 
     /// Compute team-conditioned `(v_left, u1, u2)` matching `U1Z2MpsDeckPrior::get_team_params_np`.
-    pub fn encode_team(&self, mut team_char_ids: [OfficialId; 3]) -> (BondVec, Vec<f32>, Vec<f32>) {
+    pub fn encode_team(
+        &self,
+        mut team_char_ids: [OfficialId; 3],
+    ) -> ([f32; CHI], Vec<f32>, Vec<f32>) {
         let n_sites = self.sites.len();
         let Some(enc) = self.team_encoder.as_ref() else {
             return (
-                [1.0 / (MPS_CHI as f32); MPS_CHI],
+                [1.0 / (CHI as f32); CHI],
                 vec![1.0; n_sites],
                 vec![1.0; n_sites],
             );
@@ -807,7 +814,7 @@ impl U1Z2MpsModel {
         }
 
         // v_left = softmax(vl_w @ h2 + vl_b)
-        let mut logits = ZERO_VEC;
+        let mut logits = [0.0f32; CHI];
         let mut max_l = f32::NEG_INFINITY;
         for (c, dst) in logits.iter_mut().enumerate() {
             let v = linear_row_dot(&enc.vl_w, c, hid, &h2) + enc.vl_b[c];
@@ -816,9 +823,9 @@ impl U1Z2MpsModel {
                 max_l = v;
             }
         }
-        let mut v_left = ZERO_VEC;
+        let mut v_left = [0.0f32; CHI];
         let mut sum_v = 0.0f32;
-        for c in 0..MPS_CHI {
+        for c in 0..CHI {
             let w = (logits[c] - max_l).exp();
             v_left[c] = w;
             sum_v += w;
@@ -829,7 +836,7 @@ impl U1Z2MpsModel {
                 *v *= inv;
             }
         } else {
-            v_left = [1.0 / (MPS_CHI as f32); MPS_CHI];
+            v_left = [1.0 / (CHI as f32); CHI];
         }
 
         let mut u1 = Vec::with_capacity(n_sites);
@@ -901,7 +908,7 @@ impl U1Z2MpsModel {
 
     /// Compute team-conditioned `(v_left, u1, u2)` + deck-legality mask and run Round-0
     /// illegal-site pre-contraction for a 3-character opponent team.
-    pub fn precontract_for_team(&self, team_char_ids: [OfficialId; 3]) -> R0ContractedChain {
+    pub fn precontract_for_team(&self, team_char_ids: [OfficialId; 3]) -> R0ContractedChain<CHI> {
         let (v_left, u1, u2) = self.encode_team(team_char_ids);
         let legal = self.legal_mask_for_team(team_char_ids);
         self.precontract_r0(v_left, &legal, &u1, &u2)
@@ -911,57 +918,58 @@ impl U1Z2MpsModel {
     /// `M_tilde^{[j]}(n) = u_n^{[k_j]} * W^{[k_j]}(n) * prod_{r = k_j + 1}^{k_{j+1} - 1} W^{[r]}(0)`.
     pub fn precontract_r0(
         &self,
-        v_left: BondVec,
+        v_left: [f32; CHI],
         legal_mask: &[bool],
         u1: &[f32],
         u2: &[f32],
-    ) -> R0ContractedChain {
+    ) -> R0ContractedChain<CHI> {
         let total = self.sites.len();
         debug_assert_eq!(legal_mask.len(), total);
         debug_assert_eq!(u1.len(), total);
         debug_assert_eq!(u2.len(), total);
 
-        let contract_block = |start: usize, end: usize| -> (BondMat, Vec<R0ContractedSite>) {
-            let leg_indices: Vec<usize> = (start..end).filter(|&k| legal_mask[k]).collect();
-            let mut lead = eye_mat();
-            let first = leg_indices.first().copied().unwrap_or(end);
-            for site in &self.sites[start..first] {
-                lead = mat_mul(&lead, &site.w0);
-            }
-            let mut out = Vec::with_capacity(leg_indices.len());
-            for (idx, &kj) in leg_indices.iter().enumerate() {
-                let nxt_k = leg_indices.get(idx + 1).copied().unwrap_or(end);
-                let mut tail = eye_mat();
-                for site in &self.sites[(kj + 1)..nxt_k] {
-                    tail = mat_mul(&tail, &site.w0);
+        let contract_block =
+            |start: usize, end: usize| -> ([[f32; CHI]; CHI], Vec<R0ContractedSite<CHI>>) {
+                let leg_indices: Vec<usize> = (start..end).filter(|&k| legal_mask[k]).collect();
+                let mut lead = eye_mat::<CHI>();
+                let first = leg_indices.first().copied().unwrap_or(end);
+                for site in &self.sites[start..first] {
+                    lead = mat_mul(&lead, &site.w0);
                 }
-                let core = &self.sites[kj];
-                let m0 = mat_mul(&core.w0, &tail);
-                let m1 = mat_mul(&mat_scale(&core.w1, u1[kj]), &tail);
-                let m2 = if core.max_copies >= 2 {
-                    mat_mul(&mat_scale(&core.w2, u2[kj]), &tail)
-                } else {
-                    ZERO_MAT
-                };
-                out.push(R0ContractedSite {
-                    site_idx: kj,
-                    official_id: core.official_id,
-                    max_copies: core.max_copies,
-                    m0_t: mat_transpose(&m0),
-                    m1_t: mat_transpose(&m1),
-                    m2_t: mat_transpose(&m2),
-                    m0,
-                    m1,
-                    m2,
-                });
-            }
-            (lead, out)
-        };
+                let mut out = Vec::with_capacity(leg_indices.len());
+                for (idx, &kj) in leg_indices.iter().enumerate() {
+                    let nxt_k = leg_indices.get(idx + 1).copied().unwrap_or(end);
+                    let mut tail = eye_mat::<CHI>();
+                    for site in &self.sites[(kj + 1)..nxt_k] {
+                        tail = mat_mul(&tail, &site.w0);
+                    }
+                    let core = &self.sites[kj];
+                    let m0 = mat_mul(&core.w0, &tail);
+                    let m1 = mat_mul(&mat_scale(&core.w1, u1[kj]), &tail);
+                    let m2 = if core.max_copies >= 2 {
+                        mat_mul(&mat_scale(&core.w2, u2[kj]), &tail)
+                    } else {
+                        [[0.0f32; CHI]; CHI]
+                    };
+                    out.push(R0ContractedSite::<CHI> {
+                        site_idx: kj,
+                        official_id: core.official_id,
+                        max_copies: core.max_copies,
+                        m0_t: mat_transpose(&m0),
+                        m1_t: mat_transpose(&m1),
+                        m2_t: mat_transpose(&m2),
+                        m0,
+                        m1,
+                        m2,
+                    });
+                }
+                (lead, out)
+            };
 
         let (lead_leg, leg_sites) = contract_block(0, self.n_legend_sites);
         let (lead_non, non_sites) = contract_block(self.n_legend_sites, total);
 
-        R0ContractedChain {
+        R0ContractedChain::<CHI> {
             v_left,
             lead_leg,
             leg_sites,
@@ -973,7 +981,7 @@ impl U1Z2MpsModel {
     }
 }
 
-impl R0ContractedChain {
+impl<const CHI: usize> R0ContractedChain<CHI> {
     #[inline]
     pub fn num_legal_sites(&self) -> usize {
         self.leg_sites.len() + self.non_sites.len()
@@ -983,7 +991,7 @@ impl R0ContractedChain {
         &self,
         seen_counts: &[(OfficialId, u8)],
         forbid_unseen_legends: bool,
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
     ) {
         let j_leg = self.leg_sites.len();
         let j_non = self.non_sites.len();
@@ -1053,20 +1061,24 @@ impl R0ContractedChain {
         &self,
         seen_counts: &[(OfficialId, u8)],
         forbid_unseen_legends: bool,
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
     ) -> f64 {
         self.prepare_hypergeom_weights_ex(seen_counts, forbid_unseen_legends, scratch);
         let j_leg = self.leg_sites.len();
         let j_non = self.non_sites.len();
 
-        scratch.alpha_leg.resize(j_leg + 1, [ZERO_VEC; 2]);
-        scratch.alpha_non.resize(j_non + 1, [ZERO_VEC; Q_STATES]);
-        scratch.beta_non.resize(j_non + 1, [ZERO_VEC; Q_STATES]);
-        scratch.beta_leg.resize(j_leg + 1, [ZERO_VEC; 2]);
+        scratch.alpha_leg.resize(j_leg + 1, [[0.0f32; CHI]; 2]);
+        scratch
+            .alpha_non
+            .resize(j_non + 1, [[0.0f32; CHI]; Q_STATES]);
+        scratch
+            .beta_non
+            .resize(j_non + 1, [[0.0f32; CHI]; Q_STATES]);
+        scratch.beta_leg.resize(j_leg + 1, [[0.0f32; CHI]; 2]);
 
         // --- FORWARD PASS ---
         scratch.alpha_leg[0][0] = vec_mat_mul(&self.v_left, &self.lead_leg);
-        scratch.alpha_leg[0][1] = ZERO_VEC;
+        scratch.alpha_leg[0][1] = [0.0f32; CHI];
         let mut log_s = 0.0f64;
 
         for (j, site) in self.leg_sites.iter().enumerate() {
@@ -1074,8 +1086,8 @@ impl R0ContractedChain {
             let a1 = scratch.alpha_leg[j][1];
             let c0 = scratch.leg_c0[j];
             let c1 = scratch.leg_c1[j];
-            let mut n0 = ZERO_VEC;
-            let mut n1 = ZERO_VEC;
+            let mut n0 = [0.0f32; CHI];
+            let mut n1 = [0.0f32; CHI];
             if c0 > 0.0 {
                 vec_mat_mul_add(&a0, &site.m0, c0, &mut n0);
                 vec_mat_mul_add(&a1, &site.m0, c0, &mut n1);
@@ -1085,7 +1097,7 @@ impl R0ContractedChain {
             }
             let sc = max_abs_vec(&n0).max(max_abs_vec(&n1)).max(1e-30);
             let inv = 1.0 / sc;
-            for c in 0..MPS_CHI {
+            for c in 0..CHI {
                 n0[c] *= inv;
                 n1[c] *= inv;
             }
@@ -1094,7 +1106,7 @@ impl R0ContractedChain {
             log_s += f64::from(sc).ln();
         }
 
-        scratch.alpha_non[0] = [ZERO_VEC; Q_STATES];
+        scratch.alpha_non[0] = [[0.0f32; CHI]; Q_STATES];
         scratch.alpha_non[0][0] = vec_mat_mul(&scratch.alpha_leg[j_leg][0], &self.lead_non);
         scratch.alpha_non[0][1] = vec_mat_mul(&scratch.alpha_leg[j_leg][1], &self.lead_non);
 
@@ -1102,7 +1114,7 @@ impl R0ContractedChain {
             let c0 = scratch.non_c0[j];
             let c1 = scratch.non_c1[j];
             let c2 = scratch.non_c2[j];
-            let mut nxt = [ZERO_VEC; Q_STATES];
+            let mut nxt = [[0.0f32; CHI]; Q_STATES];
             let cur = &scratch.alpha_non[j];
             if c0 > 0.0 {
                 for q in 0..Q_STATES {
@@ -1143,15 +1155,15 @@ impl R0ContractedChain {
         let log_z = log_s + z_end.max(1e-300).ln();
 
         // --- BACKWARD PASS ---
-        scratch.beta_non[j_non] = [ZERO_VEC; Q_STATES];
-        scratch.beta_non[j_non][DECK_SIZE] = [1.0; MPS_CHI];
+        scratch.beta_non[j_non] = [[0.0f32; CHI]; Q_STATES];
+        scratch.beta_non[j_non][DECK_SIZE] = [1.0; CHI];
 
         for j in (0..j_non).rev() {
             let site = &self.non_sites[j];
             let c0 = scratch.non_c0[j];
             let c1 = scratch.non_c1[j];
             let c2 = scratch.non_c2[j];
-            let mut prv = [ZERO_VEC; Q_STATES];
+            let mut prv = [[0.0f32; CHI]; Q_STATES];
             let nxt = &scratch.beta_non[j + 1];
             if c0 > 0.0 {
                 for q in 0..Q_STATES {
@@ -1192,8 +1204,8 @@ impl R0ContractedChain {
             let b1 = scratch.beta_leg[j + 1][1];
             let c0 = scratch.leg_c0[j];
             let c1 = scratch.leg_c1[j];
-            let mut p0 = ZERO_VEC;
-            let mut p1 = ZERO_VEC;
+            let mut p0 = [0.0f32; CHI];
+            let mut p1 = [0.0f32; CHI];
             if c0 > 0.0 {
                 vec_mat_mul_add(&b0, &site.m0_t, c0, &mut p0);
                 vec_mat_mul_add(&b1, &site.m0_t, c0, &mut p1);
@@ -1203,7 +1215,7 @@ impl R0ContractedChain {
             }
             let sc = max_abs_vec(&p0).max(max_abs_vec(&p1)).max(1e-30);
             let inv = 1.0 / sc;
-            for c in 0..MPS_CHI {
+            for c in 0..CHI {
                 p0[c] *= inv;
                 p1[c] *= inv;
             }
@@ -1219,7 +1231,7 @@ impl R0ContractedChain {
     pub fn forward_backward(
         &self,
         seen_counts: &[(OfficialId, u8)],
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
     ) -> MpsPosteriorMarginals {
         self.forward_backward_with_legend_forbid(seen_counts, false, scratch)
     }
@@ -1230,7 +1242,7 @@ impl R0ContractedChain {
         &self,
         seen_counts: &[(OfficialId, u8)],
         forbid_unseen_legends: bool,
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
     ) -> MpsPosteriorMarginals {
         let log_z = self.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
         let mut p_copies = vec![[1.0f32, 0.0, 0.0]; self.total_sites];
@@ -1315,7 +1327,7 @@ impl R0ContractedChain {
     /// forward-backward `scratch` state (sorted ascending by `OfficialId` for binary search).
     fn extract_exp_remaining_from_scratch(
         &self,
-        scratch: &MpsSweepScratch,
+        scratch: &MpsSweepScratch<CHI>,
         out_pairs: &mut Vec<(OfficialId, f32)>,
     ) {
         out_pairs.clear();
@@ -1395,7 +1407,7 @@ impl R0ContractedChain {
     pub fn sample_exact_remaining(
         &self,
         seen_counts: &[(OfficialId, u8)],
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
         self.sample_exact_remaining_with_legend_forbid(seen_counts, false, scratch, rng)
@@ -1406,7 +1418,7 @@ impl R0ContractedChain {
         &self,
         seen_counts: &[(OfficialId, u8)],
         forbid_unseen_legends: bool,
-        scratch: &mut MpsSweepScratch,
+        scratch: &mut MpsSweepScratch<CHI>,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
         let _ = self.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
@@ -1416,7 +1428,7 @@ impl R0ContractedChain {
     /// Draw one exact ancestral sample from an already-computed backward table in `scratch`.
     pub fn sample_exact_remaining_from_scratch(
         &self,
-        scratch: &MpsSweepScratch,
+        scratch: &MpsSweepScratch<CHI>,
         rng: &mut MinStdRng,
     ) -> Vec<OfficialId> {
         let mut out = Vec::with_capacity(DECK_SIZE);
@@ -1438,7 +1450,7 @@ impl R0ContractedChain {
                 let w1 = dot_vec(&v1, &scratch.beta_leg[j + 1][1]) * c1;
                 (v1, w1)
             } else {
-                (ZERO_VEC, 0.0)
+                ([0.0f32; CHI], 0.0)
             };
             let tot = (w0 + w1).max(1e-30);
             let u = (rng.next_u32() as f32) / 2_147_483_647.0;
@@ -1467,21 +1479,21 @@ impl R0ContractedChain {
                 let w = dot_vec(&v, &b[cur_q]) * c0;
                 (v, w)
             } else {
-                (ZERO_VEC, 0.0)
+                ([0.0f32; CHI], 0.0)
             };
             let (v1, w1) = if c1 > 0.0 && cur_q < DECK_SIZE {
                 let v = vec_mat_mul(&cur_vec, &site.m1);
                 let w = dot_vec(&v, &b[cur_q + 1]) * c1;
                 (v, w)
             } else {
-                (ZERO_VEC, 0.0)
+                ([0.0f32; CHI], 0.0)
             };
             let (v2, w2) = if c2 > 0.0 && cur_q + 2 <= DECK_SIZE {
                 let v = vec_mat_mul(&cur_vec, &site.m2);
                 let w = dot_vec(&v, &b[cur_q + 2]) * c2;
                 (v, w)
             } else {
-                (ZERO_VEC, 0.0)
+                ([0.0f32; CHI], 0.0)
             };
 
             let tot = (w0 + w1 + w2).max(1e-30);
@@ -1507,17 +1519,101 @@ impl R0ContractedChain {
     }
 }
 
-/// Thread-safe loaded `U1Z2MpsModel` with per-team R0-contracted chain cache.
+/// Runtime-dispatched `U(1) x Z_2` MPS model supporting both `chi = 8` (v1) and `chi = 12` (v2).
+#[derive(Debug)]
+pub enum LoadedMpsModel {
+    Chi8(Box<U1Z2MpsModel<MPS_CHI>>),
+    Chi12(Box<U1Z2MpsModel<MPS_CHI_V2>>),
+}
+
+impl LoadedMpsModel {
+    /// Load an RMPS v1 binary buffer, auto-dispatching `chi = 8` or `chi = 12`.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 12 {
+            return Err("unexpected EOF reading RMPS header".to_string());
+        }
+        if &bytes[0..4] != RMPS_MAGIC {
+            return Err(format!(
+                "invalid RMPS magic: expected {:?}, got {:?}",
+                RMPS_MAGIC,
+                &bytes[0..4]
+            ));
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != RMPS_VERSION {
+            return Err(format!(
+                "unsupported RMPS version {version} (expected {RMPS_VERSION})"
+            ));
+        }
+        let chi = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        match chi {
+            MPS_CHI => Ok(Self::Chi8(Box::new(U1Z2MpsModel::<MPS_CHI>::from_bytes(
+                bytes,
+            )?))),
+            MPS_CHI_V2 => Ok(Self::Chi12(Box::new(
+                U1Z2MpsModel::<MPS_CHI_V2>::from_bytes(bytes)?,
+            ))),
+            other => Err(format!(
+                "unsupported RMPS bond dimension chi={other} (supported: {MPS_CHI}, {MPS_CHI_V2})"
+            )),
+        }
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let bytes = fs::read(path)
+            .map_err(|e| format!("failed to read RMPS file `{}`: {e}", path.display()))?;
+        Self::from_bytes(&bytes)
+    }
+
+    #[inline]
+    pub fn chi(&self) -> usize {
+        match self {
+            Self::Chi8(_) => MPS_CHI,
+            Self::Chi12(_) => MPS_CHI_V2,
+        }
+    }
+
+    #[inline]
+    pub fn precontract_for_team(&self, team_char_ids: [OfficialId; 3]) -> LoadedR0Chain {
+        match self {
+            Self::Chi8(m) => LoadedR0Chain::Chi8(Box::new(m.precontract_for_team(team_char_ids))),
+            Self::Chi12(m) => LoadedR0Chain::Chi12(Box::new(m.precontract_for_team(team_char_ids))),
+        }
+    }
+}
+
+/// Runtime-dispatched Round-0 pre-contracted MPS chain (`chi = 8` or `chi = 12`).
+#[derive(Clone, Debug)]
+pub enum LoadedR0Chain {
+    Chi8(Box<R0ContractedChain<MPS_CHI>>),
+    Chi12(Box<R0ContractedChain<MPS_CHI_V2>>),
+}
+
+impl LoadedR0Chain {
+    #[inline]
+    pub fn num_legal_sites(&self) -> usize {
+        match self {
+            Self::Chi8(c) => c.num_legal_sites(),
+            Self::Chi12(c) => c.num_legal_sites(),
+        }
+    }
+}
+
+/// Thread-safe loaded MPS model (`chi = 8` or `chi = 12`) with per-team R0-contracted chain cache.
 /// Pre-contracts each opponent 3-character team once (Round 0) so per-move inference
 /// performs zero R0 pre-contractions and zero sweep-buffer allocations.
 #[derive(Debug)]
 pub struct CachedMpsPrior {
-    model: U1Z2MpsModel,
-    r0_cache: RwLock<HashMap<[OfficialId; 3], Arc<R0ContractedChain>>>,
+    model: LoadedMpsModel,
+    r0_cache: RwLock<HashMap<[OfficialId; 3], Arc<LoadedR0Chain>>>,
 }
 
 impl CachedMpsPrior {
-    pub fn new(model: U1Z2MpsModel) -> Self {
+    pub fn new(model: U1Z2MpsModel<MPS_CHI>) -> Self {
+        Self::new_loaded(LoadedMpsModel::Chi8(Box::new(model)))
+    }
+
+    pub fn new_loaded(model: LoadedMpsModel) -> Self {
         Self {
             model,
             r0_cache: RwLock::new(HashMap::new()),
@@ -1525,12 +1621,12 @@ impl CachedMpsPrior {
     }
 
     #[inline]
-    pub fn model(&self) -> &U1Z2MpsModel {
+    pub fn model(&self) -> &LoadedMpsModel {
         &self.model
     }
 
     /// Look up or pre-contract the Round-0 legal chain for `team_char_ids` (order-invariant).
-    pub fn get_or_precontract(&self, mut team_char_ids: [OfficialId; 3]) -> Arc<R0ContractedChain> {
+    pub fn get_or_precontract(&self, mut team_char_ids: [OfficialId; 3]) -> Arc<LoadedR0Chain> {
         team_char_ids.sort_unstable();
         if let Ok(guard) = self.r0_cache.read()
             && let Some(chain) = guard.get(&team_char_ids)
@@ -1548,46 +1644,83 @@ impl CachedMpsPrior {
     }
 }
 
-thread_local! {
-    static TLS_MPS_SCRATCH: RefCell<MpsSweepScratch> = RefCell::new(MpsSweepScratch::default());
+#[derive(Default)]
+struct TlsMpsScratchPair {
+    chi8: MpsSweepScratch<MPS_CHI>,
+    chi12: MpsSweepScratch<MPS_CHI_V2>,
 }
 
-fn ensure_tls_sweep(
-    chain: &Arc<R0ContractedChain>,
+thread_local! {
+    static TLS_MPS_SCRATCH: RefCell<TlsMpsScratchPair> = RefCell::new(TlsMpsScratchPair::default());
+}
+
+fn ensure_tls_sweep_loaded(
+    chain: &Arc<LoadedR0Chain>,
     seen_counts: &[(OfficialId, u8)],
     forbid_unseen_legends: bool,
-    scratch: &mut MpsSweepScratch,
+    pair: &mut TlsMpsScratchPair,
 ) -> f64 {
-    let hit = scratch
-        .cached_chain
-        .as_ref()
-        .is_some_and(|c| Arc::ptr_eq(c, chain))
-        && scratch.cached_forbid_legends == forbid_unseen_legends
-        && scratch.cached_seen.as_slice() == seen_counts;
-    if hit {
-        return scratch.cached_log_z;
+    match chain.as_ref() {
+        LoadedR0Chain::Chi8(c) => {
+            let sc = &mut pair.chi8;
+            let hit = sc
+                .cached_chain
+                .as_ref()
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(chain)))
+                && sc.cached_forbid_legends == forbid_unseen_legends
+                && sc.cached_seen.as_slice() == seen_counts;
+            if hit {
+                return sc.cached_log_z;
+            }
+            let log_z = c.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, sc);
+            sc.cached_chain = Some(Arc::downgrade(chain));
+            sc.cached_seen.clear();
+            sc.cached_seen.extend_from_slice(seen_counts);
+            sc.cached_forbid_legends = forbid_unseen_legends;
+            sc.cached_log_z = log_z;
+            log_z
+        }
+        LoadedR0Chain::Chi12(c) => {
+            let sc = &mut pair.chi12;
+            let hit = sc
+                .cached_chain
+                .as_ref()
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(chain)))
+                && sc.cached_forbid_legends == forbid_unseen_legends
+                && sc.cached_seen.as_slice() == seen_counts;
+            if hit {
+                return sc.cached_log_z;
+            }
+            let log_z = c.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, sc);
+            sc.cached_chain = Some(Arc::downgrade(chain));
+            sc.cached_seen.clear();
+            sc.cached_seen.extend_from_slice(seen_counts);
+            sc.cached_forbid_legends = forbid_unseen_legends;
+            sc.cached_log_z = log_z;
+            log_z
+        }
     }
-    let log_z = chain.run_forward_and_backward_ex(seen_counts, forbid_unseen_legends, scratch);
-    scratch.cached_chain = Some(Arc::clone(chain));
-    scratch.cached_seen.clear();
-    scratch.cached_seen.extend_from_slice(seen_counts);
-    scratch.cached_forbid_legends = forbid_unseen_legends;
-    scratch.cached_log_z = log_z;
-    log_z
 }
 
 /// Run forward-backward on the thread-local zero-alloc `MpsSweepScratch` (also warming the
 /// backward table for subsequent [`sample_exact_remaining_cached`] calls on the same root state).
 pub fn forward_backward_exp_remaining_cached(
-    chain: &Arc<R0ContractedChain>,
+    chain: &Arc<LoadedR0Chain>,
     seen_counts: &[(OfficialId, u8)],
     forbid_unseen_legends: bool,
 ) -> (Vec<(OfficialId, f32)>, f64) {
     TLS_MPS_SCRATCH.with(|cell| {
-        let mut scratch = cell.borrow_mut();
-        let log_z = ensure_tls_sweep(chain, seen_counts, forbid_unseen_legends, &mut scratch);
+        let mut pair = cell.borrow_mut();
+        let log_z = ensure_tls_sweep_loaded(chain, seen_counts, forbid_unseen_legends, &mut pair);
         let mut pairs = Vec::with_capacity(chain.num_legal_sites());
-        chain.extract_exp_remaining_from_scratch(&scratch, &mut pairs);
+        match chain.as_ref() {
+            LoadedR0Chain::Chi8(c) => {
+                c.extract_exp_remaining_from_scratch(&pair.chi8, &mut pairs);
+            }
+            LoadedR0Chain::Chi12(c) => {
+                c.extract_exp_remaining_from_scratch(&pair.chi12, &mut pairs);
+            }
+        }
         (pairs, log_z)
     })
 }
@@ -1595,15 +1728,18 @@ pub fn forward_backward_exp_remaining_cached(
 /// Draw one exact ancestral sample reusing the thread-local cached backward sweep when
 /// `(chain, seen_counts, forbid_unseen_legends)` matches the last root sweep.
 pub fn sample_exact_remaining_cached(
-    chain: &Arc<R0ContractedChain>,
+    chain: &Arc<LoadedR0Chain>,
     seen_counts: &[(OfficialId, u8)],
     forbid_unseen_legends: bool,
     rng: &mut MinStdRng,
 ) -> Vec<OfficialId> {
     TLS_MPS_SCRATCH.with(|cell| {
-        let mut scratch = cell.borrow_mut();
-        let _ = ensure_tls_sweep(chain, seen_counts, forbid_unseen_legends, &mut scratch);
-        chain.sample_exact_remaining_from_scratch(&scratch, rng)
+        let mut pair = cell.borrow_mut();
+        let _ = ensure_tls_sweep_loaded(chain, seen_counts, forbid_unseen_legends, &mut pair);
+        match chain.as_ref() {
+            LoadedR0Chain::Chi8(c) => c.sample_exact_remaining_from_scratch(&pair.chi8, rng),
+            LoadedR0Chain::Chi12(c) => c.sample_exact_remaining_from_scratch(&pair.chi12, rng),
+        }
     })
 }
 
@@ -1625,23 +1761,16 @@ pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> 
         Some(p) => PathBuf::from(p),
         None => resolve_default_mps_prior_path()?,
     };
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(cached) = guard.get(&resolved)
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some(entry) = guard.get(&resolved)
     {
-        return cached.clone();
+        return entry.clone();
     }
-    let loaded = match U1Z2MpsModel::from_file(&resolved) {
-        Ok(model) => Some(Arc::new(CachedMpsPrior::new(model))),
-        Err(err) => {
-            eprintln!(
-                "[retaim-search] warning: failed to load MPS prior `{}`: {err}",
-                resolved.display()
-            );
-            None
-        }
-    };
-    if let Ok(mut guard) = cache.lock() {
+    let loaded = LoadedMpsModel::from_file(&resolved)
+        .ok()
+        .map(|m| Arc::new(CachedMpsPrior::new_loaded(m)));
+    if let Ok(mut guard) = map.lock() {
         let entry = guard.entry(resolved).or_insert_with(|| loaded.clone());
         return entry.clone();
     }
@@ -1660,16 +1789,16 @@ pub fn hybrid_bayes_weight(n_exact_templates: u16, log_ev_opp: f32, exact_team_b
 }
 
 #[inline(always)]
-fn dot_vec(a: &BondVec, b: &BondVec) -> f32 {
+fn dot_vec<const CHI: usize>(a: &[f32; CHI], b: &[f32; CHI]) -> f32 {
     let mut s = 0.0f32;
-    for i in 0..MPS_CHI {
+    for i in 0..CHI {
         s += a[i] * b[i];
     }
     s
 }
 
 #[inline(always)]
-fn normalize_vec(mut v: BondVec) -> BondVec {
+fn normalize_vec<const CHI: usize>(mut v: [f32; CHI]) -> [f32; CHI] {
     let m = max_abs_vec(&v).max(1e-30);
     let inv = 1.0 / m;
     for x in &mut v {
@@ -1693,9 +1822,9 @@ mod tests {
         let mut sites = Vec::with_capacity(total);
         for k in 0..total {
             let is_legend = k < n_legend;
-            let mut w0 = ZERO_MAT;
-            let mut w1 = ZERO_MAT;
-            let mut w2 = ZERO_MAT;
+            let mut w0 = [[0.0f32; MPS_CHI]; MPS_CHI];
+            let mut w1 = [[0.0f32; MPS_CHI]; MPS_CHI];
+            let mut w2 = [[0.0f32; MPS_CHI]; MPS_CHI];
             for r in 0..MPS_CHI {
                 let mut row_sum = 0.0f32;
                 for c in 0..MPS_CHI {
@@ -2019,8 +2148,8 @@ mod tests {
         // Corrupt magic / truncated buffer must fail cleanly.
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
-        assert!(U1Z2MpsModel::from_bytes(&bad_magic).is_err());
-        assert!(U1Z2MpsModel::from_bytes(&bytes[..bytes.len() - 4]).is_err());
+        assert!(U1Z2MpsModel::<MPS_CHI>::from_bytes(&bad_magic).is_err());
+        assert!(U1Z2MpsModel::<MPS_CHI>::from_bytes(&bytes[..bytes.len() - 4]).is_err());
 
         // Team conditioning must be permutation-invariant and produce valid simplex v_left & positive u1/u2.
         let team_a = [
@@ -2055,10 +2184,12 @@ mod tests {
             Arc::ptr_eq(&chain1, &chain2),
             "permuted team must hit R0 cache"
         );
-
+        let LoadedR0Chain::Chi8(ref c1_inner) = *chain1 else {
+            panic!("expected Chi8");
+        };
         let seen = [
-            (chain1.non_sites[0].official_id, 1u8),
-            (chain1.non_sites[1].official_id, 2u8),
+            (c1_inner.non_sites[0].official_id, 1u8),
+            (c1_inner.non_sites[1].official_id, 2u8),
         ];
         let (exp_rem_open, lz_open) = forward_backward_exp_remaining_cached(&chain1, &seen, false);
         assert!(lz_open.is_finite());
@@ -2075,7 +2206,7 @@ mod tests {
             (sum_noleg - 27.0).abs() < 1e-3,
             "expected U(1) remaining sum 27.0 with forbid_legends, got {sum_noleg}"
         );
-        for site in &chain1.leg_sites {
+        for site in &c1_inner.leg_sites {
             let p = exp_rem_noleg
                 .binary_search_by_key(&site.official_id, |&(id, _)| id)
                 .map_or(0.0, |i| exp_rem_noleg[i].1);
@@ -2090,7 +2221,7 @@ mod tests {
             let sample = sample_exact_remaining_cached(&chain1, &seen, true, &mut rng);
             assert_eq!(sample.len(), 27);
             for &oid in &sample {
-                let is_leg = chain1.leg_sites.iter().any(|s| s.official_id == oid);
+                let is_leg = c1_inner.leg_sites.iter().any(|s| s.official_id == oid);
                 assert!(
                     !is_leg,
                     "sampled legend {oid} when forbid_unseen_legends=true"
@@ -2107,10 +2238,16 @@ mod tests {
         let team = [1101u32, 1105, 1202];
         let seen = [(211011u32, 2u8), (212021, 1), (312004, 2)];
 
-        let (vl_rust, _u1, _u2) = cached.model().encode_team(team);
+        let LoadedMpsModel::Chi8(ref mdl8) = *cached.model() else {
+            panic!("expected Chi8");
+        };
+        let (vl_rust, _u1, _u2) = mdl8.encode_team(team);
         let chain = cached.get_or_precontract(team);
+        let LoadedR0Chain::Chi8(ref c_inner) = *chain else {
+            panic!("expected Chi8");
+        };
         let mut scratch = MpsSweepScratch::default();
-        let marg = chain.forward_backward(&seen, &mut scratch);
+        let marg = c_inner.forward_backward(&seen, &mut scratch);
 
         let py_vl: [f32; MPS_CHI] = [
             0.462_108_88,
@@ -2139,8 +2276,7 @@ mod tests {
         let log_z_diff = (marg.log_z - py_log_z).abs();
         let sum_rem: f32 = marg.exp_remaining.iter().sum();
 
-        let mut indexed: Vec<(OfficialId, f32)> = cached
-            .model()
+        let mut indexed: Vec<(OfficialId, f32)> = mdl8
             .sites
             .iter()
             .enumerate()
@@ -2169,5 +2305,150 @@ mod tests {
         assert!(log_z_diff < 1e-4, "log_z diff {log_z_diff}");
         assert!((sum_rem - 25.0).abs() < 1e-3, "sum_rem {sum_rem}");
         assert!(max_top5_diff < 1e-4, "top5 diff {max_top5_diff}");
+    }
+
+    #[test]
+    fn chi12_loaded_model_roundtrip_and_cached_sampling_enforce_constraints() {
+        let mut rng = MinStdRng::new(20261225);
+        let next_f = |r: &mut MinStdRng| -> f32 { (r.next_u32() as f32) / 2_147_483_647.0 };
+        let n_leg = 4usize;
+        let n_non = 40usize;
+        let total = n_leg + n_non;
+        let mut sites = Vec::with_capacity(total);
+        for k in 0..total {
+            let is_legend = k < n_leg;
+            let mut w0 = [[0.0f32; MPS_CHI_V2]; MPS_CHI_V2];
+            let mut w1 = [[0.0f32; MPS_CHI_V2]; MPS_CHI_V2];
+            let mut w2 = [[0.0f32; MPS_CHI_V2]; MPS_CHI_V2];
+            for r in 0..MPS_CHI_V2 {
+                let mut rs = 0.0f32;
+                for c in 0..MPS_CHI_V2 {
+                    let v = if r == c { 1.0 } else { 0.04 * next_f(&mut rng) };
+                    w0[r][c] = v;
+                    rs += v;
+                    w1[r][c] = if r == c { 0.7 } else { 0.06 * next_f(&mut rng) };
+                    w2[r][c] = if is_legend {
+                        0.0
+                    } else if r == c {
+                        0.5
+                    } else {
+                        0.05 * next_f(&mut rng)
+                    };
+                }
+                for v in &mut w0[r] {
+                    *v /= rs;
+                }
+            }
+            sites.push(MpsSiteCore::<MPS_CHI_V2> {
+                official_id: 300_000 + k as u32,
+                max_copies: if is_legend { 1 } else { 2 },
+                is_legend,
+                w0,
+                w1,
+                w2,
+            });
+        }
+        let m12 = U1Z2MpsModel::<MPS_CHI_V2> {
+            sites,
+            n_legend_sites: n_leg,
+            team_encoder: None,
+        };
+        let chain12 = Arc::new(LoadedR0Chain::Chi12(Box::new(m12.precontract_r0(
+            [1.0 / (MPS_CHI_V2 as f32); MPS_CHI_V2],
+            &vec![true; total],
+            &vec![1.0; total],
+            &vec![1.0; total],
+        ))));
+        let seen = [(300_004u32, 1u8), (300_005, 2)];
+        let (exp_rem, lz) = forward_backward_exp_remaining_cached(&chain12, &seen, true);
+        assert!(lz.is_finite());
+        let sum_rem: f32 = exp_rem.iter().map(|&(_, v)| v).sum();
+        assert!((sum_rem - 27.0).abs() < 1e-3, "sum_rem={sum_rem}");
+        let sample = sample_exact_remaining_cached(&chain12, &seen, true, &mut rng);
+        assert_eq!(sample.len(), 27);
+        assert!(sample.iter().all(|&oid| oid >= 300_004));
+        let mut bad = Vec::new();
+        bad.extend_from_slice(RMPS_MAGIC);
+        bad.extend_from_slice(&RMPS_VERSION.to_le_bytes());
+        bad.extend_from_slice(&7u32.to_le_bytes());
+        assert!(LoadedMpsModel::from_bytes(&bad).is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_exported_rmps_v2_golden_parity() {
+        let cached = load_cached_mps_prior(Some("../../runs/mps_prior_v2.bin"))
+            .or_else(|| load_cached_mps_prior(Some("runs/mps_prior_v2.bin")))
+            .expect("runs/mps_prior_v2.bin must exist for v2 golden parity check");
+        let team = [1101u32, 1105, 1202];
+        let seen = [(211011u32, 2u8), (212021, 1), (312004, 2)];
+
+        let LoadedMpsModel::Chi8(ref mdl8) = *cached.model() else {
+            panic!("expected Chi8");
+        };
+        let (vl_rust, _u1, _u2) = mdl8.encode_team(team);
+        let chain = cached.get_or_precontract(team);
+        let LoadedR0Chain::Chi8(ref c_inner) = *chain else {
+            panic!("expected Chi8");
+        };
+        let mut scratch = MpsSweepScratch::default();
+        let marg = c_inner.forward_backward(&seen, &mut scratch);
+
+        let py_vl: [f32; MPS_CHI] = [
+            0.488_695_1,
+            0.101_452_94,
+            0.013_431_985,
+            0.005_284_548,
+            0.037_012_59,
+            0.289_318_77,
+            0.006_907_504,
+            0.057_896_61,
+        ];
+        let py_log_z = 31.891_695_338_953_88_f64;
+        let py_top5: [(OfficialId, f32); 5] = [
+            (331102, 1.601_798_9),
+            (331101, 1.587_138),
+            (332004, 1.205_089_2),
+            (332006, 0.891_027_3),
+            (333003, 0.767_518_5),
+        ];
+
+        let max_vl_diff = vl_rust
+            .iter()
+            .zip(py_vl.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let log_z_diff = (marg.log_z - py_log_z).abs();
+        let sum_rem: f32 = marg.exp_remaining.iter().sum();
+
+        let mut indexed: Vec<(OfficialId, f32)> = mdl8
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (s.official_id, marg.exp_remaining[k]))
+            .collect();
+        indexed.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut max_top5_diff = 0.0f32;
+        for (i, &(py_oid, py_val)) in py_top5.iter().enumerate() {
+            let (rs_oid, rs_val) = indexed[i];
+            assert_eq!(rs_oid, py_oid, "v2 top5 rank {i} oid mismatch");
+            let d = (rs_val - py_val).abs();
+            if d > max_top5_diff {
+                max_top5_diff = d;
+            }
+        }
+        println!(
+            "=== RMPS V2 GOLDEN PARITY (Python vs Rust) ===\n\
+             max_v_left_diff = {max_vl_diff:.3e}\n\
+             log_z_diff      = {log_z_diff:.3e} (rust={:.6}, py={py_log_z:.6})\n\
+             sum_exp_rem     = {sum_rem:.6}\n\
+             max_top5_diff   = {max_top5_diff:.3e}",
+            marg.log_z,
+        );
+        assert!(max_vl_diff < 1e-4, "v2 v_left diff {max_vl_diff}");
+        assert!(log_z_diff < 1e-4, "v2 log_z diff {log_z_diff}");
+        assert!((sum_rem - 25.0).abs() < 1e-3, "v2 sum_rem {sum_rem}");
+        assert!(max_top5_diff < 1e-4, "v2 top5 diff {max_top5_diff}");
     }
 }
