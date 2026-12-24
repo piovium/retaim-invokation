@@ -17,9 +17,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::deck_pool::verify_deck_parts;
+use retaim_core::deck_pool::{DeckPool, is_obtainable_action_card, verify_deck_parts};
+use retaim_core::generated_share_ids::official_to_share_id;
 use retaim_core::share_code::{contains_block_word, decode_share_code, encode_share_code};
+use retaim_core::v2::types::tag_bit;
 use serde_json::Value;
+
+pub(crate) const COVERAGE_MIN_SHARE: f64 = 0.005;
 
 const PLAYER_TRIO_CAP: f64 = 6.0;
 const EB_PRIOR_GAMES: f64 = 8.0;
@@ -857,7 +861,141 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
             println!("  oid={oid} | n={cnt:>4} | E[dV]={mean_dv:+.4}");
         }
     }
+    for rel in ["decks/universal_v6.toml", "runs/live_meta_overlay.toml"] {
+        let p = root.join(rel);
+        if p.is_file() {
+            print_coverage_alarm(rel, &p, COVERAGE_MIN_SHARE);
+        }
+    }
     Ok(())
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CoverageAlarm {
+    pub total_decks: usize,
+    pub total_chars: usize,
+    pub total_blessings: usize,
+    pub total_actions: usize,
+    pub starved_chars: Vec<(u32, usize)>,
+    pub starved_blessings: Vec<(u32, usize)>,
+    pub starved_actions: Vec<(u32, usize)>,
+}
+
+/// Compute obtainable Characters, Blessings, and Action Cards appearing in strictly fewer than
+/// `min_share` fraction of decks in `pool` (presence-based per deck).
+pub(crate) fn compute_coverage_alarm(pool: &DeckPool, min_share: f64) -> CoverageAlarm {
+    let total_decks = pool.decks.len();
+    let mut char_decks: HashMap<u32, usize> = HashMap::new();
+    let mut card_decks: HashMap<u32, usize> = HashMap::new();
+    let mut seen_cards: HashSet<u32> = HashSet::with_capacity(30);
+    for d in &pool.decks {
+        for &cid in &d.characters {
+            *char_decks.entry(cid).or_insert(0) += 1;
+        }
+        seen_cards.clear();
+        for &cid in &d.cards {
+            if seen_cards.insert(cid) {
+                *card_decks.entry(cid).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut out = CoverageAlarm {
+        total_decks,
+        ..CoverageAlarm::default()
+    };
+    let is_starved = |cnt: usize| -> bool {
+        if total_decks == 0 {
+            return true;
+        }
+        (cnt as f64) / (total_decks as f64) < min_share
+    };
+
+    for ch in REGISTRY_V2.characters {
+        let oid = ch.official_id;
+        if oid == 0 || official_to_share_id(oid).is_none() {
+            continue;
+        }
+        out.total_chars += 1;
+        let cnt = char_decks.get(&oid).copied().unwrap_or(0);
+        if is_starved(cnt) {
+            out.starved_chars.push((oid, cnt));
+        }
+    }
+    for ed in REGISTRY_V2.entities {
+        let oid = ed.official_id;
+        if oid == 0 || !is_obtainable_action_card(ed) {
+            continue;
+        }
+        let cnt = card_decks.get(&oid).copied().unwrap_or(0);
+        if (ed.tags & tag_bit::BLESSING) != 0 {
+            out.total_blessings += 1;
+            if is_starved(cnt) {
+                out.starved_blessings.push((oid, cnt));
+            }
+        } else {
+            out.total_actions += 1;
+            if is_starved(cnt) {
+                out.starved_actions.push((oid, cnt));
+            }
+        }
+    }
+    let sort_fn = |v: &mut Vec<(u32, usize)>| v.sort_by_key(|&(oid, cnt)| (cnt, oid));
+    sort_fn(&mut out.starved_chars);
+    sort_fn(&mut out.starved_blessings);
+    sort_fn(&mut out.starved_actions);
+    out
+}
+
+fn fmt_sample(items: &[(u32, usize)], limit: usize) -> String {
+    if items.is_empty() {
+        return "none".to_string();
+    }
+    let mut parts: Vec<String> = items
+        .iter()
+        .take(limit)
+        .map(|(oid, cnt)| format!("{oid}:{cnt}"))
+        .collect();
+    if items.len() > limit {
+        parts.push(format!("...+{}", items.len() - limit));
+    }
+    parts.join(", ")
+}
+
+pub(crate) fn print_coverage_alarm_for_pool(label: &str, pool: &DeckPool, min_share: f64) {
+    let alarm = compute_coverage_alarm(pool, min_share);
+    let pct = min_share * 100.0;
+    let zero_chars = alarm.starved_chars.iter().filter(|&&(_, c)| c == 0).count();
+    let zero_bless = alarm
+        .starved_blessings
+        .iter()
+        .filter(|&&(_, c)| c == 0)
+        .count();
+    let zero_acts = alarm
+        .starved_actions
+        .iter()
+        .filter(|&&(_, c)| c == 0)
+        .count();
+    println!(
+        "[coverage-alarm] {label} ({} decks, <{pct:.1}%): chars={}/{} (0-cov={zero_chars}) [{}] | blessings={}/{} (0-cov={zero_bless}) [{}] | actions={}/{} (0-cov={zero_acts}) [{}]",
+        alarm.total_decks,
+        alarm.starved_chars.len(),
+        alarm.total_chars,
+        fmt_sample(&alarm.starved_chars, 6),
+        alarm.starved_blessings.len(),
+        alarm.total_blessings,
+        fmt_sample(&alarm.starved_blessings, 6),
+        alarm.starved_actions.len(),
+        alarm.total_actions,
+        fmt_sample(&alarm.starved_actions, 8),
+    );
+}
+
+pub(crate) fn print_coverage_alarm(label: &str, path: &Path, min_share: f64) {
+    match DeckPool::from_file(&REGISTRY_V2, path) {
+        Ok(pool) => print_coverage_alarm_for_pool(label, &pool, min_share),
+        Err(e) => eprintln!("[coverage-alarm] WARNING: failed to load {label}: {e}"),
+    }
 }
 
 #[cfg(test)]
@@ -1232,5 +1370,20 @@ mod tests {
             assert_eq!(kept.len(), 1);
             assert_eq!(drop_i, 0);
         }
+    }
+
+    #[test]
+    fn coverage_alarm_flags_zero_and_starved_obtainables() {
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let alarm = compute_coverage_alarm(&pool, COVERAGE_MIN_SHARE);
+        assert_eq!(alarm.total_decks, pool.decks.len());
+        assert!(alarm.total_chars >= 100);
+        assert!(alarm.total_blessings >= 2);
+        assert!(alarm.total_actions >= 200);
+        // A small 20-deck pool leaves most obtainable chars and action cards at 0 coverage.
+        assert!(!alarm.starved_chars.is_empty());
+        assert!(!alarm.starved_actions.is_empty());
+        assert!(alarm.starved_chars.iter().any(|&(_, c)| c == 0));
     }
 }

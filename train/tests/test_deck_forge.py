@@ -336,6 +336,9 @@ class TestDeckForge(unittest.TestCase):
         self.assertGreaterEqual(st_clamp["ci_95_pp"][0], -100.0)
 
         # Heavy Blessing weight (331004) must still produce strict-legal seeds with <= 1 Blessing.
+        _, blessing_raw = native.singleton_card_ids()
+        blessing_ids = {int(c) for c in blessing_raw}
+        self.assertGreaterEqual(len(blessing_ids), 2)
         blessing_pool = sorted(set(df.build_candidate_cards((1101, 1201, 1401), all_legal=False)) | {331004, 331005})
         heavy_weights = {c: (100.0 if c in (331004, 331005) else 1.0) for c in blessing_pool}
         b_seeds = df.generate_from_scratch_seeds(
@@ -345,8 +348,29 @@ class TestDeckForge(unittest.TestCase):
         for sc in b_seeds:
             ch_s, ca_s = native.decode_share_code_full(sc)
             native.encode_share_code_strict(list(ch_s), list(ca_s))
-            blessing_cnt = sum(1 for c in ca_s if 331_004 <= int(c) <= 331_014)
+            blessing_cnt = sum(1 for c in ca_s if int(c) in blessing_ids)
             self.assertLessEqual(blessing_cnt, 1)
+
+        # Day-0 card weight floor is opt-in (default 0.0) and can be scoped to `day0_ids`.
+        day0_cid = 999999
+        junk_cid = 999998
+        w_default = df.build_card_weights(
+            [day0_cid, junk_cid, 332004], [REPO_ROOT / "decks" / "meta.toml"], smoothing=0.25
+        )
+        self.assertEqual(w_default[day0_cid], 0.25)
+        self.assertEqual(w_default[junk_cid], 0.25)
+        self.assertGreater(w_default[332004], 1.0)
+        w_scoped = df.build_card_weights(
+            [day0_cid, junk_cid],
+            [REPO_ROOT / "decks" / "meta.toml"],
+            smoothing=0.25,
+            day0_floor=1.0,
+            day0_ids={day0_cid},
+        )
+        self.assertEqual(w_scoped[day0_cid], 1.0)
+        self.assertEqual(w_scoped[junk_cid], 0.25)
+        with self.assertRaises(ValueError):
+            df.build_card_weights([day0_cid], day0_floor=-0.1)
 
         # Stage-2 fresh-seed holdout gate: reject Winner's-Curse mirage, accept confirmed swap.
         mirage = [

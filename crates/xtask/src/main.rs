@@ -88,6 +88,7 @@ fn main() -> ExitCode {
 /// Validate every deck in `decks/{meta,classic,community,focus_linnea,universal,universal_v6,v6_curriculum}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
+    let mut univ_v6_pool: Option<DeckPool> = None;
 
     for rel in [
         "decks/meta.toml",
@@ -126,9 +127,27 @@ fn check_decks(root: &Path) -> Result<(), String> {
         }
         println!("[check-decks] OK {rel} ({} decks verified)", pool.len());
         total_checked += pool.len();
+        if rel == "decks/universal_v6.toml" {
+            univ_v6_pool = Some(pool);
+        }
     }
 
     println!("[check-decks] OK total {total_checked} TOML decks verified against REGISTRY_V2");
+    if let Some(ref pool) = univ_v6_pool {
+        ingest_live::print_coverage_alarm_for_pool(
+            "decks/universal_v6.toml",
+            pool,
+            ingest_live::COVERAGE_MIN_SHARE,
+        );
+    }
+    let overlay_p = root.join("runs/live_meta_overlay.toml");
+    if overlay_p.is_file() {
+        ingest_live::print_coverage_alarm(
+            "runs/live_meta_overlay.toml",
+            &overlay_p,
+            ingest_live::COVERAGE_MIN_SHARE,
+        );
+    }
     Ok(())
 }
 

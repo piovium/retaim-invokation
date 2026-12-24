@@ -1018,8 +1018,19 @@ pub fn mutate_deck(
     let mut cards = base_deck.cards;
 
     let mut counts: HashMap<OfficialId, usize> = HashMap::with_capacity(30);
+    let mut total_legends = 0usize;
+    let mut total_blessings = 0usize;
     for &cid in &cards {
         *counts.entry(cid).or_insert(0) += 1;
+        if let Some(idx) = reg.find_entity(cid) {
+            let tags = reg.entities[idx as usize].tags;
+            if (tags & tag_bit::LEGEND) != 0 {
+                total_legends += 1;
+            }
+            if (tags & tag_bit::BLESSING) != 0 {
+                total_blessings += 1;
+            }
+        }
     }
 
     let legal_cards: Vec<&EntityDefV2> = reg
@@ -1044,6 +1055,8 @@ pub fn mutate_deck(
         let old_ed = &reg.entities[old_idx as usize];
         let old_cat = classify_card(old_ed);
         let old_cost = i32::from(entity_base_dice_cost(reg, old_ed));
+        let old_is_legend = (old_ed.tags & tag_bit::LEGEND) != 0;
+        let old_is_blessing = (old_ed.tags & tag_bit::BLESSING) != 0;
 
         let can_pick = |ed: &EntityDefV2, counts: &HashMap<OfficialId, usize>| -> bool {
             if ed.official_id == old_id {
@@ -1052,6 +1065,14 @@ pub fn mutate_deck(
             if matches!(classify_card(ed), CardCategory::Weapon)
                 && (ed.tags & team.weapon_mask) == 0
             {
+                return false;
+            }
+            let ed_is_legend = (ed.tags & tag_bit::LEGEND) != 0;
+            if ed_is_legend && total_legends.saturating_sub(usize::from(old_is_legend)) >= 1 {
+                return false;
+            }
+            let ed_is_blessing = (ed.tags & tag_bit::BLESSING) != 0;
+            if ed_is_blessing && total_blessings.saturating_sub(usize::from(old_is_blessing)) >= 1 {
                 return false;
             }
             let cur = counts.get(&ed.official_id).copied().unwrap_or(0);
@@ -1093,7 +1114,22 @@ pub fn mutate_deck(
         if let Some(cnt) = counts.get_mut(&old_id) {
             *cnt = cnt.saturating_sub(1);
         }
+        if old_is_legend {
+            total_legends = total_legends.saturating_sub(1);
+        }
+        if old_is_blessing {
+            total_blessings = total_blessings.saturating_sub(1);
+        }
         *counts.entry(new_id).or_insert(0) += 1;
+        if let Some(new_idx) = reg.find_entity(new_id) {
+            let tags = reg.entities[new_idx as usize].tags;
+            if (tags & tag_bit::LEGEND) != 0 {
+                total_legends += 1;
+            }
+            if (tags & tag_bit::BLESSING) != 0 {
+                total_blessings += 1;
+            }
+        }
         cards[slot] = new_id;
         swaps_done += 1;
     }
@@ -1260,6 +1296,59 @@ mod tests {
                 ),
                 "deck with multiple distinct blessings must fail verify_deck_strict"
             );
+        }
+    }
+
+    #[test]
+    fn mutate_deck_enforces_global_singleton_legend_and_blessing_caps() {
+        let pool = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let mut rng = MinStdRng::new(2026_1224);
+        for d in &pool.decks {
+            if verify_deck_strict(&REGISTRY_V2, &d.characters, &d.cards).is_err() {
+                continue;
+            }
+            for _ in 0..8 {
+                let mut cur = d.clone();
+                for _ in 0..5 {
+                    cur = mutate_deck(&REGISTRY_V2, &cur, &mut rng);
+                    verify_deck_strict(&REGISTRY_V2, &cur.characters, &cur.cards).unwrap_or_else(
+                        |e| {
+                            panic!(
+                                "mutate_deck violated global singleton cap on `{}`: {e}",
+                                d.name
+                            )
+                        },
+                    );
+                }
+            }
+        }
+        // Server-legal multi-legend base decks must never exceed their initial legend count.
+        let count_legends = |cards: &[OfficialId]| -> usize {
+            cards
+                .iter()
+                .filter(|&&c| {
+                    REGISTRY_V2.find_entity(c).is_some_and(|i| {
+                        (REGISTRY_V2.entities[i as usize].tags & tag_bit::LEGEND) != 0
+                    })
+                })
+                .count()
+        };
+        for d in &pool.decks {
+            let base_l = count_legends(&d.cards);
+            if base_l > 1 {
+                let mut cur = d.clone();
+                for _ in 0..8 {
+                    let prev_l = count_legends(&cur.cards);
+                    cur = mutate_deck(&REGISTRY_V2, &cur, &mut rng);
+                    let next_l = count_legends(&cur.cards);
+                    assert!(
+                        next_l <= prev_l.max(1),
+                        "mutate_deck increased legend count on `{}` ({prev_l} -> {next_l})",
+                        d.name
+                    );
+                }
+            }
         }
     }
 }

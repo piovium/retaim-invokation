@@ -169,8 +169,19 @@ def build_card_weights(
     weight_pools: list[Path] | None = None,
     *,
     smoothing: float = 0.25,
+    day0_floor: float = 0.0,
+    day0_ids: set[int] | None = None,
 ) -> dict[int, float]:
-    """Estimate smooth sampling weights for `candidate_pool` from deck pools."""
+    """Estimate smooth sampling weights for `candidate_pool` from deck pools.
+
+    By default (`day0_floor=0.0`), weights are strictly `count + smoothing` so `--all-legal`
+    never inflates hundreds of unplayable `count == 0` cards. Pass `day0_floor > 0` (optionally
+    scoped to `day0_ids`) to give Day-0 / newly released unseen cards a sampling floor.
+    """
+    if smoothing < 0.0:
+        raise ValueError(f"smoothing must be >= 0, got {smoothing}")
+    if day0_floor < 0.0:
+        raise ValueError(f"day0_floor must be >= 0, got {day0_floor}")
     from retaim_train import _retaim_native as native
 
     pool_set = {int(c) for c in candidate_pool}
@@ -191,7 +202,15 @@ def build_card_weights(
                     ci = int(cid)
                     if ci in pool_set:
                         counts[ci] += 1
-    return {int(c): float(counts.get(int(c), 0)) + smoothing for c in candidate_pool}
+    out: dict[int, float] = {}
+    for c in candidate_pool:
+        ci = int(c)
+        cnt = counts.get(ci, 0)
+        w = float(cnt) + smoothing
+        if day0_floor > 0.0 and cnt == 0 and (day0_ids is None or ci in day0_ids):
+            w = max(w, day0_floor)
+        out[ci] = w
+    return out
 
 
 def generate_swap_candidates(
@@ -303,22 +322,27 @@ def generate_from_scratch_seeds(
         ws = [weights_map[c] for c in items]
         return rng.choices(items, weights=ws, k=1)[0]
 
+    # Hoist REGISTRY_V2 singleton Legend/Blessing tag-bit lookups and buckets outside retry loop.
+    # Final legality is always verified by `encode_share_code_strict`.
+    legend_raw, blessing_raw = native.singleton_card_ids()
+    legend_ids = {int(c) for c in legend_raw}
+    blessing_ids = {int(c) for c in blessing_raw}
+    talents = [c for c in pool if 200_000 <= c < 300_000]
+    legends = [c for c in pool if c in legend_ids]
+    blessings = [c for c in pool if c in blessing_ids]
+    resonances = [
+        c
+        for c in pool
+        if 331_000 <= c < 332_000 and c not in blessing_ids and c not in legend_ids
+    ]
+    general = [c for c in pool if c not in legend_ids and c not in blessing_ids]
+
     max_attempts = max(num_seeds * 16, 64)
     for _ in range(max_attempts):
         if len(seeds) >= num_seeds:
             break
         cards: list[int] = []
         used: Counter[int] = Counter()
-
-        # Bucket heuristic by official GI card ID ranges (final legality always checked by
-        # `encode_share_code_strict`): 2xxxxx = talent, 330xxx = arcane legend (1x max, <=1 total),
-        # 331004..=331014 = blessing (1x max, <=1 total), other 331xxx = elemental resonance (2x).
-        blessing_ids = set(range(331_004, 331_015))
-        talents = [c for c in pool if 200_000 <= c < 300_000]
-        legends = [c for c in pool if 330_000 <= c < 331_000]
-        blessings = [c for c in pool if c in blessing_ids]
-        resonances = [c for c in pool if 331_000 <= c < 332_000 and c not in blessing_ids]
-        general = [c for c in pool if not (330_000 <= c < 331_000) and c not in blessing_ids]
 
         # Include 0..1 Arcane Legend in ~75% of seeds to diversify without forcing one.
         if legends and rng.random() < 0.75:

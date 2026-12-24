@@ -847,6 +847,33 @@ fn legal_cards_for_team(characters: [u32; 3], filter_weapons: bool) -> PyResult<
     Ok(out)
 }
 
+/// Return sorted, deduplicated obtainable `(legend_ids, blessing_ids)` straight from `REGISTRY_V2`.
+#[pyfunction]
+fn singleton_card_ids() -> (Vec<u32>, Vec<u32>) {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::deck_pool::is_obtainable_action_card;
+    use retaim_core::v2::types::tag_bit;
+
+    let mut legends = Vec::new();
+    let mut blessings = Vec::new();
+    for ed in REGISTRY_V2.entities {
+        if !is_obtainable_action_card(ed) {
+            continue;
+        }
+        if (ed.tags & tag_bit::LEGEND) != 0 {
+            legends.push(ed.official_id);
+        }
+        if (ed.tags & tag_bit::BLESSING) != 0 {
+            blessings.push(ed.official_id);
+        }
+    }
+    legends.sort_unstable();
+    legends.dedup();
+    blessings.sort_unstable();
+    blessings.dedup();
+    (legends, blessings)
+}
+
 #[pymodule]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
@@ -908,5 +935,6 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decode_share_code_full, m)?)?;
     m.add_function(wrap_pyfunction!(encode_share_code_strict, m)?)?;
     m.add_function(wrap_pyfunction!(legal_cards_for_team, m)?)?;
+    m.add_function(wrap_pyfunction!(singleton_card_ids, m)?)?;
     Ok(())
 }

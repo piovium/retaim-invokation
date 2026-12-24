@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import sys
 import tempfile
 import time
 import tomllib
@@ -377,6 +378,93 @@ def advise_match(
     }
 
 
+def _select_pareto_counter_candidates(
+    all_lineups: list[tuple[int, ...]],
+    w: np.ndarray,
+    avg_wr: np.ndarray,
+    max_candidates: int,
+) -> list[tuple[int, ...]]:
+    """Truncate `all_lineups` keeping top generalists plus polarized meta-counter specialists.
+
+    Allocates half the budget to highest `sum(avg_wr)` lineups and the remaining half via
+    round-robin best-response selection against individual decks (ordered by descending `avg_wr`),
+    preserving strong counter lineups that pure average-WR pruning discards.
+    """
+    if max_candidates <= 0:
+        raise ValueError(f"max_candidates must be > 0, got {max_candidates}")
+    if len(all_lineups) <= max_candidates:
+        return list(all_lineups)
+    by_avg = sorted(all_lineups, key=lambda lu: sum(float(avg_wr[i]) for i in lu), reverse=True)
+    gen_quota = max(1, max_candidates // 2)
+    selected: list[tuple[int, ...]] = list(by_avg[:gen_quota])
+    selected_set = set(selected)
+    if len(selected) >= max_candidates:
+        return selected[:max_candidates]
+
+    # First add direct counters to the top generalist lineups (`by_avg[:min(3, gen_quota)]`),
+    # then round-robin best-response lineups against individual decks ordered by descending `avg_wr`.
+    for target_lu in by_avg[: min(3, len(by_avg))]:
+        if len(selected) >= max_candidates:
+            break
+        best_counter = max(
+            (lu for lu in all_lineups if lu not in selected_set),
+            key=lambda lu, tl=target_lu: (
+                sum(float(w[i, t]) for i in lu for t in tl),
+                sum(float(avg_wr[i]) for i in lu),
+            ),
+            default=None,
+        )
+        if best_counter is not None:
+            selected.append(best_counter)
+            selected_set.add(best_counter)
+
+    meta_order = [int(d) for d in np.argsort(-avg_wr)]
+    per_target_ranks: dict[int, list[tuple[int, ...]]] = {}
+    for target in meta_order:
+        ranked_t = sorted(
+            (lu for lu in all_lineups if lu not in selected_set),
+            key=lambda lu, t=target: (
+                sum(float(w[i, t]) for i in lu),
+                sum(float(avg_wr[i]) for i in lu),
+            ),
+            reverse=True,
+        )
+        per_target_ranks[target] = ranked_t
+
+    cursors = {t: 0 for t in meta_order}
+    while len(selected) < max_candidates:
+        added_any = False
+        for target in meta_order:
+            if len(selected) >= max_candidates:
+                break
+            ranked_t = per_target_ranks[target]
+            cur = cursors[target]
+            while cur < len(ranked_t) and ranked_t[cur] in selected_set:
+                cur += 1
+            if cur < len(ranked_t):
+                pick = ranked_t[cur]
+                selected.append(pick)
+                selected_set.add(pick)
+                cur += 1
+                added_any = True
+            cursors[target] = cur
+        if not added_any:
+            break
+    return selected
+
+
+def apply_eb_shrinkage(w_mat: np.ndarray, games_per_pair: int, shrink_k: float) -> np.ndarray:
+    """Apply symmetric Empirical-Bayes shrinkage toward `0.5` on off-diagonal win rates."""
+    if shrink_k <= 0.0:
+        return w_mat
+    if games_per_pair <= 0:
+        raise ValueError("games_per_pair must be > 0 for EB shrinkage")
+    g = float(games_per_pair)
+    out = (w_mat * g + 0.5 * shrink_k) / (g + shrink_k)
+    np.fill_diagonal(out, 0.5)
+    return out
+
+
 def double_oracle_conquest(
     w_mat: np.ndarray,
     decks: list[dict[str, Any]],
@@ -393,11 +481,12 @@ def double_oracle_conquest(
     all_lineups = enumerate_lineups(decks, lineup_size, no_shared_chars)
     total_lineups = len(all_lineups)
     truncated = False
+    candidate_seeding = "exact"
     avg_wr = w.mean(axis=1)
     if max_candidates is not None and len(all_lineups) > max_candidates:
         truncated = True
-        all_lineups.sort(key=lambda lu: sum(float(avg_wr[i]) for i in lu), reverse=True)
-        all_lineups = all_lineups[:max_candidates]
+        candidate_seeding = "pareto_counter_coverage"
+        all_lineups = _select_pareto_counter_candidates(all_lineups, w, avg_wr, max_candidates)
     naive = max(all_lineups, key=lambda lu: sum(float(avg_wr[i]) for i in lu))
 
     dp = ConquestDpSolver(w, mw_iters=mw_iters)
@@ -466,6 +555,7 @@ def double_oracle_conquest(
         "num_candidates": len(all_lineups),
         "total_lineups": total_lineups,
         "truncated": truncated,
+        "candidate_seeding": candidate_seeding,
         "num_decks": n,
         "iters": iters_used,
         "converged": converged,
@@ -486,6 +576,125 @@ def double_oracle_conquest(
             }
             for k in kept_idx
         ],
+    }
+
+
+def field_regret_analysis(
+    w_mat: np.ndarray,
+    decks: list[dict[str, Any]],
+    field_weights: list[float] | np.ndarray | None = None,
+    *,
+    lineup_size: int = 3,
+    no_shared_chars: bool = False,
+    max_candidates: int | None = None,
+    max_field_lineups: int = 120,
+    mw_iters: int = 1200,
+) -> dict[str, Any]:
+    """Compute minimax-regret and field-EV optimal lineups against an empirical deck field."""
+    n = len(decks)
+    w = validate_win_matrix(w_mat, n)
+    if field_weights is None:
+        fw = np.full(n, 1.0 / n, dtype=np.float64)
+    else:
+        fw = np.asarray(field_weights, dtype=np.float64)
+        if fw.shape != (n,):
+            raise ValueError(f"field_weights must have length {n}, got {fw.shape}")
+        if not np.all(np.isfinite(fw)) or np.any(fw < 0.0) or float(fw.sum()) <= 0.0:
+            raise ValueError("field_weights must be finite, non-negative, with positive sum")
+        fw = fw / float(fw.sum())
+
+    all_lineups = enumerate_lineups(decks, lineup_size, no_shared_chars)
+    total_lineups = len(all_lineups)
+    avg_wr = w.mean(axis=1)
+    truncated = False
+    candidate_seeding = "exact"
+    cand_lineups = all_lineups
+    if max_candidates is not None and len(cand_lineups) > max_candidates:
+        truncated = True
+        candidate_seeding = "pareto_counter_coverage"
+        cand_lineups = _select_pareto_counter_candidates(cand_lineups, w, avg_wr, max_candidates)
+
+    def _lu_prior(lu: tuple[int, ...]) -> float:
+        p = 1.0
+        for idx in lu:
+            p *= float(fw[idx])
+        return p
+
+    weighted_field = [(_lu_prior(lu), lu) for lu in all_lineups]
+    weighted_field.sort(key=lambda pair: pair[0], reverse=True)
+    field_pairs = [(p, lu) for p, lu in weighted_field if p > 0.0]
+    if not field_pairs:
+        raise ValueError("field_weights yield zero positive-probability lineups")
+    if max_field_lineups > 0 and len(field_pairs) > max_field_lineups:
+        field_pairs = field_pairs[:max_field_lineups]
+    total_fp = sum(p for p, _ in field_pairs)
+    field_lineups = [lu for _, lu in field_pairs]
+    field_probs = np.array([p / total_fp for p, _ in field_pairs], dtype=np.float64)
+
+    dp = ConquestDpSolver(w, mw_iters=mw_iters)
+    cache: dict[tuple[tuple[int, ...], tuple[int, ...]], float] = {}
+
+    def payoff(la: tuple[int, ...], lb: tuple[int, ...]) -> float:
+        if la == lb:
+            return 0.5
+        key = (la, lb)
+        if key in cache:
+            return cache[key]
+        if (lb, la) in cache:
+            return 1.0 - cache[(lb, la)]
+        v, _, _ = ban1_conquest_value(w, la, lb, solver=dp, mw_iters=mw_iters)
+        cache[key] = v
+        cache[(lb, la)] = 1.0 - v
+        return v
+
+    m = len(cand_lineups)
+    k = len(field_lineups)
+    v_mat = np.empty((m, k), dtype=np.float64)
+    for r, la in enumerate(cand_lineups):
+        for c, lb in enumerate(field_lineups):
+            v_mat[r, c] = payoff(la, lb)
+
+    col_best = v_mat.max(axis=0)
+    regret_mat = np.maximum(0.0, col_best[None, :] - v_mat)
+    max_regrets = regret_mat.max(axis=1)
+    exp_regrets = regret_mat @ field_probs
+    exp_wrs = v_mat @ field_probs
+    worst_wrs = v_mat.min(axis=1)
+
+    naive = max(cand_lineups, key=lambda lu: sum(float(avg_wr[i]) for i in lu))
+    naive_idx = cand_lineups.index(naive)
+
+    def _entry(i: int) -> dict[str, Any]:
+        lu = cand_lineups[i]
+        return {
+            "lineup": [decks[d]["name"] for d in lu],
+            "idx": list(lu),
+            "expected_wr": round(float(exp_wrs[i]), 6),
+            "worst_wr": round(float(worst_wrs[i]), 6),
+            "max_regret": round(float(max_regrets[i]), 6),
+            "expected_regret": round(float(exp_regrets[i]), 6),
+        }
+
+    by_regret = sorted(
+        range(m),
+        key=lambda i: (float(max_regrets[i]), float(exp_regrets[i]), -float(exp_wrs[i])),
+    )
+    by_ev = sorted(
+        range(m),
+        key=lambda i: (-float(exp_wrs[i]), float(max_regrets[i])),
+    )
+    return {
+        "mode": "field_regret",
+        "lineup_size": lineup_size,
+        "no_shared_chars": no_shared_chars,
+        "num_candidates": m,
+        "num_field_lineups": k,
+        "total_lineups": total_lineups,
+        "truncated": truncated,
+        "candidate_seeding": candidate_seeding,
+        "naive_top": _entry(naive_idx),
+        "minimax_regret_top": [_entry(i) for i in by_regret[:5]],
+        "max_field_ev_top": [_entry(i) for i in by_ev[:5]],
     }
 
 
@@ -592,7 +801,19 @@ def main() -> None:
     ap.add_argument("--ckpt", default="")
     ap.add_argument("--matrix-in", default="")
     ap.add_argument("--matrix-out", default="")
-    ap.add_argument("--games-per-pair", type=int, default=16)
+    ap.add_argument("--games-per-pair", type=int, default=64)
+    ap.add_argument(
+        "--eb-shrink-k",
+        type=float,
+        default=0.0,
+        help="Optional Empirical-Bayes prior pseudocount toward 0.50 (off-diagonal)",
+    )
+    ap.add_argument("--field-regret", action="store_true")
+    ap.add_argument(
+        "--field-weights",
+        default="",
+        help="Optional JSON file with per-deck field weights (list or {name: weight})",
+    )
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", default="")
     ap.add_argument("--advise", action="store_true")
@@ -604,15 +825,47 @@ def main() -> None:
     if args.matrix_in:
         data = json.loads(Path(args.matrix_in).read_text(encoding="utf-8"))
         w_mat = np.array(data["w_mat"], dtype=np.float64)
+        prior_k = float(data.get("eb_shrink_k", 0.0))
+        if args.eb_shrink_k > 0.0:
+            if prior_k > 0.0:
+                ap.error(
+                    f"--matrix-in is already EB-shrunk (eb_shrink_k={prior_k}); "
+                    "refusing to double-shrink"
+                )
+            if "games_per_pair" not in data:
+                print(
+                    f"[Conquest] WARNING: --matrix-in lacks games_per_pair; "
+                    f"using --games-per-pair={args.games_per_pair} for EB shrinkage",
+                    file=sys.stderr,
+                )
+            g_used = int(data.get("games_per_pair", args.games_per_pair))
+            w_mat = apply_eb_shrinkage(w_mat, g_used, args.eb_shrink_k)
     elif args.ckpt:
+        if args.games_per_pair < 64:
+            se = 0.5 / (max(1, args.games_per_pair) ** 0.5)
+            print(
+                f"[Conquest] WARNING: --games-per-pair={args.games_per_pair} < 64 "
+                f"(binomial SE ~{se * 100:.1f} pp per matchup); consider >= 64 or --eb-shrink-k",
+                file=sys.stderr,
+            )
         device = torch.device(
             "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
         )
         w_mat = eval_matchup_matrix(Path(args.ckpt), decks, args.games_per_pair, device, args.seed)
+        if args.eb_shrink_k > 0.0:
+            w_mat = apply_eb_shrinkage(w_mat, args.games_per_pair, args.eb_shrink_k)
         if args.matrix_out:
             Path(args.matrix_out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.matrix_out).write_text(
-                json.dumps({"decks": [d["name"] for d in decks], "w_mat": w_mat.tolist()}, indent=2),
+                json.dumps(
+                    {
+                        "decks": [d["name"] for d in decks],
+                        "games_per_pair": args.games_per_pair,
+                        "eb_shrink_k": args.eb_shrink_k,
+                        "w_mat": w_mat.tolist(),
+                    },
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
     else:
@@ -632,6 +885,32 @@ def main() -> None:
             our_lu,
             opp_lu,
             no_shared_chars=args.no_shared_chars,
+        )
+    elif args.field_regret:
+        fw: list[float] | None = None
+        if args.field_weights:
+            raw_fw = json.loads(Path(args.field_weights).read_text(encoding="utf-8"))
+            if isinstance(raw_fw, dict):
+                known_names = {d["name"] for d in decks}
+                unknown_keys = sorted(set(raw_fw.keys()) - known_names)
+                if unknown_keys:
+                    print(
+                        f"[Conquest] WARNING: ignoring unknown --field-weights keys: {unknown_keys[:10]}",
+                        file=sys.stderr,
+                    )
+                fw = [float(raw_fw.get(d["name"], 0.0)) for d in decks]
+            elif isinstance(raw_fw, list):
+                fw = [float(x) for x in raw_fw]
+            else:
+                ap.error("--field-weights JSON must be a list or {deck_name: weight} object")
+        max_cands = args.max_candidates if args.max_candidates > 0 else None
+        res = field_regret_analysis(
+            w_mat,
+            decks,
+            fw,
+            lineup_size=lineup_size,
+            no_shared_chars=args.no_shared_chars,
+            max_candidates=max_cands,
         )
     else:
         max_cands = args.max_candidates if args.max_candidates > 0 else None

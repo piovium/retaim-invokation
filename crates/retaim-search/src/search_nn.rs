@@ -6256,13 +6256,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let keep = m_cur.div_ceil(2).max(1);
             candidates.truncate(keep);
         }
-        // Floored deadband trim: ONLY when `|root_v_pub| >= 0.95`, more phases remain, AND after
-        // Phase 0 surviving best `|q0| >= 0.90` with the SAME sign as `root_v_pub`, cap total
-        // budget to >= 25% floor (never trims `|V_pub| < 0.90` or tactical sign flips).
+        // Floored deadband trim: winning-side ONLY (`root_v_pub >= 0.95` AND Phase 0 surviving
+        // best `q0 >= 0.90`). Never cut budget when losing (`root_v_pub <= -0.95`) — desperate
+        // defenses need full search depth to find outs, stalls, and lethal races.
         if phase == 0
             && phase + 1 < num_phases
             && total_budget >= 32
-            && root_v_pub.abs() >= 0.95
+            && root_v_pub >= 0.95
             && !candidates.is_empty()
         {
             let best_ei = candidates[0].1;
@@ -6272,7 +6272,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 root_v_pub
             };
-            if best_q0.abs() >= 0.90 && root_v_pub * best_q0 > 0.0 {
+            if best_q0 >= 0.90 {
                 let deadband_cap = (total_budget / 4).max(sims_used).max(2);
                 if deadband_cap < total_budget {
                     total_budget = deadband_cap;
@@ -9319,12 +9319,17 @@ mod tests {
             retaim_core::deck_pool::EMBEDDED_META_TOML,
         )
         .expect("meta");
+        let opp_deck = pool
+            .decks
+            .iter()
+            .find(|d| d.characters != pool.decks[0].characters)
+            .expect("distinct opponent trio in meta pool");
         let mut game = GameV2::new_game(
             reg,
             pool.decks[0].characters,
             &pool.decks[0].cards,
-            pool.decks[1].characters,
-            &pool.decks[1].cards,
+            opp_deck.characters,
+            &opp_deck.cards,
             GameConfigV2::default(),
             42,
         )
@@ -9420,6 +9425,183 @@ mod tests {
             dec_neutral.action_idx, dec_dro.action_idx,
             "both finalists must reach Final Selection so dro_beta flips the choice (neutral={}, dro={})",
             dec_neutral.action_idx, dec_dro.action_idx
+        );
+    }
+
+    #[test]
+    fn deadband_trim_fires_only_when_winning_not_losing() {
+        use retaim_core::encoder::{MY_CHARS_TOK_START, NUM_ENTITY_TOKENS};
+
+        struct ConstSeatEval {
+            root_v: f32,
+            root_char_toks: [i32; 3],
+        }
+        impl SearchEvaluator for ConstSeatEval {
+            fn eval_root_with_belief(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[i] = if mask[i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                out[ACTION_SPACE_SIZE] = self.root_v;
+                out
+            }
+
+            fn eval_leaves(
+                &self,
+                _obs: &[f32],
+                tok: &[i32],
+                _eq: &[i32],
+                mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+                for b in 0..bsz {
+                    let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                    let row_mask = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                    for i in 0..ACTION_SPACE_SIZE {
+                        row[i] = if row_mask[i] > 0.5 {
+                            -1.0
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                    }
+                    let base = b * NUM_ENTITY_TOKENS + MY_CHARS_TOK_START;
+                    let is_root_seat = tok[base..base + 3] == self.root_char_toks;
+                    row[ACTION_SPACE_SIZE] = if is_root_seat {
+                        self.root_v
+                    } else {
+                        -self.root_v
+                    };
+                }
+                out
+            }
+
+            fn eval_leaves_with_oracle(
+                &self,
+                _obs: &[f32],
+                _tok: &[i32],
+                _eq: &[i32],
+                _priv_vec: &[f32],
+                _mask: &[f32],
+                bsz: usize,
+            ) -> Vec<f32> {
+                vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+            }
+        }
+
+        let reg = &REGISTRY_V2;
+        let pool = retaim_core::deck_pool::DeckPool::from_toml_str(
+            reg,
+            "meta",
+            retaim_core::deck_pool::EMBEDDED_META_TOML,
+        )
+        .expect("meta");
+        let opp_deck = pool
+            .decks
+            .iter()
+            .find(|d| d.characters != pool.decks[0].characters)
+            .expect("distinct opponent trio in meta pool");
+        let mut game = GameV2::new_game(
+            reg,
+            pool.decks[0].characters,
+            &pool.decks[0].cards,
+            opp_deck.characters,
+            &opp_deck.cards,
+            GameConfigV2::default(),
+            42,
+        )
+        .expect("valid test game");
+        game.state.phase = PhaseKind::Action;
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+        game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+        game.state.players[0].hands.clear();
+        game.state.players[0].dice = DicePoolV2::EMPTY;
+        game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+        let mut obs0 = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+        let mut tok0 = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq0 = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+        retaim_core::encoder::encode_actor_features(
+            reg,
+            &game.state,
+            &[],
+            0,
+            &mut obs0,
+            &mut tok0,
+            &mut eq0,
+        );
+        let mut obs1 = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+        let mut tok1 = [0i32; NUM_ENTITY_TOKENS];
+        let mut eq1 = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+        game.state.waiting = WaitingV2::Action { who: 1 };
+        retaim_core::encoder::encode_actor_features(
+            reg,
+            &game.state,
+            &[],
+            0,
+            &mut obs1,
+            &mut tok1,
+            &mut eq1,
+        );
+        game.state.waiting = WaitingV2::Action { who: 0 };
+        let root_char_toks: [i32; 3] = tok0[MY_CHARS_TOK_START..MY_CHARS_TOK_START + 3]
+            .try_into()
+            .unwrap();
+        let opp_char_toks: [i32; 3] = tok1[MY_CHARS_TOK_START..MY_CHARS_TOK_START + 3]
+            .try_into()
+            .unwrap();
+        assert_ne!(root_char_toks, opp_char_toks);
+
+        let cfg = BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 16,
+            max_considered_actions: 4,
+            ..BeliefSearchConfig::default()
+        };
+
+        let win_dec = belief_puct_search_blind_detailed_with_eval(
+            reg,
+            &game,
+            &ConstSeatEval {
+                root_v: 0.98,
+                root_char_toks,
+            },
+            cfg.clone(),
+            11,
+            None,
+            None,
+            None,
+        );
+        let lose_dec = belief_puct_search_blind_detailed_with_eval(
+            reg,
+            &game,
+            &ConstSeatEval {
+                root_v: -0.98,
+                root_char_toks,
+            },
+            cfg,
+            11,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(win_dec.stats.stop_reason, "deadband_trim");
+        assert_ne!(lose_dec.stats.stop_reason, "deadband_trim");
+        assert!(
+            lose_dec.sims_used > win_dec.sims_used,
+            "losing search ({}) must keep full budget vs deadband-trimmed winning search ({})",
+            lose_dec.sims_used,
+            win_dec.sims_used
         );
     }
 

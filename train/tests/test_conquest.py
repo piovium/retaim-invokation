@@ -242,6 +242,120 @@ class TestConquestSolver(unittest.TestCase):
         self.assertEqual(seen_calls[0], {"paired": (4, "deck_0.toml", "deck_1.toml")})
         self.assertTrue(seen_calls[1]["is_i64"])
 
+    def test_pareto_counter_seeding_eb_shrinkage_and_field_regret(self) -> None:
+        # 12-deck meta: {0, 1, 2} are highest average-WR generalists (crushing 3..8), while
+        # polarized counter lineup (9, 10, 11) crushes {0, 1, 2} (0.95) despite weak avg WR vs 3..8.
+        n = 12
+        w = np.full((n, n), 0.5, dtype=np.float64)
+        for g, wr in ((0, 0.90), (1, 0.86), (2, 0.82)):
+            for j in range(3, 9):
+                w[g, j], w[j, g] = wr, 1.0 - wr
+        w[0, 1], w[1, 0] = 0.56, 0.44
+        w[0, 2], w[2, 0] = 0.58, 0.42
+        w[1, 2], w[2, 1] = 0.54, 0.46
+        for c in (9, 10, 11):
+            for g in (0, 1, 2):
+                w[c, g], w[g, c] = 0.95, 0.05
+            for j in range(3, 9):
+                w[c, j], w[j, c] = 0.15, 0.85
+        decks = [{"name": f"A{i}-B{i}-C{i} (d{i})"} for i in range(n)]
+        all_lu = cq.enumerate_lineups(decks, 3, no_shared_chars=False)
+        avg_wr = w.mean(axis=1)
+        # Verify (0, 1, 2) is top generalist, pure avg_wr top-8 excludes (9, 10, 11), and Pareto keeps it!
+        pure_avg = sorted(all_lu, key=lambda lu: sum(float(avg_wr[i]) for i in lu), reverse=True)[:8]
+        self.assertEqual(pure_avg[0], (0, 1, 2))
+        self.assertNotIn((9, 10, 11), pure_avg)
+        pareto_cands = cq._select_pareto_counter_candidates(all_lu, w, avg_wr, max_candidates=8)
+        self.assertEqual(len(pareto_cands), 8)
+        self.assertIn((9, 10, 11), pareto_cands)
+
+        res_trunc = cq.double_oracle_conquest(w, decks, lineup_size=3, max_candidates=8)
+        self.assertTrue(res_trunc["truncated"])
+        self.assertEqual(res_trunc["candidate_seeding"], "pareto_counter_coverage")
+
+        # EB shrinkage moves extreme 0.95 toward 0.50 and preserves diagonal 0.50.
+        w_eb = cq.apply_eb_shrinkage(w, games_per_pair=16, shrink_k=16.0)
+        self.assertAlmostEqual(float(w_eb[9, 0]), 0.725, places=6)
+        self.assertTrue(np.allclose(np.diag(w_eb), 0.5))
+
+        # Field-regret analysis: heavy weight on decks {0, 1, 2} makes counter lineup (9, 10, 11) beat naive.
+        res_fr = cq.field_regret_analysis(
+            w,
+            decks,
+            field_weights=[10.0, 8.0, 6.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.2, 0.2, 0.2],
+            lineup_size=3,
+            max_candidates=24,
+        )
+        self.assertEqual(res_fr["mode"], "field_regret")
+        self.assertGreater(res_fr["minimax_regret_top"][0]["expected_wr"], 0.45)
+        self.assertLessEqual(
+            res_fr["minimax_regret_top"][0]["max_regret"],
+            res_fr["naive_top"]["max_regret"] + 1e-9,
+        )
+
+        # CLI smoke for --field-regret
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            decks_toml = tmp_p / "decks.toml"
+            decks_toml.write_text(
+                "\n".join(f'[[deck]]\nname = "A{i}-B{i}-C{i} (d{i})"\n' for i in range(n)),
+                encoding="utf-8",
+            )
+            mat_json = tmp_p / "mat.json"
+            mat_json.write_text(json.dumps({"w_mat": w.tolist()}), encoding="utf-8")
+            script = Path(__file__).resolve().parent.parent / "scripts" / "conquest.py"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--decks",
+                    str(decks_toml),
+                    "--matrix-in",
+                    str(mat_json),
+                    "--field-regret",
+                    "--max-candidates",
+                    "16",
+                    "--eb-shrink-k",
+                    "8",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["mode"], "field_regret")
+
+            # Refuse double EB shrinkage on an already-shrunk matrix JSON.
+            shrunk_json = tmp_p / "shrunk.json"
+            shrunk_json.write_text(
+                json.dumps({"w_mat": w_eb.tolist(), "games_per_pair": 16, "eb_shrink_k": 16.0}),
+                encoding="utf-8",
+            )
+            bad = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--decks",
+                    str(decks_toml),
+                    "--matrix-in",
+                    str(shrunk_json),
+                    "--eb-shrink-k",
+                    "8",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("double-shrink", bad.stderr)
+
+            # Truncated field_regret must still draw opponent field lineups from ALL lineups.
+            fw_heavy_counter = [0.0] * 9 + [1.0, 1.0, 1.0]
+            res_fr_all = cq.field_regret_analysis(
+                w, decks, field_weights=fw_heavy_counter, lineup_size=3, max_candidates=4
+            )
+            self.assertEqual(res_fr_all["num_field_lineups"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
