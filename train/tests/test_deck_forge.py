@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -463,9 +465,27 @@ class TestDeckForge(unittest.TestCase):
         self.assertNotIn(311303, res["built_cards"])
         self.assertFalse(res["search_verified"])
 
-        # Real CHS/names.json rendering.
-        chs = df.load_chs_names()
-        self.assertGreater(len(chs), 1000)
+        # Deterministic CHS dossier fixture (upstream `CHS/names.json` is untracked in fresh CI checkouts).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            fixture_path = tmp_p / "names.json"
+            fixture_path.write_text(
+                json.dumps(
+                    {
+                        "1101": "甘雨",
+                        "1201": "芭芭拉",
+                        "1401": "菲谢尔",
+                        "332004": "运筹帷幄",
+                        "331101": "元素共鸣：交织之冰",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            chs = df.load_chs_names(fixture_path)
+            self.assertEqual(len(chs), 5)
+            self.assertEqual(df.load_chs_names(tmp_p / "missing.json"), {})
+
         md = df.render_chs_dossier(res, chs)
         self.assertIn("甘雨", md)
         self.assertIn("芭芭拉", md)
@@ -497,6 +517,13 @@ class TestDeckForge(unittest.TestCase):
         md_ref = df.render_chs_dossier(fake_refine, chs)
         self.assertIn("运筹帷幄", md_ref)
         self.assertIn("元素共鸣：交织之冰", md_ref)
+
+        # Also verify real upstream CHS/names.json when present (e.g., local dev checkouts).
+        if df.DEFAULT_CHS_NAMES_JSON.is_file():
+            real_chs = df.load_chs_names()
+            self.assertGreater(len(real_chs), 1000)
+            self.assertIn("甘雨", df.render_chs_dossier(res, real_chs))
+            self.assertIn("运筹帷幄", df.render_chs_dossier(fake_refine, real_chs))
 
 
 if __name__ == "__main__":

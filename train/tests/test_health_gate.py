@@ -72,11 +72,25 @@ class TestHealthGate(unittest.TestCase):
 
     def test_on_policy_markout_gate(self) -> None:
         gate = HealthGateState()
+        # Ignored before markout_min_update=50.
         self.assertEqual(gate.check_update_metrics(40, {"on_policy_q_minus_v": -0.09}), [])
-        self.assertEqual(gate.check_update_metrics(60, {"on_policy_q_minus_v": -0.015}), [])
-        errs = gate.check_update_metrics(60, {"on_policy_q_minus_v": -0.066})
+        # Single soft-bound strike (-0.066) does NOT abort.
+        self.assertEqual(gate.check_update_metrics(60, {"on_policy_q_minus_v": -0.066}), [])
+        self.assertEqual(gate.markout_consec_fails, 1)
+        # Clean eval resets consecutive streak.
+        self.assertEqual(gate.check_update_metrics(70, {"on_policy_q_minus_v": -0.015}), [])
+        self.assertEqual(gate.markout_consec_fails, 0)
+        # Two consecutive soft-bound strikes fail.
+        self.assertEqual(gate.check_update_metrics(80, {"on_policy_q_minus_v": -0.066}), [])
+        errs = gate.check_update_metrics(90, {"on_policy_q_minus_v": -0.066})
         self.assertEqual(len(errs), 1)
         self.assertIn("Q_1ply - V_pub", errs[0])
+        self.assertIn("2 consecutive", errs[0])
+        # Single hard-bound breach (> 0.090) fails immediately.
+        gate_hard = HealthGateState()
+        hard_errs = gate_hard.check_update_metrics(60, {"on_policy_q_minus_v": -0.095})
+        self.assertEqual(len(hard_errs), 1)
+        self.assertIn("hard", hard_errs[0])
 
     def test_lp_consistency_chosen_action_fallback(self) -> None:
         # Simulate the train.py chosen-action fallback when all_old_lp is None (`tgt[:, 0]`).

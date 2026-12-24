@@ -23,6 +23,8 @@ class HealthGateConfig:
     sp_s0_wr_high: float = 0.65
     markout_min_update: int = 50
     markout_max_abs_gap: float = 0.045
+    markout_hard_abs_gap: float = 0.090
+    markout_consec_required: int = 2
     ignored_dead_param_substrings: tuple[str, ...] = ("pmp_lambda_head",)
 
 
@@ -35,6 +37,7 @@ class HealthGateState:
     pg_window_checked: bool = False
     zero_grad_checked: bool = False
     lp_consistency_checked: bool = False
+    markout_consec_fails: int = 0
 
     def check_zero_grad(self, named_parameters: Iterable[tuple[str, object]]) -> list[str]:
         """Update-1 gate: verify 100% of active `requires_grad` parameters received non-zero grad."""
@@ -112,13 +115,26 @@ class HealthGateState:
                         f"(n={done_s0}; possible seat/RNG asymmetry bug)"
                     )
 
-        # Gate 6: upd >= 50 on-policy |E_{a~pi}[Q_1ply] - V_pub| <= 0.03 (NOT max_a Q_1ply!).
+        # Gate 6: upd >= 50 on-policy |E_{a~pi}[Q_1ply] - V_pub| (NOT max_a Q_1ply!).
+        # Single-eval > hard bound aborts immediately; soft bound requires `markout_consec_required`
+        # consecutive evals to avoid false aborts from finite-root sampling variance.
         if update >= cfg.markout_min_update and "on_policy_q_minus_v" in metrics:
             gap = float(metrics["on_policy_q_minus_v"])
-            if abs(gap) > cfg.markout_max_abs_gap:
+            if abs(gap) > cfg.markout_hard_abs_gap:
+                self.markout_consec_fails += 1
                 violations.append(
-                    f"u{update} on-policy E_pi[Q_1ply - V_pub]={gap:+.4f} exceeds "
-                    f"+/-{cfg.markout_max_abs_gap:.3f} (value-head sharpness drift)"
+                    f"u{update} on-policy E_pi[Q_1ply - V_pub]={gap:+.4f} exceeds hard "
+                    f"+/-{cfg.markout_hard_abs_gap:.3f} (value-head sharpness drift)"
                 )
+            elif abs(gap) > cfg.markout_max_abs_gap:
+                self.markout_consec_fails += 1
+                if self.markout_consec_fails >= cfg.markout_consec_required:
+                    violations.append(
+                        f"u{update} on-policy E_pi[Q_1ply - V_pub]={gap:+.4f} exceeds "
+                        f"+/-{cfg.markout_max_abs_gap:.3f} ({self.markout_consec_fails} consecutive evals; "
+                        "value-head sharpness drift)"
+                    )
+            else:
+                self.markout_consec_fails = 0
 
         return violations

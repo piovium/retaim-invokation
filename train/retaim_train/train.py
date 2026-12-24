@@ -3489,6 +3489,7 @@ def run_training(cfg: TrainConfig) -> None:
                         f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_hg_viols)
                     )
 
+            pending_g6_viols: list[str] = []
             if cfg.eval_every > 0 and (done_upd % cfg.eval_every == 0) and not spot_watcher.should_stop():
                 eval_net = _build_net(net_cfg).to(device).eval()
                 if ema_params is not None:
@@ -3521,7 +3522,7 @@ def run_training(cfg: TrainConfig) -> None:
                         eval_net,
                         device,
                         meta_eval_path if Path(meta_eval_path).exists() else None,
-                        num_roots=256,
+                        num_roots=1024,
                         seed=cfg.seed + done_upd,
                         amp_dtype=amp_dtype,
                     )
@@ -3564,17 +3565,19 @@ def run_training(cfg: TrainConfig) -> None:
                         + "\n"
                     )
                 if markout_qv is not None:
-                    if 0.030 < abs(markout_qv) <= health_gate.cfg.markout_max_abs_gap:
-                        print(
-                            f"[health_gate] WARN at upd={done_upd}: "
-                            f"on-policy E_pi[Q_1ply - V_pub]={markout_qv:+.4f} exceeds +/-0.030"
-                        )
-                    _g6_viols = health_gate.check_update_metrics(
+                    pending_g6_viols = health_gate.check_update_metrics(
                         done_upd, {"on_policy_q_minus_v": markout_qv}
                     )
-                    if _g6_viols:
-                        raise RuntimeError(
-                            f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_g6_viols)
+                    if not pending_g6_viols and abs(markout_qv) > 0.030:
+                        strike = health_gate.markout_consec_fails
+                        streak_tag = (
+                            f" (strike {strike}/{health_gate.cfg.markout_consec_required})"
+                            if strike > 0
+                            else ""
+                        )
+                        print(
+                            f"[health_gate] WARN at upd={done_upd}: "
+                            f"on-policy E_pi[Q_1ply - V_pub]={markout_qv:+.4f} exceeds +/-0.030{streak_tag}"
                         )
                 del eval_net
 
@@ -3589,6 +3592,10 @@ def run_training(cfg: TrainConfig) -> None:
                     if aa_sd is not None:
                         _export_ckpt(aa_sd, f"{save_stem}.aa.safetensors", net_cfg, dtype=torch.float32)
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,opt.safetensors,state.json,meta.json}}")
+            if pending_g6_viols:
+                raise RuntimeError(
+                    f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(pending_g6_viols)
+                )
     finally:
         preempted = spot_watcher.should_stop()
         spot_watcher.close()
