@@ -2570,7 +2570,9 @@ pub fn run_eval_replays_cli(args: &[String]) {
     let mut decisive_r0_no_turns = 0usize;
     let mut all_acc = CalibrationAccum::default();
     let mut r12_acc = CalibrationAccum::default();
+    let mut r12_behind_acc = CalibrationAccum::default();
     let mut r3p_acc = CalibrationAccum::default();
+    let mut r5p_acc = CalibrationAccum::default();
 
     for path in &files {
         let Ok(raw) = fs::read_to_string(path) else {
@@ -2599,6 +2601,13 @@ pub fn run_eval_replays_cli(args: &[String]) {
             let y = if winner == turn.actor { 1.0 } else { 0.0 };
             let (lp, p_win, bits) = eval.eval_policy_and_pwin(&turn.game);
             all_acc.add_value(p_win, y);
+            let is_r12_behind = turn.round <= 2 && p_win < 0.4;
+            if is_r12_behind {
+                r12_behind_acc.add_value(p_win, y);
+            }
+            if turn.round >= 5 {
+                r5p_acc.add_value(p_win, y);
+            }
             let bucket = if turn.round <= 2 {
                 &mut r12_acc
             } else {
@@ -2611,6 +2620,12 @@ pub fn run_eval_replays_cli(args: &[String]) {
             {
                 all_acc.add_action(&lp, bits, act_idx);
                 bucket.add_action(&lp, bits, act_idx);
+                if is_r12_behind {
+                    r12_behind_acc.add_action(&lp, bits, act_idx);
+                }
+                if turn.round >= 5 {
+                    r5p_acc.add_action(&lp, bits, act_idx);
+                }
             }
         }
         if game_had_turn {
@@ -2635,9 +2650,13 @@ pub fn run_eval_replays_cli(args: &[String]) {
         "selection_bias_note": "Excludes undecided/abandoned/truncated logs (winner=None), biasing toward shorter decisive matches (e.g. R1-R4).",
         "overall": all_acc.to_json(),
         "r1_2": r12_acc.to_json(),
+        "r1_2_behind": r12_behind_acc.to_json(),
         "r3p": r3p_acc.to_json(),
+        "r5p": r5p_acc.to_json(),
     });
     let ov = &report["overall"];
+    let r12b = &report["r1_2_behind"];
+    let r5p = &report["r5p"];
     println!(
         "[EvalReplays] ckpt={} games={} (r0_no_turns={}, undecided={}, non_log={}) turns={} | brier={:.4} BSS={:+.4} logloss={:.4} ECE={:.4} | unique_inferred={}/{} top1={:.2}% top3={:.2}%",
         ckpt_stem_name,
@@ -2655,6 +2674,19 @@ pub fn run_eval_replays_cli(args: &[String]) {
         ov["top1_agreement"].as_f64().unwrap_or(0.0) * 100.0,
         ov["top3_agreement"].as_f64().unwrap_or(0.0) * 100.0,
     );
+    if r12b["n_turns"].as_u64().unwrap_or(0) > 0 || r5p["n_turns"].as_u64().unwrap_or(0) > 0 {
+        println!(
+            "[EvalReplays] slices: r1_2_behind(p<0.4) n={} mean_y={:.3} brier={:.4} ECE={:.4} | r5p n={} mean_y={:.3} brier={:.4} ECE={:.4}",
+            r12b["n_turns"].as_u64().unwrap_or(0),
+            r12b["mean_y"].as_f64().unwrap_or(0.0),
+            r12b["brier_score"].as_f64().unwrap_or(0.0),
+            r12b["ece_10bin"].as_f64().unwrap_or(0.0),
+            r5p["n_turns"].as_u64().unwrap_or(0),
+            r5p["mean_y"].as_f64().unwrap_or(0.0),
+            r5p["brier_score"].as_f64().unwrap_or(0.0),
+            r5p["ece_10bin"].as_f64().unwrap_or(0.0),
+        );
+    }
     if let Some(op) = out_path {
         if let Some(parent) = op.parent()
             && !parent.as_os_str().is_empty()

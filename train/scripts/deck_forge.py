@@ -453,6 +453,7 @@ def eval_paired_share_codes(
 
         finished = [False] * num_games
         scores = [0.5] * num_games
+        fin_rounds = [0] * num_games
         chosen = torch.full((num_games,), 67, dtype=torch.int64)
         for _ in range(step_cap):
             active_idx = [k for k in range(num_games) if not finished[k]]
@@ -472,9 +473,11 @@ def eval_paired_share_codes(
             env.step_range_into_ptrs(0, num_games, chosen.data_ptr(), True, ptrs)
             dones = buf["dones"].tolist()
             winners = buf["winners"].tolist()
+            rounds_now = buf["fin_rounds"].tolist()
             for k in range(num_games):
                 if dones[k] and not finished[k]:
                     finished[k] = True
+                    fin_rounds[k] = int(rounds_now[k])
                     seat_cand = k % 2
                     if winners[k] == seat_cand:
                         scores[k] = 1.0
@@ -484,11 +487,17 @@ def eval_paired_share_codes(
                         scores[k] = 0.5
 
     done_scores = [scores[k] for k in range(num_games) if finished[k]]
+    s0_scores = [scores[k] for k in range(num_games) if finished[k] and k % 2 == 0]
+    s1_scores = [scores[k] for k in range(num_games) if finished[k] and k % 2 == 1]
+    done_rounds = [fin_rounds[k] for k in range(num_games) if finished[k]]
     played = len(done_scores)
     wins = sum(1.0 for s in done_scores if s == 1.0)
     draws = sum(1.0 for s in done_scores if s == 0.5)
     losses = sum(1.0 for s in done_scores if s == 0.0)
     wr = (sum(done_scores) / played) if played > 0 else 0.5
+    s0_wr = (sum(s0_scores) / len(s0_scores)) if s0_scores else 0.5
+    s1_wr = (sum(s1_scores) / len(s1_scores)) if s1_scores else 0.5
+    mean_round = (sum(done_rounds) / played) if played > 0 else 0.0
 
     pair_means_opt: list[float | None] = [
         (0.5 * (scores[2 * p] + scores[2 * p + 1]))
@@ -505,6 +514,9 @@ def eval_paired_share_codes(
         "losses": int(losses),
         "draws": int(draws),
         "win_rate": round(wr, 6),
+        "seat_0_wr": round(s0_wr, 6),
+        "seat_1_wr": round(s1_wr, 6),
+        "mean_round": round(mean_round, 3),
         "paired_score_ci_95": [round(ci_lo, 6), round(ci_hi, 6)],
         "elo_delta": round(_elo_from_score(wr), 2),
         "paired_elo_ci_95": [round(_elo_from_score(ci_lo), 2), round(_elo_from_score(ci_hi), 2)],

@@ -160,6 +160,9 @@ class TestDeckForge(unittest.TestCase):
         self.assertEqual(st["wins"], 3)
         self.assertEqual(st["losses"], 1)
         self.assertAlmostEqual(st["win_rate"], 0.75, places=6)
+        self.assertAlmostEqual(st["seat_0_wr"], 1.0, places=6)
+        self.assertAlmostEqual(st["seat_1_wr"], 0.5, places=6)
+        self.assertIn("mean_round", st)
 
     def test_significance_gate_accepts_real_and_rejects_noise(self) -> None:
         # Noise-floor +0.5 pp swap must be rejected.
