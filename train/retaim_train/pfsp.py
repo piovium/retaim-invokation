@@ -15,7 +15,7 @@ from typing import Any
 import torch
 
 from .model import RetaimNet, RetaimNetConfig, export_safetensors, load_and_verify_safetensors
-from .model_v7 import RetaimNetV7Config, load_and_verify_safetensors_v7
+from .model_v7 import RetaimNetV7Config, export_safetensors_v7, load_and_verify_safetensors_v7
 
 MAX_ACTIVE_PFSP_OPPS = 1
 PFSP_ANCHOR_SLOTS = 4
@@ -275,7 +275,7 @@ class StratifiedPfspPool:
                 return i
         return total - 1
 
-    def save_to_dir(self, stem: str, cfg: RetaimNetConfig) -> dict[str, Any]:
+    def save_to_dir(self, stem: str, cfg: RetaimNetConfig | RetaimNetV7Config) -> dict[str, Any]:
         pdir = Path(f"{stem}.pfsp")
         if self.is_empty() and not pdir.exists():
             return {
@@ -297,7 +297,10 @@ class StratifiedPfspPool:
                 fpath = pdir / fname
                 keep_files.add(fname)
                 if not fpath.exists():
-                    export_safetensors(e.cpu_state, fpath, cfg, dtype=torch.float32)
+                    if isinstance(cfg, RetaimNetV7Config):
+                        export_safetensors_v7(e.cpu_state, fpath, cfg, dtype=torch.float32)
+                    else:
+                        export_safetensors(e.cpu_state, fpath, cfg, dtype=torch.float32)
                 entries_json.append(e.to_meta_json(tier))
         for fname in os.listdir(pdir):
             if fname.endswith(".safetensors") and fname not in keep_files:
@@ -316,7 +319,7 @@ class StratifiedPfspPool:
         self,
         stem: str,
         pfsp_state: dict[str, Any],
-        cfg: RetaimNetConfig,
+        cfg: RetaimNetConfig | RetaimNetV7Config,
         *,
         allow_legacy_arch: bool = False,
     ) -> int:

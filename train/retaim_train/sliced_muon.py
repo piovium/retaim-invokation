@@ -55,6 +55,7 @@ _EXCLUDED_NAME_SUBSTRS = (
     "belief_fc2",
     "critic_hl",
     "critic_win",
+    "critic_opp_hand_",
     "pwin_fc",
     "aux_",
 )

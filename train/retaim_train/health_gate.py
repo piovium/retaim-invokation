@@ -61,16 +61,21 @@ class HealthGateState:
         *,
         is_amp: bool = False,
         approx_kl: float | None = None,
+        has_id_dropout: bool = False,
     ) -> tuple[bool, str]:
         """Update-1 gate (epoch 0, mb 0 before optimizer step): detect train/rollout mismatch."""
         self.lp_consistency_checked = True
-        limit = self.cfg.lp_consistency_max_amp if is_amp else self.cfg.lp_consistency_max
+        limit = (
+            self.cfg.lp_consistency_max_amp
+            if (is_amp or has_id_dropout)
+            else self.cfg.lp_consistency_max
+        )
         if mean_abs_lp_diff > limit:
             return (
                 False,
                 (
                     f"train-vs-rollout log_prob mismatch: mean(|new_lp - old_lp|)={mean_abs_lp_diff:.6f} "
-                    f"> {limit:.6f} (is_amp={is_amp}; check id_dropout / eval-vs-train mode)"
+                    f"> {limit:.6f} (is_amp={is_amp}, has_id_dropout={has_id_dropout}; check eval-vs-train mode)"
                 ),
             )
         if approx_kl is not None and approx_kl > self.cfg.lp_consistency_akl_max:

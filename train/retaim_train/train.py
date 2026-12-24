@@ -359,7 +359,25 @@ PRESETS: tuple[str, ...] = (
     "blackwell-v6",
     "blackwell-v7",
     "blackwell-v8",
+    "blackwell-v8-unified",
 )
+
+
+def _compute_effective_ema_decay(
+    ema_decay: float,
+    update: int,
+    upd: int,
+    total_updates: int,
+    lr_schedule: str,
+    warmup_updates: int = 0,
+) -> float:
+    """Compute EMA decay with end-of-WSD taper toward `min(ema_decay, 0.95)` to eliminate cooldown lag."""
+    target = float(ema_decay)
+    if lr_schedule == "wsd" and target > 0.95:
+        prog = compute_schedule_progress(upd, total_updates, lr_schedule, warmup_updates=warmup_updates)
+        if prog > 0.0:
+            target = target + (0.95 - target) * prog
+    return min(target, float(update + 1) / float(update + 10))
 
 
 def compute_schedule_progress(
@@ -867,6 +885,56 @@ def preset_config(preset: str) -> TrainConfig:
             mutate_ratio=0.15,
             save_path="checkpoints/pt_bw_d384_l6_v7",
         )
+    if preset == "blackwell-v8-unified":
+        return TrainConfig(
+            preset="blackwell-v8-unified",
+            arch="v7",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=4500,
+            minibatch_size=16384,
+            ppo_epochs=1,
+            ppg_every=4,
+            ppg_beta_kl=1.0,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-2,
+            warmup_updates=50,
+            gamma=1.0,
+            gae_lambda=0.95,
+            ent_coef=0.015,
+            ent_coef_end=0.004,
+            rnad_eta=0.025,
+            rnad_eta_end=0.008,
+            rnad_sync_every=50,
+            reg_ema_tau=0.0,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.50,
+            use_critic_opp_hand=True,
+            deferred_mc_value=True,
+            d_model=384,
+            n_heads=6,
+            n_layers=6,
+            use_relu_sq=True,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            id_dropout=0.12,
+            attn_backend="hybrid",
+            compile_mode="default",
+            optimizer="sliced-soap",
+            soap_freq=10,
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal_v6.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path="checkpoints/pt_bw_d384_l6_v8_unified",
+        )
     raise ValueError(f"Unknown preset: {preset}")
 
 
@@ -882,6 +950,7 @@ def _build_net_cfg(cfg: TrainConfig) -> RetaimNetConfig | RetaimNetV7Config:
             critic_h3_blocks=cfg.critic_h3_blocks,
             id_dropout=cfg.id_dropout,
             attn_backend=cfg.attn_backend,
+            use_critic_opp_hand=cfg.use_critic_opp_hand,
         )
     return RetaimNetConfig(
         d_model=cfg.d_model,
@@ -1342,11 +1411,14 @@ def _compute_ppg_aux_loss(
     sp_only_value_loss: bool = False,
     pwin_z_weight: float = 0.50,
     downside_tgt: torch.Tensor | None = None,
+    opp_hand: torch.Tensor | None = None,
+    mc_grounded: torch.Tensor | None = None,
+    in_mc_weight: float | torch.Tensor = 1.0,
 ) -> torch.Tensor:
     """Lean-PPG auxiliary distillation phase: train critic/belief/EOR while anchoring policy via KL."""
     use_amp = amp_dtype is not None and obs.is_cuda
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        out = model.forward_all(obs, tok, eq, priv, mask)
+        out = model.forward_all(obs, tok, eq, priv, mask, opp_hand_ids=opp_hand)
     lp = out.log_probs
     v_old = tgt[:, 1]
     ret = tgt[:, 3]
@@ -1359,18 +1431,22 @@ def _compute_ppg_aux_loss(
     lm_denom = lm.sum().clamp_min(1.0)
     val_mask = sp if sp_only_value_loss else lm
     val_denom = val_mask.sum().clamp_min(1.0)
+    win_mask = (val_mask * mc_grounded) if mc_grounded is not None else val_mask
+    win_denom = win_mask.sum().clamp_min(1.0)
 
     v_log_probs = F.log_softmax(out.v_oracle_logits, dim=1)
     v_oracle_hl_loss = (-(hl_tgt * v_log_probs).sum(dim=1) * val_mask).sum() / val_denom
     oracle_win_loss = (
-        F.binary_cross_entropy_with_logits(out.oracle_win_logit, z_t, reduction="none") * val_mask
-    ).sum() / val_denom
+        (F.binary_cross_entropy_with_logits(out.oracle_win_logit, z_t, reduction="none") * win_mask).sum()
+        / win_denom
+    ) * in_mc_weight
     v_oracle_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss
 
     p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(out.oracle_win_logit.detach())
     v_pub_loss = (
-        F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * val_mask
-    ).sum() / val_denom
+        (F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * win_mask).sum()
+        / win_denom
+    ) * in_mc_weight
 
     aux_mask = lm * aux_valid
     aux_denom = aux_mask.sum().clamp_min(1.0)
@@ -1870,7 +1946,7 @@ def run_training(cfg: TrainConfig) -> None:
         # `opp_net` only ever runs `forward_policy`, and PFSP snapshots strip `critic_opp_hand_*`.
         opp_net_cfg = (
             replace(net_cfg, use_critic_opp_hand=False)
-            if isinstance(net_cfg, RetaimNetConfig) and net_cfg.use_critic_opp_hand
+            if getattr(net_cfg, "use_critic_opp_hand", False)
             else net_cfg
         )
         opp_net = _build_net(opp_net_cfg).to(device).eval()
@@ -2353,7 +2429,7 @@ def run_training(cfg: TrainConfig) -> None:
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
 
-    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m, ds_m):
+    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m, ds_m, oh_m, mcg_m):
         aux_loss = _compute_ppg_aux_loss(
             model,
             obs_m,
@@ -2374,6 +2450,9 @@ def run_training(cfg: TrainConfig) -> None:
             sp_only_value_loss=cfg.sp_only_value_loss,
             pwin_z_weight=cfg.pwin_z_weight,
             downside_tgt=ds_m,
+            opp_hand=oh_m,
+            mc_grounded=mcg_m,
+            in_mc_weight=in_mc_weight_t,
         )
         aux_loss.backward()
         return aux_loss.detach()
@@ -3195,7 +3274,10 @@ def run_training(cfg: TrainConfig) -> None:
                         _malr = float(m_vec[13].item())
                         _akl0 = float(m_vec[7].item())
                         _ok_lp, _msg_lp = health_gate.check_lp_consistency(
-                            _malr, is_amp=use_infer_amp, approx_kl=_akl0
+                            _malr,
+                            is_amp=use_infer_amp,
+                            approx_kl=_akl0,
+                            has_id_dropout=(cfg.id_dropout > 0.0),
                         )
                         if not _ok_lp:
                             raise RuntimeError(f"[health_gate] {_msg_lp}")
@@ -3290,6 +3372,8 @@ def run_training(cfg: TrainConfig) -> None:
                         opt.zero_grad(set_to_none=True)
                     mark_step()
                     ds_p = all_downside.index_select(0, p_idx) if all_downside is not None else None
+                    oh_p = all_oh.index_select(0, p_idx) if all_oh is not None else None
+                    mcg_p = all_mc_grounded.index_select(0, p_idx) if all_mc_grounded is not None else None
                     ppg_aux_step(
                         all_obs.index_select(0, p_idx),
                         all_tok.index_select(0, p_idx),
@@ -3302,7 +3386,29 @@ def run_training(cfg: TrainConfig) -> None:
                         all_surv.index_select(0, p_idx),
                         anchor_lp_buf[p0 : p0 + mb],
                         ds_p,
+                        oh_p,
+                        mcg_p,
                     )
+                    if (
+                        def_val_bwd_step is not None
+                        and d_obs_g is not None
+                        and d_tok_g is not None
+                        and d_eq_g is not None
+                        and d_priv_g is not None
+                        and d_z_g is not None
+                        and d_mb_static > 0
+                        and d_obs_g.shape[0] > 0
+                    ):
+                        d_idx_p = torch.randint(0, d_obs_g.shape[0], (d_mb_static,), device=device)
+                        mark_step()
+                        def_val_bwd_step(
+                            d_obs_g.index_select(0, d_idx_p),
+                            d_tok_g.index_select(0, d_idx_p),
+                            d_eq_g.index_select(0, d_idx_p),
+                            d_priv_g.index_select(0, d_idx_p),
+                            d_z_g.index_select(0, d_idx_p),
+                            def_mc_weight_t,
+                        )
                     gn_p = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
                     if zero_sync_scaler is not None:
                         for opt in optimizers:
@@ -3311,6 +3417,19 @@ def run_training(cfg: TrainConfig) -> None:
                     elif bool(torch.isfinite(gn_p).item()):
                         for opt in optimizers:
                             opt.step()
+                    else:
+                        upd_nan_skips += 1
+                        for opt in optimizers:
+                            opt.zero_grad(set_to_none=True)
+                        print(
+                            f"[warn] upd={update} ppg non-finite grad_norm={gn_p.item()} "
+                            f"(skip {upd_nan_skips}/5 in this update)"
+                        )
+                        if upd_nan_skips >= 5:
+                            raise RuntimeError(
+                                f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                            )
+                        continue
                 if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
                     zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
@@ -3339,7 +3458,14 @@ def run_training(cfg: TrainConfig) -> None:
             if ema_params is not None:
                 with torch.no_grad():
                     cur_params = [p.detach().float() for p in raw_model.parameters()]
-                    eff_decay = min(cfg.ema_decay, float(update + 1) / float(update + 10))
+                    eff_decay = _compute_effective_ema_decay(
+                        cfg.ema_decay,
+                        update,
+                        upd,
+                        total_target_updates,
+                        cfg.lr_schedule,
+                        warmup_updates=eff_warmup,
+                    )
                     torch._foreach_lerp_(ema_params, cur_params, 1.0 - eff_decay)
 
             global_steps += batch_total

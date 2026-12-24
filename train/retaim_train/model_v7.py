@@ -170,6 +170,7 @@ class RetaimNetV7Config:
     r0_n_layers: int = R0_N_LAYERS
     pair_dim: int = PAIR_DIM
     adt_num_modes: int = ADT_NUM_MODES
+    use_critic_opp_hand: bool = False  # training-only IAAC; stripped on export (not in metadata_dict)
 
     @classmethod
     def v6_baseline(cls, **overrides) -> RetaimNetV7Config:
@@ -963,6 +964,14 @@ class RetaimNetV7(nn.Module):
         self.critic_fc1 = nn.Linear(d + PRIVILEGED_DIM, d, bias=True)
         self.critic_hl = nn.Linear(d, HL_NUM_BINS, bias=True)
         self.critic_win = nn.Linear(d, 1, bias=True)
+        if cfg.use_critic_opp_hand:
+            self.critic_opp_hand_fc: nn.Linear | None = nn.Linear(EMB_DIM + STATIC_SEM_DIM, d, bias=True)
+            self.critic_opp_hand_proj: nn.Linear | None = nn.Linear(d, d, bias=True)
+            nn.init.zeros_(self.critic_opp_hand_proj.weight)
+            nn.init.zeros_(self.critic_opp_hand_proj.bias)
+        else:
+            self.critic_opp_hand_fc = None
+            self.critic_opp_hand_proj = None
 
         self.pwin_fc1 = nn.Linear(d, d_pwin, bias=True)
         self.pwin_fc2 = nn.Linear(d_pwin, 1, bias=True)
@@ -1406,13 +1415,55 @@ class RetaimNetV7(nn.Module):
             v_h = blk(v_h)
         return v_h
 
-    def _oracle_heads(self, ctx: torch.Tensor, priv_vec: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        v_h = self._oracle_critic_hidden(ctx, priv_vec)
-        return self.critic_hl(v_h).float(), self.critic_win(v_h).squeeze(-1).float()
+    def _apply_critic_opp_hand(
+        self,
+        v_h: torch.Tensor,
+        opp_hand_ids: torch.Tensor | None,
+    ) -> torch.Tensor:
+        if (
+            not self.cfg.use_critic_opp_hand
+            or opp_hand_ids is None
+            or self.critic_opp_hand_fc is None
+            or self.critic_opp_hand_proj is None
+        ):
+            return v_h
+        mapped = self.remap_dense_ids(opp_hand_ids)
+        valid = (opp_hand_ids > 0).unsqueeze(-1).to(v_h.dtype)
+        id_vec = self._embed_ids(mapped, v_h.dtype)
+        # Align `id_dropout` with actor tokens/equip: zero `id_emb` directly while keeping `static_sem` intact.
+        if self.training and self.cfg.id_dropout > 0.0:
+            keep = (
+                torch.rand(mapped.shape, device=mapped.device, dtype=torch.float32)
+                >= self.cfg.id_dropout
+            ).to(v_h.dtype).unsqueeze(-1)
+            id_vec = id_vec * keep
+        oh_emb = torch.cat((id_vec, self._lookup_static_sem(mapped, v_h.dtype)), dim=-1)
+        denom = valid.sum(dim=1).clamp_min(1.0)
+        oh_pool = (oh_emb * valid).sum(dim=1) / denom
+        has_any = (valid.sum(dim=1) > 0.5).to(v_h.dtype)
+        return v_h + has_any * self.critic_opp_hand_proj(
+            F.silu(rms_norm(self.critic_opp_hand_fc(oh_pool)))
+        )
 
-    def _oracle_hl_only(self, ctx: torch.Tensor, priv_vec: torch.Tensor) -> torch.Tensor:
+    def _oracle_heads(
+        self,
+        ctx: torch.Tensor,
+        priv_vec: torch.Tensor,
+        opp_hand_ids: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         v_h = self._oracle_critic_hidden(ctx, priv_vec)
-        return self.critic_hl(v_h).float()
+        v_h_hl = self._apply_critic_opp_hand(v_h, opp_hand_ids)
+        return self.critic_hl(v_h_hl).float(), self.critic_win(v_h).squeeze(-1).float()
+
+    def _oracle_hl_only(
+        self,
+        ctx: torch.Tensor,
+        priv_vec: torch.Tensor,
+        opp_hand_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        v_h = self._oracle_critic_hidden(ctx, priv_vec)
+        v_h_hl = self._apply_critic_opp_hand(v_h, opp_hand_ids)
+        return self.critic_hl(v_h_hl).float()
 
     def _oracle_win_only(self, ctx: torch.Tensor, priv_vec: torch.Tensor) -> torch.Tensor:
         v_h = self._oracle_critic_hidden(ctx, priv_vec)
@@ -1455,12 +1506,11 @@ class RetaimNetV7(nn.Module):
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
         opp_hand_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        del opp_hand_ids
         ctx, _, _, _, _, _, _, _ = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, False, matchup_cache=matchup_cache
         )
         ctx_h3 = self._apply_actor_h3(ctx)
-        v_logits = self._oracle_hl_only(ctx, critic_priv)
+        v_logits = self._oracle_hl_only(ctx, critic_priv, opp_hand_ids=opp_hand_ids)
         return self._hl_expected_scalar(v_logits), torch.sigmoid(self._pwin_logit(ctx_h3))
 
     def forward_win_heads(
@@ -1488,12 +1538,11 @@ class RetaimNetV7(nn.Module):
         opp_hand_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return `(v_oracle_logits [B, 31], oracle_win_logit [B], p_win_logit [B])`."""
-        del opp_hand_ids
         ctx, _, _, _, _, _, _, _ = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, False, matchup_cache=matchup_cache
         )
         ctx_h3 = self._apply_actor_h3(ctx)
-        v_logits, ow_logit = self._oracle_heads(ctx, critic_priv)
+        v_logits, ow_logit = self._oracle_heads(ctx, critic_priv, opp_hand_ids=opp_hand_ids)
         return v_logits, ow_logit, self._pwin_logit(ctx_h3)
 
     def forward_rollout(
@@ -1506,14 +1555,13 @@ class RetaimNetV7(nn.Module):
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
         opp_hand_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        del opp_hand_ids
         ctx, core_out, ptr_ctx, hand_bank_oh, pair_z, _, _, _ = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, True, matchup_cache=matchup_cache
         )
         assert core_out is not None and ptr_ctx is not None and hand_bank_oh is not None
         ctx_h3 = self._apply_actor_h3(ctx)
         lp = self.policy_from_backbone(ctx_h3, core_out, ptr_ctx, hand_bank_oh, action_mask, pair_z=pair_z)
-        v_logits = self._oracle_hl_only(ctx, critic_priv)
+        v_logits = self._oracle_hl_only(ctx, critic_priv, opp_hand_ids=opp_hand_ids)
         v_oracle = self._hl_expected_scalar(v_logits)
         p_win_prob = torch.sigmoid(self._pwin_logit(ctx_h3))
         return lp, v_oracle, p_win_prob
@@ -1583,14 +1631,13 @@ class RetaimNetV7(nn.Module):
         matchup_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
         opp_hand_ids: torch.Tensor | None = None,
     ) -> ForwardAllV7Out:
-        del opp_hand_ids
         ctx, core_out, ptr_ctx, hand_bank_oh, pair_z, mode_probs, z_matchup, char_vocab_ids = self.encode_backbone(
             actor_obs, token_ids, char_equip_ids, True, matchup_cache=matchup_cache
         )
         assert core_out is not None and ptr_ctx is not None and hand_bank_oh is not None
         ctx_h3 = self._apply_actor_h3(ctx)
         lp = self.policy_from_backbone(ctx_h3, core_out, ptr_ctx, hand_bank_oh, action_mask, pair_z=pair_z)
-        v_oracle_logits, oracle_win_logit = self._oracle_heads(ctx, critic_priv)
+        v_oracle_logits, oracle_win_logit = self._oracle_heads(ctx, critic_priv, opp_hand_ids=opp_hand_ids)
         p_win_logit = self._pwin_logit(ctx_h3)
         belief_pred = self._belief(ctx_h3)
 
@@ -1649,6 +1696,7 @@ def export_safetensors_v7(
     clean = {
         k.removeprefix("_orig_mod."): v.detach().to(device="cpu", dtype=dtype).contiguous()
         for k, v in state_dict.items()
+        if not k.removeprefix("_orig_mod.").startswith("critic_opp_hand_")
     }
     st_save_file(clean, str(tmp), metadata=cfg.metadata_dict())
     os.replace(tmp, p)
