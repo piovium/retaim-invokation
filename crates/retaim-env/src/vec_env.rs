@@ -266,6 +266,11 @@ fn advance_forced_states(game: &mut GameV2) -> u128 {
 }
 
 #[inline]
+const fn clamp_minstd_seed(raw: u32) -> u32 {
+    (raw % 2_147_483_646) + 1
+}
+
+#[inline]
 fn spawn_match(
     seed: u32,
     matchup_idx: usize,
@@ -275,13 +280,10 @@ fn spawn_match(
     focus_pool: Option<&DeckPool>,
     focus_ratio: f32,
 ) -> (GameV2, u8) {
-    let mut rng = MinStdRng::new(
-        (seed
-            .wrapping_mul(1_664_525)
-            .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223))
-            % 2_147_483_646)
-            + 1,
-    );
+    let mut rng = MinStdRng::new(clamp_minstd_seed(
+        seed.wrapping_mul(1_664_525)
+            .wrapping_add((matchup_idx as u32).wrapping_mul(1_013_904_223)),
+    ));
     let sample_general = |r: &mut MinStdRng| {
         if mix_random > 0.0 || mutate_ratio > 0.0 {
             let u = r.next_u32() as f32 / 2_147_483_647.0;
@@ -325,7 +327,7 @@ fn spawn_match(
         c1,
         &k1,
         GameConfigV2::default(),
-        seed,
+        clamp_minstd_seed(seed),
     )
     .expect("valid deck pool");
     (game, focus_seat)
@@ -661,13 +663,11 @@ impl RustBatchEnv {
                 let model_seat = (i % 2) as u8;
                 let pair_seed =
                     seed.wrapping_add((pair_id as u32).wrapping_mul(1009).wrapping_add(1));
-                let mut rng = MinStdRng::new(
-                    (pair_seed
+                let mut rng = MinStdRng::new(clamp_minstd_seed(
+                    pair_seed
                         .wrapping_mul(1_664_525)
-                        .wrapping_add((pair_id as u32).wrapping_mul(1_013_904_223))
-                        % 2_147_483_646)
-                        + 1,
-                );
+                        .wrapping_add((pair_id as u32).wrapping_mul(1_013_904_223)),
+                ));
                 let fd = focus_pool.sample(&mut rng);
                 let od = opp_pool.sample(&mut rng);
                 let (c0, k0, c1, k1) = if model_seat == 0 {
@@ -682,7 +682,7 @@ impl RustBatchEnv {
                     c1,
                     &k1,
                     GameConfigV2::default(),
-                    pair_seed,
+                    clamp_minstd_seed(pair_seed),
                 )
                 .expect("valid focus eval deck pool");
                 let legal_bits = advance_forced_states(&mut game);
@@ -2486,11 +2486,23 @@ mod tests {
 
     #[test]
     fn rng_seed_clamp_avoids_zero_mod_m() {
-        let clamped = |raw: u32| (raw % 2_147_483_646) + 1;
-        assert_eq!(clamped(0), 1);
-        assert_eq!(clamped(0x7FFF_FFFF), 2);
-        assert_ne!(clamped(0x7FFF_FFFF) % 0x7FFF_FFFF, 0);
-        let mut r = MinStdRng::new(clamped(0x7FFF_FFFF));
-        assert_ne!(r.next_u32(), 0);
+        let pool = DeckPool::builtin_v73();
+        // `seed=0x7FFF_FFFE` -> slot 0 raw seed `0x7FFF_FFFF` (== M).
+        let env_m = RustBatchEnv::with_decks(1, 0x7FFF_FFFE, 0.0, pool.clone(), 0.0);
+        let mut r_m = env_m.envs[0].game.state.rng;
+        assert_ne!(r_m.raw_state() % 2_147_483_647, 0);
+        assert_ne!(r_m.step(), 0);
+        // `seed=u32::MAX` -> slot 0 raw seed `0` (wrapping_add(1)).
+        let env_z = RustBatchEnv::with_decks(1, u32::MAX, 0.0, pool.clone(), 0.0);
+        let mut r_z = env_z.envs[0].game.state.rng;
+        assert_ne!(r_z.raw_state() % 2_147_483_647, 0);
+        assert_ne!(r_z.step(), 0);
+        // `paired_focus_eval` with `seed=0x7FFF_FFFE` -> pair 0 raw `pair_seed == M`.
+        let env_p = RustBatchEnv::paired_focus_eval(2, 0x7FFF_FFFE, &pool, &pool);
+        for slot in &env_p.envs {
+            let mut r = slot.game.state.rng;
+            assert_ne!(r.raw_state() % 2_147_483_647, 0);
+            assert_ne!(r.step(), 0);
+        }
     }
 }

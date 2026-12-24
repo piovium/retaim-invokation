@@ -271,6 +271,44 @@ class TestV8Unified(unittest.TestCase):
         cfg_simba = TrainConfig(simba_proj=True, d_model=64, n_heads=4, n_layers=2, minibatch_size=64, num_envs=8, rollout_steps=32)
         with self.assertRaises(ValueError):
             validate_train_cfg(cfg_simba)
+        cfg_missing_champ = TrainConfig(
+            champ_ckpt_path="/nonexistent/champ.safetensors",
+            champ_eval_every=10,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            minibatch_size=64,
+            num_envs=8,
+            rollout_steps=32,
+        )
+        with self.assertRaises(ValueError):
+            validate_train_cfg(cfg_missing_champ)
+        cfg_every_no_ckpt = TrainConfig(
+            champ_eval_every=10,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            minibatch_size=64,
+            num_envs=8,
+            rollout_steps=32,
+        )
+        with self.assertRaises(ValueError):
+            validate_train_cfg(cfg_every_no_ckpt)
+        with tempfile.TemporaryDirectory() as td:
+            fake_ckpt = Path(td) / "champ.safetensors"
+            fake_ckpt.write_bytes(b"ok")
+            cfg_ckpt_no_every = TrainConfig(
+                champ_ckpt_path=str(fake_ckpt),
+                champ_eval_every=0,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                minibatch_size=64,
+                num_envs=8,
+                rollout_steps=32,
+            )
+            with self.assertRaises(ValueError):
+                validate_train_cfg(cfg_ckpt_no_every)
 
 
 if __name__ == "__main__":

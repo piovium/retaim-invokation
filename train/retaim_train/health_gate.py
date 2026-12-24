@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -67,6 +68,16 @@ class HealthGateState:
     ) -> tuple[bool, str]:
         """Update-1 gate (epoch 0, mb 0 before optimizer step): detect train/rollout mismatch."""
         self.lp_consistency_checked = True
+        if not math.isfinite(mean_abs_lp_diff):
+            return (
+                False,
+                f"train-vs-rollout log_prob mismatch: non-finite mean_abs_lr={mean_abs_lp_diff}",
+            )
+        if approx_kl is not None and not math.isfinite(approx_kl):
+            return (
+                False,
+                f"train-vs-rollout approx_kl mismatch: non-finite akl={approx_kl}",
+            )
         limit = (
             self.cfg.lp_consistency_max_amp
             if (is_amp or has_id_dropout)
@@ -95,14 +106,22 @@ class HealthGateState:
         self,
         update: int,
         approx_kl: float,
+        *,
+        is_amp: bool = False,
     ) -> tuple[bool, str]:
         """Gate 2b: periodic `mb=0` pre-step `approx_kl` drift check (0 extra FLOPs)."""
-        if approx_kl > self.cfg.lp_periodic_akl_max:
+        if not math.isfinite(approx_kl):
+            return (
+                False,
+                f"Gate 2b periodic mb=0 rollout-vs-train drift at upd={update}: non-finite approx_kl={approx_kl}",
+            )
+        limit = self.cfg.lp_consistency_akl_max if is_amp else self.cfg.lp_periodic_akl_max
+        if approx_kl > limit:
             return (
                 False,
                 (
                     f"Gate 2b periodic mb=0 rollout-vs-train drift at upd={update}: "
-                    f"approx_kl={approx_kl:.6f} > {self.cfg.lp_periodic_akl_max:.6f}"
+                    f"approx_kl={approx_kl:.6f} > {limit:.6f} (is_amp={is_amp})"
                 ),
             )
         return (True, "")
@@ -115,7 +134,7 @@ class HealthGateState:
         """Check non-fatal per-update health warnings (warn-only; never aborts training)."""
         warnings: list[str] = []
         cfg = self.cfg
-        # Gate 5 (warn-only per ROADMAP §7): u20+ sp_s0_wr outside [0.35, 0.65] once >= 100 games done.
+        # Gate 5 (warn-only per docs/ROADMAP_ARCHIVE.md §7): u20+ sp_s0_wr outside [0.35, 0.65] once >= 100 games done.
         if update >= 20:
             done_s0 = int(metrics.get("ep_sp_s0_done", 0))
             if done_s0 >= cfg.sp_s0_min_done and "sp_s0_wr" in metrics:

@@ -10,7 +10,7 @@
 | **`FP32+autocast` shadow nets** | Pure BF16 shadow nets | Eliminates `0.032` IS drift | Restores Gate 2 `akl < 1e-4` | Required on Blackwell BF16 training (`7eb2e48`) | Issue `#8` Phase B1 | **KEEP** |
 | **Multi-ply Search (`16w×64s`)** | Raw / `raw+tactical` | **`+88.7`** (`v6`), **`+100.4`** vs `raw+tactical`, **`+190.8`** (`v5`) | `p=0.0039` (`16×64` vs `raw+tactical`) | 100% of search lift is multi-ply horizon + belief, 0% from 1-turn heuristic | `runs/v8_archive/runs/arena_v6_final_16x64_vs_raw_meta_64g.json` | **KEEP** |
 | **`OT Tech-Swap + EB` (`opp_card_prior.rs`)** | Unweighted template prior | NLL **`1.3445 → 1.2791`** (`-0.0655 nats`) | Offline LOO `live_meta.toml` | `opp_pair_fallback` still `94.6%` on unseen trios → add `Semantic-MPS v2` + Forensic LR | `7085370`, `ROADMAP` | **KEEP** (upgrade in M1) |
-| **`--relu-sq` (`d_ff=2d`)** | SwiGLU | Swept Wave 3B 50u A/B | `-4.64 GiB` VRAM, faster | Default ON in `train/` | `ROADMAP` §3B | **KEEP** |
+| **`--relu-sq` (`d_ff=2d`)** | SwiGLU | Swept Wave 3B 50u A/B | `-4.64 GiB` VRAM, faster | Default ON in `train/` | `docs/ROADMAP_ARCHIVE.md` §3B | **KEEP** |
 | **WSD EMA fixed `0.995` lag** | WSD EMA taper | **`-22.5 Elo`** (`v8_clean` EMA vs RAW) | `ECE 0.0506` EMA vs `0.0127` RAW | Fixed via end-of-WSD taper `0.995 → 0.80` + dual RAW/EMA eval | `runs/v8_archive/runs/cuda_arena_v8clean_raw_vs_ema.json` | **DROP** (taper to `0.80`) |
 | **`id_dropout > 0` inside PPO** | `id_dropout = 0.0` in PPO | `v7_s1` `447/447` `pg > 0`; `v8-Unified u100` Gate 4 abort (`+0.001487`) | `7.5%` noise clip, `A>0` damped `0.945×` | Run `id_dropout = 0.0` in PPO; confine unscaled binary `id_dropout` strictly to `Lean-PPG` (`bc_kl`) | `runs/v8_archive/checkpoints/pt_bw_d384_l6_v8_unified.metrics.jsonl` | **DROP in PPO** (PPG-only) |
 | **`--mg-gae`** | Standard `gae_lambda=0.95` | **`-115.3 Elo`** | Gate 6 `+0.121` blowup | `lambda=1` chains explode variance | `runs/v8_archive/runs/tier_b_arena_b2_mg_gae.ema_vs_base.json` | **DROP** |
@@ -19,8 +19,8 @@
 | **`v8-Clean` (`v6 ffn3 + AdamW + ep2`)** | `v7_final` | **`-77.2 Elo`** (`8×32`, `p=0.0013`) | `-54..-68` raw 4-pool | Dropped `v7 + SOAP + PPG` without 1-factor control | `runs/v8_archive/runs/arena_v8clean_raw_vs_v7final_meta128.json` | **DROP** |
 | **`200u` BR Exploiter vs `v7_final`** | `v7_final` | **`-17.7` meta / `-48.5` overlay** | `43.1%–47.5%` WR | Below `>= 58%` PSRO trigger; keep `exploiter_ratio=0.20` inside PFSP | `runs/v8_archive/runs/cuda_arena_probe_br_*.json` | **DROP** online PSRO |
 | **Static `--mps-prior-weight 0.5`** | Template-only prior | `+5.4` meta / `+0.0` comm (`p=1.0`) | Over-dilutes `n_exact>=10` | Wire OT-residual adaptive EB `w_mps` + `Semantic-MPS v2` | `runs/arena_a4_mps_w05_*.json` | **REPLACE** (adaptive EB) |
-| **`--rpo-mcts` / `--meucci-ep`** | Standard `SoTree` | `+10.9` (`p=1.0`) / `-21.7` (`p=0.5`) | Kept OFF | Revisit only after `v9` belief/depth | `ROADMAP` §4D | **DROP** (OFF) |
-| **`--simba-proj` + Muon + BF16 `ReLU²`** | Unprojected weights | Cancels Muon WD, BF16 underflow | Dead branch reaped in M0 | Explicitly banned (`ROADMAP` §7) | `ROADMAP` §7 | **DROP** |
+| **`--rpo-mcts` / `--meucci-ep`** | Standard `SoTree` | `+10.9` (`p=1.0`) / `-21.7` (`p=0.5`) | Kept OFF | Revisit only after `v9` belief/depth | `docs/ROADMAP_ARCHIVE.md` §4D | **DROP** (OFF) |
+| **`--simba-proj` + Muon + BF16 `ReLU²`** | Unprojected weights | Cancels Muon WD, BF16 underflow | Dead branch reaped in M0 | Explicitly banned (`docs/ROADMAP_ARCHIVE.md` §7) | `docs/ROADMAP_ARCHIVE.md` §7 | **DROP** |
 
 ## Confirmed Code/Data Blindspots Entering `v9.0`
 - **`170/494` deck-legal cards invisible** in `my_pile[32]`/`opp_public_played[32]`/`Belief` (`encoder.rs:179-181` `ent_flag::OBTAINABLE == 0`: `155` Equip Talents, `3` Event Talents, `330015`, `11` Blessings `331004..=331014` incl. `331014` `+37.2 pp` critic bias).

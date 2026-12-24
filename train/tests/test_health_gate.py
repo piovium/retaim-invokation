@@ -144,6 +144,21 @@ class TestHealthGate(unittest.TestCase):
         ok_bad, msg_bad = gate.check_periodic_lp_consistency(40, 0.0012)
         self.assertFalse(ok_bad)
         self.assertIn("Gate 2b", msg_bad)
+        # Under AMP, threshold relaxes to lp_consistency_akl_max (2e-3).
+        ok_amp, _ = gate.check_periodic_lp_consistency(40, 0.0012, is_amp=True)
+        self.assertTrue(ok_amp)
+        ok_amp_bad, _ = gate.check_periodic_lp_consistency(40, 0.0025, is_amp=True)
+        self.assertFalse(ok_amp_bad)
+        # Non-finite values must fail closed in both Gate 2 and Gate 2b.
+        ok_nan_2b, msg_nan_2b = gate.check_periodic_lp_consistency(40, float("nan"), is_amp=True)
+        self.assertFalse(ok_nan_2b)
+        self.assertIn("non-finite", msg_nan_2b)
+        ok_nan_2, msg_nan_2 = gate.check_lp_consistency(float("nan"))
+        self.assertFalse(ok_nan_2)
+        self.assertIn("non-finite", msg_nan_2)
+        ok_nan_akl, msg_nan_akl = gate.check_lp_consistency(0.0001, approx_kl=float("inf"))
+        self.assertFalse(ok_nan_akl)
+        self.assertIn("non-finite", msg_nan_akl)
 
     def test_preflight_ratio_probe_detects_dropout_mismatch(self) -> None:
         from retaim_train.health_gate import preflight_ratio_probe

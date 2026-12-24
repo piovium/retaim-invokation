@@ -615,8 +615,17 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         raise ValueError(f"champ_eval_every must be >= 0, got {cfg.champ_eval_every}")
     if cfg.champ_eval_games < 2:
         raise ValueError(f"champ_eval_games must be >= 2, got {cfg.champ_eval_games}")
+    if cfg.champ_ckpt_path is not None:
+        if not Path(cfg.champ_ckpt_path).exists():
+            raise ValueError(f"--champ-ckpt not found: {cfg.champ_ckpt_path}")
+        if cfg.champ_eval_every == 0:
+            raise ValueError("--champ-ckpt requires --champ-eval-every > 0")
+    elif cfg.champ_eval_every > 0:
+        raise ValueError("--champ-eval-every > 0 requires --champ-ckpt")
     if cfg.simba_proj:
-        raise ValueError("--simba-proj was removed (rejected trap in ROADMAP §7 / docs/EMPIRICAL_LEDGER.md)")
+        raise ValueError(
+            "--simba-proj was removed (rejected trap in docs/ROADMAP_ARCHIVE.md §7 / docs/EMPIRICAL_LEDGER.md)"
+        )
     batch_total = cfg.num_envs * cfg.rollout_steps
     if batch_total % cfg.minibatch_size != 0:
         raise ValueError(
@@ -2461,6 +2470,8 @@ def run_training(cfg: TrainConfig) -> None:
         aux_loss.backward()
         return aux_loss.detach()
 
+    raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
+
     def _ppg_anchor_raw(obs_m, tok_m, eq_m, msk_m):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
             alp, _ = raw_model.forward_policy(obs_m, tok_m, eq_m, msk_m)
@@ -2569,10 +2580,11 @@ def run_training(cfg: TrainConfig) -> None:
         else 0
     )
     wsd_decay_start = max(eff_warmup_init, total_target_updates - max(1, round(total_target_updates * 0.15)))
+    decay_start = wsd_decay_start if cfg.lr_schedule == "wsd" else eff_warmup_init
     print(
         f"[Retaim-PT] Run bounds: start_upd={start_update} -> target_upd={total_target_updates} "
         f"(delta={total_run_updates}, sched={cfg.lr_schedule}, warmup={eff_warmup_init}, "
-        f"decay={wsd_decay_start}..{total_target_updates - 1}, "
+        f"decay={decay_start}..{total_target_updates - 1}, "
         f"ema_taper={'on(->0.80)' if (cfg.lr_schedule == 'wsd' and cfg.ema_decay > 0.80) else 'off'})"
     )
     milestone_idxs = [
@@ -3313,14 +3325,29 @@ def run_training(cfg: TrainConfig) -> None:
                     if (
                         epoch == 0
                         and mb_count == 0
+                        and cfg.peg_beta == 0.0
                         and update > start_update + 1
                         and health_gate.cfg.lp_periodic_every > 0
                         and (update % health_gate.cfg.lp_periodic_every == 0)
                     ):
                         _akl_p = float(m_vec[7].item())
-                        _ok_p, _msg_p = health_gate.check_periodic_lp_consistency(update, _akl_p)
+                        _ok_p, _msg_p = health_gate.check_periodic_lp_consistency(
+                            update, _akl_p, is_amp=use_infer_amp
+                        )
                         if not _ok_p:
                             if cfg.id_dropout == 0.0:
+                                if cfg.save_every > 0:
+                                    save_p_obj = Path(save_stem)
+                                    abort_stem = str(
+                                        save_p_obj.parent / ".aborted" / f"{save_p_obj.name}_u{update}"
+                                    )
+                                    _save_full_checkpoint(
+                                        model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
+                                        update - 1, global_steps, ema_adv_std,
+                                        raw_decks_spec=raw_decks_spec, git_sha=git_sha,
+                                        health_gate=health_gate, save_stem_override=abort_stem,
+                                    )
+                                    print(f"  [CKPT] Saved abort snapshot to {abort_stem}.*")
                                 raise RuntimeError(f"[health_gate] {_msg_p}")
                             print(f"[health_gate] WARN (id_dropout={cfg.id_dropout}): {_msg_p}")
                     if zero_sync_scaler is not None:
@@ -3804,79 +3831,6 @@ def run_training(cfg: TrainConfig) -> None:
                         )
                 del eval_net
 
-            if (
-                cfg.champ_ckpt_path is not None
-                and cfg.champ_eval_every > 0
-                and (done_upd % cfg.champ_eval_every == 0)
-                and not spot_watcher.should_stop()
-            ):
-                from .cuda_arena import run_cuda_arena_pool
-
-                champ_net, champ_arch = load_eval_net(
-                    cfg.champ_ckpt_path, device, attn_backend=cfg.attn_backend
-                )
-                cand_pools: list[tuple[str, str]] = []
-                for plabel, pspec in (
-                    ("meta", "decks/meta.toml"),
-                    ("live_meta_overlay", "runs/live_meta_overlay.toml"),
-                ):
-                    resolved = _resolve_deck_spec(pspec)
-                    if resolved is not None and Path(resolved).exists():
-                        cand_pools.append((plabel, resolved))
-                eval_variants: list[tuple[str, dict[str, torch.Tensor]]] = [
-                    ("raw", {name: p.detach() for name, p in raw_model.named_parameters()})
-                ]
-                if ema_params is not None:
-                    eval_variants.append(
-                        ("ema", {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)})
-                    )
-                cand_net = _build_net(net_cfg).to(device).eval()
-                champ_rows: list[dict[str, Any]] = []
-                for vname, sd_v in eval_variants:
-                    cand_net.load_state_dict(sd_v, strict=True)
-                    for plabel, ppath in cand_pools:
-                        ares = run_cuda_arena_pool(
-                            cand_net,
-                            champ_net,
-                            device,
-                            ppath,
-                            plabel,
-                            num_games=cfg.champ_eval_games,
-                            seed=cfg.seed + done_upd,
-                            amp_dtype=amp_dtype,
-                        )
-                        champ_rows.append(
-                            {
-                                "variant": vname,
-                                "pool": plabel,
-                                "elo": ares.elo_delta,
-                                "ci_lo": ares.paired_elo_ci_95[0],
-                                "ci_hi": ares.paired_elo_ci_95[1],
-                                "score": ares.a_score,
-                                "brier": ares.brier_a,
-                                "ece": ares.ece_a,
-                            }
-                        )
-                        print(
-                            f"  [CHAMP upd={done_upd} {vname} {plabel} vs {champ_arch}] "
-                            f"elo={ares.elo_delta:+.1f} [{ares.paired_elo_ci_95[0]:+.1f}, {ares.paired_elo_ci_95[1]:+.1f}] "
-                            f"score={ares.a_score * 100:.1f}% brier={ares.brier_a} ece={ares.ece_a}"
-                        )
-                with metrics_path.open("a", encoding="utf-8") as mf:
-                    mf.write(
-                        json.dumps(
-                            {
-                                "type": "champ_arena",
-                                "update": done_upd,
-                                "global_steps": global_steps,
-                                "champ_ckpt": cfg.champ_ckpt_path,
-                                "results": champ_rows,
-                            }
-                        )
-                        + "\n"
-                    )
-                del cand_net, champ_net
-
             if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == total_target_updates):
                 _save_full_checkpoint(
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
@@ -3889,6 +3843,82 @@ def run_training(cfg: TrainConfig) -> None:
                     if aa_sd is not None:
                         _export_ckpt(aa_sd, f"{save_stem}.aa.safetensors", net_cfg, dtype=torch.float32)
                 print(f"  [CKPT] Saved {save_stem}.{{safetensors,ema.safetensors,opt.safetensors,state.json,meta.json}}")
+
+            if (
+                cfg.champ_ckpt_path is not None
+                and cfg.champ_eval_every > 0
+                and (done_upd % cfg.champ_eval_every == 0 or done_upd == total_target_updates)
+                and not spot_watcher.should_stop()
+            ):
+                from .cuda_arena import run_cuda_arena_pool
+
+                cand_pools: list[tuple[str, str]] = []
+                for plabel, pspec in (
+                    ("meta", "decks/meta.toml"),
+                    ("live_meta_overlay", "runs/live_meta_overlay.toml"),
+                ):
+                    resolved = _resolve_deck_spec(pspec)
+                    if resolved is not None and Path(resolved).exists():
+                        cand_pools.append((plabel, resolved))
+                if cand_pools:
+                    champ_net, champ_arch = load_eval_net(
+                        cfg.champ_ckpt_path, device, attn_backend=cfg.attn_backend
+                    )
+                    eval_variants: list[tuple[str, dict[str, torch.Tensor]]] = [
+                        ("raw", {name: p.detach() for name, p in raw_model.named_parameters()})
+                    ]
+                    if ema_params is not None:
+                        eval_variants.append(
+                            ("ema", {name: ep for (name, _), ep in zip(raw_model.named_parameters(), ema_params)})
+                        )
+                    cand_net = _build_net(net_cfg).to(device).eval()
+                    champ_rows: list[dict[str, Any]] = []
+                    for vname, sd_v in eval_variants:
+                        cand_net.load_state_dict(sd_v, strict=True)
+                        for plabel, ppath in cand_pools:
+                            ares = run_cuda_arena_pool(
+                                cand_net,
+                                champ_net,
+                                device,
+                                ppath,
+                                plabel,
+                                num_games=cfg.champ_eval_games,
+                                seed=cfg.seed + done_upd,
+                                amp_dtype=amp_dtype,
+                            )
+                            champ_rows.append(
+                                {
+                                    "variant": vname,
+                                    "pool": plabel,
+                                    "elo": ares.elo_delta,
+                                    "ci_lo": ares.paired_elo_ci_95[0],
+                                    "ci_hi": ares.paired_elo_ci_95[1],
+                                    "score": ares.a_score,
+                                    "brier": ares.brier_a,
+                                    "ece": ares.ece_a,
+                                }
+                            )
+                            print(
+                                f"  [CHAMP upd={done_upd} {vname} {plabel} vs {champ_arch}] "
+                                f"elo={ares.elo_delta:+.1f} [{ares.paired_elo_ci_95[0]:+.1f}, {ares.paired_elo_ci_95[1]:+.1f}] "
+                                f"score={ares.a_score * 100:.1f}% brier={ares.brier_a} ece={ares.ece_a}"
+                            )
+                    with metrics_path.open("a", encoding="utf-8") as mf:
+                        mf.write(
+                            json.dumps(
+                                {
+                                    "type": "champ_arena",
+                                    "update": done_upd,
+                                    "global_steps": global_steps,
+                                    "champ_ckpt": cfg.champ_ckpt_path,
+                                    "results": champ_rows,
+                                }
+                            )
+                            + "\n"
+                        )
+                    del cand_net, champ_net
+                    if use_cuda:
+                        torch.cuda.empty_cache()
             if pending_g6_viols:
                 raise RuntimeError(
                     f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(pending_g6_viols)

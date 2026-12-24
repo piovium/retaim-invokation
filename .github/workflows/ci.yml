@@ -87,6 +87,8 @@ jobs:
           VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release
       - name: Lint and run Python unit tests
         working-directory: train
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/train/.venv/bin/python
         run: |
           uv lock --check
           cargo fmt --manifest-path ../crates/retaim-py/Cargo.toml --check
