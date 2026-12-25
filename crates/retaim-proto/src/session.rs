@@ -21,7 +21,9 @@ use retaim_core::encoder::{
 use retaim_core::fixed_vec::FixedVec;
 use retaim_core::v2::defs::{BuiltinSkill, RegistryV2, skill_flag};
 use retaim_core::v2::game::GameV2;
-use retaim_core::v2::generated::meta::{VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2};
+use retaim_core::v2::generated::meta::{
+    VAR_USAGE, VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2,
+};
 use retaim_core::v2::primitives::ensure_listen_masks;
 use retaim_core::v2::resolver::PendingRequestCtx;
 use retaim_core::v2::rl::{HistoryEntry, MAX_HISTORY, history_kind};
@@ -40,7 +42,9 @@ use retaim_core::v2::types::{
 
 use crate::action_map::{fill_mask_from_pb_request, pb_target_slot};
 use crate::client::DeckPayload;
-use crate::entity_vars::{reconcile_char_extra_vars, reconcile_entity_vars};
+use crate::entity_vars::{
+    reconcile_adventure_stages, reconcile_char_extra_vars, reconcile_entity_vars,
+};
 use crate::pb;
 
 pub use retaim_core::v2::types::OppLegendHint;
@@ -510,6 +514,10 @@ struct EventFrame {
     queued_switch_actives: VecDeque<usize>,
     active_dispose: Option<ActiveDispose>,
     active_switch_who: Option<usize>,
+    // Chef Mao and Dunyarzad: once per support instance, not once per round.
+    pending_support_usage: Vec<(i32, u32)>,
+    played: Option<PlayCardInfo>,
+    counted_normals: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -604,6 +612,7 @@ impl DecisionView {
 /// Event-sourced + snapshot-reconciled live session mirroring a single match from `my_who`'s perspective.
 #[derive(Clone, Debug)]
 pub struct ShadowSession {
+    counters: crate::shadow_counters::Counters,
     my_who: usize,
     prev_state: Option<pb::State>,
     prev_dice: [Vec<i32>; 2],
@@ -692,6 +701,7 @@ impl ShadowSession {
             last_round: 0,
             last_phase: pb::PhaseType::InitHands as i32,
             event_stack: vec![EventFrame::default()],
+            counters: Default::default(),
             pending_dice_spent: [0; 2],
             tracked_dice_len: [0; 2],
             last_skill_caller_def: [0; 2],
@@ -1343,6 +1353,14 @@ impl ShadowSession {
         }
         self.seen_mutations = true;
 
+        self.counters.observe(
+            self.prev_state.as_ref(),
+            notif,
+            me,
+            self.plunging,
+            self.can_charged,
+        );
+
         let mut damaged_in_notif: HashSet<i32> = HashSet::new();
 
         // Pass 1: Pre-scan batch-wide facts because upstream emits ALL `stateMutations`
@@ -1517,6 +1535,19 @@ impl ShadowSession {
                         } else {
                             None
                         };
+                        if he.event_name == "onPlayCard"
+                            && let Some(frame) = popped.as_ref()
+                            && frame.event_name == "onPlayCard"
+                        {
+                            for &(id, def_id) in &frame.pending_support_usage {
+                                if let Some(rec) = self.entities.get_mut(&id)
+                                    && rec.def_id == def_id
+                                    && !rec.vars.iter().any(|&(vid, _)| vid == VAR_USAGE)
+                                {
+                                    rec.set_var(VAR_USAGE, 0);
+                                }
+                            }
+                        }
                         if he.event_name == "onBeforeAction" {
                             // Clear on close so a later `replaceAction` or `DeclareEnd` defeat
                             // never inherits a stale `true` from `onBeforeAction`.
@@ -1556,6 +1587,7 @@ impl ShadowSession {
                         }
                     } else {
                         let mut active_dispose: Option<ActiveDispose> = None;
+                        let mut played = None;
                         let mut active_switch_who: Option<usize> = None;
                         match he.event_name.as_str() {
                             "onActionPhase" => {
@@ -1591,6 +1623,7 @@ impl ShadowSession {
                                 if let Some(pc) = self.top_frame_mut().queued_play_cards.pop_front()
                                 {
                                     self.record_on_play_card_exts(pc.who, pc.ent_id, pc.def_id);
+                                    played = Some(pc);
                                     // Kusava (`323008`, `item.gts:270`): hidden `cardPlayed` becomes 1 on `onPlayCard`.
                                     self.set_support_hidden_var(
                                         st_snap.as_ref(),
@@ -1667,6 +1700,7 @@ impl ShadowSession {
                         }
                         self.event_stack.push(EventFrame {
                             event_name: he.event_name.clone(),
+                            played,
                             active_dispose,
                             active_switch_who,
                             ..EventFrame::default()
@@ -2049,6 +2083,54 @@ impl ShadowSession {
                     }
                     self.active_gen_skill[w] = (sid, cid);
 
+                    if cid == 303183 && sk.triggered_on.as_deref() == Some("onPlayCard") {
+                        // The follow-up can be refreshed without CreateEntity. An
+                        // unknown inner play must never inherit the outer card.
+                        let card = self
+                            .event_stack
+                            .iter()
+                            .rev()
+                            .find(|f| f.event_name == "onPlayCard")
+                            .and_then(|f| f.played)
+                            .filter(|p| p.who == w && p.def_id != 0);
+                        if let Some(e) = notif
+                            .state
+                            .as_ref()
+                            .or(self.prev_state.as_ref())
+                            .and_then(|s| s.player.get(w))
+                            .and_then(|p| {
+                                p.combat_status.iter().find(|e| e.definition_id == 303184)
+                            })
+                        {
+                            self.counters
+                                .played_card(e.id, card.map(|p| p.def_id as i32));
+                        }
+                    }
+                    if cid == 115171
+                        && sk.triggered_on.as_deref() == Some("onUseSkill")
+                        && let Some(frame) = self.event_stack.last_mut()
+                        && frame.event_name == "onUseSkill"
+                        && !frame.counted_normals.contains(&sk.caller_id)
+                    {
+                        frame.counted_normals.push(sk.caller_id);
+                        self.counters.normal_pair(sk.caller_id);
+                    }
+
+                    // `cards/support/ally.gts`: Chef Mao's two onPlayCard skills
+                    // share a wire ID and food predicate. Once the chain closes,
+                    // its once-per-game draw has been spent even if no card was
+                    // found. Dunyarzad's discount (modifyAction2) is unrelated.
+                    if matches!(cid, 322005 | 322016)
+                        && sid == cid
+                        && sk.caller_id != 0
+                        && sk.triggered_on.as_deref() == Some("onPlayCard")
+                        && !modified_vars_in_notif.contains(&(sk.caller_id, VAR_USAGE))
+                        && let Some(frame) = self.event_stack.last_mut()
+                        && frame.event_name == "onPlayCard"
+                    {
+                        frame.pending_support_usage.push((sk.caller_id, cid));
+                    }
+
                     // Track hidden `AUTO_DEC_USAGE_PER_ROUND` decrements for non-character entities
                     // (upstream `io.ts:408-414` suppresses `ModifyEntityVar` for non-visible vars).
                     if sk.caller_id != 0
@@ -2059,6 +2141,7 @@ impl ShadowSession {
                         let mut matched = 0usize;
                         let mut all_agree = true;
                         let mut agreed: Option<(bool, u8)> = None;
+                        let mut hidden_usage = true;
                         for &sidx in ed.skills {
                             let sdef = &reg.skills[sidx as usize];
                             if sdef.official_id == sid
@@ -2069,6 +2152,8 @@ impl ShadowSession {
                                 )
                             {
                                 matched += 1;
+                                hidden_usage &= sdef.flags & skill_flag::AUTO_DEC_USAGE != 0
+                                    && sdef.usage_var == VAR_USAGE;
                                 let sig = (
                                     (sdef.flags & skill_flag::AUTO_DEC_USAGE_PER_ROUND) != 0,
                                     sdef.usage_per_round_var,
@@ -2079,6 +2164,28 @@ impl ShadowSession {
                                     Some(_) => {}
                                 }
                             }
+                        }
+                        // For non-round usage, require every matching subskill to
+                        // agree. Ambiguous support latches resolve at frame close.
+                        if matched > 0
+                            && hidden_usage
+                            && ed.visible_var != VAR_USAGE
+                            && !matches!(cid, 322005 | 322016)
+                            && sk.skill_type != pb::SkillType::TriggeredFromItsAttachment as i32
+                            && !modified_vars_in_notif.contains(&(sk.caller_id, VAR_USAGE))
+                            && let Some(vc) = ed.var_configs.iter().find(|v| v.var_id == VAR_USAGE)
+                            && let Some(rec) = self.entities.get_mut(&sk.caller_id)
+                            && rec.def_id == cid
+                        {
+                            let current = rec
+                                .vars
+                                .iter()
+                                .find(|v| v.0 == VAR_USAGE)
+                                .map_or(vc.initial, |v| v.1);
+                            rec.set_var(
+                                VAR_USAGE,
+                                current.saturating_sub(1).max(0).clamp(vc.lower, vc.upper),
+                            );
                         }
                         if matched > 0
                             && all_agree
@@ -2708,8 +2815,18 @@ impl ShadowSession {
                             rec.entered_round = Some(self.last_round.clamp(0, 255) as u8);
                         }
                     }
-                    if ent_id != 0 && mv.reason == pb::MoveEntityReason::Unequip as i32 {
+                    if ent_id != 0
+                        && matches!(
+                            mv.reason(),
+                            pb::MoveEntityReason::Unequip | pb::MoveEntityReason::Unsupport
+                        )
+                    {
                         self.entities.entry(ent_id).or_default().vars.clear();
+                    }
+                    if ent_id != 0 && mv.reason == pb::MoveEntityReason::Unsupport as i32 {
+                        for frame in &mut self.event_stack {
+                            frame.pending_support_usage.retain(|&(id, _)| id != ent_id);
+                        }
                     }
                     if ent_id != 0
                         && (to_w != (self.my_who ^ 1) || mv.to_where != pb::EntityArea::Hand as i32)
@@ -3521,7 +3638,7 @@ impl ShadowSession {
             &mut view.char_equip_ids,
         );
         let canonical_mask = shadow.legal_action_bits(&REGISTRY_V2);
-        let chosen_shadow = match self.try_replay_continuation_shadow(state, req) {
+        let mut chosen_shadow = match self.try_replay_continuation_shadow(state, req) {
             Some(replayed)
                 if replayed.legal_action_bits(&REGISTRY_V2) == view.mask_bits
                     && verify_replay_matches_canonical(
@@ -3538,6 +3655,20 @@ impl ShadowSession {
                 shadow
             }
         };
+        // Search re-encodes the shadow at the root and leaves. Preserve public
+        // usage flags as well as the request mask; never patch mid-chain RPCs.
+        if !self.counters.is_empty() && matches!(req.request, Some(pb::request::Request::Action(_)))
+        {
+            let mut candidate = chosen_shadow;
+            if self.counters.project(&mut candidate, state, |id, var| {
+                self.tracked_entity_vars(id)
+                    .is_some_and(|vars| vars.iter().any(|&(k, _)| k == var))
+            }) && candidate.legal_action_bits(&REGISTRY_V2) == view.mask_bits
+            {
+                chosen_shadow = candidate;
+                view.shadow_mask_bits = view.mask_bits;
+            }
+        }
         view.shadow_game = Some(chosen_shadow);
         view
     }
@@ -3906,7 +4037,18 @@ impl ShadowSession {
                         seen_own_board_cards.push(sid);
                     }
                     let tracked_vars = rec_opt.map_or(&[][..], |r| r.vars.as_slice());
-                    let vars = reconcile_entity_vars::<4>(reg, sidx, sp, tracked_vars);
+                    let mut vars = reconcile_entity_vars::<4>(reg, sidx, sp, tracked_vars);
+                    if matches!(
+                        req.and_then(|r| r.request.as_ref()),
+                        Some(pb::request::Request::Action(_))
+                    ) {
+                        reconcile_adventure_stages(
+                            &reg.entities[sidx as usize],
+                            sp,
+                            tracked_vars,
+                            &mut vars,
+                        );
+                    }
                     ps.supports.push(SupportInst {
                         uid: alloc_uid(),
                         def_idx: sidx,

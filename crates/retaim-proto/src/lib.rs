@@ -15,3 +15,4 @@ pub mod codec;
 pub mod dice_opt;
 pub mod entity_vars;
 pub mod session;
+mod shadow_counters;
