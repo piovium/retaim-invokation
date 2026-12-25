@@ -215,9 +215,347 @@ export interface SemHookIr {
 }
 
 function extractQueryId(q: SemQueryRefIr | undefined): number | undefined {
-  if (typeof q === "number") return q;
-  if (q && typeof q === "object" && typeof q.queryId === "number") return q.queryId;
-  return undefined;
+  if (q === undefined) return undefined;
+  if (typeof q === "number" && Number.isFinite(q)) return q;
+  if (
+    q &&
+    typeof q === "object" &&
+    typeof q.queryId === "number" &&
+    Number.isFinite(q.queryId)
+  ) {
+    return q.queryId;
+  }
+  throw new Error(`Invalid SemQueryRefIr entry: ${JSON.stringify(q)}`);
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function assertFiniteNumber(v: unknown, ctx: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) {
+    throw new Error(`Invalid ${ctx}: expected finite number, got ${typeof v}`);
+  }
+  return v;
+}
+
+function assertValidQueryRef(q: unknown, ctx: string): void {
+  if (typeof q === "number" && Number.isFinite(q)) return;
+  if (isPlainObject(q) && typeof q.queryId === "number" && Number.isFinite(q.queryId)) {
+    return;
+  }
+  throw new Error(
+    `Invalid ${ctx}: expected finite queryId number or { queryId: number }, got ${JSON.stringify(q)}`,
+  );
+}
+
+function assertOptionalStringArray(v: unknown, ctx: string): void {
+  if (v === undefined || v === null) return;
+  if (!Array.isArray(v)) {
+    throw new Error(`Invalid ${ctx}: expected array`);
+  }
+  for (let i = 0; i < v.length; i++) {
+    if (typeof v[i] !== "string") {
+      throw new Error(`Invalid ${ctx}[${i}]: expected string, got ${typeof v[i]}`);
+    }
+  }
+}
+
+function assertValidSemHookIr(hook: unknown, ctx: string): void {
+  if (hook === undefined || hook === null) return;
+  if (!isPlainObject(hook)) {
+    throw new Error(`Invalid ${ctx}: expected object`);
+  }
+  if (hook.ast !== undefined && hook.ast !== null && !Array.isArray(hook.ast)) {
+    throw new Error(`Invalid ${ctx}.ast: expected array`);
+  }
+  if (hook.ops !== undefined) {
+    if (!Array.isArray(hook.ops)) {
+      throw new Error(`Invalid ${ctx}.ops: expected array`);
+    }
+    for (let i = 0; i < hook.ops.length; i++) {
+      const fop = hook.ops[i];
+      if (!isPlainObject(fop) || typeof fop.op !== "string") {
+        throw new Error(`Invalid ${ctx}.ops[${i}]: expected { op: string }`);
+      }
+      if (fop.args !== undefined) {
+        if (!Array.isArray(fop.args)) {
+          throw new Error(`Invalid ${ctx}.ops[${i}].args: expected array`);
+        }
+        for (let j = 0; j < fop.args.length; j++) {
+          const arg = fop.args[j];
+          if (typeof arg === "number" && !Number.isFinite(arg)) {
+            throw new Error(`Invalid ${ctx}.ops[${i}].args[${j}]: non-finite number`);
+          }
+        }
+      }
+    }
+  }
+  if (hook.queries !== undefined) {
+    if (!Array.isArray(hook.queries)) {
+      throw new Error(`Invalid ${ctx}.queries: expected array`);
+    }
+    for (let i = 0; i < hook.queries.length; i++) {
+      assertValidQueryRef(hook.queries[i], `${ctx}.queries[${i}]`);
+    }
+  }
+  if (hook.filters !== undefined) {
+    if (!Array.isArray(hook.filters)) {
+      throw new Error(`Invalid ${ctx}.filters: expected array`);
+    }
+    for (let i = 0; i < hook.filters.length; i++) {
+      const f = hook.filters[i];
+      if (!isPlainObject(f)) {
+        throw new Error(`Invalid ${ctx}.filters[${i}]: expected object`);
+      }
+      if (f.ast !== undefined && f.ast !== null && !isPlainObject(f.ast)) {
+        throw new Error(`Invalid ${ctx}.filters[${i}].ast: expected plain object`);
+      }
+      if (f.queries !== undefined) {
+        if (!Array.isArray(f.queries)) {
+          throw new Error(`Invalid ${ctx}.filters[${i}].queries: expected array`);
+        }
+        for (let j = 0; j < f.queries.length; j++) {
+          assertValidQueryRef(f.queries[j], `${ctx}.filters[${i}].queries[${j}]`);
+        }
+      }
+    }
+  }
+  if (hook.referencedSymbols !== undefined && !isPlainObject(hook.referencedSymbols)) {
+    throw new Error(`Invalid ${ctx}.referencedSymbols: expected plain object`);
+  }
+}
+
+function assertValidSemSkillIr(sk: unknown, ctx: string): void {
+  if (sk === undefined || sk === null) return;
+  if (!isPlainObject(sk)) {
+    throw new Error(`Invalid ${ctx}: expected object`);
+  }
+  assertFiniteNumber(sk.id, `${ctx}.id`);
+  assertOptionalStringArray(sk.tags, `${ctx}.tags`);
+  if (sk.origin !== undefined && sk.origin !== null) {
+    if (!isPlainObject(sk.origin)) {
+      throw new Error(`Invalid ${ctx}.origin: expected plain object`);
+    }
+    if (sk.origin.detailedEvent !== undefined && typeof sk.origin.detailedEvent !== "string") {
+      throw new Error(`Invalid ${ctx}.origin.detailedEvent: expected string`);
+    }
+    if (sk.origin.builtin !== undefined && typeof sk.origin.builtin !== "string") {
+      throw new Error(`Invalid ${ctx}.origin.builtin: expected string`);
+    }
+    if (
+      sk.origin.params !== undefined &&
+      sk.origin.params !== null &&
+      !isPlainObject(sk.origin.params)
+    ) {
+      throw new Error(`Invalid ${ctx}.origin.params: expected plain object`);
+    }
+  }
+  if (sk.initiativeConfig !== undefined && sk.initiativeConfig !== null) {
+    if (!isPlainObject(sk.initiativeConfig)) {
+      throw new Error(`Invalid ${ctx}.initiativeConfig: expected plain object`);
+    }
+    const ic = sk.initiativeConfig;
+    if (ic.costSize !== undefined && ic.costSize !== null) {
+      assertFiniteNumber(ic.costSize, `${ctx}.initiativeConfig.costSize`);
+    }
+    if (ic.diceCostSize !== undefined && ic.diceCostSize !== null) {
+      assertFiniteNumber(ic.diceCostSize, `${ctx}.initiativeConfig.diceCostSize`);
+    }
+    if (ic.requiredCost !== undefined && ic.requiredCost !== null) {
+      if (Array.isArray(ic.requiredCost)) {
+        for (let i = 0; i < ic.requiredCost.length; i++) {
+          const pair = ic.requiredCost[i];
+          if (!Array.isArray(pair) || pair.length < 2) {
+            throw new Error(
+              `Invalid ${ctx}.initiativeConfig.requiredCost[${i}]: expected [diceType, count] pair`,
+            );
+          }
+          assertFiniteNumber(pair[0], `${ctx}.initiativeConfig.requiredCost[${i}][0]`);
+          assertFiniteNumber(pair[1], `${ctx}.initiativeConfig.requiredCost[${i}][1]`);
+        }
+      } else if (isPlainObject(ic.requiredCost)) {
+        for (const [k, v] of Object.entries(ic.requiredCost)) {
+          assertFiniteNumber(v, `${ctx}.initiativeConfig.requiredCost.${k}`);
+        }
+      } else {
+        throw new Error(`Invalid ${ctx}.initiativeConfig.requiredCost: expected array or object`);
+      }
+    }
+    if (ic.targetQueries !== undefined && ic.targetQueries !== null) {
+      if (!Array.isArray(ic.targetQueries)) {
+        throw new Error(`Invalid ${ctx}.initiativeConfig.targetQueries: expected array`);
+      }
+      for (let i = 0; i < ic.targetQueries.length; i++) {
+        const tq = ic.targetQueries[i];
+        if (!isPlainObject(tq)) {
+          throw new Error(`Invalid ${ctx}.initiativeConfig.targetQueries[${i}]: expected object`);
+        }
+        const hasTop = tq.queryId !== undefined;
+        const hasSub = tq.queries !== undefined;
+        if (hasTop) {
+          assertValidQueryRef(
+            tq.queryId,
+            `${ctx}.initiativeConfig.targetQueries[${i}].queryId`,
+          );
+        }
+        if (hasSub) {
+          if (!Array.isArray(tq.queries)) {
+            throw new Error(
+              `Invalid ${ctx}.initiativeConfig.targetQueries[${i}].queries: expected array`,
+            );
+          }
+          for (let j = 0; j < tq.queries.length; j++) {
+            assertValidQueryRef(
+              tq.queries[j],
+              `${ctx}.initiativeConfig.targetQueries[${i}].queries[${j}]`,
+            );
+          }
+        }
+        if (!hasTop && !hasSub) {
+          throw new Error(
+            `Invalid ${ctx}.initiativeConfig.targetQueries[${i}]: expected queryId or queries`,
+          );
+        }
+      }
+    }
+  }
+  assertValidSemHookIr(sk.hook, `${ctx}.hook`);
+}
+
+function assertValidSemEntityIr(ent: unknown, ctx: string): void {
+  if (!isPlainObject(ent)) {
+    throw new Error(`Invalid ${ctx}: expected object`);
+  }
+  assertFiniteNumber(ent.id, `${ctx}.id`);
+  if (typeof ent.type !== "string") {
+    throw new Error(`Invalid ${ctx}.type: expected string, got ${typeof ent.type}`);
+  }
+  assertOptionalStringArray(ent.tags, `${ctx}.tags`);
+  if (ent.modifications !== undefined && ent.modifications !== null) {
+    if (!Array.isArray(ent.modifications)) {
+      throw new Error(`Invalid ${ctx}.modifications: expected array`);
+    }
+    for (let i = 0; i < ent.modifications.length; i++) {
+      const m = ent.modifications[i];
+      if (!isPlainObject(m)) {
+        throw new Error(`Invalid ${ctx}.modifications[${i}]: expected object`);
+      }
+      if (m.type !== undefined && typeof m.type !== "string") {
+        throw new Error(`Invalid ${ctx}.modifications[${i}].type: expected string`);
+      }
+    }
+  }
+  if (ent.stagedHooks !== undefined) {
+    if (!Array.isArray(ent.stagedHooks)) {
+      throw new Error(`Invalid ${ctx}.stagedHooks: expected array`);
+    }
+    for (let i = 0; i < ent.stagedHooks.length; i++) {
+      assertValidSemHookIr(ent.stagedHooks[i], `${ctx}.stagedHooks[${i}]`);
+    }
+  }
+  if (ent.snippets !== undefined) {
+    if (!Array.isArray(ent.snippets)) {
+      throw new Error(`Invalid ${ctx}.snippets: expected array`);
+    }
+    for (let i = 0; i < ent.snippets.length; i++) {
+      const sn = ent.snippets[i];
+      if (!isPlainObject(sn)) {
+        throw new Error(`Invalid ${ctx}.snippets[${i}]: expected object`);
+      }
+      assertValidSemHookIr(sn.hook, `${ctx}.snippets[${i}].hook`);
+    }
+  }
+  if (ent.skills !== undefined) {
+    if (!Array.isArray(ent.skills)) {
+      throw new Error(`Invalid ${ctx}.skills: expected array`);
+    }
+    for (let i = 0; i < ent.skills.length; i++) {
+      assertValidSemSkillIr(ent.skills[i], `${ctx}.skills[${i}]`);
+    }
+  }
+}
+
+/**
+ * Runtime schema validator for `SemExportedIr`. Throws loudly on missing arrays,
+ * renamed fields, or malformed `hook.queries` / `hook.ops` / `hook.filters` entries
+ * so schema drift never silently zeroes semantic bus channels.
+ */
+export function assertValidSemExportedIr(raw: unknown): SemExportedIr {
+  if (!isPlainObject(raw)) {
+    throw new Error("Invalid SemExportedIr: expected non-null plain object");
+  }
+  const requiredArrays = [
+    "characters",
+    "skills",
+    "cards",
+    "summons",
+    "statuses",
+    "combatStatuses",
+    "attachments",
+  ] as const;
+  for (const key of requiredArrays) {
+    if (!Array.isArray(raw[key])) {
+      throw new Error(`Invalid SemExportedIr.${key}: expected array`);
+    }
+  }
+  if (raw.queries !== undefined) {
+    if (!Array.isArray(raw.queries)) {
+      throw new Error("Invalid SemExportedIr.queries: expected array");
+    }
+    for (let i = 0; i < raw.queries.length; i++) {
+      const q = raw.queries[i];
+      if (!isPlainObject(q)) {
+        throw new Error(`Invalid SemExportedIr.queries[${i}]: expected object`);
+      }
+      assertFiniteNumber(q.queryId, `SemExportedIr.queries[${i}].queryId`);
+      if (!Array.isArray(q.sexpr)) {
+        throw new Error(`Invalid SemExportedIr.queries[${i}].sexpr: expected array`);
+      }
+    }
+  }
+  for (let i = 0; i < (raw.characters as unknown[]).length; i++) {
+    const ch = (raw.characters as unknown[])[i];
+    if (!isPlainObject(ch)) {
+      throw new Error(`Invalid SemExportedIr.characters[${i}]: expected object`);
+    }
+    assertFiniteNumber(ch.id, `SemExportedIr.characters[${i}].id`);
+    assertOptionalStringArray(ch.tags, `SemExportedIr.characters[${i}].tags`);
+    if (ch.maxEnergy !== undefined && ch.maxEnergy !== null) {
+      assertFiniteNumber(ch.maxEnergy, `SemExportedIr.characters[${i}].maxEnergy`);
+    }
+    if (ch.skills !== undefined) {
+      if (!Array.isArray(ch.skills)) {
+        throw new Error(`Invalid SemExportedIr.characters[${i}].skills: expected array`);
+      }
+      for (let j = 0; j < ch.skills.length; j++) {
+        assertValidSemSkillIr(ch.skills[j], `SemExportedIr.characters[${i}].skills[${j}]`);
+      }
+    }
+  }
+  for (const key of ["cards", "summons", "statuses", "combatStatuses", "attachments"] as const) {
+    const arr = raw[key] as unknown[];
+    for (let i = 0; i < arr.length; i++) {
+      assertValidSemEntityIr(arr[i], `SemExportedIr.${key}[${i}]`);
+    }
+  }
+  for (let i = 0; i < (raw.skills as unknown[]).length; i++) {
+    const top = (raw.skills as unknown[])[i];
+    if (!isPlainObject(top)) {
+      throw new Error(`Invalid SemExportedIr.skills[${i}]: expected object`);
+    }
+    assertFiniteNumber(top.id, `SemExportedIr.skills[${i}].id`);
+    assertValidSemSkillIr(top.skill, `SemExportedIr.skills[${i}].skill`);
+    if (top.skills !== undefined) {
+      if (!Array.isArray(top.skills)) {
+        throw new Error(`Invalid SemExportedIr.skills[${i}].skills: expected array`);
+      }
+      for (let j = 0; j < top.skills.length; j++) {
+        assertValidSemSkillIr(top.skills[j], `SemExportedIr.skills[${i}].skills[${j}]`);
+      }
+    }
+  }
+  return raw as unknown as SemExportedIr;
 }
 
 export interface SemTargetQueryIr {
@@ -976,7 +1314,7 @@ function analyzeSkillClean(
  * and `modifications` — zero substring false positives and 32/32 live channels.
  */
 export function computeCleanGtsBusV9Tables(
-  ir: SemExportedIr,
+  ir: unknown,
   vocabEntries: Record<string, number>,
 ): {
   prodTable: Float32Array;
@@ -985,16 +1323,17 @@ export function computeCleanGtsBusV9Tables(
   entCons2: Map<number, Float32Array>;
   populated: number;
 } {
+  const validIr = assertValidSemExportedIr(ir);
   const allEntities: SemEntityIr[] = [
-    ...ir.cards,
-    ...ir.summons,
-    ...ir.statuses,
-    ...ir.combatStatuses,
-    ...ir.attachments,
+    ...validIr.cards,
+    ...validIr.summons,
+    ...validIr.statuses,
+    ...validIr.combatStatuses,
+    ...validIr.attachments,
   ];
   const knownEntIds = new Set<number>(allEntities.map((e) => e.id));
   const queryById = new Map<number, unknown>();
-  for (const q of ir.queries ?? []) {
+  for (const q of validIr.queries ?? []) {
     queryById.set(q.queryId, q.sexpr);
   }
 
@@ -1057,7 +1396,7 @@ export function computeCleanGtsBusV9Tables(
     populated += 1;
   };
 
-  for (const ch of ir.characters) {
+  for (const ch of validIr.characters) {
     const p = new Float32Array(BUS_DIM_V9);
     const c = new Float32Array(BUS_DIM_V9);
     const sp = new Set<number>();
@@ -1102,9 +1441,9 @@ export function computeCleanGtsBusV9Tables(
     }
     writeRow(vid, p, c);
   };
-  for (const ch of ir.characters) for (const sk of ch.skills ?? []) populateSkill(sk, true);
+  for (const ch of validIr.characters) for (const sk of ch.skills ?? []) populateSkill(sk, true);
   for (const e of allEntities) for (const sk of e.skills ?? []) populateSkill(sk, false);
-  for (const top of ir.skills) {
+  for (const top of validIr.skills) {
     const isCh = top.skill?.ownerType === "character";
     populateSkill(top.skill, isCh);
     for (const sub of top.skills ?? []) populateSkill(sub, sub.ownerType === "character");

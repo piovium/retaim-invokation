@@ -16,3 +16,6 @@ pub mod dice_opt;
 pub mod entity_vars;
 pub mod session;
 mod shadow_counters;
+
+#[cfg(test)]
+mod registry_invariants_tests;

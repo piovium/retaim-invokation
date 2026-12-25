@@ -16,7 +16,6 @@ import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VOCAB_SIZE } from "./generated_schema.ts";
 import { computeCleanGtsBusV9Tables, summarizeBusChannels } from "./op_semantics.ts";
-import type { SemExportedIr } from "./op_semantics.ts";
 
 const BUS_DIM = 32;
 const NUM_THREAT_BUCKETS = 32;
@@ -708,7 +707,7 @@ function main(): void {
   fs.writeFileSync(sparseBinPath, sparseBuf);
 
   // Also emit clean version-isolated `gts_bus_v9.bin` sibling (legacy `gts_bus.bin` stays untouched for v7).
-  const cleanV9 = computeCleanGtsBusV9Tables(ir as unknown as SemExportedIr, vocab.entries);
+  const cleanV9 = computeCleanGtsBusV9Tables(ir, vocab.entries);
   const v9Stats = summarizeBusChannels(cleanV9.prodTable, cleanV9.consTable);
   const sparseV9Path = path.join(path.dirname(sparseBinPath), "gts_bus_v9.bin");
   const v9NonZeroVids: number[] = [];

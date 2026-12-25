@@ -9,6 +9,7 @@
 //   - crates/retaim-core/src/v2/generated/mod.rs
 
 import console from "node:console";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,7 +22,6 @@ import {
   resolveAstEnumOrNum,
   resolveDiceCountArg,
 } from "./op_semantics.ts";
-import type { SemExportedIr } from "./op_semantics.ts";
 import { emitHooksAndFilters } from "./emit_hooks.ts";
 import type {
   AstNode,
@@ -2702,6 +2702,161 @@ export async function emitRegistryAndQueries(
     outDir,
   );
 
+  // Compute AST-hash tripwire tables for all hardcoded `retaim-proto` entity/skill IDs
+  // so upstream `.gts` rule changes on shadow-watched cards fail unit tests loudly.
+  const SHADOW_WATCHED_ENTITY_IDS = [
+    115, 111072, 111141, 112042, 112043, 112073, 113155, 114011, 114012, 114041, 115071, 115132,
+    115171, 116051, 116091, 116092, 116093, 116094, 116095, 116096, 116146, 122041, 123031,
+    123032, 124032, 211081, 214012, 214041, 215141, 216031, 224031, 226051, 300002, 300012,
+    303071, 303102, 303183, 303184, 311104, 311508, 312020, 312038, 312044, 312045, 321002,
+    321011, 321032, 321033, 321034, 321040, 322005, 322016, 323008, 330016, 332004, 332012,
+  ] as const;
+  const SHADOW_WATCHED_SKILL_IDS = [
+    11013, 11072, 11083, 11142, 12042, 12073, 14042, 15072, 16052, 21052, 1131551,
+  ] as const;
+  const VOLATILE_AST_KEYS = new Set(["loc", "start", "end", "range", "raw"]);
+  const normalizeForHash = (v: unknown, stripSource = false): unknown => {
+    if (v === undefined) return "__undefined__";
+    if (typeof v === "bigint") return v.toString();
+    if (v === null || typeof v !== "object") return v;
+    if (v instanceof Date) return v.toISOString();
+    if (Array.isArray(v)) return v.map((el) => normalizeForHash(el, false));
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      if (VOLATILE_AST_KEYS.has(k)) continue;
+      if (stripSource && k === "source") continue;
+      out[k] = normalizeForHash((v as Record<string, unknown>)[k], false);
+    }
+    return out;
+  };
+  const hashCanonicalU64 = (obj: unknown): string => {
+    const dig = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(normalizeForHash(obj)))
+      .digest();
+    return `0x${dig.subarray(0, 8).toString("hex").toUpperCase()}_u64`;
+  };
+  const hashQuerySexprById = new Map<number, unknown>(
+    (ir.queries || []).map((q) => [q.queryId, q.sexpr]),
+  );
+  const resolveQueryRefsForHash = (refs: unknown): unknown => {
+    if (!Array.isArray(refs)) return undefined;
+    return refs.map((r) => {
+      if (typeof r === "number") {
+        return { kind: "query", sexpr: hashQuerySexprById.get(r) ?? null };
+      }
+      if (r && typeof r === "object" && typeof (r as Record<string, unknown>).queryId === "number") {
+        const qid = (r as Record<string, unknown>).queryId as number;
+        return { kind: "query", sexpr: hashQuerySexprById.get(qid) ?? null };
+      }
+      return r;
+    });
+  };
+  const pickHookShape = (hook: HookIr | null | undefined) => {
+    if (!hook) return null;
+    const hRec = hook as unknown as Record<string, unknown>;
+    const filters = Array.isArray(hook.filters)
+      ? hook.filters.map((f) => {
+          const fRec = f as unknown as Record<string, unknown>;
+          return {
+            ...normalizeForHash(fRec, true) as Record<string, unknown>,
+            queries: resolveQueryRefsForHash(fRec.queries),
+          };
+        })
+      : undefined;
+    return {
+      classification: hook.classification ?? null,
+      ops: hook.ops ?? null,
+      filters: filters ?? null,
+      queries: resolveQueryRefsForHash(hRec.queries) ?? null,
+      referencedSymbols: hRec.referencedSymbols ?? null,
+      ast: hook.ast ?? null,
+    };
+  };
+  const pickInitCfgShape = (ic: Record<string, unknown> | undefined | null) => {
+    if (!ic) return null;
+    const out = { ...(normalizeForHash(ic, false) as Record<string, unknown>) };
+    if (Array.isArray(ic.targetQueries)) {
+      out.targetQueries = ic.targetQueries.map((tq) => {
+        if (!tq || typeof tq !== "object") return tq;
+        const tqRec = tq as Record<string, unknown>;
+        return {
+          ...tqRec,
+          sexpr:
+            typeof tqRec.queryId === "number"
+              ? (hashQuerySexprById.get(tqRec.queryId) ?? null)
+              : null,
+          queries: resolveQueryRefsForHash(tqRec.queries) ?? null,
+        };
+      });
+    }
+    return out;
+  };
+  const watchedEntMap = new Map<number, EntityIr>();
+  for (const e of allEnts) watchedEntMap.set(e.id, e);
+  const watchedSkillMap = new Map<number, SkillIr>();
+  for (const ch of ir.characters) for (const sk of ch.skills || []) watchedSkillMap.set(sk.id, sk);
+  for (const e of allEnts) for (const sk of e.skills || []) watchedSkillMap.set(sk.id, sk);
+  for (const top of ir.skills) {
+    if (top.skill) watchedSkillMap.set(top.skill.id, top.skill);
+  }
+  const pickSkillShape = (sk: SkillIr) => {
+    const sRec = sk as unknown as Record<string, unknown>;
+    return {
+      id: sk.id,
+      ownerType: sk.ownerType ?? null,
+      triggerOn: sk.triggerOn ?? null,
+      detailedEvent: sk.detailedEvent ?? null,
+      skillType: sk.skillType ?? null,
+      usagePerRoundVariableName: sRec.usagePerRoundVariableName ?? null,
+      customEventName: sRec.customEventName ?? null,
+      listenTo: sRec.listenTo ?? null,
+      enableHandTriggering: sRec.enableHandTriggering ?? null,
+      enablePileTriggering: sRec.enablePileTriggering ?? null,
+      bypassDefeatedFilter: sRec.bypassDefeatedFilter ?? null,
+      origin: sk.origin ?? null,
+      initiativeConfig: pickInitCfgShape(
+        sk.initiativeConfig as unknown as Record<string, unknown> | undefined,
+      ),
+      hook: pickHookShape(sk.hook),
+    };
+  };
+  const shadowWatchedEntityHashes = SHADOW_WATCHED_ENTITY_IDS.map((id) => {
+    const e = watchedEntMap.get(id);
+    if (!e) throw new Error(`SHADOW_WATCHED_ENTITY_IDS missing entity ${id} in GTS IR`);
+    const eRec = e as unknown as Record<string, unknown>;
+    const shape = {
+      id: e.id,
+      type: e.type,
+      tags: e.tags ?? null,
+      varConfigs: e.varConfigs ?? null,
+      visibleVarName: eRec.visibleVarName ?? null,
+      disposeWhenUsageIsZero: eRec.disposeWhenUsageIsZero ?? null,
+      disposeOnMasterDefeated: eRec.disposeOnMasterDefeated ?? null,
+      conflictWith: eRec.conflictWith ?? null,
+      disableTuning: eRec.disableTuning ?? null,
+      macros: eRec.macros ?? null,
+      associatedExtensionId: eRec.associatedExtensionId ?? null,
+      specialEnergy: eRec.specialEnergy ?? null,
+      modifications: eRec.modifications ?? null,
+      stagedHooks: (e.stagedHooks || []).map((sh) => pickHookShape(sh as unknown as HookIr)),
+      snippets: (e.snippets || []).map((sn) => {
+        const snRec = sn as unknown as Record<string, unknown>;
+        return {
+          ...snRec,
+          hook: pickHookShape(sn.hook),
+        };
+      }),
+      skills: (e.skills || []).map(pickSkillShape),
+    };
+    return `    (${id}, ${hashCanonicalU64(shape)}),`;
+  });
+  const shadowWatchedSkillHashes = SHADOW_WATCHED_SKILL_IDS.map((id) => {
+    const sk = watchedSkillMap.get(id);
+    if (!sk) throw new Error(`SHADOW_WATCHED_SKILL_IDS missing skill ${id} in GTS IR`);
+    return `    (${id}, ${hashCanonicalU64(pickSkillShape(sk))}),`;
+  });
+
   // Emit meta.rs
   const metaLines = [
     HEADER,
@@ -2720,6 +2875,16 @@ export async function emitRegistryAndQueries(
     "",
     `pub const CUSTOM_EVENT_NAMES: &[&str] = &[`,
     ...customEvents.map((ce) => `    "${ce.name}",`),
+    `];`,
+    "",
+    `/// SHA-256 (first 64 bits BE) of normalized AST/IR shape for every entity ID hardcoded in \`retaim-proto\`.`,
+    `pub const SHADOW_WATCHED_HOOK_HASHES: &[(u32, u64)] = &[`,
+    ...shadowWatchedEntityHashes,
+    `];`,
+    "",
+    `/// SHA-256 (first 64 bits BE) of normalized AST/IR shape for every skill ID hardcoded in \`retaim-proto\`.`,
+    `pub const SHADOW_WATCHED_SKILL_HASHES: &[(u32, u64)] = &[`,
+    ...shadowWatchedSkillHashes,
     `];`,
     "",
   ];
@@ -3172,7 +3337,7 @@ export async function emitRegistryAndQueries(
       entSemV9ById.set(e.id, buildEntitySemVec(e, base, entById, entBaseSemV9));
     }
   }
-  const busV9Pre = computeCleanGtsBusV9Tables(ir as unknown as SemExportedIr, vocabState.entriesObj);
+  const busV9Pre = computeCleanGtsBusV9Tables(ir, vocabState.entriesObj);
 
   const deckLegalEnts = allEnts.filter(
     (e) =>

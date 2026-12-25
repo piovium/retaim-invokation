@@ -141,7 +141,7 @@ struct CarryoverFingerprint {
     opp_card_played_len: u16,
     opp_active_uid: Uid,
     opp_active_hp: i16,
-    opp_chars: [(i16, i16, bool, u8); 3],
+    opp_chars: [(i16, i16, bool, u8, u8); 3],
     opp_board_hash: u64,
     my_pile_len: u8,
     k_particles: u8,
@@ -173,6 +173,7 @@ fn fnv1a_u64_mix(mut h: u64, x: u64) -> u64 {
 }
 
 fn compute_carryover_fingerprint(
+    reg: &RegistryV2,
     game: &GameV2,
     observer: u8,
     k_particles: usize,
@@ -222,33 +223,104 @@ fn compute_carryover_fingerprint(
             );
         }
     }
-    let opp_chars: [(i16, i16, bool, u8); 3] = std::array::from_fn(|i| {
+    let opp_chars: [(i16, i16, bool, u8, u8); 3] = std::array::from_fn(|i| {
         let c = &p_opp.characters[i];
         (
             c.hp as i16,
             c.energy as i16,
             c.alive,
+            c.aura as u8,
             c.entities.len().min(u8::MAX as usize) as u8,
         )
     });
     let mut bh = 0xcbf2_9ce4_8422_2325_u64;
+    // Public opponent player flags and extension counters (matching `pub_infoset_hash`).
+    bh = fnv1a_u64_mix(
+        bh,
+        u64::from(p_opp.can_charged)
+            | (u64::from(p_opp.has_defeated) << 1)
+            | (u64::from(p_opp.skip_next_turn) << 2)
+            | ((p_opp.plunging as u64) << 3)
+            | (u64::from(p_opp.defeated_switching) << 5),
+    );
+    for rs in p_opp.round_skill_log.as_slice() {
+        bh = fnv1a_u64_mix(
+            bh,
+            u64::from(rs.char_def_idx) | (u64::from(rs.skill_idx) << 16),
+        );
+    }
+    let ext = &game.state.extensions;
+    bh = fnv1a_u64_mix(
+        bh,
+        u64::from(ext.lyresong_is_first[opp])
+            | (u64::from(ext.frostflake_used[opp]) << 1)
+            | (u64::from(ext.lunar_reaction_count[opp]) << 2)
+            | (u64::from(ext.rite_of_resurrection_count[opp]) << 18),
+    );
+    bh = fnv1a_u64_mix(
+        bh,
+        u64::from(ext.radiance_in_flux_count[opp])
+            | (u64::from(ext.disposed_support_count[opp]) << 16)
+            | (u64::from(ext.disposed_support_and_summons[opp].0) << 32)
+            | (u64::from(ext.disposed_support_and_summons[opp].1) << 48),
+    );
+    bh = fnv1a_u64_mix(bh, ext.absorbed[opp].len() as u64);
+    for &el in ext.absorbed[opp].as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(el));
+    }
+    bh = fnv1a_u64_mix(bh, ext.damage_types[opp].len() as u64);
+    for &dt in ext.damage_types[opp].as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(dt));
+    }
+    for &d in ext.card_played[opp].as_slice() {
+        bh = fnv1a_u64_mix(bh, u64::from(d));
+    }
+    for c in &p_opp.characters {
+        bh = fnv1a_u64_mix(
+            bh,
+            u64::from(c.def_idx) | ((c.max_hp as u64) << 16) | ((c.max_energy as u64) << 32),
+        );
+        for &v in &c.extra_vars {
+            bh = fnv1a_u64_mix(bh, v as u64);
+        }
+        bh = fnv1a_u64_mix(bh, SemanticMoveKey::hand_card_att_sig(p_opp, c.uid) as u64);
+        for ent in c.entities.as_slice() {
+            bh = fnv1a_u64_mix(bh, u64::from(ent.def_idx));
+            let vis = visible_var_value(&reg.entities[usize::from(ent.def_idx)], &ent.vars);
+            bh = fnv1a_u64_mix(bh, vis as u64);
+            bh = fnv1a_u64_mix(
+                bh,
+                SemanticMoveKey::hand_card_att_sig(p_opp, ent.uid) as u64,
+            );
+        }
+    }
     bh = fnv1a_u64_mix(bh, p_opp.supports.len() as u64);
     for sp in p_opp.supports.as_slice() {
         bh = fnv1a_u64_mix(bh, u64::from(sp.def_idx));
-        bh = fnv1a_u64_mix(bh, sp.vars[0] as u64);
-        bh = fnv1a_u64_mix(bh, sp.vars[1] as u64);
+        let vis = visible_var_value(&reg.entities[usize::from(sp.def_idx)], &sp.vars);
+        bh = fnv1a_u64_mix(bh, vis as u64);
+        bh = fnv1a_u64_mix(bh, SemanticMoveKey::hand_card_att_sig(p_opp, sp.uid) as u64);
     }
     bh = fnv1a_u64_mix(bh, p_opp.summons.len() as u64);
     for sm in p_opp.summons.as_slice() {
         bh = fnv1a_u64_mix(bh, u64::from(sm.def_idx));
-        bh = fnv1a_u64_mix(bh, sm.vars[0] as u64);
-        bh = fnv1a_u64_mix(bh, sm.vars[1] as u64);
+        let vis = visible_var_value(&reg.entities[usize::from(sm.def_idx)], &sm.vars);
+        bh = fnv1a_u64_mix(bh, vis as u64);
+        bh = fnv1a_u64_mix(bh, SemanticMoveKey::hand_card_att_sig(p_opp, sm.uid) as u64);
     }
     bh = fnv1a_u64_mix(bh, p_opp.combat_statuses.len() as u64);
     for cs in p_opp.combat_statuses.as_slice() {
         bh = fnv1a_u64_mix(bh, u64::from(cs.def_idx));
-        bh = fnv1a_u64_mix(bh, cs.vars[0] as u64);
-        bh = fnv1a_u64_mix(bh, cs.vars[1] as u64);
+        let vis = visible_var_value(&reg.entities[usize::from(cs.def_idx)], &cs.vars);
+        bh = fnv1a_u64_mix(bh, vis as u64);
+        bh = fnv1a_u64_mix(bh, SemanticMoveKey::hand_card_att_sig(p_opp, cs.uid) as u64);
+    }
+    // Strictly public hand-hosted attachment metadata only; never mix unrevealed def_idx/not_initial.
+    for (slot, hc) in p_opp.hands.as_slice().iter().enumerate() {
+        let att_sig = SemanticMoveKey::hand_card_att_sig(p_opp, hc.uid);
+        if att_sig != 0 {
+            bh = fnv1a_u64_mix(bh, ((slot as u64) << 16) | u64::from(att_sig));
+        }
     }
     for &b in &game.state.public_played_buckets[opp] {
         bh = fnv1a_u64_mix(bh, u64::from(b));
@@ -6331,7 +6403,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         && !is_init_active
         && game.state.phase == PhaseKind::Action;
     let carry_fp = carry_eligible.then(|| {
-        compute_carryover_fingerprint(game, observer, k_particles, cfg.blind_opp_deck, evidence)
+        compute_carryover_fingerprint(
+            reg,
+            game,
+            observer,
+            k_particles,
+            cfg.blind_opp_deck,
+            evidence,
+        )
     });
     let (carried_particles, carried_opp_stats) = match (carry_fp, external_carryover.as_deref()) {
         (Some(fp), Some(co)) => {

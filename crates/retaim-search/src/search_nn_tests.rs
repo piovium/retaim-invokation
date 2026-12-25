@@ -5262,7 +5262,7 @@ fn carryover_sets_listen_dirty_and_invalidates_on_opp_legend_or_board_change() {
     game.state.phase = PhaseKind::Action;
     game.state.waiting = WaitingV2::Action { who: 0 };
     game.state.players[1].listen_dirty = false;
-    let fp0 = compute_carryover_fingerprint(&game, 0, 2, true, None);
+    let fp0 = compute_carryover_fingerprint(reg, &game, 0, 2, true, None);
     let mut carry = SearchCarryover::default();
     capture_carryover(
         &[game, game],
@@ -5284,15 +5284,24 @@ fn carryover_sets_listen_dirty_and_invalidates_on_opp_legend_or_board_change() {
     // Legend used invalidates fingerprint.
     let mut g_leg = game;
     g_leg.state.players[1].legend_used = true;
-    assert_ne!(compute_carryover_fingerprint(&g_leg, 0, 2, true, None), fp0);
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &g_leg, 0, 2, true, None),
+        fp0
+    );
     // Standby HP change invalidates fingerprint.
     let mut g_hp = game;
     g_hp.state.players[1].characters[2].hp -= 1;
-    assert_ne!(compute_carryover_fingerprint(&g_hp, 0, 2, true, None), fp0);
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &g_hp, 0, 2, true, None),
+        fp0
+    );
     // Public played bucket change invalidates fingerprint.
     let mut g_pub = game;
     g_pub.state.public_played_buckets[1][0] += 1;
-    assert_ne!(compute_carryover_fingerprint(&g_pub, 0, 2, true, None), fp0);
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &g_pub, 0, 2, true, None),
+        fp0
+    );
 }
 
 #[test]
@@ -6960,5 +6969,261 @@ fn stage1_lethal_dfs_por_pruned_copy_does_not_poison_seen_unatt() {
         ans,
         Some((IDX_TUNE_BASE + 1, 0)),
         "POR-pruned Uid(901) must not poison seen_unatt for eligible Uid(903) at slot 1"
+    );
+}
+
+#[test]
+fn carryover_fingerprint_tracks_safe_public_fields_without_hidden_leak() {
+    use retaim_core::v2::state::{AttachmentInst, CombatStatusInst};
+    use retaim_core::v2::types::AuraKind;
+
+    struct ConstEval;
+    impl SearchEvaluator for ConstEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { 0.0 } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_STRIDE + i] = if m[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let stride = ACTION_SPACE_SIZE + 2;
+            let mut out = vec![0.0f32; bsz * stride];
+            for b in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[b * stride + i] = if m[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let cards = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        77,
+    )
+    .expect("valid test game");
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    // Add 122041 (DeepDevourersDomain): vars[0] = card0Cost (hidden), vars[2] = cardCount (visible).
+    let narwhal_def = reg.find_entity(122041).expect("122041 exists");
+    let _ = game.state.players[1]
+        .combat_statuses
+        .push(CombatStatusInst {
+            uid: Uid(880),
+            def_idx: narwhal_def,
+            vars: [1, 0, 1, 0, 0, 0],
+            ..CombatStatusInst::default()
+        });
+    // Ensure opponent has at least one unrevealed hand card.
+    assert!(!game.state.players[1].hands.is_empty());
+    game.state.players[1].hands.as_mut_slice()[0].is_revealed = false;
+    game.state.players[0].invalidate_listen();
+    game.state.players[1].invalidate_listen();
+
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 8,
+        max_considered_actions: 4,
+        ..BeliefSearchConfig::default()
+    };
+    let mut carry = SearchCarryover::default();
+    let base_fp = compute_carryover_fingerprint(reg, &game, 0, 4, false, None);
+
+    // 1. Zero hidden-info leak: mutating unrevealed opp hand card def_idx/not_initial/vars/uninit_vars keeps fp identical.
+    let mut hidden_mut = game;
+    let alt_def = reg.find_entity(332012).expect("332012 exists");
+    let opp_hc0 = &mut hidden_mut.state.players[1].hands.as_mut_slice()[0];
+    opp_hc0.def_idx = alt_def;
+    opp_hc0.not_initial = true;
+    opp_hc0.vars = [7, 8, 9, 10];
+    opp_hc0.uninit_vars = true;
+    assert_eq!(
+        compute_carryover_fingerprint(reg, &hidden_mut, 0, 4, false, None),
+        base_fp,
+        "unrevealed opp hand fields must NOT affect CarryoverFingerprint"
+    );
+    // Safe public player/char/extension fields MUST invalidate CarryoverFingerprint.
+    let mut pub_mut = game;
+    pub_mut.state.players[1].can_charged = !pub_mut.state.players[1].can_charged;
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &pub_mut, 0, 4, false, None),
+        base_fp,
+        "opp can_charged change must invalidate CarryoverFingerprint"
+    );
+    let mut ext_mut = game;
+    ext_mut.state.extensions.lunar_reaction_count[1] =
+        ext_mut.state.extensions.lunar_reaction_count[1].wrapping_add(1);
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &ext_mut, 0, 4, false, None),
+        base_fp,
+        "opp public extension counter change must invalidate CarryoverFingerprint"
+    );
+    let mut char_mut = game;
+    char_mut.state.players[1].characters[0].extra_vars[0] =
+        char_mut.state.players[1].characters[0].extra_vars[0].wrapping_add(1);
+    assert_ne!(
+        compute_carryover_fingerprint(reg, &char_mut, 0, 4, false, None),
+        base_fp,
+        "opp character extra_vars change must invalidate CarryoverFingerprint"
+    );
+
+    // 2. Capture carryover on base state, then confirm identical hit.
+    let d1 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        1,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(!d1.stats.carryover_hit);
+    let d2 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        2,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(d2.stats.carryover_hit);
+
+    // 3. Changing hidden var vars[0] (card0Cost) on 122041 MUST preserve carryover.
+    game.state.players[1].combat_statuses.as_mut_slice()[0].vars[0] = 3;
+    let d_hidden_var = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        3,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        d_hidden_var.stats.carryover_hit,
+        "hidden board entity var must not affect CarryoverFingerprint"
+    );
+
+    // 4. Changing visible_var vars[2] (cardCount) on 122041 MUST invalidate carryover.
+    game.state.players[1].combat_statuses.as_mut_slice()[0].vars[2] = 2;
+    let d_vis_var = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        4,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        !d_vis_var.stats.carryover_hit,
+        "slot >= 2 visible_var change on combat status must invalidate carryover"
+    );
+
+    // 5. Changing opponent character aura MUST invalidate carryover.
+    game.state.players[1].characters[0].aura = AuraKind::Cryo;
+    let d_aura = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg.clone(),
+        5,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        !d_aura.stats.carryover_hit,
+        "opponent character aura change must invalidate carryover"
+    );
+
+    // 6. Public attachment on an UNREVEALED opponent hand card MUST invalidate carryover.
+    let opp_hand_uid = game.state.players[1].hands.as_slice()[0].uid;
+    let att_def = reg.find_entity(300012).unwrap_or(narwhal_def);
+    let _ = game.state.players[1].attachments.push(AttachmentInst {
+        uid: Uid(999),
+        host_uid: opp_hand_uid,
+        def_idx: att_def,
+        layer: 1,
+        ..AttachmentInst::default()
+    });
+    let d_att = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &ConstEval,
+        cfg,
+        6,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut carry),
+    );
+    assert!(
+        !d_att.stats.carryover_hit,
+        "public attachment on unrevealed opponent hand card must invalidate carryover"
     );
 }
