@@ -49,7 +49,7 @@ from .eval import (
     evaluate_pool_detailed,
 )
 from .gts_ir_net import GtsIrNet, load_gts_encoder_sidecar
-from .health_gate import HealthGateState
+from .health_gate import HealthGateConfig, HealthGateState
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -3831,7 +3831,10 @@ def run_training(cfg: TrainConfig) -> None:
 
     last_done_upd = start_update
     active_opp_id: int | None = None
-    health_gate = HealthGateState(markout_consec_fails=restored_markout_consec_fails)
+    health_gate = HealthGateState(
+        cfg=HealthGateConfig(ppo_epochs=cfg.ppo_epochs),
+        markout_consec_fails=restored_markout_consec_fails,
+    )
     try:
         for upd in range(start_update, total_target_updates):
             if spot_watcher.should_stop():
@@ -4561,8 +4564,9 @@ def run_training(cfg: TrainConfig) -> None:
                         and (update % health_gate.cfg.lp_periodic_every == 0)
                     ):
                         _akl_p = float(m_vec[7].item())
+                        _malr_p = float(m_vec[13].item())
                         _ok_p, _msg_p = health_gate.check_periodic_lp_consistency(
-                            update, _akl_p, is_amp=use_infer_amp
+                            update, _akl_p, is_amp=use_infer_amp, mean_abs_lp_diff=_malr_p
                         )
                         if not _ok_p:
                             if cfg.id_dropout == 0.0:

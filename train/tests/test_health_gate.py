@@ -159,6 +159,47 @@ class TestHealthGate(unittest.TestCase):
         ok_nan_akl, msg_nan_akl = gate.check_lp_consistency(0.0001, approx_kl=float("inf"))
         self.assertFalse(ok_nan_akl)
         self.assertIn("non-finite", msg_nan_akl)
+        # Gate 2b optional mean_abs_lp_diff checks.
+        ok_lr_amp, _ = gate.check_periodic_lp_consistency(
+            40, 0.0002, is_amp=True, mean_abs_lp_diff=0.005
+        )
+        self.assertTrue(ok_lr_amp)
+        ok_lr_amp_bad, msg_lr_amp_bad = gate.check_periodic_lp_consistency(
+            40, 0.0002, is_amp=True, mean_abs_lp_diff=0.030
+        )
+        self.assertFalse(ok_lr_amp_bad)
+        self.assertIn("mean_abs_lr", msg_lr_amp_bad)
+        ok_lr_f32_bad, msg_lr_f32_bad = gate.check_periodic_lp_consistency(
+            40, 0.0002, is_amp=False, mean_abs_lp_diff=0.005
+        )
+        self.assertFalse(ok_lr_f32_bad)
+        self.assertIn("mean_abs_lr", msg_lr_f32_bad)
+        ok_lr_nan, msg_lr_nan = gate.check_periodic_lp_consistency(
+            40, 0.0002, is_amp=True, mean_abs_lp_diff=float("nan")
+        )
+        self.assertFalse(ok_lr_nan)
+        self.assertIn("non-finite", msg_lr_nan)
+
+    def test_pg_loss_gate_single_epoch_vs_multi_epoch(self) -> None:
+        # 1-epoch PPO passes +0.0015 (healthy out-of-sample clipping tax) and fails +0.0055.
+        ok_1ep = HealthGateState(cfg=HealthGateConfig(ppo_epochs=1))
+        for u in range(50, 101):
+            self.assertEqual(ok_1ep.check_update_metrics(u, {"pg_loss": 0.0015}), [])
+
+        bad_1ep = HealthGateState(cfg=HealthGateConfig(ppo_epochs=1))
+        errs_1ep: list[str] = []
+        for u in range(50, 101):
+            errs_1ep.extend(bad_1ep.check_update_metrics(u, {"pg_loss": 0.0055}))
+        self.assertEqual(len(errs_1ep), 1)
+        self.assertIn("ppo_epochs=1", errs_1ep[0])
+
+        # 2-epoch PPO still fails +0.0014.
+        bad_2ep = HealthGateState(cfg=HealthGateConfig(ppo_epochs=2))
+        errs_2ep: list[str] = []
+        for u in range(50, 101):
+            errs_2ep.extend(bad_2ep.check_update_metrics(u, {"pg_loss": 0.0014}))
+        self.assertEqual(len(errs_2ep), 1)
+        self.assertIn("ppo_epochs=2", errs_2ep[0])
 
     def test_preflight_ratio_probe_detects_dropout_mismatch(self) -> None:
         from retaim_train.health_gate import preflight_ratio_probe
