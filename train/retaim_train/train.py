@@ -1902,7 +1902,7 @@ def _compute_next_round_nrs_targets(
     cur_round: torch.Tensor,
     dones: torch.Tensor,
 ) -> torch.Tensor:
-    """Build per-step next-round Action-Start NRS targets `[T, N]` (uint32).
+    """Build per-step next-round Action-Start NRS targets `[T, N]` (int32, 30-bit payload).
 
     Walks backward `t = T - 1 .. 0`, resetting at episode boundaries (`dones[t] != 0`)
     and tracking 2 future Action-Start `(round, packed)` slots per env so each step in
@@ -1911,7 +1911,7 @@ def _compute_next_round_nrs_targets(
     which `_compute_nrs_aux_loss` masks out cleanly.
     """
     t_steps, n_envs = cur_nrs.shape
-    out = torch.zeros((t_steps, n_envs), dtype=torch.uint32, device=cur_nrs.device)
+    out = torch.zeros((t_steps, n_envs), dtype=torch.int32, device=cur_nrs.device)
     r0 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
     p0 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
     r1 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
@@ -1933,7 +1933,7 @@ def _compute_next_round_nrs_targets(
         m0 = (r0 == target_r) & (p0 != 0)
         m1 = (~m0) & (r1 == target_r) & (p1 != 0)
         tgt = torch.where(m0, p0, torch.where(m1, p1, 0))
-        out[t] = tgt.to(torch.uint32)
+        out[t] = tgt.to(torch.int32)
         is_action = (~d_t) & (((nt >> 24) & 0xF) == PHASE_ACTION)
         if is_action.any():
             same_r = is_action & (r0 == rt)
@@ -3124,7 +3124,7 @@ def run_training(cfg: TrainConfig) -> None:
     gpu_priv = torch.empty((t_steps, n, PRIVILEGED_DIM), device=device, dtype=obs_gpu_dtype)
     gpu_mask = torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
     h_nrs_cpu = torch.empty((t_steps, n), dtype=torch.uint32) if is_v9 else None
-    gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.uint32) if is_v9 else None
+    gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.int32) if is_v9 else None
     r0_buf = (
         R0EpisodeBuffer(n, max_cap=8192)
         if (is_v9 and cfg.r0_aux_coef > 0.0 and cfg.ppg_every > 0)

@@ -391,6 +391,7 @@ class TestV9Train(unittest.TestCase):
             dtype=torch.uint8,
         )
         tgt = _compute_next_round_nrs_targets(cur_nrs, cur_round, dones)
+        self.assertEqual(tgt.dtype, torch.int32)
         # Env 0: round 1 steps predict earliest round-2 Action-Start (0x03_000055); round 2 -> 0.
         self.assertEqual(
             tgt[:, 0].tolist(),
@@ -440,6 +441,16 @@ class TestV9Train(unittest.TestCase):
         )
         self.assertTrue(torch.allclose(out1.oracle_win_logit, out2.oracle_win_logit))
         self.assertTrue(torch.allclose(out1.oracle_win_iaac_logit, out2.oracle_win_iaac_logit))
+
+        assert net.gts_encoder is not None and out1.ir_hidden is not None
+        aux_bf16 = net.gts_encoder.compute_aux_loss(
+            out1.ir_hidden.to(torch.bfloat16),
+            net.static_sem,
+            net.bus_prod,
+            net.bus_cons,
+        )
+        self.assertTrue(bool(torch.isfinite(aux_bf16).item()))
+        aux_bf16.backward()
 
         torch._dynamo.reset()
         explanation = torch._dynamo.explain(net.forward_all)(

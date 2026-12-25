@@ -1438,17 +1438,20 @@ impl RustBatchEnv {
                 }
                 if opp_alive == 1 || opp_total_hp <= 14 {
                     self.lethal_seen_total = self.lethal_seen_total.saturating_add(1);
-                    let cand = LethalCandidate {
-                        game: Box::new(slot.game),
-                        legal_bits: slot.legal_bits,
-                        model_argmax: am,
-                    };
                     if self.lethal_ring.len() < self.lethal_capture_cap {
-                        self.lethal_ring.push(cand);
+                        self.lethal_ring.push(LethalCandidate {
+                            game: Box::new(slot.game),
+                            legal_bits: slot.legal_bits,
+                            model_argmax: am,
+                        });
                     } else {
                         let j = (self.lethal_rng.next_u32() as u64) % self.lethal_seen_total;
                         if (j as usize) < self.lethal_capture_cap {
-                            self.lethal_ring[j as usize] = cand;
+                            self.lethal_ring[j as usize] = LethalCandidate {
+                                game: Box::new(slot.game),
+                                legal_bits: slot.legal_bits,
+                                model_argmax: am,
+                            };
                         }
                     }
                 }
