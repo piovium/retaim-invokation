@@ -1,0 +1,35 @@
+diff --git a/crates/retaim-search/src/search_nn.rs b/crates/retaim-search/src/search_nn.rs
+--- a/crates/retaim-search/src/search_nn.rs
++++ b/crates/retaim-search/src/search_nn.rs
+@@ -1798,4 +1798,17 @@ impl OppLegalCardPool {
+ /// Belief-sampled opponent dice + rules-legal universal Bayesian determinization (zero hidden-info peeking when `blind_opp_deck`).
++pub fn sample_adaptation_world(
++    reg: &RegistryV2,
++    game: &GameV2,
++    observer: u8,
++    evidence: &OppDeckEvidence,
++    rng: &mut MinStdRng,
++) -> GameV2 {
++    let pool = OppLegalCardPool::build(reg, game, observer, Some(evidence), 0.0);
++    sample_belief_determinization_with_pool(
++        reg, game, observer, &[0.; PRIVILEGED_DIM], Some(&pool), true, rng,
++    )
++}
++
+ #[cfg(test)]
+ fn sample_belief_determinization(
+     reg: &RegistryV2,
+@@ -1853,4 +1866,3 @@ fn precompute_weighted_slots(
+-#[cfg(test)]
+ fn sample_belief_determinization_with_pool(
+     reg: &RegistryV2,
+     game: &GameV2,
+diff --git a/crates/retaim-py/Cargo.toml b/crates/retaim-py/Cargo.toml
+--- a/crates/retaim-py/Cargo.toml
++++ b/crates/retaim-py/Cargo.toml
+@@ -1,3 +1,5 @@
++[workspace]
++
+ [package]
+ name = "retaim-py"
+ version = "0.1.0"

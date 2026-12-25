@@ -1,0 +1,21 @@
+[package]
+name = "retaim-match-adapter"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Deliberately isolated from the current serving workspace (V7 has 2436 inputs).
+[workspace]
+
+[lib]
+name = "_match_adapter"
+crate-type = ["cdylib"]
+
+[dependencies]
+retaim-core = { path = "../../runs/adapter-v7/crates/retaim-core" }
+retaim-search = { path = "../../runs/adapter-v7/crates/retaim-search" }
+retaim-proto = { path = "../../runs/adapter-v7/crates/retaim-proto" }
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
+numpy = "0.27"
+prost = "0.13"
