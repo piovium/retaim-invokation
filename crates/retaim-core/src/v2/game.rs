@@ -1366,6 +1366,7 @@ impl GameV2 {
                 let (is_charged, is_plunging) =
                     is_charged_plunging(reg, &self.state, who, skill_idx, PlungingKind::Eligible);
                 let candidates = get_skill_target_candidates(reg, &self.state, who, skill_idx);
+                let mut self_fallback: Option<LegalActionV2> = None;
                 for &(targets, target_len) in candidates.iter() {
                     if !eval_filter_readonly(
                         reg,
@@ -1411,7 +1412,7 @@ impl GameV2 {
                     if !can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) {
                         continue;
                     }
-                    return Some(LegalActionV2::UseSkill {
+                    let act = LegalActionV2::UseSkill {
                         is_technique,
                         skill_slot: slot,
                         skill_idx,
@@ -1421,7 +1422,18 @@ impl GameV2 {
                         target_len,
                         cost,
                         is_fast,
-                    });
+                    };
+                    // Match live `action_map.rs` `is_self_skill`: prefer non-self target when available.
+                    if !is_technique && target_len == 1 && targets[0] == active_ch.uid {
+                        if self_fallback.is_none() {
+                            self_fallback = Some(act);
+                        }
+                        continue;
+                    }
+                    return Some(act);
+                }
+                if let Some(fb) = self_fallback {
+                    return Some(fb);
                 }
             }
             return None;

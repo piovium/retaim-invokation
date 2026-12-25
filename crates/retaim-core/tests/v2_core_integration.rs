@@ -1127,3 +1127,66 @@ fn wave_a1_115082_bogglecat_box_absorbs_only_once() {
     );
     assert_eq!(s2.vars[chpe_slot], 0);
 }
+
+#[test]
+fn kinich_e_skill_prefers_non_self_teammate_and_falls_back_to_self() {
+    let reg = &REGISTRY_V2;
+    let kinich_char = reg.find_char(1709).expect("Kinich char");
+    let grapple_def = reg.find_entity(117091).expect("GrappleLink");
+    let blessing_def = reg.find_entity(117092).expect("NightsoulsBlessing");
+
+    // 1. With living teammates, RL Elemental Skill (Action::UseSkill(1)) prefers non-self target
+    //    (matching live `action_map.rs` `is_self_skill`) and swaps Kinich out of slot 0.
+    let mut g = start_action_game_v2([1709, 1301, 1401], [1101, 1201, 1501], 107);
+    fill_omni(&mut g, 0, 8);
+    let kinich_uid = g.state.players[0].characters[0].uid;
+    let mate1_uid = g.state.players[0].characters[1].uid;
+    let out1 = g.step_rl(reg, Action::UseSkill(1));
+    assert!(!out1.terminal);
+    assert_eq!(
+        g.state.players[0].characters[1].uid, kinich_uid,
+        "Kinich should swap with teammate 1"
+    );
+    assert_eq!(g.state.players[0].characters[0].uid, mate1_uid);
+    assert!(
+        g.state.players[0].characters[1]
+            .entities
+            .iter()
+            .any(|e| e.def_idx == grapple_def || e.def_idx == blessing_def)
+    );
+    assert_eq!(g.state.players[1].characters[0].hp, 11);
+
+    // 2. When both teammates are defeated, falls back cleanly to targeting Kinich himself.
+    let mut g2 = start_action_game_v2([1709, 1301, 1401], [1101, 1201, 1501], 108);
+    fill_omni(&mut g2, 0, 8);
+    g2.state.players[0].characters[1].hp = 0;
+    g2.state.players[0].characters[1].alive = false;
+    g2.state.players[0].characters[2].hp = 0;
+    g2.state.players[0].characters[2].alive = false;
+    let out2 = g2.step_rl(reg, Action::UseSkill(1));
+    assert!(!out2.terminal);
+    assert_eq!(g2.state.players[0].characters[0].def_idx, kinich_char);
+    assert!(
+        g2.state.players[0].characters[0]
+            .entities
+            .iter()
+            .any(|e| e.def_idx == grapple_def || e.def_idx == blessing_def)
+    );
+    assert_eq!(g2.state.players[1].characters[0].hp, 11);
+
+    // 3. When Kinich is active in slot 1 with all teammates alive, cyclic query order skips
+    //    self (slot 1) and selects slot 2 (`action_map.rs` non-self preference).
+    let mut g3 = start_action_game_v2([1301, 1709, 1401], [1101, 1201, 1501], 109);
+    fill_omni(&mut g3, 0, 8);
+    g3.state.players[0].active_char_uid = g3.state.players[0].characters[1].uid;
+    let kinich_uid3 = g3.state.players[0].characters[1].uid;
+    let mate2_uid3 = g3.state.players[0].characters[2].uid;
+    let out3 = g3.step_rl(reg, Action::UseSkill(1));
+    assert!(!out3.terminal);
+    assert_eq!(
+        g3.state.players[0].characters[2].uid, kinich_uid3,
+        "Kinich in slot 1 should cyclically skip self and swap with teammate in slot 2"
+    );
+    assert_eq!(g3.state.players[0].characters[1].uid, mate2_uid3);
+    assert_eq!(g3.state.players[1].characters[0].hp, 11);
+}
