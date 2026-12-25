@@ -25,6 +25,15 @@ fn entity(id: i32, definition_id: i32) -> pb::EntityState {
     }
 }
 
+fn entity_upr(id: i32, definition_id: i32) -> pb::EntityState {
+    pb::EntityState {
+        id,
+        definition_id,
+        has_usage_per_round: true,
+        ..Default::default()
+    }
+}
+
 fn send(c: &mut Counters, st: &pb::State, events: Vec<M>) {
     let n = pb::Notification {
         state: None,
@@ -388,4 +397,355 @@ fn competing_shield_and_same_instance_refresh() {
         })],
     );
     assert!(c.is_empty());
+}
+
+#[test]
+fn pyro_scorpion_tracks_double_fire_copy_budget_and_ignores_zero_defeat_energy() {
+    let mut st = board();
+    let mut c = Counters::default();
+    st.player[0].character[0]
+        .entity
+        .push(entity_upr(30, PYRO_SCORPION));
+
+    let energy_loss = M::ModifyEntityVar(pb::ModifyEntityVarEm {
+        entity_id: 7,
+        entity_definition_id: 2303,
+        variable_name: "energy".into(),
+        variable_value: 1,
+        old_value: 2,
+        direction: pb::ModifyDirection::Decrease as i32,
+    });
+    let zero_defeat_loss = M::ModifyEntityVar(pb::ModifyEntityVarEm {
+        entity_id: 7,
+        entity_definition_id: 2303,
+        variable_name: "energy".into(),
+        variable_value: 0,
+        old_value: 0,
+        direction: pb::ModifyDirection::Decrease as i32,
+    });
+    let hit = M::Damage(pb::DamageEm {
+        target_id: 7,
+        source_id: 17,
+        damage_type: D::Hydro as i32,
+        value: 1,
+        ..Default::default()
+    });
+    let create_blessing = M::CreateEntity(pb::CreateEntityEm {
+        who: 0,
+        r#where: pb::EntityArea::CombatStatus as i32,
+        entity: Some(entity(31, SCORPION_BLESSING)),
+        ..Default::default()
+    });
+    let inc_blessing = M::ModifyEntityVar(pb::ModifyEntityVarEm {
+        entity_id: 31,
+        entity_definition_id: SCORPION_BLESSING,
+        variable_name: "blessing".into(),
+        variable_value: 2,
+        old_value: 1,
+        direction: pb::ModifyDirection::Increase as i32,
+    });
+
+    // 0 -> 0 defeat energy decrease must NOT consume Pyro Scorpion.
+    send(
+        &mut c,
+        &st,
+        vec![create_blessing.clone(), zero_defeat_loss, hit.clone()],
+    );
+    assert!(c.is_empty());
+
+    // BlazingStrike creating ScorpionBlessing without energy loss/damage must NOT consume.
+    send(&mut c, &st, vec![create_blessing.clone()]);
+    assert!(c.is_empty());
+
+    // Same-batch double fire (CreateEntity + ModifyEntityVar on new id=31 with n.state == None) -> 2 -> 0.
+    send(
+        &mut c,
+        &st,
+        vec![
+            create_blessing.clone(),
+            inc_blessing,
+            energy_loss.clone(),
+            energy_loss.clone(),
+            hit.clone(),
+            hit.clone(),
+        ],
+    );
+    assert_eq!(c.values[&(30, VAR_USAGEPERROUND)], 0);
+
+    // 2-copy shared budget cap: 1 ScorpionBlessing gain consumes ONLY 1 copy even if both chars hit+lose energy.
+    let mut st2 = st.clone();
+    let mut ch2 = st2.player[0].character[0].clone();
+    ch2.id = 8;
+    ch2.entity = vec![entity_upr(32, PYRO_SCORPION)];
+    st2.player[0].character.push(ch2);
+    let energy_loss_8 = M::ModifyEntityVar(pb::ModifyEntityVarEm {
+        entity_id: 8,
+        entity_definition_id: 2303,
+        variable_name: "energy".into(),
+        variable_value: 1,
+        old_value: 2,
+        direction: pb::ModifyDirection::Decrease as i32,
+    });
+    let hit_8 = M::Damage(pb::DamageEm {
+        target_id: 8,
+        source_id: 17,
+        damage_type: D::Hydro as i32,
+        value: 1,
+        ..Default::default()
+    });
+    let mut c2 = Counters::default();
+    send(
+        &mut c2,
+        &st2,
+        vec![create_blessing, energy_loss, energy_loss_8, hit, hit_8],
+    );
+    assert_eq!(c2.values[&(30, VAR_USAGEPERROUND)], 1);
+    assert!(!c2.values.contains_key(&(32, VAR_USAGEPERROUND)));
+}
+
+#[test]
+fn echoes_of_an_offering_disambiguates_separated_notifications_and_empty_pile() {
+    let mut st = board();
+    st.player[0].character[0]
+        .entity
+        .push(entity_upr(60, ECHOES_OF_AN_OFFERING));
+    st.player[0].dice = vec![1; 2];
+    st.player[0].hand_card = vec![entity(90, 332001); 4]; // dice <= hand
+
+    let echo_trig = M::SkillUsed(pb::SkillUsedEm {
+        who: 0,
+        caller_id: 60,
+        caller_definition_id: ECHOES_OF_AN_OFFERING,
+        skill_definition_id: ECHOES_OF_AN_OFFERING,
+        triggered_on: Some("onUseSkill".into()),
+        ..Default::default()
+    });
+    let gen_dice = M::ResetDice(pb::ResetDiceEm {
+        who: 0,
+        dice: vec![1; 3],
+        reason: pb::ResetDiceReason::Generate as i32,
+        ..Default::default()
+    });
+
+    // Separated live notifications:
+    // N17: empty-pile draw emits bare SkillUsed(312020, "onUseSkill") with dice <= hand -> VAR_USAGEPERROUND.
+    let mut c = Counters::default();
+    send(&mut c, &st, vec![echo_trig.clone()]);
+    assert_eq!(c.values[&(60, VAR_USAGEPERROUND)], 0);
+    assert!(!c.values.contains_key(&(60, VAR_USAGEPERROUND1)));
+
+    // N20: generateDice emits ResetDice(Generate) + SkillUsed(312020, "onUseSkill") -> VAR_USAGEPERROUND1.
+    send(&mut c, &st, vec![gen_dice.clone(), echo_trig.clone()]);
+    assert_eq!(c.values[&(60, VAR_USAGEPERROUND)], 0);
+    assert_eq!(c.values[&(60, VAR_USAGEPERROUND1)], 0);
+
+    // Standalone generate notification only touches VAR_USAGEPERROUND1.
+    let mut c2 = Counters::default();
+    send(&mut c2, &st, vec![gen_dice, echo_trig]);
+    assert!(!c2.values.contains_key(&(60, VAR_USAGEPERROUND)));
+    assert_eq!(c2.values[&(60, VAR_USAGEPERROUND1)], 0);
+}
+
+#[test]
+fn sayu_fuufuu_windwheel_recovers_and_projects_swirled_element() {
+    let st = board();
+    let mut c = Counters::default();
+    let swirled_var = REG.find_var_id("swirled").unwrap();
+    let create_fw = M::CreateEntity(pb::CreateEntityEm {
+        who: 0,
+        r#where: pb::EntityArea::Character as i32,
+        master_character_id: Some(7),
+        entity: Some(entity(70, FUUFUU_WINDWHEEL)),
+    });
+    let dash = M::SkillUsed(pb::SkillUsedEm {
+        who: 0,
+        caller_id: 7,
+        caller_definition_id: 1507,
+        skill_definition_id: SAYU_DASH,
+        skill_type: pb::SkillType::Elemental as i32,
+        triggered_on: Some("initiative".into()),
+    });
+
+    for (aura, expected) in [
+        (pb::AuraType::Cryo as i32, D::Cryo as i32),
+        (pb::AuraType::CryoDendro as i32, D::Cryo as i32),
+        (pb::AuraType::Pyro as i32, D::Pyro as i32),
+        (0, D::Anemo as i32),
+    ] {
+        let hit = M::Damage(pb::DamageEm {
+            source_id: 7,
+            target_id: 17,
+            is_skill_main_damage: true,
+            damage_type: D::Anemo as i32,
+            old_aura: aura,
+            ..Default::default()
+        });
+        send(&mut c, &st, vec![create_fw.clone(), dash.clone(), hit]);
+        assert_eq!(c.values[&(70, swirled_var)], expected);
+    }
+
+    // Re-apply Cryo swirl and verify `Counters::project` writes it into GameV2.
+    let cryo_hit = M::Damage(pb::DamageEm {
+        source_id: 7,
+        target_id: 17,
+        is_skill_main_damage: true,
+        damage_type: D::Anemo as i32,
+        old_aura: pb::AuraType::Cryo as i32,
+        ..Default::default()
+    });
+    send(&mut c, &st, vec![create_fw, dash, cryo_hit]);
+    assert_eq!(c.values[&(70, swirled_var)], D::Cryo as i32);
+
+    // Survives round reset.
+    c.reset_round();
+    assert_eq!(c.values[&(70, swirled_var)], D::Cryo as i32);
+
+    // Projects cleanly onto GameV2 Sayu status entity.
+    let mut proj_st = board();
+    proj_st.phase = pb::PhaseType::Action as i32;
+    proj_st.player[0].character[0].definition_id = 1507;
+    proj_st.player[0].character[0]
+        .entity
+        .push(entity(70, FUUFUU_WINDWHEEL));
+    for (id, def_id) in [(8, 1101), (9, 1301)] {
+        proj_st.player[0].character.push(pb::CharacterState {
+            id,
+            definition_id: def_id,
+            health: 10,
+            ..Default::default()
+        });
+    }
+    proj_st.player[0].character[0].health = 10;
+    proj_st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![
+            pb::CharacterState {
+                id: 17,
+                definition_id: 1101,
+                health: 10,
+                ..Default::default()
+            },
+            pb::CharacterState {
+                id: 18,
+                definition_id: 1301,
+                health: 10,
+                ..Default::default()
+            },
+            pb::CharacterState {
+                id: 19,
+                definition_id: 1302,
+                health: 10,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    let session = crate::session::ShadowSession::new(0, None);
+    let mut game = session
+        .build_shadow_game(&proj_st, 0, None, None, true)
+        .expect("build_shadow_game");
+    assert!(c.project(&mut game, &proj_st, |_, _| false));
+    let fw_ent = &game.state.players[0].characters[0].entities.as_slice()[0];
+    let fw_def = &REG.entities[fw_ent.def_idx as usize];
+    let slot = fw_def
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == swirled_var)
+        .unwrap();
+    assert_eq!(fw_ent.vars[slot], D::Cryo as i32);
+
+    // RemoveEntity clears it cleanly.
+    send(
+        &mut c,
+        &proj_st,
+        vec![M::RemoveEntity(pb::RemoveEntityEm {
+            who: 0,
+            entity: Some(entity(70, FUUFUU_WINDWHEEL)),
+            r#where: pb::EntityArea::Character as i32,
+            ..Default::default()
+        })],
+    );
+    assert!(c.is_empty());
+}
+
+#[test]
+fn queued_modify_action_discounts_tracked_by_shadow_session_and_not_corrupted_by_free_skills() {
+    let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1101,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    st.player[0].character[0]
+        .entity
+        .push(entity_upr(50, 312045)); // GladiatorsFinale
+    st.player[0].character[0]
+        .entity
+        .push(entity_upr(51, 311107)); // Tulaytullah
+    st.player[0].support.push(entity_upr(40, 321004)); // DawnWinery
+    st.player[0].support.push(entity_upr(80, 303052)); // VaporizeBlessingSearingBurn
+    st.player[0].support.push(entity_upr(81, 3003112)); // ThunderbloomBlessingShatteringThunder
+
+    let mut session = crate::session::ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Free requestUseSkill (e.g. Talent staged Elemental skill) emits SkillUsed(initiative)
+    // WITHOUT modifyAction0/2 -> must NOT decrement any of the 5 queued discounts.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(M::SkillUsed(pb::SkillUsedEm {
+                    who: 0,
+                    caller_id: 7,
+                    caller_definition_id: 1301,
+                    skill_definition_id: 13012,
+                    skill_type: pb::SkillType::Elemental as i32,
+                    triggered_on: Some("initiative".into()),
+                })),
+            }],
+        },
+        0,
+    );
+    for id in [40, 50, 51, 80, 81] {
+        let vars = session.tracked_entity_vars(id).unwrap_or(&[]);
+        assert!(
+            vars.iter().all(|&(k, v)| k != VAR_USAGEPERROUND || v == 2),
+            "free SkillUsed corrupted entity {id}: {vars:?}"
+        );
+    }
+
+    // Real queued SkillUsed(modifyAction0/2) notifications decrement each 2 -> 1 exactly.
+    for (id, def_id, trig) in [
+        (40, 321004, "modifyAction2"),
+        (50, 312045, "modifyAction0"),
+        (51, 311107, "modifyAction0"),
+        (80, 303052, "modifyAction2"),
+        (81, 3003112, "modifyAction2"),
+    ] {
+        session.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: vec![pb::ExposedMutation {
+                    mutation: Some(skill(id, def_id, 0, trig)),
+                }],
+            },
+            0,
+        );
+        let vars = session.tracked_entity_vars(id).expect("tracked vars");
+        assert!(
+            vars.contains(&(VAR_USAGEPERROUND, 1)),
+            "entity {id} ({def_id}) expected VAR_USAGEPERROUND=1, got {vars:?}"
+        );
+    }
 }

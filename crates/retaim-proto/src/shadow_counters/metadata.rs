@@ -8,6 +8,23 @@ pub(super) const HIDDEN_DURATION: i32 = 111141;
 pub(super) const PEARL: i32 = 124032;
 pub(super) const PEARL_TALENT: i32 = 224031;
 pub(super) const DISCARD_SLOTS: i32 = 300012;
+pub(super) const PYRO_SCORPION: i32 = 123031;
+pub(super) const SCORPION_BLESSING: i32 = 123032;
+pub(super) const ECHOES_OF_AN_OFFERING: i32 = 312020;
+pub(super) const FUUFUU_WINDWHEEL: i32 = 115071;
+pub(super) const SAYU_DASH: i32 = 15072;
+
+pub(super) fn aura_to_sayu_swirled(aura: i32) -> i32 {
+    match aura {
+        x if x == pb::AuraType::Cryo as i32 || x == pb::AuraType::CryoDendro as i32 => {
+            D::Cryo as i32
+        }
+        x if x == pb::AuraType::Hydro as i32 => D::Hydro as i32,
+        x if x == pb::AuraType::Pyro as i32 => D::Pyro as i32,
+        x if x == pb::AuraType::Electro as i32 => D::Electro as i32,
+        _ => D::Anemo as i32,
+    }
+}
 
 pub(super) fn per_round(var: u8) -> bool {
     matches!(

@@ -136,6 +136,20 @@ impl Counters {
         }
     }
 
+    fn remaining(&self, e: &pb::EntityState, var: u8) -> i32 {
+        if let Some(&v) = self.values.get(&(e.id, var)) {
+            return v;
+        }
+        REG.find_entity(e.definition_id as u32)
+            .and_then(|idx| {
+                REG.entities[idx as usize]
+                    .var_configs
+                    .iter()
+                    .find(|v| v.var_id == var)
+            })
+            .map_or(0, |vc| vc.initial)
+    }
+
     fn consume(&mut self, e: &pb::EntityState, var: u8) {
         let Some(idx) = REG.find_entity(e.definition_id as u32) else {
             return;
@@ -171,6 +185,15 @@ impl Counters {
         let mut dice = previous
             .and_then(|s| s.player.get(me))
             .map_or(&[][..], |p| p.dice.as_slice());
+        let mut gen_dice: [bool; 2] = [false; 2];
+        let mut energy_losses: HashMap<i32, usize> = HashMap::new();
+        let mut created_scorpion: HashMap<i32, usize> = HashMap::new();
+        let mut scorpion_gains: [usize; 2] = [0; 2];
+        let mut damaged_targets: HashMap<i32, usize> = HashMap::new();
+        let mut created_fuufuu: Vec<(usize, i32, Option<i32>)> = Vec::new();
+        let mut sayu_dash_casts: Vec<(usize, i32)> = Vec::new();
+        let mut sayu_main_old_aura: HashMap<i32, i32> = HashMap::new();
+        let mut echoes_triggers: HashMap<(usize, i32), usize> = HashMap::new();
         let mut stored = None;
         let mut discarded: [Vec<(usize, i32)>; 2] = Default::default();
         let mut removed = Vec::new();
@@ -184,6 +207,35 @@ impl Counters {
                         && per_round(k)
                     {
                         self.explicit.insert((v.entity_id, k));
+                    }
+                    if v.variable_name == "energy"
+                        && v.direction == pb::ModifyDirection::Decrease as i32
+                        && v.variable_value < v.old_value
+                    {
+                        *energy_losses.entry(v.entity_id).or_default() += 1;
+                    }
+                    if v.entity_definition_id == SCORPION_BLESSING
+                        && v.variable_name == "blessing"
+                        && v.direction == pb::ModifyDirection::Increase as i32
+                        && let Some(w) = created_scorpion.get(&v.entity_id).copied().or_else(|| {
+                            st.player
+                                .iter()
+                                .enumerate()
+                                .find(|(_, p)| {
+                                    p.combat_status.iter().any(|cs| cs.id == v.entity_id)
+                                })
+                                .or_else(|| {
+                                    n.state.as_ref().and_then(|ns| {
+                                        ns.player.iter().enumerate().find(|(_, p)| {
+                                            p.combat_status.iter().any(|cs| cs.id == v.entity_id)
+                                        })
+                                    })
+                                })
+                                .map(|(w, _)| w)
+                        })
+                        && w < 2
+                    {
+                        scorpion_gains[w] += 1;
                     }
                     // Chiori re-summoning Tamoto refreshes usagePerRound in place
                     // and emits a visible `usage` Increase (vs Decrease on endPhase).
@@ -200,11 +252,19 @@ impl Counters {
                     self.values
                         .retain(|&(id, k), _| id != r.entity_id || !per_round(k));
                 }
-                M::ResetDice(d) if d.who as usize == me => {
-                    if d.reason() == pb::ResetDiceReason::Absorb {
-                        stored = absorbed(dice, &d.dice);
+                M::ResetDice(d) => {
+                    let w = d.who as usize;
+                    if w < 2 {
+                        if d.reason() == pb::ResetDiceReason::Generate {
+                            gen_dice[w] = true;
+                        }
+                        if w == me {
+                            if d.reason() == pb::ResetDiceReason::Absorb {
+                                stored = absorbed(dice, &d.dice);
+                            }
+                            dice = &d.dice;
+                        }
                     }
-                    dice = &d.dice;
                 }
                 M::StepRound(_) => {
                     cast = None;
@@ -220,6 +280,15 @@ impl Counters {
                 M::CreateEntity(c) => {
                     if let Some(e) = &c.entity {
                         self.forget(e.id);
+                        let w = c.who as usize;
+                        if w < 2 {
+                            if e.definition_id == SCORPION_BLESSING {
+                                created_scorpion.insert(e.id, w);
+                                scorpion_gains[w] += 1;
+                            } else if e.definition_id == FUUFUU_WINDWHEEL {
+                                created_fuufuu.push((w, e.id, c.master_character_id));
+                            }
+                        }
                     }
                 }
                 M::MoveEntity(m)
@@ -271,6 +340,14 @@ impl Counters {
                     let Some(p) = st.player.get(who) else {
                         continue;
                     };
+                    if s.caller_definition_id == ECHOES_OF_AN_OFFERING
+                        && s.triggered_on.as_deref() == Some("onUseSkill")
+                    {
+                        *echoes_triggers.entry((who, s.caller_id)).or_default() += 1;
+                    }
+                    if s.skill_definition_id == SAYU_DASH {
+                        sayu_dash_casts.push((who, s.caller_id));
+                    }
                     cast = Cast::new(s, p, charged[who], plunging[who]);
                     match (s.caller_definition_id, s.triggered_on.as_deref()) {
                         (STORED_DICE, Some("onEndPhase")) if who == me => {
@@ -353,9 +430,98 @@ impl Counters {
                         pb::DamageType::Heal | pb::DamageType::Piercing
                     ) =>
                 {
+                    *damaged_targets.entry(d.target_id).or_default() += 1;
+                    if d.is_skill_main_damage && d.damage_type() == pb::DamageType::Anemo {
+                        sayu_main_old_aura.entry(d.source_id).or_insert(d.old_aura);
+                    }
                     self.damage(st, d, cast.filter(|s| s.id == d.source_id));
                 }
                 _ => {}
+            }
+        }
+        // Post-batch reconciliations (run before final `removed` cleanup so removed IDs
+        // are still forgotten cleanly).
+        for (w, p) in st.player.iter().enumerate().take(2) {
+            if scorpion_gains[w] > 0 {
+                let mut rem_gains = scorpion_gains[w];
+                for c in &p.character {
+                    if rem_gains == 0 {
+                        break;
+                    }
+                    if let Some(e) = c
+                        .entity
+                        .iter()
+                        .find(|e| e.definition_id == PYRO_SCORPION && e.has_usage_per_round)
+                    {
+                        let hits = damaged_targets.get(&c.id).copied().unwrap_or(0);
+                        let eloss = energy_losses.get(&c.id).copied().unwrap_or(0);
+                        let rem_upr = self.remaining(e, VAR_USAGEPERROUND).max(0) as usize;
+                        let fires = hits.min(eloss).min(rem_gains).min(rem_upr);
+                        for _ in 0..fires {
+                            self.consume(e, VAR_USAGEPERROUND);
+                        }
+                        rem_gains -= fires;
+                    }
+                }
+            }
+        }
+        for (w, caller_id) in sayu_dash_casts {
+            let aura = sayu_main_old_aura
+                .get(&caller_id)
+                .copied()
+                .or_else(|| {
+                    st.player.get(w ^ 1).and_then(|opp| {
+                        opp.active_character_id.and_then(|aid| {
+                            opp.character.iter().find(|c| c.id == aid).map(|c| c.aura)
+                        })
+                    })
+                })
+                .unwrap_or(0);
+            let swirled = aura_to_sayu_swirled(aura);
+            let target_id = created_fuufuu
+                .iter()
+                .find(|&&(cw, _, master)| cw == w && master == Some(caller_id))
+                .or_else(|| created_fuufuu.iter().find(|&&(cw, _, _)| cw == w))
+                .map(|&(_, id, _)| id)
+                .or_else(|| {
+                    n.state
+                        .as_ref()
+                        .or(Some(st))
+                        .and_then(|s| s.player.get(w))
+                        .and_then(|p| p.character.iter().find(|c| c.id == caller_id))
+                        .and_then(|c| {
+                            c.entity
+                                .iter()
+                                .find(|e| e.definition_id == FUUFUU_WINDWHEEL)
+                                .map(|e| e.id)
+                        })
+                });
+            if let Some(fid) = target_id {
+                self.set(fid, "swirled", Some(swirled));
+            }
+        }
+        for ((w, eid), count) in echoes_triggers {
+            let Some(p) = st.player.get(w) else {
+                continue;
+            };
+            let Some(e) = p
+                .character
+                .iter()
+                .flat_map(|c| &c.entity)
+                .find(|e| e.id == eid && e.definition_id == ECHOES_OF_AN_OFFERING)
+            else {
+                continue;
+            };
+            if !e.has_usage_per_round {
+                continue;
+            }
+            if count >= 2 {
+                self.consume(e, VAR_USAGEPERROUND);
+                self.consume(e, VAR_USAGEPERROUND1);
+            } else if gen_dice[w] {
+                self.consume(e, VAR_USAGEPERROUND1);
+            } else {
+                self.consume(e, VAR_USAGEPERROUND);
             }
         }
         // State mutations (RemoveEntity) precede exposed mutations (SkillUsed/Damage)
