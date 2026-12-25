@@ -20,6 +20,7 @@ use retaim_core::encoder::{
 };
 use retaim_core::fixed_vec::FixedVec;
 use retaim_core::v2::defs::{BuiltinSkill, RegistryV2, skill_flag};
+use retaim_core::v2::events::ContFrame;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::generated::meta::{
     VAR_USAGE, VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2,
@@ -118,6 +119,97 @@ fn pb_triggered_on_matches(triggered_on: Option<&str>, trigger: TriggerOn) -> bo
         Some("onCustomEvent") => trigger == TriggerOn::OnCustomEvent,
         Some(_) => false,
     }
+}
+
+fn decode_pb_dice_pool(pb_p: &pb::PlayerState) -> DicePoolV2 {
+    let mut pool = DicePoolV2::EMPTY;
+    let mut hidden_dice = 0u8;
+    for &d in &pb_p.dice {
+        let dk = DiceKind::from_u8(d as u8);
+        if dk.is_basic_elem() || dk == DiceKind::OmniOrAligned {
+            pool.add(dk, 1);
+        } else if d == pb::DiceType::Unspecified as i32 {
+            hidden_dice = hidden_dice.saturating_add(1);
+        }
+    }
+    if hidden_dice > 0 {
+        pool.add(DiceKind::OmniOrAligned, hidden_dice);
+    }
+    pool
+}
+
+/// Total Roll-phase reroll budget for a player (`1` base + `1` per `321002` Knights of Favonius Library).
+fn roll_reroll_budget(pb_p: &pb::PlayerState) -> u8 {
+    1u8.saturating_add(
+        pb_p.support
+            .iter()
+            .filter(|s| s.definition_id == 321002)
+            .count()
+            .min(4) as u8,
+    )
+}
+
+/// Patch own hand card definitions in a replayed mid-action `SwitchHands` shadow from `pb_me`,
+/// swapping matching unattached cards from `pile` to preserve card-conservation multisets and UIDs.
+fn patch_own_hand_from_pb(
+    game: &mut GameV2,
+    reg: &RegistryV2,
+    me: usize,
+    pb_me: &pb::PlayerState,
+) -> Option<()> {
+    let hand_len = pb_me.hand_card.len().min(MAX_HANDS);
+    if game.state.players[me].hands.len() != hand_len {
+        return None;
+    }
+    let mut changed = false;
+    for (i, pb_hc) in pb_me.hand_card.iter().take(hand_len).enumerate() {
+        let pb_def = reg.find_entity(pb_hc.definition_id as u32)?;
+        let cur = game.state.players[me].hands.as_slice()[i];
+        if cur.def_idx == pb_def {
+            continue;
+        }
+        if !pb_hc.attachment.is_empty()
+            || game.state.players[me]
+                .attachments
+                .iter()
+                .any(|a| a.host_uid == cur.uid)
+        {
+            return None;
+        }
+        let swap_idx = {
+            let p_me = &game.state.players[me];
+            p_me.pile.as_slice().iter().position(|pc| {
+                pc.def_idx == pb_def && !p_me.attachments.iter().any(|a| a.host_uid == pc.uid)
+            })
+        }?;
+        let p_me = &mut game.state.players[me];
+        let pc = p_me.pile.as_slice()[swap_idx];
+        let hc_mut = &mut p_me.hands.as_mut_slice()[i];
+        let old = (
+            hc_mut.def_idx,
+            hc_mut.not_initial,
+            hc_mut.uninit_vars,
+            hc_mut.is_revealed,
+            hc_mut.vars,
+        );
+        hc_mut.def_idx = pc.def_idx;
+        hc_mut.not_initial = pc.not_initial;
+        hc_mut.uninit_vars = pc.uninit_vars;
+        hc_mut.is_revealed = pc.is_revealed;
+        hc_mut.vars = pc.vars;
+        let pc_mut = &mut p_me.pile.as_mut_slice()[swap_idx];
+        pc_mut.def_idx = old.0;
+        pc_mut.not_initial = old.1;
+        pc_mut.uninit_vars = old.2;
+        pc_mut.is_revealed = old.3;
+        pc_mut.vars = old.4;
+        changed = true;
+    }
+    if changed {
+        game.state.players[me].listen_dirty = true;
+        ensure_listen_masks(reg, &mut game.state);
+    }
+    Some(())
 }
 
 fn patch_select_card_candidates(
@@ -647,6 +739,7 @@ pub struct ShadowSession {
     /// Earliest pre-mulligan `pb_id` observed at opponent's `hand_card[0]`.
     opp_init_slot0_pb_id: Option<i32>,
     opp_switch_hands_done: bool,
+    roll_rerolls_used: [u8; 2],
     /// Earliest pre-mulligan `pb_id` observed at `hand_card[0]` for both players (separate from `opp_init_slot0_pb_id`).
     init_slot0_pb_id: [Option<i32>; 2],
     switch_hands_done: [bool; 2],
@@ -718,6 +811,7 @@ impl ShadowSession {
             opp_min_known_dice: [0; 8],
             opp_init_slot0_pb_id: None,
             opp_switch_hands_done: false,
+            roll_rerolls_used: [0; 2],
             init_slot0_pb_id: [None; 2],
             switch_hands_done: [false; 2],
             init_mulligan_count: [u8::MAX; 2],
@@ -1302,6 +1396,7 @@ impl ShadowSession {
         }
         if st.round_number > self.last_round {
             self.last_round = st.round_number;
+            self.roll_rerolls_used = [0; 2];
         }
         self.last_phase = st.phase;
         self.tracked_turn = st.current_turn.clamp(0, 1) as u8;
@@ -1757,6 +1852,9 @@ impl ShadowSession {
                         || cp.new_phase == pb::PhaseType::End as i32
                     {
                         self.opp_min_known_dice = [0; 8];
+                    }
+                    if cp.new_phase == pb::PhaseType::Roll as i32 {
+                        self.roll_rerolls_used = [0; 2];
                     }
                     if matches!(
                         cp.new_phase,
@@ -2444,6 +2542,18 @@ impl ShadowSession {
                             meta,
                         });
                         self.pending_dice_spent[w] = 0;
+                    }
+                }
+                pb::exposed_mutation::Mutation::RerollDone(rd) => {
+                    if self.last_phase == pb::PhaseType::Roll as i32 {
+                        let w = (rd.who as usize) & 1;
+                        // Upstream always masks `count = 0` for the opponent, so only treat
+                        // `count == 0` as "kept all / done rerolling" for our own seat.
+                        if w == me && rd.count == 0 {
+                            self.roll_rerolls_used[w] = u8::MAX;
+                        } else {
+                            self.roll_rerolls_used[w] = self.roll_rerolls_used[w].saturating_add(1);
+                        }
                     }
                 }
                 pb::exposed_mutation::Mutation::SwitchHandsDone(sh) => {
@@ -3193,10 +3303,18 @@ impl ShadowSession {
             return;
         }
         if state.phase != pb::PhaseType::End as i32
-            && matches!(
-                req.request.as_ref(),
-                Some(pb::request::Request::SelectCard(_) | pb::request::Request::SelectOption(_))
-            )
+            && match req.request.as_ref() {
+                Some(
+                    pb::request::Request::SelectCard(_) | pb::request::Request::SelectOption(_),
+                ) => true,
+                Some(pb::request::Request::RerollDice(_)) => {
+                    state.phase != pb::PhaseType::Roll as i32
+                }
+                Some(pb::request::Request::SwitchHands(_)) => {
+                    state.phase != pb::PhaseType::InitHands as i32
+                }
+                _ => false,
+            }
         {
             let reg = &REGISTRY_V2;
             let next_shadow = self.try_replay_continuation_shadow(state, req).filter(|g| {
@@ -3517,6 +3635,82 @@ impl ShadowSession {
                 patch_select_card_candidates(&mut replayed, reg, &sc.candidate_definition_ids)?;
                 Some(replayed)
             }
+            pb::request::Request::RerollDice(_) => {
+                if expected_phase == PhaseKind::Roll {
+                    return None;
+                }
+                let (prev_game, chosen_rl_idx, chosen_sub) =
+                    self.prev_own_action_shadow.as_ref()?;
+                let mut replayed = **prev_game;
+                if *chosen_rl_idx >= ACTION_SPACE_SIZE
+                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                {
+                    return None;
+                }
+                let action =
+                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
+                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
+                if !(matches!(
+                    replayed.state.waiting,
+                    WaitingV2::RerollDice { who, .. } if who as usize == me
+                ) && matches!(
+                    replayed.stack.pending_request,
+                    Some(PendingRequestCtx::Reroll { who, .. }) if who as usize == me
+                ) && replayed.state.round == expected_round
+                    && replayed.state.phase == expected_phase
+                    && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
+                    && replayed.state.players[me].hands.len()
+                        == pb_me.hand_card.len().min(MAX_HANDS)
+                    && replayed.state.players[me].summons.len()
+                        == pb_me.summon.len().min(MAX_SUMMONS)
+                    && replayed.state.players[me].supports.len()
+                        == pb_me.support.len().min(MAX_SUPPORTS))
+                {
+                    return None;
+                }
+                let pb_me_dice = decode_pb_dice_pool(pb_me);
+                if replayed.state.players[me].dice.total() != pb_me_dice.total() {
+                    return None;
+                }
+                replayed.state.players[me].dice = pb_me_dice;
+                Some(replayed)
+            }
+            pb::request::Request::SwitchHands(_) => {
+                if expected_phase == PhaseKind::InitHands {
+                    return None;
+                }
+                let (prev_game, chosen_rl_idx, chosen_sub) =
+                    self.prev_own_action_shadow.as_ref()?;
+                let mut replayed = **prev_game;
+                if *chosen_rl_idx >= ACTION_SPACE_SIZE
+                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                {
+                    return None;
+                }
+                let action =
+                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
+                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
+                if !(matches!(
+                    replayed.state.waiting,
+                    WaitingV2::SwitchHands { who } if who as usize == me
+                ) && matches!(
+                    replayed.stack.pending_request,
+                    Some(PendingRequestCtx::SwitchHands { who }) if who as usize == me
+                ) && replayed.state.round == expected_round
+                    && replayed.state.phase == expected_phase
+                    && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
+                    && replayed.state.players[me].hands.len()
+                        == pb_me.hand_card.len().min(MAX_HANDS)
+                    && replayed.state.players[me].summons.len()
+                        == pb_me.summon.len().min(MAX_SUMMONS)
+                    && replayed.state.players[me].supports.len()
+                        == pb_me.support.len().min(MAX_SUPPORTS))
+                {
+                    return None;
+                }
+                patch_own_hand_from_pb(&mut replayed, reg, me, pb_me)?;
+                Some(replayed)
+            }
             pb::request::Request::SelectOption(so) => {
                 if so.options.is_empty() {
                     return None;
@@ -3757,10 +3951,19 @@ impl ShadowSession {
                 who: me as u8,
                 is_init: state.phase == pb::PhaseType::InitActives as i32,
             },
-            Some(pb::request::Request::RerollDice(_)) => WaitingV2::RerollDice {
-                who: me as u8,
-                remaining: 1,
-            },
+            Some(pb::request::Request::RerollDice(_)) => {
+                let rem = if phase == PhaseKind::Roll {
+                    roll_reroll_budget(&state.player[me])
+                        .saturating_sub(self.roll_rerolls_used[me])
+                        .max(1)
+                } else {
+                    1
+                };
+                WaitingV2::RerollDice {
+                    who: me as u8,
+                    remaining: rem,
+                }
+            }
             Some(pb::request::Request::Action(_)) => WaitingV2::Action { who: me as u8 },
             Some(pb::request::Request::SelectCard(sc)) => {
                 let mut cands = [INVALID_DEF; 5];
@@ -3791,7 +3994,9 @@ impl ShadowSession {
                     },
                     PhaseKind::Roll => WaitingV2::RerollDice {
                         who: me as u8,
-                        remaining: 1,
+                        remaining: roll_reroll_budget(&state.player[me])
+                            .saturating_sub(self.roll_rerolls_used[me])
+                            .max(1),
                     },
                     PhaseKind::GameEnd => WaitingV2::GameOver,
                     _ => WaitingV2::Action { who: me as u8 },
@@ -3906,19 +4111,7 @@ impl ShadowSession {
                 ps.characters[c_idx] = ch;
             }
 
-            let mut pool = DicePoolV2::EMPTY;
-            let mut hidden_dice = 0u8;
-            for &d in &pb_p.dice {
-                let dk = DiceKind::from_u8(d as u8);
-                if dk.is_basic_elem() || dk == DiceKind::OmniOrAligned {
-                    pool.add(dk, 1);
-                } else if d == pb::DiceType::Unspecified as i32 {
-                    hidden_dice = hidden_dice.saturating_add(1);
-                }
-            }
-            if hidden_dice > 0 {
-                pool.add(DiceKind::OmniOrAligned, hidden_dice);
-            }
+            let mut pool = decode_pb_dice_pool(pb_p);
             if p_idx != me
                 && phase == PhaseKind::Roll
                 && matches!(waiting, WaitingV2::RerollDice { .. })
@@ -4361,6 +4554,13 @@ impl ShadowSession {
 
         let mut game =
             GameV2::from_shadow_state_with_fast(reg, gs, waiting, self.pending_action_is_fast);
+        if phase == PhaseKind::Roll
+            && matches!(waiting, WaitingV2::RerollDice { who: 0, .. })
+            && let Some(ContFrame::RollPhase { rerolls_left, .. }) = game.stack.top_frame_mut()
+        {
+            rerolls_left[1] =
+                roll_reroll_budget(&state.player[1]).saturating_sub(self.roll_rerolls_used[1]);
+        }
         for entry in self.newest_first().iter().rev() {
             game.history.push_front(*entry);
         }

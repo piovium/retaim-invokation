@@ -8316,3 +8316,476 @@ fn stage2a_action_map_roundtrip_invariant_to_reversed_server_order() {
         );
     }
 }
+
+#[test]
+fn stage1_mid_action_toss_up_reroll_chain_preserves_remaining_and_patches_dice() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::{Action, IDX_REROLL_BASE};
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_core::v2::types::DiceKind;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    st.player[0].dice = vec![
+        pb::DiceType::Pyro as i32,
+        pb::DiceType::Pyro as i32,
+        pb::DiceType::Hydro as i32,
+        pb::DiceType::Hydro as i32,
+    ];
+    st.player[0].declared_end = false;
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 960,
+        definition_id: 332003, // Toss-Up: 0-cost fast event -> enqueue_reroll(2)
+        ..Default::default()
+    }];
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 960,
+                    card_definition_id: 332003,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE);
+
+    // RerollDice #1: server rolled different faces with the same total (4).
+    let mut st_r1 = st.clone();
+    st_r1.player[0].hand_card.clear();
+    st_r1.player[0].dice = vec![
+        pb::DiceType::Electro as i32,
+        pb::DiceType::Electro as i32,
+        pb::DiceType::Electro as i32,
+        pb::DiceType::Dendro as i32,
+    ];
+    let reroll_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_r1.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 960,
+                            definition_id: 332003,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let view1 = session.prepare_decision(&st_r1, &reroll_req);
+    let g1 = view1.shadow_game.expect("replayed shadow at reroll #1");
+    assert_eq!(
+        g1.state.waiting,
+        WaitingV2::RerollDice {
+            who: 0,
+            remaining: 2
+        }
+    );
+    assert!(matches!(
+        g1.stack.pending_request,
+        Some(PendingRequestCtx::Reroll {
+            who: 0,
+            remaining: 2
+        })
+    ));
+    assert_eq!(g1.state.players[0].dice.count(DiceKind::Electro), 3);
+    assert_eq!(g1.state.players[0].dice.count(DiceKind::Dendro), 1);
+
+    // Choose reroll-all preset (`IDX_REROLL_BASE + 14` = 0x00 keep none).
+    let reroll_all_rl = IDX_REROLL_BASE + 14;
+    session.observe_own_response(&st_r1, &reroll_req, reroll_all_rl);
+
+    // RerollDice #2: server rolled a brand new 4-dice pool.
+    let mut st_r2 = st_r1.clone();
+    st_r2.player[0].dice = vec![
+        pb::DiceType::Omni as i32,
+        pb::DiceType::Geo as i32,
+        pb::DiceType::Anemo as i32,
+        pb::DiceType::Cryo as i32,
+    ];
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_r2.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    let view2 = session.prepare_decision(&st_r2, &reroll_req);
+    let mut g2 = view2.shadow_game.expect("replayed shadow at reroll #2");
+    assert_eq!(
+        g2.state.waiting,
+        WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1
+        }
+    );
+    assert!(matches!(
+        g2.stack.pending_request,
+        Some(PendingRequestCtx::Reroll {
+            who: 0,
+            remaining: 1
+        })
+    ));
+    assert_eq!(g2.state.players[0].dice.count(DiceKind::OmniOrAligned), 1);
+    assert_eq!(g2.state.players[0].dice.count(DiceKind::Geo), 1);
+    assert_eq!(g2.state.players[0].dice.count(DiceKind::Anemo), 1);
+    assert_eq!(g2.state.players[0].dice.count(DiceKind::Cryo), 1);
+
+    // Stepping the replayed shadow finishes back in Action phase (`332003` is fast).
+    let _ = g2.step_rl(
+        &REGISTRY_V2,
+        Action::from_index(reroll_all_rl, false).unwrap(),
+    );
+    assert_eq!(g2.state.waiting, WaitingV2::Action { who: 0 });
+}
+
+#[test]
+fn stage1_mid_action_switch_hands_331804_replays_and_patches_drawn_cards() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::{Action, IDX_MULLIGAN_BASE};
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::client::DeckPayload;
+    use retaim_proto::session::ShadowSession;
+
+    let reg = &REGISTRY_V2;
+    let mut cards = vec![332004u32; 30];
+    cards[0] = 331804;
+    cards[1] = 332005;
+    cards[2] = 332006;
+    cards[3] = 332001;
+    let deck = DeckPayload {
+        characters: vec![1103, 1202, 1101],
+        cards,
+    };
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.current_turn = 0;
+    st.player[0].dice = vec![pb::DiceType::Omni as i32; 4];
+    st.player[0].declared_end = false;
+    st.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 970,
+            definition_id: 331804, // 1-cost fast event: draw 1, then enqueue_switch_hands
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 971,
+            definition_id: 332004,
+            ..Default::default()
+        },
+    ];
+    st.player[0].pile_card = (0..10)
+        .map(|i| pb::EntityState {
+            id: 1200 + i,
+            ..Default::default()
+        })
+        .collect();
+
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 970,
+                    card_definition_id: 331804,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+    let mut session = ShadowSession::new(0, Some(deck));
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    session.observe_own_response(&st, &act_req, IDX_PLAY_BASE);
+
+    // Server spent 1 die, discarded 331804, and drew 332006 (different from local RNG's draw).
+    let mut st_sw = st.clone();
+    st_sw.player[0].dice = vec![pb::DiceType::Omni as i32; 3];
+    st_sw.player[0].hand_card = vec![
+        pb::EntityState {
+            id: 971,
+            definition_id: 332004,
+            ..Default::default()
+        },
+        pb::EntityState {
+            id: 972,
+            definition_id: 332006,
+            ..Default::default()
+        },
+    ];
+    st_sw.player[0].pile_card = (0..9)
+        .map(|i| pb::EntityState {
+            id: 1200 + i,
+            ..Default::default()
+        })
+        .collect();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_sw.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 970,
+                            definition_id: 331804,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let sw_req = pb::Request {
+        request: Some(pb::request::Request::SwitchHands(pb::SwitchHandsRequest {})),
+    };
+    // Directly assert continuation replay succeeds (not canonical fallback!) and conserves deck multiset.
+    let mut g_sw = session
+        .try_replay_continuation_shadow(&st_sw, &sw_req)
+        .expect("SwitchHands continuation replay must succeed");
+    assert_eq!(g_sw.state.waiting, WaitingV2::SwitchHands { who: 0 });
+    assert!(matches!(
+        g_sw.stack.pending_request,
+        Some(PendingRequestCtx::SwitchHands { who: 0 })
+    ));
+    let def_332004 = reg.find_entity(332004).unwrap();
+    let def_332006 = reg.find_entity(332006).unwrap();
+    let hand_defs: Vec<_> = g_sw.state.players[0]
+        .hands
+        .as_slice()
+        .iter()
+        .map(|c| c.def_idx)
+        .collect();
+    assert_eq!(hand_defs, vec![def_332004, def_332006]);
+    let view = session.prepare_decision(&st_sw, &sw_req);
+    assert_eq!(view.shadow_mask_bits, view.mask_bits);
+    let total_cards = g_sw.state.players[0].hands.len() + g_sw.state.players[0].pile.len();
+    assert_eq!(total_cards, 11, "hands + pile must conserve card count");
+    // Stepping SwitchHands (keep all = mask 0) returns cleanly to Action phase.
+    let _ = g_sw.step_rl(reg, Action::from_index(IDX_MULLIGAN_BASE, false).unwrap());
+    assert_eq!(g_sw.state.waiting, WaitingV2::Action { who: 0 });
+}
+
+#[test]
+fn stage1_roll_phase_reroll_budget_tracks_321002_and_reroll_done() {
+    use retaim_core::v2::events::ContFrame;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Roll as i32;
+    st.current_turn = 0;
+    st.player[0].dice = vec![pb::DiceType::Pyro as i32; 8];
+    st.player[1].dice = vec![pb::DiceType::Hydro as i32; 8];
+    st.player[0].support = vec![pb::EntityState {
+        id: 880,
+        definition_id: 321002, // Knights of Favonius Library (+1 Roll-phase reroll)
+        ..Default::default()
+    }];
+    st.player[1].support = vec![pb::EntityState {
+        id: 881,
+        definition_id: 321002,
+        ..Default::default()
+    }];
+    let reroll_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // 1. Before any reroll: both seats have budget 2 (1 base + 1 Library).
+    let g0 = session
+        .prepare_decision(&st, &reroll_req)
+        .shadow_game
+        .expect("shadow");
+    assert_eq!(
+        g0.state.waiting,
+        WaitingV2::RerollDice {
+            who: 0,
+            remaining: 2
+        }
+    );
+    assert!(matches!(
+        g0.stack.top_frame(),
+        Some(ContFrame::RollPhase {
+            rerolls_left: [2, 2],
+            ..
+        })
+    ));
+
+    // 2. After RerollDoneEM { who: 0, count: 3 } and { who: 1, count: 0 (wire-masked!) }:
+    //    opp's `count: 0` is masked by upstream `game.ts:1217`, so opp still has 1 reroll left!
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RerollDone(
+                        pb::RerollDoneEm { who: 0, count: 3 },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RerollDone(
+                        pb::RerollDoneEm { who: 1, count: 0 },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let g1 = session
+        .prepare_decision(&st, &reroll_req)
+        .shadow_game
+        .expect("shadow");
+    assert_eq!(
+        g1.state.waiting,
+        WaitingV2::RerollDice {
+            who: 0,
+            remaining: 1
+        }
+    );
+    assert!(matches!(
+        g1.stack.top_frame(),
+        Some(ContFrame::RollPhase {
+            rerolls_left: [1, 1],
+            ..
+        })
+    ));
+
+    // After a second opponent RerollDone { who: 1, count: 0 }, opp's budget reaches 0;
+    // own seat `count: 0` means kept all and is clamped to min 1 only while actively prompted.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RerollDone(
+                    pb::RerollDoneEm { who: 1, count: 0 },
+                )),
+            }],
+        },
+        0,
+    );
+    let g1b = session
+        .prepare_decision(&st, &reroll_req)
+        .shadow_game
+        .expect("shadow");
+    assert!(matches!(
+        g1b.stack.top_frame(),
+        Some(ContFrame::RollPhase {
+            rerolls_left: [1, 0],
+            ..
+        })
+    ));
+
+    // 3. Entering round 2 Roll phase resets both budgets back to 2.
+    let mut st_r2 = st.clone();
+    st_r2.round_number = 2;
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_r2.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                    pb::ChangePhaseEm {
+                        new_phase: pb::PhaseType::Roll as i32,
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let g2 = session
+        .prepare_decision(&st_r2, &reroll_req)
+        .shadow_game
+        .expect("shadow");
+    assert_eq!(
+        g2.state.waiting,
+        WaitingV2::RerollDice {
+            who: 0,
+            remaining: 2
+        }
+    );
+    assert!(matches!(
+        g2.stack.top_frame(),
+        Some(ContFrame::RollPhase {
+            rerolls_left: [2, 2],
+            ..
+        })
+    ));
+}
