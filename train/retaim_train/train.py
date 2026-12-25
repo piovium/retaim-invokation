@@ -577,6 +577,7 @@ class TrainConfig:
     mix_random: float = 0.30
     mutate_ratio: float = 0.15
     target_updates: int | None = None
+    stop_at_update: int | None = None
     champ_ckpt_path: str | None = None
     champ_eval_every: int = 0
     champ_eval_games: int = 512
@@ -670,6 +671,8 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         raise ValueError(f"total_updates must be >= 1, got {cfg.total_updates}")
     if cfg.target_updates is not None and cfg.target_updates < 1:
         raise ValueError(f"target_updates must be >= 1, got {cfg.target_updates}")
+    if cfg.stop_at_update is not None and cfg.stop_at_update < 1:
+        raise ValueError(f"stop_at_update must be >= 1, got {cfg.stop_at_update}")
     if cfg.champ_eval_every < 0:
         raise ValueError(f"champ_eval_every must be >= 0, got {cfg.champ_eval_every}")
     if cfg.champ_eval_games < 2:
@@ -1060,6 +1063,12 @@ def preset_config(preset: str) -> TrainConfig:
             use_block_attnres=is_deep,
             attnres_groups=4,
             v9_curriculum=True,
+            use_gts_ir_net=False,
+            id_soft_cap_radius=1.5,
+            id_emb_wd=0.08,
+            ppg_id_dropout=0.30,
+            ppg_char_id_dropout=0.15,
+            ppg_ir_slot_dropout=0.0,
             lethal_mine_cap=64,
             pfsp_pool_size=24,
             pfsp_snapshot_every=35,
@@ -3646,6 +3655,15 @@ def run_training(cfg: TrainConfig) -> None:
     else:
         total_target_updates = start_update + cfg.total_updates
     total_run_updates = total_target_updates - start_update
+    loop_end_upd = (
+        min(total_target_updates, cfg.stop_at_update)
+        if cfg.stop_at_update is not None
+        else total_target_updates
+    )
+    if loop_end_upd <= start_update:
+        raise ValueError(
+            f"--stop-at-update={cfg.stop_at_update} (effective {loop_end_upd}) must be > start_update={start_update}"
+        )
     total_target_steps = total_target_updates * batch_total
     ent_end_eff_init = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
     eff_warmup_init = (
@@ -3656,8 +3674,8 @@ def run_training(cfg: TrainConfig) -> None:
     wsd_decay_start = max(eff_warmup_init, total_target_updates - max(1, round(total_target_updates * 0.15)))
     decay_start = wsd_decay_start if cfg.lr_schedule == "wsd" else eff_warmup_init
     print(
-        f"[Retaim-PT] Run bounds: start_upd={start_update} -> target_upd={total_target_updates} "
-        f"(delta={total_run_updates}, sched={cfg.lr_schedule}, warmup={eff_warmup_init}, "
+        f"[Retaim-PT] Run bounds: start_upd={start_update} -> stop_upd={loop_end_upd} "
+        f"(target_upd={total_target_updates}, delta={total_run_updates}, sched={cfg.lr_schedule}, warmup={eff_warmup_init}, "
         f"decay={decay_start}..{total_target_updates - 1}, "
         f"ema_taper={'on(->0.80)' if (cfg.lr_schedule == 'wsd' and cfg.ema_decay > 0.80) else 'off'})"
     )
@@ -3836,7 +3854,7 @@ def run_training(cfg: TrainConfig) -> None:
         markout_consec_fails=restored_markout_consec_fails,
     )
     try:
-        for upd in range(start_update, total_target_updates):
+        for upd in range(start_update, loop_end_upd):
             if spot_watcher.should_stop():
                 print(
                     f"[Retaim-PT] Stop/preemption ({spot_watcher.reason}) observed at upd={upd}; saving checkpoint..."
@@ -4888,7 +4906,7 @@ def run_training(cfg: TrainConfig) -> None:
             upd_ms = (time.perf_counter() - t_upd0) * 1000.0
             sps = batch_total / (upd_ms / 1000.0)
 
-            should_log = (done_upd % max(1, cfg.log_every) == 0) or done_upd == start_update + 1 or done_upd == total_target_updates
+            should_log = (done_upd % max(1, cfg.log_every) == 0) or done_upd == start_update + 1 or done_upd == loop_end_upd
             if should_log:
                 m = (metrics_acc / max(1, mb_count)).cpu().tolist()
                 gn_val = (gnorm_acc / max(1, opt_step_count)).item()
@@ -5176,7 +5194,7 @@ def run_training(cfg: TrainConfig) -> None:
                         )
                 del eval_net
 
-            if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == total_target_updates):
+            if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == loop_end_upd):
                 _save_full_checkpoint(
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                     done_upd, global_steps, ema_adv_std,
@@ -5192,7 +5210,7 @@ def run_training(cfg: TrainConfig) -> None:
             if (
                 cfg.champ_ckpt_path is not None
                 and cfg.champ_eval_every > 0
-                and (done_upd % cfg.champ_eval_every == 0 or done_upd == total_target_updates)
+                and (done_upd % cfg.champ_eval_every == 0 or done_upd == loop_end_upd)
                 and not spot_watcher.should_stop()
             ):
                 from .cuda_arena import run_cuda_arena_pool
@@ -5305,6 +5323,11 @@ def main() -> None:
         type=int,
         help="Absolute target update index (overrides relative --updates on --resume to prevent schedule drift)",
     )
+    parser.add_argument(
+        "--stop-at-update",
+        type=int,
+        help="Stop loop early at this absolute update index while keeping --target-updates schedule bounds intact",
+    )
     parser.add_argument("--champ-ckpt", type=str, help="Frozen champion .safetensors for inline cuda_arena checks")
     parser.add_argument("--champ-eval-every", type=int, help="Interval (updates) for inline --champ-ckpt cuda_arena")
     parser.add_argument("--champ-eval-games", type=int, help="Games per pool for inline --champ-ckpt cuda_arena (default 512)")
@@ -5395,6 +5418,7 @@ def main() -> None:
     parser.add_argument("--allow-resume-override", action="store_true", help="Allow --weight-decay / --muon-momentum CLI flags to override resumed optimizer state")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--no-gts-ir-net", action="store_true")
+    parser.add_argument("--use-gts-ir-net", action="store_true")
     parser.add_argument("--block-attnres", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--attnres-groups", type=int)
     parser.add_argument("--v9-curriculum", default=None, action=argparse.BooleanOptionalAction)
@@ -5422,6 +5446,7 @@ def main() -> None:
         ("rollout_steps", "rollout_steps"),
         ("total_updates", "updates"),
         ("target_updates", "target_updates"),
+        ("stop_at_update", "stop_at_update"),
         ("champ_ckpt_path", "champ_ckpt"),
         ("champ_eval_every", "champ_eval_every"),
         ("champ_eval_games", "champ_eval_games"),
@@ -5521,8 +5546,12 @@ def main() -> None:
         cfg.use_critic_opp_hand = bool(args.critic_opp_hand)
     if args.deferred_mc_value is not None:
         cfg.deferred_mc_value = bool(args.deferred_mc_value)
+    if args.no_gts_ir_net and args.use_gts_ir_net:
+        raise ValueError("--no-gts-ir-net and --use-gts-ir-net are mutually exclusive")
     if args.no_gts_ir_net:
         cfg.use_gts_ir_net = False
+    elif args.use_gts_ir_net:
+        cfg.use_gts_ir_net = True
     if args.block_attnres is not None:
         cfg.use_block_attnres = bool(args.block_attnres)
     if args.v9_curriculum is not None:

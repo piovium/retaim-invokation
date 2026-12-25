@@ -389,6 +389,42 @@ class TestModelV9(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rebake_checkpoint(ckpt_p, sidecar_p, out_p, gts_ir_bin_path=bad_bin)
 
+    def test_rebake_static_sem_only_no_gts_ir_net(self) -> None:
+        torch.manual_seed(123)
+        cfg = RetaimNetV9Config.v9_deep(d_model=64, n_heads=4, attn_backend="math", use_gts_ir_net=False)
+        model = RetaimNetV9(cfg).eval()
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_p = Path(td) / "v9_arm_b.safetensors"
+            export_safetensors_v9(model, ckpt_p, cfg, bake_serving=True, sidecar_path=None)
+
+            sem_orig = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+                model.gts_sem.weight.shape
+            )
+            sem_mut = sem_orig.clone()
+            target_vid = 10
+            sem_mut[target_vid, 0] += 3.5
+            mut_sem_p = Path(td) / "mut_static_sem.bin"
+            mut_sem_p.write_bytes(sem_mut.numpy().tobytes())
+
+            out_p = Path(td) / "v9_arm_b_rebaked.safetensors"
+            stats = rebake_checkpoint(ckpt_p, None, out_p, static_sem_bin_path=mut_sem_p)
+            self.assertEqual(stats["mode"], "static_sem_only")
+            self.assertEqual(stats["reset_changed_rows"], 1)
+            self.assertEqual(stats["reset_new_rows"], 0)
+            self.assertLess(stats["elapsed_ms"], 500.0)
+
+            with safe_open(str(ckpt_p), framework="pt", device="cpu") as f_old, safe_open(
+                str(out_p), framework="pt", device="cpu"
+            ) as f_new:
+                emb_old = f_old.get_tensor("id_emb.weight")
+                emb_new = f_new.get_tensor("id_emb.weight")
+                sem_old = f_old.get_tensor("gts_sem.weight")
+                sem_new = f_new.get_tensor("gts_sem.weight")
+            self.assertEqual(float(emb_new[target_vid].abs().max().item()), 0.0)
+            self.assertTrue(torch.equal(emb_old[target_vid + 1], emb_new[target_vid + 1]))
+            self.assertTrue(torch.allclose(sem_new[target_vid], sem_mut[target_vid], atol=1e-6))
+            self.assertTrue(torch.equal(sem_old[target_vid + 1], sem_new[target_vid + 1]))
+
 
 if __name__ == "__main__":
     unittest.main()

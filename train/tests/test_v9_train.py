@@ -69,6 +69,12 @@ class TestV9Train(unittest.TestCase):
             self.assertEqual(p.optimizer, "sliced-soap")
             self.assertEqual(p.soap_freq, 20)
             self.assertEqual(p.id_dropout, 0.0)
+            self.assertFalse(p.use_gts_ir_net)
+            self.assertEqual(p.ppg_ir_slot_dropout, 0.0)
+            self.assertEqual(p.ppg_id_dropout, 0.30)
+            self.assertEqual(p.ppg_char_id_dropout, 0.15)
+            self.assertEqual(p.id_emb_wd, 0.08)
+            self.assertEqual(p.id_soft_cap_radius, 1.5)
             self.assertTrue(p.v9_curriculum)
             self.assertEqual(p.lethal_mine_cap, 64)
             self.assertEqual(p.ppg_every, 4)
@@ -666,6 +672,57 @@ class TestV9Train(unittest.TestCase):
             self.assertTrue(Path(f"{stem}.safetensors").exists())
             st = json.loads(Path(f"{stem}.state.json").read_text(encoding="utf-8"))
             self.assertEqual(st["update"], 2)
+
+    def test_v9_stop_at_update_keeps_wsd_target_schedule(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="retaim_v9_stop_at_") as td:
+            stem = str(Path(td) / "v9_stop")
+            tcfg = TrainConfig(
+                preset="cpu",
+                arch="v9",
+                use_gts_ir_net=False,
+                ppg_ir_slot_dropout=0.0,
+                num_envs=8,
+                rollout_steps=8,
+                total_updates=4,
+                target_updates=4,
+                stop_at_update=1,
+                lr_schedule="wsd",
+                minibatch_size=32,
+                ppo_epochs=1,
+                ppg_every=2,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                use_block_attnres=False,
+                compile_mode="none",
+                precision="f32",
+                optimizer="sliced-soap",
+                soap_freq=20,
+                use_critic_opp_hand=True,
+                deferred_mc_value=True,
+                pfsp_pool_size=0,
+                eval_every=0,
+                save_every=10,
+                log_every=10,
+                save_path=stem,
+                decks_path=str(META_TOML),
+                seed=31,
+            )
+            run_training(tcfg)
+            self.assertTrue(Path(f"{stem}.safetensors").exists())
+            self.assertTrue(Path(f"{stem}.state.json").exists())
+            st = json.loads(Path(f"{stem}.state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["update"], 1)
+            rows = [
+                r
+                for line in Path(f"{stem}.metrics.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+                and (r := json.loads(line)).get("type") == "train"
+            ]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["update"], 1)
+            # Confirm WSD plateau LR stayed at peak (target=4, decay_start=3 -> u0 is plateau)
+            self.assertAlmostEqual(rows[0]["lr"], tcfg.lr, places=9)
 
 
 if __name__ == "__main__":
