@@ -296,6 +296,7 @@ pub struct StepBatchOut {
     pub actor_obs_bf16: Vec<u8>,
     pub token_ids: Vec<i32>,
     pub char_equip_ids: Vec<i32>,
+    pub my_deck_ids: Vec<i32>,
     pub critic_priv: Vec<f32>,
     pub critic_priv_bf16: Vec<u8>,
     pub action_mask_f32: Vec<f32>,
@@ -327,6 +328,7 @@ impl StepBatchOut {
             },
             token_ids: vec![0; num_envs * NUM_ENTITY_TOKENS],
             char_equip_ids: vec![0; num_envs * CHAR_EQUIP_SLOTS],
+            my_deck_ids: vec![0; num_envs * MY_DECK_SLOTS],
             critic_priv: vec![0.0; num_envs * PRIVILEGED_DIM],
             critic_priv_bf16: if pack_bf16 {
                 vec![0u8; num_envs * PRIVILEGED_DIM * 2]
@@ -1734,10 +1736,17 @@ impl RustBatchEnv {
             .zip(out.cur_rounds.par_iter_mut())
             .zip(out.cur_hp_diff_p0.par_iter_mut())
             .zip(out.cur_char_alive_bits.par_iter_mut())
+            .zip(out.my_deck_ids.par_chunks_exact_mut(MY_DECK_SLOTS))
             .for_each(
                 |(
-                    ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
-                    cal,
+                    (
+                        (
+                            (((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr),
+                            chp,
+                        ),
+                        cal,
+                    ),
+                    md_out,
                 )| {
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     *cr = slot.game.state.round;
@@ -1753,6 +1762,7 @@ impl RustBatchEnv {
                         c_out.try_into().unwrap(),
                         m_out.try_into().unwrap(),
                     );
+                    encode_my_deck_ids(&slot.game, md_out.try_into().unwrap());
                 },
             );
         out.pack_bf16_if_enabled();
@@ -1787,10 +1797,17 @@ impl RustBatchEnv {
             .zip(out.cur_rounds.par_iter_mut())
             .zip(out.cur_hp_diff_p0.par_iter_mut())
             .zip(out.cur_char_alive_bits.par_iter_mut())
+            .zip(out.my_deck_ids.par_chunks_exact_mut(MY_DECK_SLOTS))
             .for_each(
                 |(
-                    ((((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr), chp),
-                    cal,
+                    (
+                        (
+                            (((((((slot, a_out), t_out), eq_out), c_out), m_out), actor_out), cr),
+                            chp,
+                        ),
+                        cal,
+                    ),
+                    md_out,
                 )| {
                     slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
@@ -1807,6 +1824,7 @@ impl RustBatchEnv {
                         c_out.try_into().unwrap(),
                         m_out.try_into().unwrap(),
                     );
+                    encode_my_deck_ids(&slot.game, md_out.try_into().unwrap());
                 },
             );
         out.pack_bf16_if_enabled();
@@ -1856,6 +1874,7 @@ impl RustBatchEnv {
             .zip(out.cur_char_alive_bits.par_iter_mut())
             .zip(out.finished_hp_diff_p0.par_iter_mut())
             .zip(out.finished_char_alive_bits.par_iter_mut())
+            .zip(out.my_deck_ids.par_chunks_exact_mut(MY_DECK_SLOTS))
             .for_each(
                 |(
                     (
@@ -1873,38 +1892,44 @@ impl RustBatchEnv {
                                                                     (
                                                                         (
                                                                             (
-                                                                                (slot, &act_idx),
-                                                                                a_out,
+                                                                                (
+                                                                                    (
+                                                                                        slot,
+                                                                                        &act_idx,
+                                                                                    ),
+                                                                                    a_out,
+                                                                                ),
+                                                                                t_out,
                                                                             ),
-                                                                            t_out,
+                                                                            eq_out,
                                                                         ),
-                                                                        eq_out,
+                                                                        c_out,
                                                                     ),
-                                                                    c_out,
+                                                                    m_out,
                                                                 ),
-                                                                m_out,
+                                                                n_act,
                                                             ),
-                                                            n_act,
+                                                            rew,
                                                         ),
-                                                        rew,
+                                                        done,
                                                     ),
-                                                    done,
+                                                    win_out,
                                                 ),
-                                                win_out,
+                                                fin_round,
                                             ),
-                                            fin_round,
+                                            fin_focus,
                                         ),
-                                        fin_focus,
+                                        cr,
                                     ),
-                                    cr,
+                                    chp,
                                 ),
-                                chp,
+                                cal,
                             ),
-                            cal,
+                            fhp,
                         ),
-                        fhp,
+                        fal,
                     ),
-                    fal,
+                    md_out,
                 )| {
                     let actor = slot.game.state.current_actor().unwrap_or(0);
                     let phi_t = if shaping != 0.0 {
@@ -1988,6 +2013,7 @@ impl RustBatchEnv {
                         c_out.try_into().unwrap(),
                         m_out.try_into().unwrap(),
                     );
+                    encode_my_deck_ids(&slot.game, md_out.try_into().unwrap());
                 },
             );
         out.pack_bf16_if_enabled();

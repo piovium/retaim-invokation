@@ -1552,12 +1552,28 @@ fn default_tag_prefix(ckpt_path: &Path) -> &'static str {
             return "v8";
         }
     }
-    let is_v7 = ckpt_path.exists()
-        && crate::model::read_safetensors_header(ckpt_path)
-            .ok()
-            .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
-            .is_some_and(|a| a == crate::model_v7::ARCH_V7_NAME);
-    if is_v7 { "v7" } else { "v6" }
+    let arch_hdr = ckpt_path
+        .exists()
+        .then(|| {
+            crate::model::read_safetensors_header(ckpt_path)
+                .ok()
+                .and_then(|hdr| crate::model::safetensors_metadata(&hdr).remove("arch"))
+        })
+        .flatten();
+    if arch_hdr
+        .as_deref()
+        .is_some_and(|a| a == crate::model_v9::ARCH_V9_NAME)
+    {
+        return "v9";
+    }
+    if arch_hdr
+        .as_deref()
+        .is_some_and(|a| a == crate::model_v7::ARCH_V7_NAME)
+    {
+        "v7"
+    } else {
+        "v6"
+    }
 }
 
 fn resolve_checkpoint_and_tag(cfg: &KothConfig, upd_path: &Path) -> Result<ResolvedModel, String> {

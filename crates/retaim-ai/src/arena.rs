@@ -678,10 +678,13 @@ fn choose_action<E: SearchEvaluator>(
             &mut scratch.char_equip_ids,
             &mut scratch.mask_f32,
         );
-        let (lp_vec, v_pub) = eval.eval_policy_and_value(
+        let mut md_buf = [0i32; retaim_core::encoder::MY_DECK_SLOTS];
+        retaim_core::encoder::encode_my_deck_ids(game, &mut md_buf);
+        let (lp_vec, v_pub) = eval.eval_policy_and_value_deck(
             &scratch.actor_obs,
             &scratch.token_ids,
             &scratch.char_equip_ids,
+            Some(&md_buf),
             &scratch.mask_f32,
         );
         let best = if raw_tactical {

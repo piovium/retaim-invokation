@@ -1311,7 +1311,9 @@ fn eval_single_policy_and_pwin(
             *slot = 1.0;
         }
     }
-    let (lp_vec, v_pub) = eval.eval_policy_and_value(&obs, &tok, &eq, &mask);
+    let mut md_buf = [0i32; retaim_core::encoder::MY_DECK_SLOTS];
+    retaim_core::encoder::encode_my_deck_ids(game, &mut md_buf);
+    let (lp_vec, v_pub) = eval.eval_policy_and_value_deck(&obs, &tok, &eq, Some(&md_buf), &mask);
     let mut lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
     for (i, dst) in lp.iter_mut().enumerate() {
         if ((bits >> i) & 1) != 0 && i < lp_vec.len() {

@@ -28,8 +28,9 @@ use retaim_core::deck_pool::{
     talent_required_char_id,
 };
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, NUM_THREAT_BUCKETS, PRIVILEGED_DIM,
-    encode_actor_f32_mask_with_bits, encode_critic_priv, threat_bucket_for_def,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, NUM_THREAT_BUCKETS,
+    PRIVILEGED_DIM, encode_actor_f32_mask_with_bits, encode_critic_priv, encode_my_deck_ids,
+    threat_bucket_for_def,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::{EntityDefV2, RegistryV2, SkillDefV2};
@@ -5646,10 +5647,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             &mut tmp_eq,
             &mut tmp_mask,
         );
+        let mut tmp_md = [0i32; MY_DECK_SLOTS];
+        encode_my_deck_ids(game, &mut tmp_md);
         let r_hash = hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, r_bits);
         root_obs_hash = r_hash;
         let t_gpu0 = Instant::now();
-        let pvec = eval.eval_root_with_belief(&tmp_obs, &tmp_tok, &tmp_eq, &tmp_mask);
+        let pvec =
+            eval.eval_root_with_belief_deck(&tmp_obs, &tmp_tok, &tmp_eq, Some(&tmp_md), &tmp_mask);
         stats.gpu_ms = stats
             .gpu_ms
             .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
@@ -6134,6 +6138,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         obs: [f32; ACTOR_OBS_DIM],
         tok: [i32; NUM_ENTITY_TOKENS],
         eq: [i32; CHAR_EQUIP_SLOTS],
+        md: [i32; MY_DECK_SLOTS],
         mask: [f32; ACTION_SPACE_SIZE],
         priv_vec: [f32; PRIVILEGED_DIM],
         is_opp: bool,
@@ -6148,6 +6153,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let mut batch_obs = Vec::with_capacity(MAX_WAVE_LEAVES * ACTOR_OBS_DIM);
     let mut batch_tok = Vec::with_capacity(MAX_WAVE_LEAVES * NUM_ENTITY_TOKENS);
     let mut batch_eq = Vec::with_capacity(MAX_WAVE_LEAVES * CHAR_EQUIP_SLOTS);
+    let mut batch_md = Vec::with_capacity(MAX_WAVE_LEAVES * MY_DECK_SLOTS);
     let mut batch_mask = Vec::with_capacity(MAX_WAVE_LEAVES * ACTION_SPACE_SIZE);
     let mut batch_priv = Vec::with_capacity(if use_opp_oracle {
         MAX_WAVE_LEAVES * PRIVILEGED_DIM
@@ -6237,11 +6243,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let mut m_obs = vec![0.0f32; k_eval * ACTOR_OBS_DIM];
             let mut m_tok = vec![0i32; k_eval * NUM_ENTITY_TOKENS];
             let mut m_eq = vec![0i32; k_eval * CHAR_EQUIP_SLOTS];
+            let mut m_md = vec![0i32; k_eval * MY_DECK_SLOTS];
             let mut m_mask = vec![0.0f32; k_eval * ACTION_SPACE_SIZE];
             let mut m_bits = vec![0u128; k_eval];
             let mut o_buf = [0.0f32; ACTOR_OBS_DIM];
             let mut t_buf = [0i32; NUM_ENTITY_TOKENS];
             let mut e_buf = [0i32; CHAR_EQUIP_SLOTS];
+            let mut md_buf = [0i32; MY_DECK_SLOTS];
             let mut mk_buf = [0.0f32; ACTION_SPACE_SIZE];
             for (pi, det) in fresh.iter().take(k_eval).enumerate() {
                 let mut opp_view = *det;
@@ -6272,14 +6280,17 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     &mut e_buf,
                     &mut mk_buf,
                 );
+                encode_my_deck_ids(&opp_view, &mut md_buf);
                 m_obs[pi * ACTOR_OBS_DIM..(pi + 1) * ACTOR_OBS_DIM].copy_from_slice(&o_buf);
                 m_tok[pi * NUM_ENTITY_TOKENS..(pi + 1) * NUM_ENTITY_TOKENS].copy_from_slice(&t_buf);
                 m_eq[pi * CHAR_EQUIP_SLOTS..(pi + 1) * CHAR_EQUIP_SLOTS].copy_from_slice(&e_buf);
+                m_md[pi * MY_DECK_SLOTS..(pi + 1) * MY_DECK_SLOTS].copy_from_slice(&md_buf);
                 m_mask[pi * ACTION_SPACE_SIZE..(pi + 1) * ACTION_SPACE_SIZE]
                     .copy_from_slice(&mk_buf);
             }
             let t_gpu0 = Instant::now();
-            let opp_rows = eval.eval_leaves(&m_obs, &m_tok, &m_eq, &m_mask, k_eval);
+            let opp_rows =
+                eval.eval_leaves_deck(&m_obs, &m_tok, &m_eq, Some(&m_md), &m_mask, k_eval);
             stats.gpu_ms = stats
                 .gpu_ms
                 .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
@@ -6459,6 +6470,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             batch_obs.clear();
             batch_tok.clear();
             batch_eq.clear();
+            batch_md.clear();
             batch_mask.clear();
             batch_priv.clear();
             batch_is_opp.clear();
@@ -6585,12 +6597,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let mut obs = [0.0f32; ACTOR_OBS_DIM];
                         let mut tok = [0i32; NUM_ENTITY_TOKENS];
                         let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+                        let mut md = [0i32; MY_DECK_SLOTS];
                         let mut mask = [0.0f32; ACTION_SPACE_SIZE];
                         let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
                         let leaf_game = &det_slice[item.det_idx];
                         let bits = encode_actor_f32_mask_with_bits(
                             reg, leaf_game, item.bits, &mut obs, &mut tok, &mut eq, &mut mask,
                         );
+                        encode_my_deck_ids(leaf_game, &mut md);
                         let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
                         let is_opp = use_opp_oracle && item.leaf_actor != observer;
                         if is_opp {
@@ -6601,6 +6615,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             obs,
                             tok,
                             eq,
+                            md,
                             mask,
                             priv_vec,
                             is_opp,
@@ -6660,6 +6675,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             batch_obs.extend_from_slice(&enc.obs);
                             batch_tok.extend_from_slice(&enc.tok);
                             batch_eq.extend_from_slice(&enc.eq);
+                            batch_md.extend_from_slice(&enc.md);
                             batch_mask.extend_from_slice(&enc.mask);
                             if use_opp_oracle {
                                 batch_priv.extend_from_slice(&enc.priv_vec);
@@ -6734,10 +6750,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 let t_gpu0 = Instant::now();
                 let (packed_vec, stride) = if use_opp_oracle {
                     (
-                        eval.eval_leaves_with_oracle(
+                        eval.eval_leaves_with_oracle_deck(
                             &batch_obs,
                             &batch_tok,
                             &batch_eq,
+                            Some(&batch_md),
                             &batch_priv,
                             &batch_mask,
                             bsz,
@@ -6747,7 +6764,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 } else {
                     // Zero-covariate-shift `V_pub` evaluation!
                     (
-                        eval.eval_leaves(&batch_obs, &batch_tok, &batch_eq, &batch_mask, bsz),
+                        eval.eval_leaves_deck(
+                            &batch_obs,
+                            &batch_tok,
+                            &batch_eq,
+                            Some(&batch_md),
+                            &batch_mask,
+                            bsz,
+                        ),
                         LEAVES_STRIDE,
                     )
                 };

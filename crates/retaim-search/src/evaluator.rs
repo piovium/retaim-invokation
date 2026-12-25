@@ -145,4 +145,63 @@ pub trait SearchEvaluator {
         log_probs.truncate(ACTION_SPACE_SIZE);
         (log_probs, value)
     }
+
+    /// Evaluate a single root state with optional sorted starting deck IDs (`my_deck[30]`, `v9`).
+    #[inline]
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        _my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
+        self.eval_root_with_belief(obs, tok, eq, mask)
+    }
+
+    /// Evaluate `bsz` unpadded leaf states with optional `my_deck[bsz * 30]` (`v9`).
+    #[inline]
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        _my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        self.eval_leaves(obs, tok, eq, mask, bsz)
+    }
+
+    /// Evaluate `bsz` unpadded leaf states with optional `my_deck[bsz * 30]` and oracle features (`v9`).
+    #[inline]
+    fn eval_leaves_with_oracle_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        _my_deck: Option<&[i32]>,
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        self.eval_leaves_with_oracle(obs, tok, eq, priv_v, mask, bsz)
+    }
+
+    /// Evaluate a single state for policy fallback with optional `my_deck[30]` (`v9`).
+    #[inline]
+    fn eval_policy_and_value_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> (Vec<f32>, f32) {
+        let row = self.eval_leaves_deck(obs, tok, eq, my_deck, mask, 1);
+        let value = row[ACTION_SPACE_SIZE];
+        let mut log_probs = row;
+        log_probs.truncate(ACTION_SPACE_SIZE);
+        (log_probs, value)
+    }
 }

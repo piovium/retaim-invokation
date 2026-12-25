@@ -17,6 +17,7 @@ mod inference;
 mod koth;
 mod model;
 mod model_v7;
+mod model_v9;
 mod replay;
 mod search_nn;
 
@@ -62,6 +63,7 @@ use crate::model::{
     read_safetensors_tensor_i32, safetensors_metadata,
 };
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
+use crate::model_v9::{ARCH_V9_NAME, MY_DECK_SLOTS, RetaimNetV9Config};
 use crate::search_nn::{
     BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover, belief_puct_search,
     belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
@@ -1338,10 +1340,16 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     for (dst, &ok) in mask_f32.iter_mut().zip(bool_mask.iter()) {
                         *dst = if ok { 1.0 } else { 0.0 };
                     }
-                    let (lp_vec, _val) = eval.eval_policy_and_value(
+                    let md_opt = view.shadow_game.as_ref().map(|shadow| {
+                        let mut md_buf = [0i32; MY_DECK_SLOTS];
+                        retaim_core::encoder::encode_my_deck_ids(shadow, &mut md_buf);
+                        md_buf
+                    });
+                    let (lp_vec, _val) = eval.eval_policy_and_value_deck(
                         view.actor_obs.as_slice(),
                         view.token_ids.as_slice(),
                         view.char_equip_ids.as_slice(),
+                        md_opt.as_ref().map(|b| b.as_slice()),
                         mask_f32.as_slice(),
                     );
                     let best = checkpoint::argmax_masked(&lp_vec, &mask_f32);
@@ -1950,6 +1958,15 @@ fn evaluate_belief_puct_vs_search(
                 deck_pool,
             );
         }
+        LoadedModel::V9(v9) => {
+            return evaluate_belief_puct_vs_search_eval(
+                &DirectEvaluator(v9.as_ref(), device),
+                scfg,
+                num_games,
+                opp_depth,
+                deck_pool,
+            );
+        }
     };
     let mut wins = 0usize;
     let mut mask = [false; ACTION_SPACE_SIZE];
@@ -2133,6 +2150,7 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
     let golden_p = Path::new(golden_path);
     let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
     let meta = safetensors_metadata(&ckpt_hdr);
+    let is_v9 = meta.get("arch").is_some_and(|a| a == ARCH_V9_NAME);
     let is_v7 = meta.get("arch").is_some_and(|a| a == ARCH_V7_NAME);
 
     let (
@@ -2145,7 +2163,25 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
         ffn_mult,
         actor_h3_blocks,
         critic_h3_blocks,
-    ) = if is_v7 {
+    ) = if is_v9 {
+        let cfg_v9 = RetaimNetV9Config::from_safetensors_meta(&meta, ckpt_path)
+            .unwrap_or_else(|e| panic!("failed to parse v9 safetensors metadata {ckpt_path}: {e}"));
+        let net_v9 = cfg_v9
+            .init(&cpu_device)
+            .load_safetensors(ckpt_path, target_dtype)
+            .unwrap_or_else(|e| panic!("failed to load v9 safetensors {ckpt_path}: {e}"));
+        (
+            LoadedModel::v9(net_v9),
+            ARCH_V9_NAME,
+            cfg_v9.d_model,
+            cfg_v9.n_heads,
+            cfg_v9.n_layers,
+            cfg_v9.use_relu_sq,
+            cfg_v9.ffn_mult,
+            cfg_v9.actor_h3_blocks,
+            cfg_v9.critic_h3_blocks,
+        )
+    } else if is_v7 {
         let cfg_v7 = RetaimNetV7Config::from_safetensors_meta(&meta, ckpt_path)
             .unwrap_or_else(|e| panic!("failed to parse v7 safetensors metadata {ckpt_path}: {e}"));
         let net_v7 = cfg_v7
@@ -2245,8 +2281,20 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
     let msk_t =
         Tensor::<1>::from_data(msk_v.as_slice(), &cpu_device).reshape([bsz, ACTION_SPACE_SIZE]);
 
-    let (lp_t, val_t, bel_t) =
-        net.forward_search_with_belief(obs_t.clone(), tok_t.clone(), eq_t.clone(), msk_t.clone());
+    let md_t: Option<Tensor<2, Int>> = g_hdr.json.get("my_deck_ids").map(|_| {
+        let (md_shape, md_v) =
+            read_safetensors_tensor_i32(golden_p, &g_hdr, "my_deck_ids").unwrap();
+        assert_eq!(md_shape, vec![bsz, MY_DECK_SLOTS]);
+        Tensor::<1, Int>::from_data(md_v.as_slice(), &cpu_device).reshape([bsz, MY_DECK_SLOTS])
+    });
+
+    let (lp_t, val_t, bel_t) = net.forward_search_with_belief_deck(
+        obs_t.clone(),
+        tok_t.clone(),
+        eq_t.clone(),
+        md_t.clone(),
+        msk_t.clone(),
+    );
     let got_lp: Vec<f32> = lp_t.into_data().try_to_vec().unwrap();
     let got_val: Vec<f32> = val_t.into_data().try_to_vec().unwrap();
     let got_bel: Vec<f32> = bel_t.into_data().try_to_vec().unwrap();
@@ -2307,10 +2355,11 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
         if g_hdr.json.get("p_win_val_oracle").is_some()
             || g_hdr.json.get("oracle_win_val").is_some()
         {
-            let (_, p_win_val, oracle_win_val) = net.forward_search_with_oracle(
+            let (_, p_win_val, oracle_win_val) = net.forward_search_with_oracle_deck(
                 obs_t.clone(),
                 tok_t.clone(),
                 eq_t.clone(),
+                md_t.clone(),
                 priv_t.clone(),
                 msk_t.clone(),
             );
@@ -2329,8 +2378,16 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
                 extra_msg.push_str(&format!(" owin_val={d:.2e}"));
             }
         }
-        let (out_all, mode_probs_opt) =
-            net.forward_all_with_modes(obs_t, tok_t, eq_t, priv_t, msk_t);
+        let (out_all, mode_probs_opt, v9_bs_opt, v9_lbf_opt) = match &net {
+            LoadedModel::V9(m) => {
+                let (o, mp, bs, lbf) = m.forward_all_v9(obs_t, tok_t, eq_t, md_t, priv_t, msk_t);
+                (o, mp, Some(bs), Some(lbf))
+            }
+            _ => {
+                let (o, mp) = net.forward_all_with_modes(obs_t, tok_t, eq_t, priv_t, msk_t);
+                (o, mp, None, None)
+            }
+        };
         if g_hdr.json.get("v_oracle_logits").is_some() {
             let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "v_oracle_logits").unwrap();
             let g: Vec<f32> = out_all.v_oracle_logits.into_data().try_to_vec().unwrap();
@@ -2374,6 +2431,22 @@ fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Op
             let g: Vec<f32> = mp_t.into_data().try_to_vec().unwrap();
             let d = check_tensor_close("mode_probs", &g, &r, tol);
             extra_msg.push_str(&format!(" mode_probs={d:.2e}"));
+        }
+        if g_hdr.json.get("belief_static").is_some()
+            && let Some(bs_t) = v9_bs_opt
+        {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "belief_static").unwrap();
+            let g: Vec<f32> = bs_t.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("belief_static", &g, &r, tol);
+            extra_msg.push_str(&format!(" belief_static={d:.2e}"));
+        }
+        if g_hdr.json.get("log_bf").is_some()
+            && let Some(lbf_t) = v9_lbf_opt
+        {
+            let (_, r) = read_safetensors_tensor_f32(golden_p, &g_hdr, "log_bf").unwrap();
+            let g: Vec<f32> = lbf_t.into_data().try_to_vec().unwrap();
+            let d = check_tensor_close("log_bf", &g, &r, tol);
+            extra_msg.push_str(&format!(" log_bf={d:.2e}"));
         }
     }
 
@@ -2469,6 +2542,30 @@ fn resolve_model_config(
     }
     validate_model_dims(d_model, n_heads, n_layers);
     assert!(ffn_mult >= 1, "--ffn-mult must be >= 1, got {ffn_mult}");
+    if let Some(v9_meta) = saved_arch.and_then(|a| a.v9) {
+        return ResolvedModelConfig::V9(
+            RetaimNetV9Config::new()
+                .with_d_model(d_model)
+                .with_n_heads(n_heads)
+                .with_n_layers(n_layers)
+                .with_use_relu_sq(use_relu_sq)
+                .with_ffn_mult(ffn_mult)
+                .with_actor_h3_blocks(actor_h3_blocks)
+                .with_critic_h3_blocks(critic_h3_blocks)
+                .with_use_gts_ir_net(v9_meta.use_gts_ir_net)
+                .with_use_block_attnres(v9_meta.use_block_attnres)
+                .with_attnres_groups(v9_meta.attnres_groups)
+                .with_use_full_bus96(v9_meta.use_full_bus96)
+                .with_use_r0_deck_compiler(v9_meta.use_r0_deck_compiler)
+                .with_use_adt_modes(v9_meta.use_adt_modes)
+                .with_bus_channels(v9_meta.bus_channels)
+                .with_r0_d_model(v9_meta.r0_d_model)
+                .with_r0_n_heads(v9_meta.r0_n_heads)
+                .with_r0_n_layers(v9_meta.r0_n_layers)
+                .with_adt_num_modes(v9_meta.adt_num_modes)
+                .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius),
+        );
+    }
     if let Some(v7_meta) = saved_arch.and_then(|a| a.v7) {
         return ResolvedModelConfig::V7(
             RetaimNetV7Config::new()
@@ -2860,6 +2957,7 @@ fn main() {
                         None => match net_cfg {
                             ResolvedModelConfig::V6(c) => LoadedModel::v6(c.init(&device)),
                             ResolvedModelConfig::V7(c) => LoadedModel::v7(c.init(&device)),
+                            ResolvedModelConfig::V9(c) => LoadedModel::v9(c.init(&device)),
                         },
                     };
                     run_neural_server_bot(

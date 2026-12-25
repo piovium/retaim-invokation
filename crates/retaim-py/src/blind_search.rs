@@ -21,7 +21,7 @@ use retaim_core::deck_pool::{
     DeckPool, VERIFIED_CHAR_IDS, generate_synergy_deck, mutate_deck, verify_deck_parts,
 };
 use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
     encode_observation_f32_mask_with_bits,
 };
 use retaim_core::rng::MinStdRng;
@@ -58,11 +58,24 @@ pub struct SearchIoPtrs {
     pub out_leaves_f32: usize,
     #[pyo3(get, set)]
     pub out_anchor_act_i32: usize,
+    #[pyo3(get, set)]
+    pub in_my_deck_i32: usize,
 }
 
 #[pymethods]
 impl SearchIoPtrs {
     #[new]
+    #[pyo3(signature = (
+        max_batch,
+        in_obs_f32,
+        in_tok_i32,
+        in_eq_i32,
+        in_mask_f32,
+        out_root_f32,
+        out_leaves_f32,
+        out_anchor_act_i32,
+        in_my_deck_i32 = 0,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         max_batch: usize,
@@ -73,6 +86,7 @@ impl SearchIoPtrs {
         out_root_f32: usize,
         out_leaves_f32: usize,
         out_anchor_act_i32: usize,
+        in_my_deck_i32: usize,
     ) -> Self {
         Self {
             max_batch,
@@ -83,6 +97,7 @@ impl SearchIoPtrs {
             out_root_f32,
             out_leaves_f32,
             out_anchor_act_i32,
+            in_my_deck_i32,
         }
     }
 }
@@ -197,6 +212,7 @@ struct RootReq {
     tok: Box<[i32; NUM_ENTITY_TOKENS]>,
     eq: Box<[i32; CHAR_EQUIP_SLOTS]>,
     mask: Box<[f32; ACTION_SPACE_SIZE]>,
+    my_deck: Option<Box<[i32; MY_DECK_SLOTS]>>,
     resp: Arc<ResponseSlot<Vec<f32>>>,
 }
 
@@ -206,6 +222,7 @@ struct LeafReq {
     tok: Vec<i32>,
     eq: Vec<i32>,
     mask: Vec<f32>,
+    my_deck: Option<Vec<i32>>,
     bsz: usize,
     resp: Arc<ResponseSlot<Vec<f32>>>,
 }
@@ -281,8 +298,15 @@ impl BatchEvalBroker {
         }
     }
 
-    fn submit_root(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32]) -> Option<Vec<f32>> {
-        self.submit_root_for(0, obs, tok, eq, mask)
+    fn submit_root(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+        my_deck: Option<&[i32]>,
+    ) -> Option<Vec<f32>> {
+        self.submit_root_for(0, obs, tok, eq, mask, my_deck)
     }
 
     fn submit_root_for(
@@ -292,6 +316,7 @@ impl BatchEvalBroker {
         tok: &[i32],
         eq: &[i32],
         mask: &[f32],
+        my_deck: Option<&[i32]>,
     ) -> Option<Vec<f32>> {
         let resp = ResponseSlot::new();
         {
@@ -307,12 +332,19 @@ impl BatchEvalBroker {
             t.copy_from_slice(&tok[..NUM_ENTITY_TOKENS]);
             e.copy_from_slice(&eq[..CHAR_EQUIP_SLOTS]);
             m.copy_from_slice(&mask[..ACTION_SPACE_SIZE]);
+            let md = my_deck.map(|src| {
+                let mut buf = Box::new([0i32; MY_DECK_SLOTS]);
+                let copy_n = src.len().min(MY_DECK_SLOTS);
+                buf[..copy_n].copy_from_slice(&src[..copy_n]);
+                buf
+            });
             st.root_reqs.push(RootReq {
                 model_id,
                 obs: o,
                 tok: t,
                 eq: e,
                 mask: m,
+                my_deck: md,
                 resp: Arc::clone(&resp),
             });
             let pending = st.root_reqs.len() + st.leaf_reqs.len() + st.anchor_reqs.len();
@@ -334,10 +366,12 @@ impl BatchEvalBroker {
         eq: &[i32],
         mask: &[f32],
         bsz: usize,
+        my_deck: Option<&[i32]>,
     ) -> Option<Vec<f32>> {
-        self.submit_leaves_for(0, obs, tok, eq, mask, bsz)
+        self.submit_leaves_for(0, obs, tok, eq, mask, bsz, my_deck)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn submit_leaves_for(
         &self,
         model_id: u8,
@@ -346,6 +380,7 @@ impl BatchEvalBroker {
         eq: &[i32],
         mask: &[f32],
         bsz: usize,
+        my_deck: Option<&[i32]>,
     ) -> Option<Vec<f32>> {
         if bsz == 0 {
             return Some(Vec::new());
@@ -356,12 +391,14 @@ impl BatchEvalBroker {
             if st.aborted {
                 return None;
             }
+            let md = my_deck.map(|src| src[..bsz * MY_DECK_SLOTS].to_vec());
             st.leaf_reqs.push(LeafReq {
                 model_id,
                 obs: obs[..bsz * ACTOR_OBS_DIM].to_vec(),
                 tok: tok[..bsz * NUM_ENTITY_TOKENS].to_vec(),
                 eq: eq[..bsz * CHAR_EQUIP_SLOTS].to_vec(),
                 mask: mask[..bsz * ACTION_SPACE_SIZE].to_vec(),
+                my_deck: md,
                 bsz,
                 resp: Arc::clone(&resp),
             });
@@ -514,7 +551,18 @@ impl SearchEvaluator for QueuedBatchEvaluator<'_> {
         eq: &[i32],
         mask: &[f32],
     ) -> Vec<f32> {
-        if let Some(v) = self.broker.submit_root(obs, tok, eq, mask) {
+        self.eval_root_with_belief_deck(obs, tok, eq, None, mask)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
+        if let Some(v) = self.broker.submit_root(obs, tok, eq, mask, my_deck) {
             return v;
         }
         // On broker abort, return uniform masked fallback so `SoTree` exits immediately.
@@ -535,7 +583,19 @@ impl SearchEvaluator for QueuedBatchEvaluator<'_> {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
-        if let Some(v) = self.broker.submit_leaves(obs, tok, eq, mask, bsz) {
+        self.eval_leaves_deck(obs, tok, eq, None, mask, bsz)
+    }
+
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        if let Some(v) = self.broker.submit_leaves(obs, tok, eq, mask, bsz, my_deck) {
             return v;
         }
         let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
@@ -587,7 +647,21 @@ impl SearchEvaluator for QueuedModelEvaluator<'_> {
         eq: &[i32],
         mask: &[f32],
     ) -> Vec<f32> {
-        if let Some(v) = self.broker.submit_root_for(self.model_id, obs, tok, eq, mask) {
+        self.eval_root_with_belief_deck(obs, tok, eq, None, mask)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
+        if let Some(v) = self
+            .broker
+            .submit_root_for(self.model_id, obs, tok, eq, mask, my_deck)
+        {
             return v;
         }
         let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
@@ -607,9 +681,21 @@ impl SearchEvaluator for QueuedModelEvaluator<'_> {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
+        self.eval_leaves_deck(obs, tok, eq, None, mask, bsz)
+    }
+
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
         if let Some(v) = self
             .broker
-            .submit_leaves_for(self.model_id, obs, tok, eq, mask, bsz)
+            .submit_leaves_for(self.model_id, obs, tok, eq, mask, bsz, my_deck)
         {
             return v;
         }
@@ -1064,6 +1150,16 @@ impl PyBatchBlindSearch {
         let in_eq = unsafe { slice_mut_from_ptr::<i32>(io_ptrs.in_eq_i32, max_eq, "in_eq_i32") }?;
         let in_mask =
             unsafe { slice_mut_from_ptr::<f32>(io_ptrs.in_mask_f32, max_mask, "in_mask_f32") }?;
+        let mut in_my_deck: Option<&mut [i32]> = if io_ptrs.in_my_deck_i32 != 0 {
+            let max_md = max_batch
+                .checked_mul(MY_DECK_SLOTS)
+                .ok_or_else(|| PyValueError::new_err("max_batch * MY_DECK_SLOTS overflow"))?;
+            Some(unsafe {
+                slice_mut_from_ptr::<i32>(io_ptrs.in_my_deck_i32, max_md, "in_my_deck_i32")
+            }?)
+        } else {
+            None
+        };
         let out_root =
             unsafe { slice_from_ptr::<f32>(io_ptrs.out_root_f32, max_root, "out_root_f32") }?;
         let out_leaves =
@@ -1294,6 +1390,14 @@ impl PyBatchBlindSearch {
                                 .copy_from_slice(&*req.eq);
                             in_mask[j * ACTION_SPACE_SIZE..(j + 1) * ACTION_SPACE_SIZE]
                                 .copy_from_slice(&*req.mask);
+                            if let Some(md_buf) = in_my_deck.as_deref_mut() {
+                                let dst = &mut md_buf[j * MY_DECK_SLOTS..(j + 1) * MY_DECK_SLOTS];
+                                if let Some(src) = &req.my_deck {
+                                    dst.copy_from_slice(&**src);
+                                } else {
+                                    dst.fill(0);
+                                }
+                            }
                         }
                         if let Err(err) = eval_root_fn.call1((bsz,)) {
                             callback_err = Some(err);
@@ -1355,6 +1459,15 @@ impl PyBatchBlindSearch {
                             in_mask[cur_bsz * ACTION_SPACE_SIZE
                                 ..(cur_bsz + req_b) * ACTION_SPACE_SIZE]
                                 .copy_from_slice(&req.mask);
+                            if let Some(md_buf) = in_my_deck.as_deref_mut() {
+                                let dst = &mut md_buf
+                                    [cur_bsz * MY_DECK_SLOTS..(cur_bsz + req_b) * MY_DECK_SLOTS];
+                                if let Some(src) = &req.my_deck {
+                                    dst.copy_from_slice(src);
+                                } else {
+                                    dst.fill(0);
+                                }
+                            }
                             cur_bsz += req_b;
                             idx_l += 1;
                         }
@@ -1591,6 +1704,16 @@ impl PyBatchBlindSearch {
         let in_eq = unsafe { slice_mut_from_ptr::<i32>(io_ptrs.in_eq_i32, max_eq, "in_eq_i32") }?;
         let in_mask =
             unsafe { slice_mut_from_ptr::<f32>(io_ptrs.in_mask_f32, max_mask, "in_mask_f32") }?;
+        let mut in_my_deck: Option<&mut [i32]> = if io_ptrs.in_my_deck_i32 != 0 {
+            let max_md = max_batch
+                .checked_mul(MY_DECK_SLOTS)
+                .ok_or_else(|| PyValueError::new_err("max_batch * MY_DECK_SLOTS overflow"))?;
+            Some(unsafe {
+                slice_mut_from_ptr::<i32>(io_ptrs.in_my_deck_i32, max_md, "in_my_deck_i32")
+            }?)
+        } else {
+            None
+        };
         let out_root =
             unsafe { slice_from_ptr::<f32>(io_ptrs.out_root_f32, max_root, "out_root_f32") }?;
         let out_leaves =
@@ -1639,6 +1762,7 @@ impl PyBatchBlindSearch {
                               in_tok: &mut [i32],
                               in_eq: &mut [i32],
                               in_mask: &mut [f32],
+                              in_my_deck: &mut Option<&mut [i32]>,
                               out_root: &[f32],
                               calls: &mut usize,
                               items: &mut usize|
@@ -1655,6 +1779,14 @@ impl PyBatchBlindSearch {
                         .copy_from_slice(&*req.eq);
                     in_mask[j * ACTION_SPACE_SIZE..(j + 1) * ACTION_SPACE_SIZE]
                         .copy_from_slice(&*req.mask);
+                    if let Some(md_buf) = in_my_deck.as_deref_mut() {
+                        let dst = &mut md_buf[j * MY_DECK_SLOTS..(j + 1) * MY_DECK_SLOTS];
+                        if let Some(src) = &req.my_deck {
+                            dst.copy_from_slice(&**src);
+                        } else {
+                            dst.fill(0);
+                        }
+                    }
                 }
                 cb.call1((bsz,))?;
                 *calls += 1;
@@ -1674,6 +1806,7 @@ impl PyBatchBlindSearch {
                                in_tok: &mut [i32],
                                in_eq: &mut [i32],
                                in_mask: &mut [f32],
+                               in_my_deck: &mut Option<&mut [i32]>,
                                out_leaves: &[f32],
                                calls: &mut usize,
                                items: &mut usize|
@@ -1701,6 +1834,15 @@ impl PyBatchBlindSearch {
                         .copy_from_slice(&req.eq);
                     in_mask[cur_bsz * ACTION_SPACE_SIZE..(cur_bsz + req_b) * ACTION_SPACE_SIZE]
                         .copy_from_slice(&req.mask);
+                    if let Some(md_buf) = in_my_deck.as_deref_mut() {
+                        let dst = &mut md_buf
+                            [cur_bsz * MY_DECK_SLOTS..(cur_bsz + req_b) * MY_DECK_SLOTS];
+                        if let Some(src) = &req.my_deck {
+                            dst.copy_from_slice(src);
+                        } else {
+                            dst.fill(0);
+                        }
+                    }
                     cur_bsz += req_b;
                     idx_l += 1;
                 }
@@ -1886,6 +2028,7 @@ impl PyBatchBlindSearch {
                         in_tok,
                         in_eq,
                         in_mask,
+                        &mut in_my_deck,
                         out_root,
                         &mut root_eval_calls,
                         &mut root_eval_items,
@@ -1903,6 +2046,7 @@ impl PyBatchBlindSearch {
                         in_tok,
                         in_eq,
                         in_mask,
+                        &mut in_my_deck,
                         out_root,
                         &mut root_eval_calls,
                         &mut root_eval_items,
@@ -1919,6 +2063,7 @@ impl PyBatchBlindSearch {
                         in_tok,
                         in_eq,
                         in_mask,
+                        &mut in_my_deck,
                         out_leaves,
                         &mut leaf_eval_calls,
                         &mut leaf_eval_items,
@@ -1936,6 +2081,7 @@ impl PyBatchBlindSearch {
                         in_tok,
                         in_eq,
                         in_mask,
+                        &mut in_my_deck,
                         out_leaves,
                         &mut leaf_eval_calls,
                         &mut leaf_eval_items,

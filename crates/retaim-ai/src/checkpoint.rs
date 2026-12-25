@@ -11,7 +11,7 @@ use burn::prelude::*;
 use burn::tensor::FloatDType;
 use retaim_core::action::{ACTION_SPACE_SIZE, IDX_DECLARE_END};
 use retaim_core::deck_pool::DeckPool;
-use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS};
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
 use retaim_env::ARCH_NAME;
@@ -23,6 +23,7 @@ use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 use crate::inference::DirectEvaluator;
 use crate::model::{RetaimNet, RetaimNetConfig, read_safetensors_header, safetensors_metadata};
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
+use crate::model_v9::{ARCH_V9_NAME, RetaimNetV9Config};
 
 /// Architecture and default checkpoint stem presets shared across `eval`, `bot`, `arena`, and `koth`.
 #[derive(Clone, Debug)]
@@ -226,6 +227,7 @@ fn evaluate_net_with_env<E: SearchEvaluator>(
     let mut compact_obs = Vec::with_capacity(num_games * ACTOR_OBS_DIM);
     let mut compact_tok = Vec::with_capacity(num_games * NUM_ENTITY_TOKENS);
     let mut compact_eq = Vec::with_capacity(num_games * CHAR_EQUIP_SLOTS);
+    let mut compact_md = Vec::with_capacity(num_games * MY_DECK_SLOTS);
     let mut compact_msk = Vec::with_capacity(num_games * ACTION_SPACE_SIZE);
     let mut chosen = vec![IDX_DECLARE_END; num_games];
     let mut wins = 0usize;
@@ -256,6 +258,7 @@ fn evaluate_net_with_env<E: SearchEvaluator>(
             compact_obs.clear();
             compact_tok.clear();
             compact_eq.clear();
+            compact_md.clear();
             compact_msk.clear();
             for &i in &model_indices {
                 compact_obs.extend_from_slice(
@@ -267,11 +270,21 @@ fn evaluate_net_with_env<E: SearchEvaluator>(
                 compact_eq.extend_from_slice(
                     &step_out.char_equip_ids[i * CHAR_EQUIP_SLOTS..(i + 1) * CHAR_EQUIP_SLOTS],
                 );
+                compact_md.extend_from_slice(
+                    &step_out.my_deck_ids[i * MY_DECK_SLOTS..(i + 1) * MY_DECK_SLOTS],
+                );
                 compact_msk.extend_from_slice(
                     &step_out.action_mask_f32[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE],
                 );
             }
-            eval.eval_leaves(&compact_obs, &compact_tok, &compact_eq, &compact_msk, mb)
+            eval.eval_leaves_deck(
+                &compact_obs,
+                &compact_tok,
+                &compact_eq,
+                Some(&compact_md),
+                &compact_msk,
+                mb,
+            )
         } else {
             Vec::new()
         };
@@ -447,7 +460,23 @@ pub struct SavedV7Meta {
     pub adt_num_modes: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedV9Meta {
+    pub use_gts_ir_net: bool,
+    pub use_block_attnres: bool,
+    pub attnres_groups: usize,
+    pub use_full_bus96: bool,
+    pub use_r0_deck_compiler: bool,
+    pub use_adt_modes: bool,
+    pub bus_channels: usize,
+    pub r0_d_model: usize,
+    pub r0_n_heads: usize,
+    pub r0_n_layers: usize,
+    pub adt_num_modes: usize,
+    pub id_soft_cap_radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SavedArchCfg {
     pub d_model: usize,
     pub n_heads: usize,
@@ -457,6 +486,7 @@ pub struct SavedArchCfg {
     pub actor_h3_blocks: usize,
     pub critic_h3_blocks: usize,
     pub v7: Option<SavedV7Meta>,
+    pub v9: Option<SavedV9Meta>,
 }
 
 /// Fallible loader returning the full [`SavedArchCfg`] with fail-closed `vocab_hash` and
@@ -475,6 +505,34 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
     if let Some(st_path) = st_candidate {
         let hdr = read_safetensors_header(&st_path)?;
         let meta = safetensors_metadata(&hdr);
+        if meta.get("arch").is_some_and(|a| a == ARCH_V9_NAME) {
+            let v9_cfg =
+                RetaimNetV9Config::from_safetensors_meta(&meta, &st_path.to_string_lossy())?;
+            return Ok(Some(SavedArchCfg {
+                d_model: v9_cfg.d_model,
+                n_heads: v9_cfg.n_heads,
+                n_layers: v9_cfg.n_layers,
+                use_relu_sq: v9_cfg.use_relu_sq,
+                ffn_mult: v9_cfg.ffn_mult,
+                actor_h3_blocks: v9_cfg.actor_h3_blocks,
+                critic_h3_blocks: v9_cfg.critic_h3_blocks,
+                v7: None,
+                v9: Some(SavedV9Meta {
+                    use_gts_ir_net: v9_cfg.use_gts_ir_net,
+                    use_block_attnres: v9_cfg.use_block_attnres,
+                    attnres_groups: v9_cfg.attnres_groups,
+                    use_full_bus96: v9_cfg.use_full_bus96,
+                    use_r0_deck_compiler: v9_cfg.use_r0_deck_compiler,
+                    use_adt_modes: v9_cfg.use_adt_modes,
+                    bus_channels: v9_cfg.bus_channels,
+                    r0_d_model: v9_cfg.r0_d_model,
+                    r0_n_heads: v9_cfg.r0_n_heads,
+                    r0_n_layers: v9_cfg.r0_n_layers,
+                    adt_num_modes: v9_cfg.adt_num_modes,
+                    id_soft_cap_radius: v9_cfg.id_soft_cap_radius,
+                }),
+            }));
+        }
         if meta.get("arch").is_some_and(|a| a == ARCH_V7_NAME) {
             let v7_cfg =
                 RetaimNetV7Config::from_safetensors_meta(&meta, &st_path.to_string_lossy())?;
@@ -499,6 +557,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                     r0_n_layers: v7_cfg.r0_n_layers,
                     adt_num_modes: v7_cfg.adt_num_modes,
                 }),
+                v9: None,
             }));
         }
         if let Some(sh) = meta.get("vocab_hash")
@@ -551,6 +610,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                 actor_h3_blocks,
                 critic_h3_blocks,
                 v7: None,
+                v9: None,
             }));
         }
     }
@@ -593,6 +653,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                 actor_h3_blocks,
                 critic_h3_blocks,
                 v7: None,
+                v9: None,
             }));
         }
     }
@@ -631,6 +692,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
             actor_h3_blocks,
             critic_h3_blocks,
             v7: None,
+            v9: None,
         }));
     }
     Ok(None)
@@ -701,9 +763,10 @@ pub fn load_checkpoint_for_inference(
 pub enum ResolvedModelConfig {
     V6(RetaimNetConfig),
     V7(RetaimNetV7Config),
+    V9(RetaimNetV9Config),
 }
 
-/// Load a `v6` or `v7` checkpoint for live inference (`eval` / `bot` / `arena` / `koth`),
+/// Load a `v6`, `v7`, or `v9` checkpoint for live inference (`eval` / `bot` / `arena` / `koth`),
 /// auto-dispatching based on [`ResolvedModelConfig`].
 pub fn load_model_for_inference(
     cfg: &ResolvedModelConfig,
@@ -733,6 +796,22 @@ pub fn load_model_for_inference(
                 .load_safetensors(&sp, target_dtype)
                 .unwrap_or_else(|e| panic!("failed to load v7 safetensors checkpoint {sp}: {e}"));
             LoadedModel::v7(net)
+        }
+        ResolvedModelConfig::V9(v9_cfg) => {
+            let target_dtype = match precision_override {
+                Some(spec) => parse_precision_dtype(spec).unwrap_or_else(|e| panic!("{e}")),
+                None => default_infer_dtype(),
+            };
+            let sp = if path.ends_with(".safetensors") {
+                path.to_string()
+            } else {
+                format!("{}.safetensors", ckpt_stem(path))
+            };
+            let net = v9_cfg
+                .init(device)
+                .load_safetensors(&sp, target_dtype)
+                .unwrap_or_else(|e| panic!("failed to load v9 safetensors checkpoint {sp}: {e}"));
+            LoadedModel::v9(net)
         }
     }
 }

@@ -26,11 +26,14 @@ use std::time::Instant;
 use burn::prelude::*;
 use burn::tensor::FloatDType;
 use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM};
+use retaim_core::encoder::{
+    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
+};
 
 use crate::checkpoint::{ckpt_stem, load_checkpoint_for_inference, parse_precision_dtype};
 use crate::model::{RetaimNet, RetaimNetConfig};
 use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
+use crate::model_v9::RetaimNetV9Config;
 
 /// Pre-warmed batch buckets used for GPU kernel compilation and padded leaf inference.
 pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
@@ -129,6 +132,7 @@ fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
     obs: &[f32],
     tok: &[i32],
     eq: &[i32],
+    my_deck: Option<&[i32]>,
     mask: &[f32],
 ) -> Vec<f32> {
     debug_assert_eq!(obs.len(), ACTOR_OBS_DIM);
@@ -139,8 +143,10 @@ fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
     let obs_t = Tensor::<1>::from_data(obs, device).reshape([1, ACTOR_OBS_DIM]);
     let tok_t = Tensor::<1, Int>::from_data(tok, device).reshape([1, NUM_ENTITY_TOKENS]);
     let eq_t = Tensor::<1, Int>::from_data(eq, device).reshape([1, CHAR_EQUIP_SLOTS]);
+    let md_t =
+        my_deck.map(|md| Tensor::<1, Int>::from_data(md, device).reshape([1, MY_DECK_SLOTS]));
     let msk_t = Tensor::<1>::from_data(mask, device).reshape([1, ACTION_SPACE_SIZE]);
-    let (lp_t, val_t, bel_t) = net.forward_search_with_belief(obs_t, tok_t, eq_t, msk_t);
+    let (lp_t, val_t, bel_t) = net.forward_search_with_belief_deck(obs_t, tok_t, eq_t, md_t, msk_t);
     let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1), bel_t], 1);
     packed
         .into_data()
@@ -164,6 +170,7 @@ fn run_leaves<M: BurnSearchModel + ?Sized>(
     obs: &[f32],
     tok: &[i32],
     eq: &[i32],
+    my_deck: Option<&[i32]>,
     mask: &[f32],
     bsz: usize,
 ) -> Vec<f32> {
@@ -176,29 +183,38 @@ fn run_leaves<M: BurnSearchModel + ?Sized>(
     debug_assert_eq!(mask.len(), bsz * ACTION_SPACE_SIZE);
 
     let padded_bsz = eval_batch_bucket(bsz);
-    let (obs_t, tok_t, eq_t, msk_t) = if padded_bsz > bsz {
+    let (obs_t, tok_t, eq_t, md_t, msk_t) = if padded_bsz > bsz {
         let p_obs = pad_rows_copy(obs, bsz, padded_bsz, ACTOR_OBS_DIM);
         let p_tok = pad_rows_copy(tok, bsz, padded_bsz, NUM_ENTITY_TOKENS);
         let p_eq = pad_rows_copy(eq, bsz, padded_bsz, CHAR_EQUIP_SLOTS);
         let p_msk = pad_rows_copy(mask, bsz, padded_bsz, ACTION_SPACE_SIZE);
+        let md_t = my_deck.map(|md| {
+            let p_md = pad_rows_copy(md, bsz, padded_bsz, MY_DECK_SLOTS);
+            Tensor::<1, Int>::from_data(p_md.as_slice(), device)
+                .reshape([padded_bsz, MY_DECK_SLOTS])
+        });
         (
             Tensor::<1>::from_data(p_obs.as_slice(), device).reshape([padded_bsz, ACTOR_OBS_DIM]),
             Tensor::<1, Int>::from_data(p_tok.as_slice(), device)
                 .reshape([padded_bsz, NUM_ENTITY_TOKENS]),
             Tensor::<1, Int>::from_data(p_eq.as_slice(), device)
                 .reshape([padded_bsz, CHAR_EQUIP_SLOTS]),
+            md_t,
             Tensor::<1>::from_data(p_msk.as_slice(), device)
                 .reshape([padded_bsz, ACTION_SPACE_SIZE]),
         )
     } else {
+        let md_t =
+            my_deck.map(|md| Tensor::<1, Int>::from_data(md, device).reshape([bsz, MY_DECK_SLOTS]));
         (
             Tensor::<1>::from_data(obs, device).reshape([bsz, ACTOR_OBS_DIM]),
             Tensor::<1, Int>::from_data(tok, device).reshape([bsz, NUM_ENTITY_TOKENS]),
             Tensor::<1, Int>::from_data(eq, device).reshape([bsz, CHAR_EQUIP_SLOTS]),
+            md_t,
             Tensor::<1>::from_data(mask, device).reshape([bsz, ACTION_SPACE_SIZE]),
         )
     };
-    let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
+    let (lp_t, val_t) = net.forward_search_deck(obs_t, tok_t, eq_t, md_t, msk_t);
     let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
     let mut out: Vec<f32> = packed
         .into_data()
@@ -215,6 +231,7 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
     obs: &[f32],
     tok: &[i32],
     eq: &[i32],
+    my_deck: Option<&[i32]>,
     priv_v: &[f32],
     mask: &[f32],
     bsz: usize,
@@ -229,32 +246,42 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
     debug_assert_eq!(mask.len(), bsz * ACTION_SPACE_SIZE);
 
     let padded_bsz = eval_batch_bucket(bsz);
-    let (obs_t, tok_t, eq_t, priv_t, msk_t) = if padded_bsz > bsz {
+    let (obs_t, tok_t, eq_t, md_t, priv_t, msk_t) = if padded_bsz > bsz {
         let p_obs = pad_rows_copy(obs, bsz, padded_bsz, ACTOR_OBS_DIM);
         let p_tok = pad_rows_copy(tok, bsz, padded_bsz, NUM_ENTITY_TOKENS);
         let p_eq = pad_rows_copy(eq, bsz, padded_bsz, CHAR_EQUIP_SLOTS);
         let p_priv = pad_rows_copy(priv_v, bsz, padded_bsz, PRIVILEGED_DIM);
         let p_msk = pad_rows_copy(mask, bsz, padded_bsz, ACTION_SPACE_SIZE);
+        let md_t = my_deck.map(|md| {
+            let p_md = pad_rows_copy(md, bsz, padded_bsz, MY_DECK_SLOTS);
+            Tensor::<1, Int>::from_data(p_md.as_slice(), device)
+                .reshape([padded_bsz, MY_DECK_SLOTS])
+        });
         (
             Tensor::<1>::from_data(p_obs.as_slice(), device).reshape([padded_bsz, ACTOR_OBS_DIM]),
             Tensor::<1, Int>::from_data(p_tok.as_slice(), device)
                 .reshape([padded_bsz, NUM_ENTITY_TOKENS]),
             Tensor::<1, Int>::from_data(p_eq.as_slice(), device)
                 .reshape([padded_bsz, CHAR_EQUIP_SLOTS]),
+            md_t,
             Tensor::<1>::from_data(p_priv.as_slice(), device).reshape([padded_bsz, PRIVILEGED_DIM]),
             Tensor::<1>::from_data(p_msk.as_slice(), device)
                 .reshape([padded_bsz, ACTION_SPACE_SIZE]),
         )
     } else {
+        let md_t =
+            my_deck.map(|md| Tensor::<1, Int>::from_data(md, device).reshape([bsz, MY_DECK_SLOTS]));
         (
             Tensor::<1>::from_data(obs, device).reshape([bsz, ACTOR_OBS_DIM]),
             Tensor::<1, Int>::from_data(tok, device).reshape([bsz, NUM_ENTITY_TOKENS]),
             Tensor::<1, Int>::from_data(eq, device).reshape([bsz, CHAR_EQUIP_SLOTS]),
+            md_t,
             Tensor::<1>::from_data(priv_v, device).reshape([bsz, PRIVILEGED_DIM]),
             Tensor::<1>::from_data(mask, device).reshape([bsz, ACTION_SPACE_SIZE]),
         )
     };
-    let (lp_t, pwin_t, owin_t) = net.forward_search_with_oracle(obs_t, tok_t, eq_t, priv_t, msk_t);
+    let (lp_t, pwin_t, owin_t) =
+        net.forward_search_with_oracle_deck(obs_t, tok_t, eq_t, md_t, priv_t, msk_t);
     let packed = Tensor::cat(
         vec![
             lp_t,
@@ -289,7 +316,7 @@ impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
         eq: &[i32],
         mask: &[f32],
     ) -> Vec<f32> {
-        run_root_with_belief(self.0, self.1, obs, tok, eq, mask)
+        run_root_with_belief(self.0, self.1, obs, tok, eq, None, mask)
     }
 
     fn eval_leaves(
@@ -300,7 +327,7 @@ impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
-        run_leaves(self.0, self.1, obs, tok, eq, mask, bsz)
+        run_leaves(self.0, self.1, obs, tok, eq, None, mask, bsz)
     }
 
     fn eval_leaves_with_oracle(
@@ -312,7 +339,43 @@ impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
-        run_leaves_with_oracle(self.0, self.1, obs, tok, eq, priv_v, mask, bsz)
+        run_leaves_with_oracle(self.0, self.1, obs, tok, eq, None, priv_v, mask, bsz)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
+        run_root_with_belief(self.0, self.1, obs, tok, eq, my_deck, mask)
+    }
+
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves(self.0, self.1, obs, tok, eq, my_deck, mask, bsz)
+    }
+
+    fn eval_leaves_with_oracle_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves_with_oracle(self.0, self.1, obs, tok, eq, my_deck, priv_v, mask, bsz)
     }
 }
 
@@ -350,6 +413,38 @@ pub(crate) fn try_load_checkpoint_on_device(
         let candidate = format!("{}.safetensors", ckpt_stem(ckpt_path));
         Path::new(&candidate).exists().then_some(candidate)
     };
+
+    if let Some(v9_meta) = saved_meta.and_then(|a| a.v9) {
+        let sp =
+            st_path.ok_or_else(|| format!("v9 checkpoint requires .safetensors: {ckpt_path}"))?;
+        if !Path::new(&sp).exists() {
+            return Err(format!("checkpoint file not found: {sp}"));
+        }
+        let cfg_v9 = RetaimNetV9Config::new()
+            .with_d_model(d_model)
+            .with_n_heads(n_heads)
+            .with_n_layers(n_layers)
+            .with_use_relu_sq(use_relu_sq)
+            .with_ffn_mult(ffn_mult)
+            .with_actor_h3_blocks(actor_h3_blocks)
+            .with_critic_h3_blocks(critic_h3_blocks)
+            .with_use_gts_ir_net(v9_meta.use_gts_ir_net)
+            .with_use_block_attnres(v9_meta.use_block_attnres)
+            .with_attnres_groups(v9_meta.attnres_groups)
+            .with_use_full_bus96(v9_meta.use_full_bus96)
+            .with_use_r0_deck_compiler(v9_meta.use_r0_deck_compiler)
+            .with_use_adt_modes(v9_meta.use_adt_modes)
+            .with_bus_channels(v9_meta.bus_channels)
+            .with_r0_d_model(v9_meta.r0_d_model)
+            .with_r0_n_heads(v9_meta.r0_n_heads)
+            .with_r0_n_layers(v9_meta.r0_n_layers)
+            .with_adt_num_modes(v9_meta.adt_num_modes)
+            .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius);
+        return cfg_v9
+            .init(device)
+            .load_safetensors(&sp, target_dtype)
+            .map(LoadedModel::v9);
+    }
 
     if let Some(v7_meta) = saved_meta.and_then(|a| a.v7) {
         let sp =
@@ -417,6 +512,7 @@ struct LeavesReq {
     obs: Vec<f32>,
     tok: Vec<i32>,
     eq: Vec<i32>,
+    my_deck: Option<Vec<i32>>,
     mask: Vec<f32>,
     bsz: usize,
     reply: SyncSender<Vec<f32>>,
@@ -427,6 +523,7 @@ enum EvalMsg {
         obs: Vec<f32>,
         tok: Vec<i32>,
         eq: Vec<i32>,
+        my_deck: Option<Vec<i32>>,
         mask: Vec<f32>,
         reply: SyncSender<Vec<f32>>,
     },
@@ -435,6 +532,7 @@ enum EvalMsg {
         obs: Vec<f32>,
         tok: Vec<i32>,
         eq: Vec<i32>,
+        my_deck: Option<Vec<i32>>,
         priv_v: Vec<f32>,
         mask: Vec<f32>,
         bsz: usize,
@@ -588,11 +686,46 @@ impl SearchEvaluator for InferenceClient {
         eq: &[i32],
         mask: &[f32],
     ) -> Vec<f32> {
+        self.eval_root_with_belief_deck(obs, tok, eq, None, mask)
+    }
+
+    fn eval_leaves(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        self.eval_leaves_deck(obs, tok, eq, None, mask, bsz)
+    }
+
+    fn eval_leaves_with_oracle(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        self.eval_leaves_with_oracle_deck(obs, tok, eq, None, priv_v, mask, bsz)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         if let Err(e) = self.send_msg(EvalMsg::RootWithBelief {
             obs: obs.to_vec(),
             tok: tok.to_vec(),
             eq: eq.to_vec(),
+            my_deck: my_deck.map(<[i32]>::to_vec),
             mask: mask.to_vec(),
             reply: reply_tx,
         }) {
@@ -603,11 +736,12 @@ impl SearchEvaluator for InferenceClient {
         })
     }
 
-    fn eval_leaves(
+    fn eval_leaves_deck(
         &self,
         obs: &[f32],
         tok: &[i32],
         eq: &[i32],
+        my_deck: Option<&[i32]>,
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
@@ -619,6 +753,7 @@ impl SearchEvaluator for InferenceClient {
             obs: obs.to_vec(),
             tok: tok.to_vec(),
             eq: eq.to_vec(),
+            my_deck: my_deck.map(<[i32]>::to_vec),
             mask: mask.to_vec(),
             bsz,
             reply: reply_tx,
@@ -630,11 +765,12 @@ impl SearchEvaluator for InferenceClient {
             .unwrap_or_else(|_| panic!("FATAL: inference server stopped during eval_leaves"))
     }
 
-    fn eval_leaves_with_oracle(
+    fn eval_leaves_with_oracle_deck(
         &self,
         obs: &[f32],
         tok: &[i32],
         eq: &[i32],
+        my_deck: Option<&[i32]>,
         priv_v: &[f32],
         mask: &[f32],
         bsz: usize,
@@ -647,6 +783,7 @@ impl SearchEvaluator for InferenceClient {
             obs: obs.to_vec(),
             tok: tok.to_vec(),
             eq: eq.to_vec(),
+            my_deck: my_deck.map(<[i32]>::to_vec),
             priv_v: priv_v.to_vec(),
             mask: mask.to_vec(),
             bsz,
@@ -836,6 +973,7 @@ struct WorkerStagingBuf {
     obs: Vec<f32>,
     tok: Vec<i32>,
     eq: Vec<i32>,
+    my_deck: Vec<i32>,
     mask: Vec<f32>,
 }
 
@@ -845,6 +983,7 @@ impl WorkerStagingBuf {
             obs: Vec::with_capacity(MAX_COALESCE_BATCH * ACTOR_OBS_DIM),
             tok: Vec::with_capacity(MAX_COALESCE_BATCH * NUM_ENTITY_TOKENS),
             eq: Vec::with_capacity(MAX_COALESCE_BATCH * CHAR_EQUIP_SLOTS),
+            my_deck: Vec::with_capacity(MAX_COALESCE_BATCH * MY_DECK_SLOTS),
             mask: Vec::with_capacity(MAX_COALESCE_BATCH * ACTION_SPACE_SIZE),
         }
     }
@@ -853,6 +992,7 @@ impl WorkerStagingBuf {
         self.obs.clear();
         self.tok.clear();
         self.eq.clear();
+        self.my_deck.clear();
         self.mask.clear();
     }
 }
@@ -910,16 +1050,35 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
         let Some(req) = group.pop() else {
             return;
         };
-        let out = run_leaves(net, device, &req.obs, &req.tok, &req.eq, &req.mask, req.bsz);
+        let out = run_leaves(
+            net,
+            device,
+            &req.obs,
+            &req.tok,
+            &req.eq,
+            req.my_deck.as_deref(),
+            &req.mask,
+            req.bsz,
+        );
         let _ = req.reply.send(out);
         return;
     }
 
+    let any_md = group.iter().any(|r| r.my_deck.is_some());
     staging.clear();
     for req in &group {
         staging.obs.extend_from_slice(&req.obs);
         staging.tok.extend_from_slice(&req.tok);
         staging.eq.extend_from_slice(&req.eq);
+        if any_md {
+            if let Some(ref md) = req.my_deck {
+                staging.my_deck.extend_from_slice(md);
+            } else {
+                staging
+                    .my_deck
+                    .resize(staging.my_deck.len() + req.bsz * MY_DECK_SLOTS, 0);
+            }
+        }
         staging.mask.extend_from_slice(&req.mask);
     }
     let padded_bsz = eval_batch_bucket(combined_bsz);
@@ -931,6 +1090,14 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
         NUM_ENTITY_TOKENS,
     );
     pad_in_place(&mut staging.eq, combined_bsz, padded_bsz, CHAR_EQUIP_SLOTS);
+    if any_md {
+        pad_in_place(
+            &mut staging.my_deck,
+            combined_bsz,
+            padded_bsz,
+            MY_DECK_SLOTS,
+        );
+    }
     pad_in_place(
         &mut staging.mask,
         combined_bsz,
@@ -944,9 +1111,13 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
         .reshape([padded_bsz, NUM_ENTITY_TOKENS]);
     let eq_t = Tensor::<1, Int>::from_data(staging.eq.as_slice(), device)
         .reshape([padded_bsz, CHAR_EQUIP_SLOTS]);
+    let md_t = any_md.then(|| {
+        Tensor::<1, Int>::from_data(staging.my_deck.as_slice(), device)
+            .reshape([padded_bsz, MY_DECK_SLOTS])
+    });
     let msk_t = Tensor::<1>::from_data(staging.mask.as_slice(), device)
         .reshape([padded_bsz, ACTION_SPACE_SIZE]);
-    let (lp_t, val_t) = net.forward_search(obs_t, tok_t, eq_t, msk_t);
+    let (lp_t, val_t) = net.forward_search_deck(obs_t, tok_t, eq_t, md_t, msk_t);
     let packed_t = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1)], 1);
     let mut packed: Vec<f32> = packed_t
         .into_data()
@@ -986,11 +1157,12 @@ fn worker_loop(
                 obs,
                 tok,
                 eq,
+                my_deck,
                 mask,
                 reply,
             } => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    run_root_with_belief(&net, &device, &obs, &tok, &eq, &mask)
+                    run_root_with_belief(&net, &device, &obs, &tok, &eq, my_deck.as_deref(), &mask)
                 }));
                 match res {
                     Ok(out) => {
@@ -1023,13 +1195,24 @@ fn worker_loop(
                 obs,
                 tok,
                 eq,
+                my_deck,
                 priv_v,
                 mask,
                 bsz,
                 reply,
             } => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    run_leaves_with_oracle(&net, &device, &obs, &tok, &eq, &priv_v, &mask, bsz)
+                    run_leaves_with_oracle(
+                        &net,
+                        &device,
+                        &obs,
+                        &tok,
+                        &eq,
+                        my_deck.as_deref(),
+                        &priv_v,
+                        &mask,
+                        bsz,
+                    )
                 }));
                 match res {
                     Ok(out) => {
@@ -1173,22 +1356,40 @@ fn process_leaves_batch_native_metal(
         let Some(req) = group.pop() else {
             return;
         };
-        let out = eval.eval_leaves(&req.obs, &req.tok, &req.eq, &req.mask, req.bsz);
+        let out = eval.eval_leaves_deck(
+            &req.obs,
+            &req.tok,
+            &req.eq,
+            req.my_deck.as_deref(),
+            &req.mask,
+            req.bsz,
+        );
         let _ = req.reply.send(out);
         return;
     }
 
+    let any_md = group.iter().any(|r| r.my_deck.is_some());
     staging.clear();
     for req in &group {
         staging.obs.extend_from_slice(&req.obs);
         staging.tok.extend_from_slice(&req.tok);
         staging.eq.extend_from_slice(&req.eq);
+        if any_md {
+            if let Some(ref md) = req.my_deck {
+                staging.my_deck.extend_from_slice(md);
+            } else {
+                staging
+                    .my_deck
+                    .resize(staging.my_deck.len() + req.bsz * MY_DECK_SLOTS, 0);
+            }
+        }
         staging.mask.extend_from_slice(&req.mask);
     }
-    let packed = eval.eval_leaves(
+    let packed = eval.eval_leaves_deck(
         &staging.obs,
         &staging.tok,
         &staging.eq,
+        any_md.then_some(staging.my_deck.as_slice()),
         &staging.mask,
         combined_bsz,
     );
@@ -1224,11 +1425,12 @@ fn worker_loop_native_metal(
                 obs,
                 tok,
                 eq,
+                my_deck,
                 mask,
                 reply,
             } => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    eval.eval_root_with_belief(&obs, &tok, &eq, &mask)
+                    eval.eval_root_with_belief_deck(&obs, &tok, &eq, my_deck.as_deref(), &mask)
                 }));
                 match res {
                     Ok(out) => {
@@ -1268,13 +1470,22 @@ fn worker_loop_native_metal(
                 obs,
                 tok,
                 eq,
+                my_deck,
                 priv_v,
                 mask,
                 bsz,
                 reply,
             } => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    eval.eval_leaves_with_oracle(&obs, &tok, &eq, &priv_v, &mask, bsz)
+                    eval.eval_leaves_with_oracle_deck(
+                        &obs,
+                        &tok,
+                        &eq,
+                        my_deck.as_deref(),
+                        &priv_v,
+                        &mask,
+                        bsz,
+                    )
                 }));
                 match res {
                     Ok(out) => {
@@ -1508,6 +1719,7 @@ mod tests {
                     obs,
                     tok,
                     eq,
+                    my_deck: None,
                     mask,
                     bsz,
                     reply: reply_tx,

@@ -31,6 +31,7 @@ from torch import nn
 
 from retaim_train import _retaim_native as native
 from retaim_train.cuda_arena import EvalNet, load_eval_net
+from retaim_train.model_v9 import RetaimNetV9
 
 if __package__:
     from .deck_forge import load_chs_names, load_decks
@@ -153,6 +154,7 @@ def _alloc_search_io(max_batch: int) -> tuple[dict[str, torch.Tensor], native.Se
         "in_tok": torch.zeros((max_batch, native.NUM_ENTITY_TOKENS), dtype=torch.int32),
         "in_eq": torch.zeros((max_batch, native.CHAR_EQUIP_SLOTS), dtype=torch.int32),
         "in_mask": torch.zeros((max_batch, native.ACTION_SPACE_SIZE), dtype=torch.float32),
+        "in_my_deck": torch.zeros((max_batch, native.MY_DECK_SLOTS), dtype=torch.int32),
         "out_root": torch.zeros((max_batch, native.ROOT_BELIEF_STRIDE), dtype=torch.float32),
         "out_leaves": torch.zeros((max_batch, native.LEAVES_STRIDE), dtype=torch.float32),
         "out_anchor": torch.zeros((max_batch,), dtype=torch.int32),
@@ -166,6 +168,7 @@ def _alloc_search_io(max_batch: int) -> tuple[dict[str, torch.Tensor], native.Se
         bufs["out_root"].data_ptr(),
         bufs["out_leaves"].data_ptr(),
         bufs["out_anchor"].data_ptr(),
+        bufs["in_my_deck"].data_ptr(),
     )
     return bufs, ptrs
 
@@ -191,17 +194,24 @@ class BlindDeckEvaluator:
         self.bufs, self.ptrs = _alloc_search_io(max_batch)
 
     def _make_callbacks(self, model: EvalNet):
+        is_v9 = isinstance(model, RetaimNetV9)
+
         def _eval_root(bsz: int) -> None:
             obs = self.bufs["in_obs"][:bsz].to(self.device)
             tok = self.bufs["in_tok"][:bsz].to(self.device)
             eq = self.bufs["in_eq"][:bsz].to(self.device)
             msk = self.bufs["in_mask"][:bsz].to(self.device)
+            kwargs = (
+                {"my_deck_ids": self.bufs["in_my_deck"][:bsz].to(self.device)}
+                if is_v9
+                else {}
+            )
             with torch.no_grad():
                 if self.amp_dtype is not None and self.device.type == "cuda":
                     with torch.amp.autocast("cuda", dtype=self.amp_dtype):
-                        lp, val, bel = model.forward_search_with_belief(obs, tok, eq, msk)
+                        lp, val, bel = model.forward_search_with_belief(obs, tok, eq, msk, **kwargs)
                 else:
-                    lp, val, bel = model.forward_search_with_belief(obs, tok, eq, msk)
+                    lp, val, bel = model.forward_search_with_belief(obs, tok, eq, msk, **kwargs)
             out = self.bufs["out_root"][:bsz]
             act_dim = native.ACTION_SPACE_SIZE
             out[:, :act_dim] = lp.float().cpu()
@@ -213,12 +223,17 @@ class BlindDeckEvaluator:
             tok = self.bufs["in_tok"][:bsz].to(self.device)
             eq = self.bufs["in_eq"][:bsz].to(self.device)
             msk = self.bufs["in_mask"][:bsz].to(self.device)
+            kwargs = (
+                {"my_deck_ids": self.bufs["in_my_deck"][:bsz].to(self.device)}
+                if is_v9
+                else {}
+            )
             with torch.no_grad():
                 if self.amp_dtype is not None and self.device.type == "cuda":
                     with torch.amp.autocast("cuda", dtype=self.amp_dtype):
-                        lp, val = model.forward_search(obs, tok, eq, msk)
+                        lp, val = model.forward_search(obs, tok, eq, msk, **kwargs)
                 else:
-                    lp, val = model.forward_search(obs, tok, eq, msk)
+                    lp, val = model.forward_search(obs, tok, eq, msk, **kwargs)
             out = self.bufs["out_leaves"][:bsz]
             act_dim = native.ACTION_SPACE_SIZE
             out[:, :act_dim] = lp.float().cpu()

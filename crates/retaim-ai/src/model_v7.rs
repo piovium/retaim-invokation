@@ -91,6 +91,49 @@ pub trait BurnSearchModel {
         critic_priv: Tensor<2>,
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<1>, Tensor<1>);
+
+    #[inline]
+    fn forward_search_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        _my_deck_ids: Option<Tensor<2, Int>>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>) {
+        self.forward_search(actor_obs, token_ids, char_equip_ids, action_mask)
+    }
+
+    #[inline]
+    fn forward_search_with_belief_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        _my_deck_ids: Option<Tensor<2, Int>>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
+        self.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask)
+    }
+
+    #[inline]
+    fn forward_search_with_oracle_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        _my_deck_ids: Option<Tensor<2, Int>>,
+        critic_priv: Tensor<2>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
+        self.forward_search_with_oracle(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            critic_priv,
+            action_mask,
+        )
+    }
 }
 
 impl BurnSearchModel for RetaimNet {
@@ -142,11 +185,13 @@ impl BurnSearchModel for RetaimNet {
     }
 }
 
-/// Auto-dispatched Burn inference model supporting both `v6` (`RetaimNet`) and `v7` (`RetaimNetV7`).
+/// Auto-dispatched Burn inference model supporting `v6` (`RetaimNet`), `v7` (`RetaimNetV7`),
+/// and `v9` (`RetaimNetV9`).
 #[derive(Debug)]
 pub enum LoadedModel {
     V6(Box<RetaimNet>),
     V7(Box<RetaimNetV7>),
+    V9(Box<crate::model_v9::RetaimNetV9>),
 }
 
 impl LoadedModel {
@@ -155,6 +200,7 @@ impl LoadedModel {
         match self {
             Self::V6(_) => retaim_env::ARCH_NAME,
             Self::V7(_) => ARCH_V7_NAME,
+            Self::V9(_) => crate::model_v9::ARCH_V9_NAME,
         }
     }
 
@@ -168,12 +214,18 @@ impl LoadedModel {
         Self::V7(Box::new(m))
     }
 
+    #[inline]
+    pub fn v9(m: crate::model_v9::RetaimNetV9) -> Self {
+        Self::V9(Box::new(m))
+    }
+
     #[allow(dead_code)]
     #[inline]
     pub const fn arch_label(&self) -> &'static str {
         match self {
             Self::V6(_) => "v6",
             Self::V7(_) => "v7",
+            Self::V9(_) => "v9",
         }
     }
 
@@ -182,6 +234,7 @@ impl LoadedModel {
         match self {
             Self::V6(m) => Self::v6(m.cast_float_dtype(dtype)),
             Self::V7(m) => Self::v7(m.cast_float_dtype(dtype)),
+            Self::V9(m) => Self::v9(m.cast_float_dtype(dtype)),
         }
     }
 
@@ -209,6 +262,17 @@ impl LoadedModel {
                 critic_priv,
                 action_mask,
             ),
+            Self::V9(m) => {
+                m.forward_all_v9(
+                    actor_obs,
+                    token_ids,
+                    char_equip_ids,
+                    None,
+                    critic_priv,
+                    action_mask,
+                )
+                .0
+            }
         }
     }
 
@@ -238,6 +302,17 @@ impl LoadedModel {
                 critic_priv,
                 action_mask,
             ),
+            Self::V9(m) => {
+                let (out, mp, _, _) = m.forward_all_v9(
+                    actor_obs,
+                    token_ids,
+                    char_equip_ids,
+                    None,
+                    critic_priv,
+                    action_mask,
+                );
+                (out, mp)
+            }
         }
     }
 }
@@ -254,6 +329,12 @@ impl From<RetaimNetV7> for LoadedModel {
     }
 }
 
+impl From<crate::model_v9::RetaimNetV9> for LoadedModel {
+    fn from(m: crate::model_v9::RetaimNetV9) -> Self {
+        Self::v9(m)
+    }
+}
+
 impl BurnSearchModel for LoadedModel {
     #[inline]
     fn forward_search(
@@ -266,6 +347,9 @@ impl BurnSearchModel for LoadedModel {
         match self {
             Self::V6(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask),
             Self::V7(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask),
+            Self::V9(m) => {
+                m.forward_search_deck(actor_obs, token_ids, char_equip_ids, None, action_mask)
+            }
         }
     }
 
@@ -284,6 +368,13 @@ impl BurnSearchModel for LoadedModel {
             Self::V7(m) => {
                 m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask)
             }
+            Self::V9(m) => m.forward_search_with_belief_deck(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                None,
+                action_mask,
+            ),
         }
     }
 
@@ -308,6 +399,98 @@ impl BurnSearchModel for LoadedModel {
                 actor_obs,
                 token_ids,
                 char_equip_ids,
+                critic_priv,
+                action_mask,
+            ),
+            Self::V9(m) => m.forward_search_with_oracle_deck(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                None,
+                critic_priv,
+                action_mask,
+            ),
+        }
+    }
+
+    #[inline]
+    fn forward_search_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        my_deck_ids: Option<Tensor<2, Int>>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>) {
+        match self {
+            Self::V6(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask),
+            Self::V7(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask),
+            Self::V9(m) => m.forward_search_deck(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
+                action_mask,
+            ),
+        }
+    }
+
+    #[inline]
+    fn forward_search_with_belief_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        my_deck_ids: Option<Tensor<2, Int>>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>, Tensor<2>) {
+        match self {
+            Self::V6(m) => {
+                m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask)
+            }
+            Self::V7(m) => {
+                m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask)
+            }
+            Self::V9(m) => m.forward_search_with_belief_deck(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
+                action_mask,
+            ),
+        }
+    }
+
+    #[inline]
+    fn forward_search_with_oracle_deck(
+        &self,
+        actor_obs: Tensor<2>,
+        token_ids: Tensor<2, Int>,
+        char_equip_ids: Tensor<2, Int>,
+        my_deck_ids: Option<Tensor<2, Int>>,
+        critic_priv: Tensor<2>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<1>, Tensor<1>) {
+        match self {
+            Self::V6(m) => m.forward_search_with_oracle(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                critic_priv,
+                action_mask,
+            ),
+            Self::V7(m) => m.forward_search_with_oracle(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                critic_priv,
+                action_mask,
+            ),
+            Self::V9(m) => m.forward_search_with_oracle_deck(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
                 critic_priv,
                 action_mask,
             ),
