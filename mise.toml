@@ -40,6 +40,21 @@ run = [
   "node ts/src/e2e_proto/run_e2e.ts --games 28 --verify-parity --bot target/release/examples/proto_stdio_bot",
 ]
 
+[tasks.bridge-hidden]
+description = "Run Layer 4.5 scoped hidden-variable ShadowSession parity across all 28 TOML decks"
+run = [
+  "cargo build --release -p retaim-proto --example proto_stdio_bot",
+  "node ts/src/e2e_proto/run_e2e.ts --games 28 --verify-parity --verify-hidden-vars --bot target/release/examples/proto_stdio_bot",
+]
+
+[tasks.bridge-set-cover]
+description = "Run 100%-coverage set-cover ShadowSession hidden-var parity (greedy + random)"
+run = [
+  "cargo build --release -p retaim-proto --example proto_stdio_bot",
+  "node ts/src/e2e_proto/run_e2e.ts --deck-mode set-cover --verify-parity --verify-hidden-vars --policy greedy --bot target/release/examples/proto_stdio_bot",
+  "node ts/src/e2e_proto/run_e2e.ts --deck-mode set-cover --verify-parity --verify-hidden-vars --policy random --bot target/release/examples/proto_stdio_bot",
+]
+
 [tasks.verify-py]
 description = "Run isolated Python trainer lint & unit tests (train/mise.toml)"
 run = "cd train && mise run verify-py"

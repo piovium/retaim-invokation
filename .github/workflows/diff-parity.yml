@@ -76,3 +76,40 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           cargo run --release -p retaim-diff -- v2-fuzz --games "${{ inputs.games }}" --max-steps 150 --real-dice --fail-on-diff --gi-repo vendor/genius-invokation
+
+  set-cover-hidden-parity:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["0/4", "1/4", "2/4", "3/4"]
+    steps:
+      - name: Checkout retaim-invokation with pinned upstream submodule
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install toolchain from mise.toml (rust, node, pnpm)
+        uses: jdx/mise-action@v5
+        with:
+          install_args: rust node pnpm
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: diff-v2-x86-64-v2
+
+      - name: Build official @gi-tcg/core, @gi-tcg/data, and @gi-tcg/typings
+        working-directory: vendor/genius-invokation
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @gi-tcg/core... --filter @gi-tcg/data... build
+
+      - name: Build proto_stdio_bot
+        run: cargo build --release -p retaim-proto --example proto_stdio_bot
+
+      - name: Run set-cover hidden-var parity shard ${{ matrix.shard }} (greedy + random)
+        run: |
+          node ts/src/e2e_proto/run_e2e.ts --deck-mode set-cover --shard "${{ matrix.shard }}" --verify-parity --verify-hidden-vars --policy greedy --bot target/release/examples/proto_stdio_bot
+          node ts/src/e2e_proto/run_e2e.ts --deck-mode set-cover --shard "${{ matrix.shard }}" --verify-parity --verify-hidden-vars --policy random --bot target/release/examples/proto_stdio_bot

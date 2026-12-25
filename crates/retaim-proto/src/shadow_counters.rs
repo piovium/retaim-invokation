@@ -16,7 +16,8 @@
 //! as card/skill ID sites in `src/entity_vars.rs`, `src/session.rs` and
 //! `src/shadow_counters.rs`.
 //!
-//! `prepare_decision` projects estimates onto a copy only for Action requests.
+//! `prepare_decision` projects estimates onto a copy across RPC requests
+//! (preserving mask agreement, or pre-project shadow mask for `SelectCard`/`SelectOption`).
 //! Search re-encodes the shadow at the root and leaves, independently of the
 //! already encoded `DecisionView` observation. Preserve public per-round availability
 //! across all slots and discard the candidate on zone or action-mask mismatch.
@@ -97,11 +98,26 @@ fn absorbed(before: &[i32], after: &[i32]) -> Option<Vec<i32>> {
     {
         return None;
     }
+    let mut freq = [0i32; 9];
+    for &d in before {
+        freq[d as usize] += 1;
+    }
     let mut old = before.to_vec();
     for d in after {
         let i = old.iter().position(|v| v == d)?;
         old.remove(i);
     }
+    // Upstream `absorbDice("seq", count)` (`skill_context.ts:1262-1269`, `dice.ts:30-32`):
+    // non-Omni before Omni, higher frequency in `before` first, then `diceIndex` (Anemo = Omni + 1).
+    let omni = pb::DiceType::Omni as i32;
+    let anemo = pb::DiceType::Anemo as i32;
+    old.sort_by_key(|&d| {
+        (
+            i32::from(d == omni),
+            -freq[d as usize],
+            if d == anemo { omni + 1 } else { d },
+        )
+    });
     Some(old)
 }
 

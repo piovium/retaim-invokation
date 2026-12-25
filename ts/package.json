@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "../vendor/genius-invokation/node_modules/.bin/tsc --noEmit",
-    "test": "node --test src/compiler/op_semantics.test.ts",
+    "test": "node --test src/compiler/op_semantics.test.ts src/e2e_proto/set_cover.test.ts",
     "export-ir": "node src/compiler/export_gts_ir.ts",
     "emit-registry": "node src/compiler/emit_registry.ts",
     "analyze-semantics": "node src/compiler/analyze_semantics.ts",

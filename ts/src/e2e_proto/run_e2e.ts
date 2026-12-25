@@ -20,15 +20,19 @@ import type {
 import type { Game as GameClass, GameData } from "@gi-tcg/core";
 
 import { serializeCanonicalState } from "../canonical.ts";
+import { buildSetCoverDecks } from "./set_cover.ts";
 
 interface CliArgs {
   giRepo: string;
   botCmd: string[];
-  games: number;
+  games: number | null;
   seed: number;
   verifyParity: boolean;
+  verifyHiddenVars: boolean;
   reverseConcurrent: boolean;
   policy: "greedy" | "random";
+  deckMode: "toml" | "set-cover";
+  shard: { idx: number; total: number } | null;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -37,11 +41,14 @@ function parseArgs(argv: string[]): CliArgs {
     "../../../vendor/genius-invokation",
   );
   let giRepo = process.env.GI_REPO || defaultGi;
-  let games = 5;
+  let games: number | null = null;
   let seed = 73001;
   let verifyParity = false;
+  let verifyHiddenVars = false;
   let reverseConcurrent = false;
   let policy: "greedy" | "random" = "greedy";
+  let deckMode: "toml" | "set-cover" = "toml";
+  let shard: { idx: number; total: number } | null = null;
   let botCmd: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -54,8 +61,29 @@ function parseArgs(argv: string[]): CliArgs {
       seed = Number(argv[++i]!);
     } else if (a === "--verify-parity") {
       verifyParity = true;
+    } else if (a === "--verify-hidden-vars") {
+      verifyHiddenVars = true;
+      verifyParity = true;
     } else if (a === "--reverse-concurrent") {
       reverseConcurrent = true;
+    } else if (a === "--deck-mode" && argv[i + 1]) {
+      const m = argv[++i]!;
+      if (m !== "toml" && m !== "set-cover") {
+        throw new Error(`Invalid --deck-mode "${m}" (expected "toml" or "set-cover")`);
+      }
+      deckMode = m;
+    } else if (a === "--shard" && argv[i + 1]) {
+      const raw = argv[++i]!;
+      const match = /^(\d+)\/(\d+)$/.exec(raw);
+      if (!match) {
+        throw new Error(`Invalid --shard "${raw}" (expected "<idx>/<total>")`);
+      }
+      const idx = Number(match[1]);
+      const total = Number(match[2]);
+      if (total < 1 || idx >= total) {
+        throw new Error(`Invalid --shard bounds "${raw}"`);
+      }
+      shard = { idx, total };
     } else if (a === "--policy" && argv[i + 1]) {
       const p = argv[++i]!;
       if (p !== "greedy" && p !== "random") {
@@ -78,7 +106,18 @@ function parseArgs(argv: string[]): CliArgs {
       "proto_stdio_bot",
     ];
   }
-  return { giRepo, botCmd, games, seed, verifyParity, reverseConcurrent, policy };
+  return {
+    giRepo,
+    botCmd,
+    games,
+    seed,
+    verifyParity,
+    verifyHiddenVars,
+    reverseConcurrent,
+    policy,
+    deckMode,
+    shard,
+  };
 }
 
 class ProtoStdioBot {
@@ -282,7 +321,17 @@ async function main() {
   const data = dataMod.default();
 
   const repoRoot = path.resolve(import.meta.dirname, "../../..");
-  const decks = loadTomlDecks(repoRoot, args.giRepo, data);
+  let decks: DecodedDeck[];
+  let coveredChars: number | null = null;
+  let coveredCards: number | null = null;
+  if (args.deckMode === "set-cover") {
+    const sc = buildSetCoverDecks(args.giRepo, data);
+    decks = sc.decks;
+    coveredChars = sc.coveredChars;
+    coveredCards = sc.coveredCards;
+  } else {
+    decks = loadTomlDecks(repoRoot, args.giRepo, data);
+  }
   if (decks.length === 0) {
     // Fallback starter deck if TOML pools are unavailable
     const chars = [1301, 1103, 1501];
@@ -304,6 +353,7 @@ async function main() {
     }
     decks.push({ name: "starter", characters: chars, cards: cards.slice(0, 30) });
   }
+  const totalGames = args.games ?? (args.deckMode === "set-cover" ? decks.length : 5);
 
   const bots = [
     new ProtoStdioBot(args.botCmd, repoRoot),
@@ -314,14 +364,22 @@ async function main() {
   let totalNotifs = 0;
   let ioErrors = 0;
   let totalParityErrors = 0;
+  let gamesRun = 0;
   const parityByCategory = new Map<string, number>();
   const paritySamples: string[] = [];
 
   try {
-    for (let g = 0; g < args.games; g++) {
+    for (let g = 0; g < totalGames; g++) {
+      if (args.shard && g % args.shard.total !== args.shard.idx) {
+        continue;
+      }
+      gamesRun++;
       const seed = args.seed + g;
       const d0 = decks[g % decks.length]!;
-      const d1 = decks[(g * 3 + 1) % decks.length]!;
+      const d1 =
+        args.deckMode === "set-cover"
+          ? decks[(g + 1) % decks.length]!
+          : decks[(g * 3 + 1) % decks.length]!;
       const deck0 = { characters: d0.characters, cards: d0.cards };
       const deck1 = { characters: d1.characters, cards: d1.cards };
       await bots[0]!.send({
@@ -329,6 +387,7 @@ async function main() {
         who: 0,
         deck: deck0,
         policy: args.policy,
+        verify_hidden_vars: args.verifyHiddenVars,
         seed: seed * 2,
       });
       await bots[1]!.send({
@@ -336,6 +395,7 @@ async function main() {
         who: 1,
         deck: deck1,
         policy: args.policy,
+        verify_hidden_vars: args.verifyHiddenVars,
         seed: seed * 2 + 1,
       });
 
@@ -480,10 +540,16 @@ async function main() {
   process.stdout.write(
     `${JSON.stringify({
       status: totalParityErrors === 0 ? "ok" : "parity_drift",
-      games: args.games,
+      deck_mode: args.deckMode,
+      shard: args.shard ? `${args.shard.idx}/${args.shard.total}` : null,
+      games: gamesRun,
+      total_games: totalGames,
       policy: args.policy,
+      verify_hidden_vars: args.verifyHiddenVars,
       reverse_concurrent: args.reverseConcurrent,
       unique_decks_loaded: decks.length,
+      covered_chars: coveredChars,
+      covered_cards: coveredCards,
       total_rpcs: totalRpcs,
       total_notifications: totalNotifs,
       io_errors: ioErrors,

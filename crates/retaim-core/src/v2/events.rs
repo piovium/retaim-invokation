@@ -258,7 +258,11 @@ impl ModifyActionArg {
 
     #[inline(always)]
     pub fn add_cost(&mut self, kind: DiceKind, n: u8) {
-        self.cost.add(kind, n);
+        if kind == DiceKind::OmniOrAligned {
+            self.cost.append_cost(n);
+        } else {
+            self.cost.add(kind, n);
+        }
     }
 }
 
@@ -562,5 +566,39 @@ impl Default for EventBatchV2 {
             has_main_damage: false,
             caused_defeat: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_cost_omni_uses_append_cost_priority() {
+        let mut hydro = ExactCost::ZERO;
+        hydro.add(DiceKind::Hydro, 5);
+        let mut arg = ModifyActionArg {
+            who: 0,
+            action_kind: 2,
+            card_or_skill_uid: Uid::NONE,
+            card_or_skill_def: INVALID_DEF,
+            skill_idx: 0,
+            caller_uid: Uid::NONE,
+            caller_area: EntityArea::NONE,
+            target_uid: Uid::NONE,
+            target_area: EntityArea::NONE,
+            cost: hydro,
+            is_fast: false,
+            is_charged: false,
+            is_plunging: false,
+            snapshot_dice_cost: 5,
+        };
+        arg.add_cost(DiceKind::OmniOrAligned, 1);
+        assert_eq!(arg.cost.counts[DiceKind::Hydro as usize], 6);
+        assert_eq!(arg.cost.counts[DiceKind::OmniOrAligned as usize], 0);
+
+        arg.cost = ExactCost::ZERO;
+        arg.add_cost(DiceKind::OmniOrAligned, 1);
+        assert_eq!(arg.cost.counts[DiceKind::OmniOrAligned as usize], 1);
     }
 }

@@ -600,6 +600,7 @@ struct EventFrame {
     event_name: String,
     queued_disposes: VecDeque<DisposeInfo>,
     queued_dmg_heal: VecDeque<DamageHealInfo>,
+    extra_same_target_dmg: VecDeque<(usize, i32)>,
     queued_play_cards: VecDeque<PlayCardInfo>,
     queued_use_skills: VecDeque<(usize, u32)>,
     queued_reactions: VecDeque<(usize, i32)>,
@@ -1235,10 +1236,10 @@ impl ShadowSession {
         dmg: &pb::DamageEm,
         merge_in_batch: bool,
         actually_defeated: bool,
-    ) {
+    ) -> bool {
         let dt = dmg.damage_type as u8;
         if dmg.damage_type == pb::DamageType::Heal as i32 || dmg.damage_type < 0 || dt > 8 {
-            return;
+            return false;
         }
         let rx_u16 = if dmg.reaction_type > 0 {
             dmg.reaction_type as u16
@@ -1264,7 +1265,7 @@ impl ShadowSession {
             if last.hits.len() < 4 {
                 last.hits.push(hit);
             }
-            return;
+            return true;
         }
         let mut hits = FixedVec::<PhaseDamageHit, 4>::new();
         hits.push(hit);
@@ -1272,13 +1273,14 @@ impl ShadowSession {
             log.push(TrackedDamageRecord {
                 target_pb_id: dmg.target_id,
                 target_def_id: dmg.target_definition_id.max(0) as u32,
-                target_who: target_who as u8,
+                target_who: (target_who & 1) as u8,
                 flags: u8::from(actually_defeated) | (u8::from(rx_u16 != 0) << 1),
                 dmg_types_mask: 1u16 << dt,
                 total_value: hit.value,
                 hits,
             });
         }
+        false
     }
 
     fn record_reaction_log(
@@ -1614,6 +1616,7 @@ impl ShadowSession {
         }
 
         let mut seg_batches = SegmentBatches::default();
+        let mut cleared_stale_splits = false;
 
         for em in &notif.mutation {
             let Some(m) = em.mutation.as_ref() else {
@@ -1624,6 +1627,8 @@ impl ShadowSession {
                     // Flush any buffered heals/damages from the preceding segment onto the
                     // current top frame BEFORE opening/closing this event frame.
                     seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
+                    damaged_in_notif.clear();
+                    cleared_stale_splits = false;
                     if he.is_close {
                         let mut popped = if self.event_stack.len() > 1 {
                             self.event_stack.pop()
@@ -1777,6 +1782,23 @@ impl ShadowSession {
                                                 .push(dt);
                                         }
                                     }
+                                } else if let Some((target_who, target_pb_id)) =
+                                    self.top_frame_mut().extra_same_target_dmg.pop_front()
+                                    && let Some(pos) = self.phase_damage_log[target_who]
+                                        .iter()
+                                        .rposition(|r| r.target_pb_id == target_pb_id)
+                                    && self.phase_damage_log[target_who].len()
+                                        < MAX_PHASE_DAMAGE_LOG
+                                {
+                                    // Upstream `EventBatch` (`event_batch.ts:173-231`,
+                                    // `retaim-core/src/v2/context.rs:2151-2166`) shares a single
+                                    // mutable `DamageRecordDraft` across `:eventBoundary()`, so
+                                    // both entries carry the merged `total_value`/`hits`/
+                                    // `dmg_types_mask`/`has_reaction`, differing only in
+                                    // boundary-scoped `cause_defeated` (bit 0).
+                                    let mut pre = self.phase_damage_log[target_who][pos].clone();
+                                    pre.flags &= !1;
+                                    self.phase_damage_log[target_who].insert(pos, pre);
                                 }
                             }
                             "onReaction" => {
@@ -3206,10 +3228,18 @@ impl ShadowSession {
                         if dmg.damage_type == pb::DamageType::Heal as i32 {
                             seg_batches.record_heal(target_owner);
                         } else {
+                            if !cleared_stale_splits {
+                                self.top_frame_mut().extra_same_target_dmg.clear();
+                                cleared_stale_splits = true;
+                            }
                             seg_batches.record_damage(dmg.target_id, target_owner, dt);
+                            let merge = !damaged_in_notif.insert(dmg.target_id);
+                            if self.record_damage_log(target_owner, dmg, merge, actually_defeated) {
+                                self.top_frame_mut()
+                                    .extra_same_target_dmg
+                                    .push_back((target_owner & 1, dmg.target_id));
+                            }
                         }
-                        let merge = !damaged_in_notif.insert(dmg.target_id);
-                        self.record_damage_log(target_owner, dmg, merge, actually_defeated);
                         if dmg.reaction_type != 0 {
                             let via_who = src_owner
                                 .or_else(|| batch_skill_who_and_caller.map(|(w, _)| w))
@@ -3425,9 +3455,21 @@ impl ShadowSession {
             self.pending_own_play_target
                 .push_back((pc.card_id, target_slot));
         }
-        self.prev_own_action_shadow = self
-            .build_shadow_game_inner(state, self.my_who, Some(req), None, false)
-            .map(|g| (Box::new(g), rl_idx, sub_target));
+        let mut saved = self.build_shadow_game_inner(state, self.my_who, Some(req), None, false);
+        if !self.counters.is_empty()
+            && let Some(ref mut g) = saved
+        {
+            let pre_mask = g.legal_action_bits(&REGISTRY_V2);
+            let mut candidate = *g;
+            if self.counters.project(&mut candidate, state, |id, var| {
+                self.tracked_entity_vars(id)
+                    .is_some_and(|vars| vars.iter().any(|&(k, _)| k == var))
+            }) && candidate.legal_action_bits(&REGISTRY_V2) == pre_mask
+            {
+                *g = candidate;
+            }
+        }
+        self.prev_own_action_shadow = saved.map(|g| (Box::new(g), rl_idx, sub_target));
         self.prev_opp_turn_shadow = None;
         self.pending_opp_skill_def_id = None;
     }
@@ -3932,20 +3974,23 @@ impl ShadowSession {
             }
         };
         // Search re-encodes the shadow at the root and leaves. Preserve public
-        // usage flags as well as the request mask; never patch mid-chain Action RPCs.
-        if !self.counters.is_empty()
-            && (matches!(req.request, Some(pb::request::Request::Action(_)))
-                || (state.phase == pb::PhaseType::Roll as i32
-                    && matches!(req.request, Some(pb::request::Request::RerollDice(_)))))
-        {
+        // usage flags as well as the request mask across RPC types.
+        if !self.counters.is_empty() {
+            let is_select = matches!(
+                req.request.as_ref(),
+                Some(pb::request::Request::SelectCard(_) | pb::request::Request::SelectOption(_))
+            );
+            let pre_mask = view.shadow_mask_bits;
             let mut candidate = chosen_shadow;
             if self.counters.project(&mut candidate, state, |id, var| {
                 self.tracked_entity_vars(id)
                     .is_some_and(|vars| vars.iter().any(|&(k, _)| k == var))
-            }) && candidate.legal_action_bits(&REGISTRY_V2) == view.mask_bits
-            {
-                chosen_shadow = candidate;
-                view.shadow_mask_bits = view.mask_bits;
+            }) {
+                let post_mask = candidate.legal_action_bits(&REGISTRY_V2);
+                if post_mask == view.mask_bits || (is_select && post_mask == pre_mask) {
+                    chosen_shadow = candidate;
+                    view.shadow_mask_bits = post_mask;
+                }
             }
         }
         view.shadow_game = Some(chosen_shadow);

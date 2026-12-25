@@ -4106,7 +4106,7 @@ impl<'a> EngineCtx<'a> {
     }
     pub fn e_add_cost(&mut self, kind: DiceKind, n: u8) {
         if let CurrentEvent::ModifyAction(a) = &mut self.event {
-            a.cost.add(kind, n);
+            a.add_cost(kind, n);
         }
     }
     pub fn e_fix_dice(&mut self, kind: DiceKind, count: u8) {

@@ -1029,3 +1029,43 @@ fn wave_b1_quick_knit_splendor_candace_and_untagged_ushi_reducer() {
     send(&mut c_ushi, &st, vec![zero_hit]);
     assert_eq!(c_ushi.values.get(&(45, VAR_USAGE)).copied(), Some(0));
 }
+
+#[test]
+fn wave_b5_vanarana_absorbed_matches_upstream_sort_order() {
+    // 1. Non-Omni before Omni: [8, 1] -> d1 = 1, d2 = 8.
+    assert_eq!(absorbed(&[8, 1], &[]), Some(vec![1, 8]));
+    // 2. Higher frequency first (using frequency from `before`), non-Omni before Omni.
+    assert_eq!(
+        absorbed(&[8, 8, 8, 3, 2, 2], &[8, 8, 8, 3]),
+        Some(vec![2, 2])
+    );
+    assert_eq!(absorbed(&[1, 3, 3, 4], &[1, 4]), Some(vec![3, 3]));
+    assert_eq!(absorbed(&[1, 3, 3, 4], &[3, 1]), Some(vec![3, 4]));
+    // 3. Anemo (5) has diceIndex = Omni + 1 = 9, so Geo (6) and Dendro (7) precede Anemo (5).
+    assert_eq!(absorbed(&[5, 6, 7], &[7]), Some(vec![6, 5]));
+    assert_eq!(absorbed(&[5, 6, 8], &[8]), Some(vec![6, 5]));
+    assert_eq!(absorbed(&[5, 8], &[]), Some(vec![5, 8]));
+
+    // End-to-end Counters::observe for Vanarana (321011) with before=[8, 1] -> after=[].
+    let mut st = board();
+    st.player[0].dice = vec![8, 1];
+    st.player[0].support.push(entity(90, STORED_DICE));
+    let mut c = Counters::default();
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::ResetDice(pb::ResetDiceEm {
+                who: 0,
+                dice: vec![],
+                reason: pb::ResetDiceReason::Absorb as i32,
+                ..Default::default()
+            }),
+            skill(90, STORED_DICE, 0, "onEndPhase"),
+        ],
+    );
+    let v_d1 = REG.find_var_id("d1").unwrap();
+    let v_d2 = REG.find_var_id("d2").unwrap();
+    assert_eq!(c.values.get(&(90, v_d1)).copied(), Some(1));
+    assert_eq!(c.values.get(&(90, v_d2)).copied(), Some(8));
+}

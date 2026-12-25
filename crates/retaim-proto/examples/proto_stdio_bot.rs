@@ -122,12 +122,35 @@ fn conductive_counts(arr: Option<&Value>) -> Vec<i64> {
         .unwrap_or_default()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VarCheckMode {
+    VisibleOnly,
+    HiddenScoped { is_me: bool },
+}
+
+/// Minimal info-theoretic allowlist of opponent entity variables whose true value
+/// depends on hidden opponent state never transmitted on the protobuf wire.
+fn is_info_theoretically_hidden_opp_var(def_id: u32, var_name: &str) -> bool {
+    match def_id {
+        // Vanarana: stored opponent dice faces are hidden on the wire.
+        321011 => matches!(var_name, "d1" | "d2"),
+        // DeepDevourersDomain: depends on hidden opponent tuned card costs when `definition_id == 0`.
+        122041 => matches!(
+            var_name,
+            "card0Cost" | "card1Cost" | "totalMaxCost" | "totalMaxCostCount" | "extraMaxHealth"
+        ),
+        // TheReturn (300012): depends on hidden opponent discarded card IDs when `definition_id == 0`.
+        300012 => matches!(var_name, "card0Id" | "card1Id" | "card2Id"),
+        _ => false,
+    }
+}
+
 fn compare_entity_list_vars(
     errs: &mut Vec<String>,
     label: &str,
     shadow_arr: Option<&Value>,
     truth_arr: Option<&Value>,
-    check_visible_only: bool,
+    mode: VarCheckMode,
 ) {
     let Some(s_xs) = shadow_arr.and_then(Value::as_array) else {
         return;
@@ -152,28 +175,63 @@ fn compare_entity_list_vars(
         }
         let s_vars = se.get("vars").and_then(Value::as_object);
         let t_vars = te.get("vars").and_then(Value::as_object);
-        if !check_visible_only {
-            if s_vars != t_vars {
-                errs.push(format!(
-                    "{label}[{i}](def={sd}).vars: shadow={s_vars:?} truth={t_vars:?}"
-                ));
+        match mode {
+            VarCheckMode::VisibleOnly => {
+                // Check wire-observable visible_var only.
+                let Some(eidx) = REGISTRY_V2.find_entity(sd as u32) else {
+                    continue;
+                };
+                let ed = &REGISTRY_V2.entities[eidx as usize];
+                if ed.visible_var != u8::MAX
+                    && let Some(&vname) = REGISTRY_V2.var_names.get(ed.visible_var as usize)
+                {
+                    let sv = s_vars.and_then(|m| m.get(vname));
+                    let tv = t_vars.and_then(|m| m.get(vname));
+                    if sv != tv {
+                        errs.push(format!(
+                            "{label}[{i}](def={sd}).vars.{vname}: shadow={sv:?} truth={tv:?}"
+                        ));
+                    }
+                }
             }
-            continue;
-        }
-        // Check wire-observable visible_var (plus usagePerRound/hintIcon/effect/etc. only when present in registry)
-        let Some(eidx) = REGISTRY_V2.find_entity(sd as u32) else {
-            continue;
-        };
-        let ed = &REGISTRY_V2.entities[eidx as usize];
-        if ed.visible_var != u8::MAX
-            && let Some(&vname) = REGISTRY_V2.var_names.get(ed.visible_var as usize)
-        {
-            let sv = s_vars.and_then(|m| m.get(vname));
-            let tv = t_vars.and_then(|m| m.get(vname));
-            if sv != tv {
-                errs.push(format!(
-                    "{label}[{i}](def={sd}).vars.{vname}: shadow={sv:?} truth={tv:?}"
-                ));
+            VarCheckMode::HiddenScoped { is_me } => {
+                if is_me {
+                    if s_vars != t_vars {
+                        errs.push(format!(
+                            "hidden_var[me]: {label}[{i}](def={sd}).vars shadow={s_vars:?} truth={t_vars:?}"
+                        ));
+                    }
+                } else {
+                    // Check every opponent var EXCEPT the minimal info-theoretically hidden allowlist.
+                    let mut keys: Vec<&str> = Vec::new();
+                    if let Some(m) = s_vars {
+                        for k in m.keys() {
+                            if !keys.contains(&k.as_str()) {
+                                keys.push(k.as_str());
+                            }
+                        }
+                    }
+                    if let Some(m) = t_vars {
+                        for k in m.keys() {
+                            if !keys.contains(&k.as_str()) {
+                                keys.push(k.as_str());
+                            }
+                        }
+                    }
+                    keys.sort_unstable();
+                    for vname in keys {
+                        if is_info_theoretically_hidden_opp_var(sd as u32, vname) {
+                            continue;
+                        }
+                        let sv = s_vars.and_then(|m| m.get(vname));
+                        let tv = t_vars.and_then(|m| m.get(vname));
+                        if sv != tv {
+                            errs.push(format!(
+                                "hidden_var[opp]: {label}[{i}](def={sd}).vars.{vname} shadow={sv:?} truth={tv:?}"
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -186,6 +244,7 @@ fn compare_observable_canonical(
     req: &pb::Request,
     shadow_mask: u128,
     pb_mask: u128,
+    verify_hidden_vars: bool,
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for key in ["phase", "round", "current_turn", "winner"] {
@@ -336,23 +395,33 @@ fn compare_observable_canonical(
                             ));
                         }
                     }
+                    let var_mode = if verify_hidden_vars {
+                        VarCheckMode::HiddenScoped { is_me }
+                    } else {
+                        VarCheckMode::VisibleOnly
+                    };
                     compare_entity_list_vars(
                         &mut errs,
                         &format!("{tag}.chars[{ci}].entities"),
                         sc.get("entities"),
                         tc.get("entities"),
-                        true,
+                        var_mode,
                     );
                 }
             }
 
+            let var_mode = if verify_hidden_vars {
+                VarCheckMode::HiddenScoped { is_me }
+            } else {
+                VarCheckMode::VisibleOnly
+            };
             for area in ["summons", "supports", "combat_statuses"] {
                 compare_entity_list_vars(
                     &mut errs,
                     &format!("{tag}.{area}"),
                     sp.get(area),
                     tp.get(area),
-                    true,
+                    var_mode,
                 );
             }
 
@@ -430,6 +499,7 @@ fn compare_observable_canonical(
 fn main() {
     let mut cli_policy = BotPolicy::Greedy;
     let mut cli_seed: u64 = 0x5EED_CAFE_1234_5678;
+    let mut cli_verify_hidden_vars = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1usize;
     while i < args.len() {
@@ -447,6 +517,10 @@ fn main() {
                 }
                 i += 2;
             }
+            "--verify-hidden-vars" => {
+                cli_verify_hidden_vars = true;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
@@ -457,6 +531,7 @@ fn main() {
 
     let mut my_who: usize = 0;
     let mut policy = cli_policy;
+    let mut verify_hidden_vars = cli_verify_hidden_vars;
     let mut rng_state = cli_seed;
     let mut session = ShadowSession::new(0, None);
     let mut last_state: Option<pb::State> = None;
@@ -484,6 +559,10 @@ fn main() {
                     Some("greedy") => BotPolicy::Greedy,
                     _ => cli_policy,
                 };
+                verify_hidden_vars = msg
+                    .get("verify_hidden_vars")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(cli_verify_hidden_vars);
                 if let Some(s) = msg.get("seed").and_then(Value::as_u64) {
                     rng_state = s ^ ((my_who as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                 }
@@ -540,6 +619,7 @@ fn main() {
                             &req,
                             view.shadow_mask_bits,
                             view.mask_bits,
+                            verify_hidden_vars,
                         ));
                         // Verify effective_skill_cost_delta (`ACTIVE_SKILLS::row[20]`) parity vs wire `pb::ActionRequest`.
                         if let Some(pb::request::Request::Action(act_req)) = req.request.as_ref()

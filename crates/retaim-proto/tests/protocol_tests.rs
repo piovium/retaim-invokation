@@ -8864,10 +8864,11 @@ fn wave_b1_roll_phase_reroll_projects_vanarana_321011_and_action_reroll_skips() 
         .shadow_game
         .expect("roll shadow");
     let van_roll = &g_roll.state.players[0].supports.as_slice()[0];
-    assert_eq!(van_roll.vars[d1_slot], pb::DiceType::Pyro as i32);
-    assert_eq!(van_roll.vars[d2_slot], pb::DiceType::Hydro as i32);
+    // Upstream `absorbDice("seq", 2)` sorts by `(is_omni, -freq, diceIndex)`, so Hydro (2) < Pyro (3).
+    assert_eq!(van_roll.vars[d1_slot], pb::DiceType::Hydro as i32);
+    assert_eq!(van_roll.vars[d2_slot], pb::DiceType::Pyro as i32);
 
-    // 2. Action-phase mid-chain RerollDice MUST NOT project counters.
+    // 2. Wave B5 projects counters across all RPC types (incl. Action-phase RerollDice) when mask holds.
     let mut st_act = st_roll.clone();
     st_act.phase = pb::PhaseType::Action as i32;
     let g_act = session
@@ -8875,8 +8876,8 @@ fn wave_b1_roll_phase_reroll_projects_vanarana_321011_and_action_reroll_skips() 
         .shadow_game
         .expect("action reroll shadow");
     let van_act = &g_act.state.players[0].supports.as_slice()[0];
-    assert_eq!(van_act.vars[d1_slot], 0);
-    assert_eq!(van_act.vars[d2_slot], 0);
+    assert_eq!(van_act.vars[d1_slot], pb::DiceType::Hydro as i32);
+    assert_eq!(van_act.vars[d2_slot], pb::DiceType::Pyro as i32);
 }
 
 #[test]
@@ -9014,4 +9015,279 @@ fn wave_b1_equip_overridden_clears_entity_ledger_per_round_vars() {
             "ambiguous EquipOverridden must not wipe entity {eid}"
         );
     }
+}
+
+#[test]
+fn wave_b5_prepare_decision_projects_counters_on_choose_active_and_select_card() {
+    use retaim_core::REGISTRY_V2 as REG;
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 2;
+    st.current_turn = 0;
+    // Give p0 PledgeOfUnity (330016) with hidden usagePerRound (initial 3, decremented to 2 via hostile reaction hit).
+    st.player[0].combat_status.push(pb::EntityState {
+        id: 901,
+        definition_id: 330016,
+        has_usage_per_round: true,
+        ..Default::default()
+    });
+    let target_id = st.player[1].character[0].id;
+    let src_id = st.player[0].character[0].id;
+    let mut sess = ShadowSession::new(0, None);
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Pyro as i32,
+                    source_id: src_id,
+                    source_definition_id: 1301,
+                    value: 2,
+                    target_id,
+                    target_definition_id: st.player[1].character[0].definition_id,
+                    is_skill_main_damage: true,
+                    reaction_type: pb::ReactionType::Melt as i32,
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+    let idx_330016 = REG.find_entity(330016).unwrap();
+    let v_upr = REG.find_var_id("usagePerRound").unwrap();
+    let upr_slot = REG.entities[idx_330016 as usize]
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == v_upr)
+        .expect("usagePerRound var slot");
+
+    // 1. ChooseActive RPC must receive projected hidden counter.
+    let mut ca_st = st.clone();
+    ca_st.player[0].character[0].health = 0;
+    ca_st.player[0].character[0].defeated = true;
+    let ca_req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![ca_st.player[0].character[1].id],
+            },
+        )),
+    };
+    let ca_view = sess.prepare_decision(&ca_st, &ca_req);
+    let ca_game = ca_view.shadow_game.expect("choose_active shadow");
+    let ca_cs = ca_game.state.players[0]
+        .combat_statuses
+        .iter()
+        .find(|e| e.def_idx == idx_330016)
+        .expect("330016 present on ChooseActive");
+    assert_eq!(ca_cs.vars[upr_slot], 2);
+    assert_eq!(ca_view.shadow_mask_bits, ca_view.mask_bits);
+
+    // 2. SelectCard RPC must receive projected hidden counter and preserve pre-project shadow mask.
+    let sc_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![],
+        })),
+    };
+    let sc_view = sess.prepare_decision(&st, &sc_req);
+    let sc_game = sc_view.shadow_game.expect("select_card shadow");
+    let sc_cs = sc_game.state.players[0]
+        .combat_statuses
+        .iter()
+        .find(|e| e.def_idx == idx_330016)
+        .expect("330016 present on SelectCard");
+    assert_eq!(sc_cs.vars[upr_slot], 2);
+}
+
+#[test]
+fn wave_b5_event_boundary_splits_same_target_phase_damage_log_only_on_extra_event() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    let target_id = st.player[1].character[0].id;
+    let target_def = st.player[1].character[0].definition_id;
+    let src_id = st.player[0].character[0].id;
+    let two_hits = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                    pb::ModifyEntityVarEm {
+                        entity_id: target_id,
+                        entity_definition_id: target_def,
+                        variable_name: "alive".into(),
+                        old_value: 1,
+                        variable_value: 0,
+                        direction: pb::ModifyDirection::Decrease as i32,
+                    },
+                )),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Anemo as i32,
+                    source_id: src_id,
+                    source_definition_id: 115161,
+                    value: 2,
+                    target_id,
+                    target_definition_id: target_def,
+                    cause_defeated: false,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Anemo as i32,
+                    source_id: src_id,
+                    source_definition_id: 115161,
+                    value: 1,
+                    target_id,
+                    target_definition_id: target_def,
+                    cause_defeated: true,
+                    ..Default::default()
+                })),
+            },
+        ],
+    };
+    let on_dmg_pair = |sess: &mut ShadowSession| {
+        for is_close in [false, true] {
+            sess.observe_notification(
+                &pb::Notification {
+                    state: Some(st.clone()),
+                    mutation: vec![pb::ExposedMutation {
+                        mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                            pb::HandleEventEm {
+                                event_name: "onDamageOrHeal".into(),
+                                is_close,
+                            },
+                        )),
+                    }],
+                },
+                1,
+            );
+        }
+    };
+    let ca_req = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![st.player[1].character[1].id, st.player[1].character[2].id],
+            },
+        )),
+    };
+
+    // Case A: two onDamageOrHeal events -> upstream shares a mutable `DamageRecordDraft`
+    // across `:eventBoundary()` (`event_batch.ts:173-231`, `context.rs:2151-2166`), so both
+    // entries carry the merged payload and differ only in boundary-scoped `cause_defeated`.
+    let mut sess_a = ShadowSession::new(1, None);
+    sess_a.observe_notification(&two_hits, 1);
+    on_dmg_pair(&mut sess_a);
+    on_dmg_pair(&mut sess_a);
+    let view_a = sess_a.prepare_decision(&st, &ca_req);
+    let log_a = view_a.shadow_game.unwrap().state.players[1].phase_damage_log;
+    let slice_a = log_a.as_slice();
+    assert_eq!(slice_a.len(), 2);
+    for entry in slice_a {
+        assert_eq!(entry.total_value, 3);
+        assert_eq!(entry.hits.len(), 2);
+        assert_eq!(entry.dmg_types_mask, 1u16 << (pb::DamageType::Anemo as u8));
+    }
+    assert_eq!(
+        slice_a[0].flags & 1,
+        0,
+        "pre-boundary entry must not be cause_defeated"
+    );
+    assert_eq!(
+        slice_a[1].flags & 1,
+        1,
+        "post-boundary entry must keep cause_defeated"
+    );
+
+    // Case B: single onDamageOrHeal event -> remains 1 merged entry (no false split).
+    let mut sess_b = ShadowSession::new(1, None);
+    sess_b.observe_notification(&two_hits, 1);
+    on_dmg_pair(&mut sess_b);
+    let view_b = sess_b.prepare_decision(&st, &ca_req);
+    let log_b = view_b.shadow_game.unwrap().state.players[1].phase_damage_log;
+    let slice_b = log_b.as_slice();
+    assert_eq!(slice_b.len(), 1);
+    assert_eq!(slice_b[0].total_value, 3);
+    assert_eq!(slice_b[0].hits.len(), 2);
+    assert_eq!(slice_b[0].flags & 1, 1);
+
+    // Case C: [Heal(A), Damage(A)] + 3x onDamageOrHeal -> heal never triggers merge/split.
+    let heal_then_dmg = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Heal as i32,
+                    source_id: src_id,
+                    value: 1,
+                    target_id,
+                    target_definition_id: target_def,
+                    ..Default::default()
+                })),
+            },
+            pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Anemo as i32,
+                    source_id: src_id,
+                    value: 2,
+                    target_id,
+                    target_definition_id: target_def,
+                    ..Default::default()
+                })),
+            },
+        ],
+    };
+    let mut sess_c = ShadowSession::new(1, None);
+    sess_c.observe_notification(&heal_then_dmg, 1);
+    on_dmg_pair(&mut sess_c);
+    on_dmg_pair(&mut sess_c);
+    on_dmg_pair(&mut sess_c);
+    let log_c = sess_c
+        .prepare_decision(&st, &ca_req)
+        .shadow_game
+        .unwrap()
+        .state
+        .players[1]
+        .phase_damage_log;
+    assert_eq!(log_c.as_slice().len(), 1, "heal+damage must not duplicate");
+    assert_eq!(log_c.as_slice()[0].total_value, 2);
+
+    // Case D: stale non-boundary merge cleared by a fresh single-hit notification.
+    let single_hit = pb::Notification {
+        state: Some(st.clone()),
+        mutation: vec![pb::ExposedMutation {
+            mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                damage_type: pb::DamageType::Hydro as i32,
+                source_id: src_id,
+                value: 1,
+                target_id,
+                target_definition_id: target_def,
+                ..Default::default()
+            })),
+        }],
+    };
+    let mut sess_d = ShadowSession::new(1, None);
+    sess_d.observe_notification(&two_hits, 1);
+    on_dmg_pair(&mut sess_d);
+    sess_d.observe_notification(&single_hit, 1);
+    on_dmg_pair(&mut sess_d);
+    on_dmg_pair(&mut sess_d);
+    let log_d = sess_d
+        .prepare_decision(&st, &ca_req)
+        .shadow_game
+        .unwrap()
+        .state
+        .players[1]
+        .phase_damage_log;
+    assert_eq!(
+        log_d.as_slice().len(),
+        2,
+        "stale split must be cleared by new damage notification"
+    );
+    assert_eq!(log_d.as_slice()[0].total_value, 3);
+    assert_eq!(log_d.as_slice()[1].total_value, 1);
 }
