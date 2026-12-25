@@ -148,11 +148,7 @@ pub fn rl_index_to_pb_response(
 
 /// Extract concrete 1-based `sub_target` slot (`1..=4`) from a protobuf action
 /// (`targets[1]` for `PlayCard` with `>= 2` targets; `target_ids[0]` for `UseSkill`).
-pub(crate) fn pb_action_sub_target(
-    pm: &pb::PlayerState,
-    po: &pb::PlayerState,
-    a: &pb::Action,
-) -> u8 {
+pub fn pb_action_sub_target(pm: &pb::PlayerState, po: &pb::PlayerState, a: &pb::Action) -> u8 {
     match a.action.as_ref() {
         Some(pb::action::Action::PlayCard(pc)) if pc.target_ids.len() >= 2 => {
             pb_target_slot(pm, po, pc.target_ids[1]) as u8

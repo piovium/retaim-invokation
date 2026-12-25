@@ -8,7 +8,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 ---
 
-## Architecture (v2 GTS-Compiled Micro-Kernel + RetaimNet v6.0 / v7.0 RL)
+## Architecture (v2 GTS-Compiled Micro-Kernel + RetaimNet v6.0 / v7.0 / v9.0 RL)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -27,7 +27,7 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 ┌────────────────────────────────────┐   ┌─────────────────────────────────────┐
 │  crates/retaim-ai + retaim-search  │   │  crates/retaim-proto (prost + SSE)  │
 │  + retaim-infer-metal (Burn 0.22)  │◄─►│  · /api/rooms Guest HTTP + SSE      │
-│  · RetaimNet v6.0 / v7.0 Inference │   │  · ShadowSession Delta GameV2       │
+│  · RetaimNet v6.0 / v7.0 / v9.0    │   │  · ShadowSession Delta GameV2       │
 │    (native Metal / AMX / CUDA)     │   │  · RoomCleanupHandle + gameLog      │
 │  · Gumbel SO-ISMCTS + 9-ply Lethal │   │  · Guaranteed-Legal 6-RPC Bridge    │
 │  · Dynamic-Slot KOTH & Arena       │   │  · Layer 4 & 4.5 Live Wire E2E      │
@@ -38,16 +38,16 @@ High-performance **Rust + AOT-Compiled GTS** game engine and reinforcement learn
 
 | Crate / Dir | Role |
 | --- | --- |
-| `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts` + `analyze_semantics.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks, `static_sem.bin`, `gts_bus.bin`) directly from the pinned `vendor/genius-invokation` submodule |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 8 verified TOML deck pools (`decks/*.toml`, **23,692 decks total**) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2436`, `GLOBAL_FEAT_DIM = 132`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM [8192, 64]`, dedicated Technique slot `121`), Alpha-Beta search |
+| `ts/src/compiler/` | Real-AST GamingTS (`.gts`) → Rust AOT compiler (`export_gts_ir.ts` → `emit_registry.ts` + `emit_hooks.ts` + `analyze_semantics.ts`) emitting `crates/retaim-core/src/v2/generated/` (static tables, 391 compiled `$` queries, 807 filters, 2,266 sharded hooks, `static_sem{_v9}.bin`, `gts_bus{_v9}.bin`, `gts_ir_tokens.bin`) directly from the pinned `vendor/genius-invokation` submodule |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`Copy` `GameV2` / `GameStateV2`, zero heap allocations in RL step/legal loops, `clone_into` active-prefix search cloning), `REGISTRY_V2` (157 chars / 1,220 entities / 3,520 skills / 12 extensions), native 68-char share-code codec (`share_code`), 8 verified TOML deck pools (`decks/*.toml`, **23,692 decks total**) + Synergy-Aware General Deck Generator, L1d-resident (≤ 21 KiB) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2448`, `GLOBAL_FEAT_DIM = 144`, `ACTION_SPACE_SIZE = 122`, `MAX_LEGAL_ACTIONS = 80`, `CHAR_EQUIP_SLOTS = 24`, `DENSE_VOCAB_SIZE = 5400`, GPU-only append-only `VOCAB_SIZE = 8192` + `STATIC_SEM_V3 [8192, 64]`, dedicated Technique slot `121`), Alpha-Beta search |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP/SSE/Base64-Protobuf live server client, `RoomCleanupHandle` auto-cleanup on idle disconnect, `fetch_game_log`, stateful `ShadowSession` delta reconstructor (`src/session.rs`, 0.0 ULP train-serve parity), and `proto_stdio_bot` for Layer 4 / 4.5 E2E |
 | `crates/retaim-env` | Zero-`burn` shared pure-Rust RL environment (`RustBatchEnv` with L1d-stack BF16 packing into caller-owned pinned slices), deck pool resolver, and exact alternating-turn GAE / `z_targets` / KataGo EOR / HL-Gauss 31-bin target math reused verbatim by both `retaim-ai` and `retaim-py` |
 | `crates/retaim-py` | Optional standalone PyO3 (`abi3-py311`) zero-copy bridge (excluded from root Cargo workspace so core CI and 6-target releases stay 100% pure Rust / zero Python; depends on `retaim-search` + `retaim-env`, zero Burn/Proto) exposing GIL-free `PyBatchEnv`, `PyBatchBlindSearch`, `SearchIoPtrs`/`SearchStepOutPtrs`/`StepBufPtrs`, `compute_gae_eor_hl_targets_ptrs`, share-code/legality helpers (`decode_share_code_chars`, `decode_share_code_full`, `encode_share_code_strict`, `legal_cards_for_team`), and static LUTs (`dense_to_vocab`, `static_sem`, `gts_bus_tables`, `hl_bin_centers`, `upstream_info`) to `train/` |
-| `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, `RetaimNet` v6.0 + `model_v7.py` `v7_locked`, `AdamW` / `Muon` / `SlicedMuon` / `SlicedSOAP`, `pfsp.py`, `eval.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `scripts/{blind_exit_v8,conquest,deck_forge,dr_exit_v7,distill_v7_mini,tier_c_bakeoff,probe_conquest_nash,probe_mps_prior}.py` incl. `conquest.py` `--field-regret`/`--eb-shrink-k` & `deck_forge.py` `build` mode), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
+| `train/` | Optional `uv` + `maturin` **PyTorch 2.9+ Blackwell (`sm_120`) RL trainer** (`cu128`, `torch.compile`, CUDA Graphs, SDPA/`FlexAttention`, `RetaimNet` v6.0 + `model_v7.py` + `model_v9.py` `v9-Base`/`v9-Deep`, `AdamW` / `Muon` / `SlicedMuon` / `SlicedSOAP`, `pfsp.py`, `eval.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `scripts/{forge_v9,fast_val_v9,rebake_gts_ir,blind_exit_v8,conquest,deck_forge,dr_exit_v7,distill_v7_mini,tier_c_bakeoff,probe_conquest_nash,probe_mps_prior}.py` incl. `conquest.py` `--field-regret`/`--eb-shrink-k` & `deck_forge.py` `build` mode), exporting FP32 `.safetensors` with fail-closed `__metadata__` verified by `retaim-ai verify-parity` (`< 1e-4`) |
 | `crates/retaim-build-info` | Pure-Rust non-const build provenance crate (`git_sha`, `build_utc`) |
 | `crates/retaim-search` | Zero-Burn, zero-Proto search crate: `SearchEvaluator`, `generated_cli` (SSOT from `schema/model_spec.toml`), empirical `opp_card_prior.rs` (`OT Tech-Swap` + EB shrinkage + `RETAIM_LIVE_META_OVERLAY` 60s mtime hot-reload), `U(1)×Z_2` `mps_prior.rs` (weapon-type legality filter), `MatchEvalCache`, `SearchExitTarget`, `find_forced_lethal_line`, `BeliefSearchConfig::{disable_def_guard, max_lethal_depth}`, Gumbel Sequential Halving + `SemanticMoveKey` SO-ISMCTS + blind Bayesian determinization + `depth=3` opp-lethal guard + **9-ply (`depth 1..=9`) Dynamic POR+CDCL lethal DFS** |
-| `crates/retaim-infer-metal` | Native Apple Silicon Metal inference engine (zero Burn dispatch overhead, FP16 weights/arena, auto-dispatching `v6` and `v7` `MetalRetaimV7` with universal `r0_cache`) |
-| `crates/retaim-ai` | Pure-inference Burn 0.22 + CubeCL + native Metal **`RetaimNet` v6.0 & v7.0** (`model.rs`, `model_v7.rs`, `SafetensorsStore` + `PyTorchToBurnAdapter`, `verify-parity` CLI, `--precision`, `--native-metal`, startup warmup), pure-Rust `SerializedLog -> GameV2` hydrator powering **`analyze`, `puzzle-mine`, and `eval-replays`** (`replay.rs`), paired-mirror `arena`, **immutable single-weight dynamic-slot `koth`** (Option B-Lite: `--max-rooms`, `--caps-file`, cross-process cap-4 blind-box `blind_box_seats.{lock,json}`, `koth_pid_<pid>.{lock,json}`), and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
+| `crates/retaim-infer-metal` | Native Apple Silicon Metal inference engine (zero Burn dispatch overhead, FP16 weights/arena, auto-dispatching `v6`, `v7` `MetalRetaimV7`, and `v9` `MetalRetaimV9` with universal `r0_cache`) |
+| `crates/retaim-ai` | Pure-inference Burn 0.22 + CubeCL + native Metal **`RetaimNet` v6.0, v7.0 & v9.0** (`model.rs`, `model_v7.rs`, `model_v9.rs`, `SafetensorsStore` + `PyTorchToBurnAdapter`, `verify-parity` CLI, `--precision`, `--native-metal`, startup warmup), pure-Rust `SerializedLog -> GameV2` hydrator powering **`analyze`, `puzzle-mine`, and `eval-replays`** (`replay.rs`), paired-mirror `arena`, **immutable single-weight dynamic-slot `koth`** (Option B-Lite: `--max-rooms`, `--caps-file`, cross-process cap-4 blind-box `blind_box_seats.{lock,json}`, `koth_pid_<pid>.{lock,json}`), and automatic live-match logging (`runs/matches/*.json` + `*.think.jsonl`) |
 | `crates/retaim-bench` | Core engine rollout (1T / Rayon, raw / encoded) & `Search(d=2)` throughput benchmark |
 | `crates/retaim-diff` | Multi-layer Zero-Diff Parity Harness against live `@gi-tcg/core` + `@gi-tcg/data` (`v2-upstream` 190 Vitest trace replayer & `v2-fuzz` zero-sync live oracle fuzzer) |
 | `crates/xtask` | Automated repo workflow (`verify` incl. `check-spdx` & `codegen --check`, `codegen`, `ladder` Bradley-Terry, `ingest-live`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync`) driven by `schema/model_spec.toml` |
@@ -117,40 +117,41 @@ cargo run --release -p retaim-bench -- 400
 ```
 
 ### 2. Apple Silicon (M4 Mac — Metal/AMX Inference, Eval, Bot & Multi-Room KOTH)
+> [!IMPORTANT]
+> **Schema Compatibility (`v9.0` vs `v7.0` / `v6.0`)**: Current `main` uses the **`v9.0` schema (`dims=2448`, `GLOBAL_FEAT_DIM=144`)** and fails closed on `2436`-dim checkpoints. To serve **`weights/v7.0-gi7.3-bw-d384-l6-final-1317m`** or `v6.0`, use the prebuilt [`v8.9-koth-live`](https://github.com/piovium/retaim-invokation/releases/tag/v8.9-koth-live) (`832ccd1`) binaries or `git checkout v8.9-koth-live`.
+
 Training runs exclusively in `train/` (PyTorch CUDA). `retaim-ai` handles inference, search, evaluation, arena benchmarking, and live KOTH serving:
 ```bash
 # Evaluate raw policy + Gumbel SO-ISMCTS (8 determinized worlds x 32 sims = 256 sims)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features metal -- eval \
-  --checkpoint checkpoints/pt_bw_d384_l6_v7_final.ema.safetensors \
+  --checkpoint checkpoints/pt_bw_v9_deep_l8.ema.safetensors \
   --games 32 --search-worlds 8 --search-sims 32
 
 # Play live on genius-invokation/packages/server with low-latency AMX + Gumbel SO-ISMCTS (`--search-worlds` 1..=32)
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --no-default-features --features amx -- bot \
-  --server https://play.piovium.org --name "Retaim v7" \
-  --checkpoint checkpoints/pt_bw_d384_l6_v7_final.ema.safetensors --loop \
+  --server https://play.piovium.org --name "Retaim v9" \
+  --checkpoint checkpoints/pt_bw_v9_deep_l8.ema.safetensors --loop \
   --search-worlds 32 --search-sims 128 --search-max-actions 16
 
 # Immutable single-weight dynamic-slot King-of-the-Hill ("擂台") server: defends title on WIN (🔥N), auto-blinds & keeps on forfeit at streak >= 6 (global cap 4 across processes), supports --max-rooms / --caps-file
 RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
-  --no-default-features --features metal,native-metal -- koth --native-metal --slots 1..10 \
-  --checkpoint checkpoints/pt_bw_d384_l6_v7_final.ema.safetensors \
-  --tag v7-final --streak-blind-threshold 6 --max-blind-box-rooms 4 \
+  --no-default-features --features metal -- koth --native-metal --slots 1..10 \
+  --checkpoint checkpoints/pt_bw_v9_deep_l8.ema.safetensors \
+  --tag v9-deep --streak-blind-threshold 6 --max-blind-box-rooms 4 \
   --search-worlds 32 --search-sims 128 --search-max-actions 16
 ```
 
 ### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)
 ```bash
-# Provision isolated Python 3.12 + uv (via train/mise.toml) + compile `crates/retaim-py` + verify <1e-4 parity with Rust
+# Provision isolated Python 3.12 + uv (via train/mise.toml) + compile `crates/retaim-py` + verify <1e-4 parity with Rust (v6, v7 & v9)
 cd train && mise install && RUSTFLAGS="-C target-cpu=native" uv sync
-uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai
+uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai --arch v9 --layers 8
 
-# Train v6.0 Foundation (blackwell-v6, decks/universal_v6.toml 11,278 decks, WSD LR schedule)
-uv run python -m retaim_train.train --preset blackwell-v6 --optimizer adamw \
-  --attn efficient --compile default --lr-schedule wsd \
-  --decks decks/universal_v6.toml --mutate-ratio 0.15 \
-  --ent-coef-end 0.004 --rnad-eta-end 0.008 --save ../checkpoints/pt_bw_d384_l6_v6_s1
+# Train v9-Deep (blackwell-v9-deep, Arm B locked, WSD LR schedule)
+uv run python -m retaim_train.train --preset blackwell-v9-deep \
+  --target-updates 7630 --save ../checkpoints/pt_bw_v9_deep_l8
 
 # Or train a quick d=256 community run and export .safetensors
 uv run python -m retaim_train.train --preset blackwell --decks decks/community.toml \

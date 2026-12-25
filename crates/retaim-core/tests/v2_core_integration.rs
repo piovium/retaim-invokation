@@ -1471,3 +1471,290 @@ fn issue15_multi_rl_target_core_332010_332011_17092_3130031() {
     assert_eq!(sim_o.state.players[0].summons.as_slice()[1].vars[1], 1);
     let _ = PLAY_TARGETS_PER_CARD;
 }
+
+#[test]
+fn stage2a_seeded_action_sub_target_bijectivity_fuzz() {
+    use retaim_core::action::ACTION_SPACE_SIZE;
+    use retaim_core::deck_pool::DeckPool;
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{CardInst, CharEntityInst, SummonInst, WaitingV2};
+    use retaim_core::v2::types::Uid;
+    use std::collections::HashSet;
+
+    let reg = &REGISTRY_V2;
+    let pool = DeckPool::builtin_meta();
+    let mut multi_target_states = 0usize;
+    let mut rng_state = 0x5eed_cafe_1234_5678u64;
+    let mut next_u64 = || {
+        rng_state = rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        rng_state
+    };
+
+    type PostSig = (
+        [u16; 3],
+        [i16; 3],
+        [Vec<u16>; 3],
+        Vec<(u16, [i32; 4])>,
+        [i16; 3],
+        u16,
+    );
+    let post_sig = |g: &GameV2, actor: u8| -> PostSig {
+        let p = &g.state.players[actor as usize];
+        let o = &g.state.players[(actor ^ 1) as usize];
+        let char_uids = [
+            p.characters[0].uid.0,
+            p.characters[1].uid.0,
+            p.characters[2].uid.0,
+        ];
+        let char_hps = [
+            p.characters[0].hp as i16,
+            p.characters[1].hp as i16,
+            p.characters[2].hp as i16,
+        ];
+        let char_ents = [
+            p.characters[0]
+                .entities
+                .iter()
+                .map(|e| e.def_idx)
+                .collect::<Vec<_>>(),
+            p.characters[1]
+                .entities
+                .iter()
+                .map(|e| e.def_idx)
+                .collect::<Vec<_>>(),
+            p.characters[2]
+                .entities
+                .iter()
+                .map(|e| e.def_idx)
+                .collect::<Vec<_>>(),
+        ];
+        let summons = p
+            .summons
+            .as_slice()
+            .iter()
+            .map(|s| (s.def_idx, [s.vars[0], s.vars[1], s.vars[2], s.vars[3]]))
+            .collect::<Vec<_>>();
+        let opp_hps = [
+            o.characters[0].hp as i16,
+            o.characters[1].hp as i16,
+            o.characters[2].hp as i16,
+        ];
+        (
+            char_uids,
+            char_hps,
+            char_ents,
+            summons,
+            opp_hps,
+            p.active_char_uid.0,
+        )
+    };
+
+    let check_multi_target_bijectivity =
+        |g: &GameV2, strict_all_distinct: bool, count: &mut usize| {
+            let bits = g.legal_action_bits(reg);
+            let actor = g.state.current_actor().unwrap_or(0);
+            if !matches!(g.state.waiting, WaitingV2::Action { who } if who == actor) {
+                return;
+            }
+            let mut scan = bits;
+            while scan != 0 {
+                let rl_idx = scan.trailing_zeros() as usize;
+                scan &= scan - 1;
+                assert!(rl_idx < ACTION_SPACE_SIZE);
+                let mut subs = [0u8; 4];
+                let n_subs = g.legal_sub_targets_for_rl_action(reg, actor, rl_idx, &mut subs);
+                if n_subs >= 2 {
+                    *count += 1;
+                    let mut uniq = HashSet::new();
+                    let mut post_states = HashSet::new();
+                    for &st in &subs[..n_subs] {
+                        assert!(
+                            (1..=4).contains(&st),
+                            "sub_target {st} out of 1..=4 for rl={rl_idx}"
+                        );
+                        assert!(uniq.insert(st), "duplicate sub_target {st} for rl={rl_idx}");
+                        let mut probe = *g;
+                        let act = Action::from_index(rl_idx, false).expect("action");
+                        let _ = probe.step_rl_sub(reg, act, st);
+                        post_states.insert(post_sig(&probe, actor));
+                    }
+                    if strict_all_distinct {
+                        assert_eq!(
+                            post_states.len(),
+                            n_subs,
+                            "expected all {n_subs} sub_targets for rl={rl_idx} to yield distinct post-step states"
+                        );
+                    } else {
+                        assert!(
+                            post_states.len() >= 2,
+                            "expected >= 2 distinct post-step states for rl={rl_idx} (n_subs={n_subs})"
+                        );
+                    }
+                }
+            }
+        };
+
+    // 1. Seeded rollouts across meta.toml decks.
+    for g_idx in 0..8 {
+        let d0 = &pool.decks[g_idx % pool.decks.len()];
+        let d1 = &pool.decks[(g_idx + 3) % pool.decks.len()];
+        let mut g = GameV2::new_game(
+            reg,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            GameConfigV2::default(),
+            (g_idx as u32 + 1) * 97,
+        )
+        .expect("game");
+        for _ in 0..40 {
+            if g.state.is_terminal() {
+                break;
+            }
+            let bits = g.legal_action_bits(reg);
+            if bits == 0 {
+                break;
+            }
+            check_multi_target_bijectivity(&g, false, &mut multi_target_states);
+            let cnt = bits.count_ones() as usize;
+            let pick = (next_u64() as usize) % cnt;
+            let mut b = bits;
+            let mut chosen = b.trailing_zeros() as usize;
+            for _ in 0..pick {
+                b &= b - 1;
+                chosen = b.trailing_zeros() as usize;
+            }
+            if let Some(act) = Action::from_index(chosen, g.state.waiting.is_choose_active()) {
+                let _ = g.step_rl_sub(reg, act, 0);
+            }
+        }
+    }
+
+    // 2. Explicit MULTI_RL_TARGET fixtures: 17092 (Kinich), 332010 (Master of Weaponry),
+    //    332011 (Divine Relic), and 3130031 (Koholasaurus with distinct summons).
+    let master_wpn = reg.find_entity(332010).expect("332010");
+    let sword = reg.find_entity(311201).expect("311201");
+    let divine_relic = reg.find_entity(332011).expect("332011");
+    let bandana = reg.find_entity(312002).expect("312002");
+    let kohola = reg.find_entity(313003).expect("313003");
+    let melody = reg.find_entity(112111).expect("112111");
+    let oz = reg.find_entity(114011).expect("114011");
+
+    let mut g_kin = start_action_game_v2([1709, 1301, 1401], [1101, 1201, 1501], 301);
+    fill_omni(&mut g_kin, 0, 8);
+    let before = multi_target_states;
+    check_multi_target_bijectivity(&g_kin, true, &mut multi_target_states);
+    assert!(
+        multi_target_states > before,
+        "17092 fixture must trigger multi-target"
+    );
+
+    let mut g_wpn = start_action_game_v2([1103, 1202, 1303], [1101, 1201, 1501], 302);
+    fill_omni(&mut g_wpn, 0, 8);
+    g_wpn.state.next_uid = g_wpn.state.next_uid.max(800);
+    g_wpn.state.players[0].hands.clear();
+    g_wpn.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: master_wpn,
+        ..CardInst::default()
+    });
+    g_wpn.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(810),
+            def_idx: sword,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sword)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_wpn.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_wpn.state);
+    let before = multi_target_states;
+    check_multi_target_bijectivity(&g_wpn, true, &mut multi_target_states);
+    assert!(
+        multi_target_states > before,
+        "332010 fixture must trigger multi-target"
+    );
+
+    let mut g_art = start_action_game_v2([1103, 1202, 1101], [1101, 1201, 1501], 303);
+    fill_omni(&mut g_art, 0, 8);
+    g_art.state.next_uid = g_art.state.next_uid.max(800);
+    g_art.state.players[0].hands.clear();
+    g_art.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: divine_relic,
+        ..CardInst::default()
+    });
+    g_art.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(820),
+            def_idx: bandana,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(bandana)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_art.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_art.state);
+    let before = multi_target_states;
+    check_multi_target_bijectivity(&g_art, true, &mut multi_target_states);
+    assert!(
+        multi_target_states > before,
+        "332011 fixture must trigger multi-target"
+    );
+
+    let mut g_koh = start_action_game_v2([1103, 1202, 1101], [1101, 1201, 1501], 304);
+    fill_omni(&mut g_koh, 0, 8);
+    g_koh.state.next_uid = g_koh.state.next_uid.max(900);
+    g_koh.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(901),
+            def_idx: kohola,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(kohola)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_koh.state.players[0].summons.clear();
+    for (i, &sd) in [melody, oz].iter().enumerate() {
+        g_koh.state.players[0].summons.push(SummonInst {
+            uid: Uid(910 + i as u16),
+            def_idx: sd,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sd)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..SummonInst::default()
+        });
+    }
+    g_koh.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_koh.state);
+    let before = multi_target_states;
+    check_multi_target_bijectivity(&g_koh, true, &mut multi_target_states);
+    assert!(
+        multi_target_states > before,
+        "3130031 fixture must trigger multi-target"
+    );
+
+    assert!(
+        multi_target_states >= 4,
+        "expected >= 4 multi-target states exercised, got {multi_target_states}"
+    );
+}

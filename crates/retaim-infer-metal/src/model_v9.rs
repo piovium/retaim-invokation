@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // End-to-end native Apple Silicon Metal forward pass for `RetaimNetV9` (`v9.0-gts-core`):
-//   - Baked `GTS-IR-Net` semantics (`gts_sem.weight [V, 64]`, 0.000 ms GNN overhead).
+//   - Baked `GTS-IR-Net` semantics (optional; default OFF in Arm B / locked `v9-Deep`; 0.000 ms GNN overhead).
 //   - Baked FP32 radial soft-cap on `id_emb.weight` (applied once on load if `!id_emb_baked`).
 //   - `SheafEquipRestriction` + `FullBus96Pass` (`96 -> 32-ch -> Core 32` with `prio_96`).
 //   - `R0-DeckCompiler`: 6-char `R0HyperNet` + 1-hop 30x32 Deck Bus + 4x30 cross-attention
 //     + `z_speed[64]`, with `(chars[6], deck[30])` matchup caching (0 dispatches on hit!).
-//   - `v9-Deep`: explicit `L=8` `3C+4S+8F` schedule + Kimi Block-Delta `AttnRes (G=4)`.
+//   - `v9-Deep`: explicit `L=8` `3C+4S+8F` schedule (+ optional Kimi Block-Delta `AttnRes (G=4)`, default OFF in locked `v9-Deep`).
 //   - GEMM-fused `ADT([GLOBAL_CLS, z_speed])` FFN modulation in `[0.5, 1.5]`.
 //
 // Executes an entire batch (`B = 1..=64`) inside a SINGLE `MTLCommandBuffer` using a

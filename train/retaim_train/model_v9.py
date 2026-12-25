@@ -4,10 +4,10 @@
 """`RetaimNetV9` (`v9-Base` / `v9-Deep` / `v9-FastVal`) GTS-Core architecture.
 
 Combines:
-- `GTS-IR-Net` (`gts_sem.weight` baked to **0.000 ms** serving overhead).
+- `GTS-IR-Net` (optional; default OFF in Arm B / locked `v9-Deep`; baked to **0.000 ms** serving overhead when enabled).
 - Full `96 -> 32-ch -> Core 32` `GTS-Sheaf-Bus` (`FullBus96Pass`) with `(prio_side, zone_prio, fifo)`.
 - Lean `R0-DeckCompiler [30]` (6-char `R0HyperNet` + 1-hop Deck Bus + `4x30` cross-attention).
-- `v9-Deep`: `L=8, 3C+4S+8F` explicit schedule + Kimi Block-Delta `AttnRes (G=4)`.
+- `v9-Deep`: `L=8, 3C+4S+8F` explicit schedule (+ optional Kimi Block-Delta `AttnRes (G=4)`, default OFF in locked `v9-Deep`).
 - GEMM-fused `ADT([cls, z_speed])` FFN modulation in `[0.5, 1.5]`.
 - FP32 Radial Soft-Cap `e / sqrt(1 + ||e||^2 / R^2)` (baked on export so Burn/Metal incur zero cost).
 - Zero PPO drift (`id_dropout=0.0` in PPO/rollout/eval); hash-correlated hierarchical `id_dropout`

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Pure-Rust Burn 0.22 `RetaimNetV9` (`v9.0-gts-core`) inference architecture:
-// - Baked `GTS-IR-Net` semantics table (`gts_sem.weight [8192, 64]`, **0.000 ms** GNN overhead).
+// - Baked `GTS-IR-Net` semantics (optional; default OFF in Arm B / locked `v9-Deep`; **0.000 ms** GNN overhead).
 // - Full `96 -> 32-ch -> Core 32` `GTS-Sheaf-Bus` (`FullBus96Pass`) with `(prio_side, zone_prio, fifo)`.
 // - Lean `R0-DeckCompiler [30]` (6-char `R0HyperNet` + 1-hop Deck Bus + `4x30` cross-attention).
-// - `v9-Deep`: `L=8, 3C+4S+8F` explicit schedule + Kimi Block-Delta `AttnRes (G=4)`.
+// - `v9-Deep`: `L=8, 3C+4S+8F` explicit schedule (+ optional Kimi Block-Delta `AttnRes (G=4)`, default OFF in locked `v9-Deep`).
 // - GEMM-fused `ADT([cls, z_speed])` FFN modulation in `[0.5, 1.5]`.
 // - Baked FP32 radial soft-cap on `id_emb.weight` (applied once on load if `id_emb_baked == "false"`).
 // - Training-only heads (`gts_encoder.*`, `critic_opp_hand_`, `critic_win_iaac.`, `nrs_head.`,

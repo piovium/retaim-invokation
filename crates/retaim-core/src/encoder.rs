@@ -1,13 +1,13 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SOTA v6.0-final Zero-Allocation L1d-Resident Packed LUT Observation Encoder (~20.3 KiB CPU LUTs)
+// SOTA v9.0 Zero-Allocation L1d-Resident Packed LUT Observation Encoder (~20.3 KiB CPU LUTs)
 // over `v2::RegistryV2` + `v2::GameStateV2` for the `Compact Core 32 + Context 64` Hybrid
 // Transformer, 5-bank Card x Target Pointer (`target_bank 0..=5`), HL-Gauss Oracle Critic,
 // and 32 universal functional threat buckets.
 //
 // Outputs:
-// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (2436 = 132 globals + 96 x 24 entity tokens)
+// - `actor_obs`:      [f32; ACTOR_OBS_DIM]      (2448 = 144 globals + 96 x 24 entity tokens)
 // - `token_ids`:      [i32; NUM_ENTITY_TOKENS]  (96 dense engine IDs in 0..DENSE_VOCAB_SIZE; remapped on GPU to 0..8192)
 // - `char_equip_ids`: [i32; CHAR_EQUIP_SLOTS]   (24 = 6 chars x [weapon, artifact, talent, technique])
 // - `critic_priv`:    [f32; PRIVILEGED_DIM]     (64 permutation-invariant opponent belief targets)

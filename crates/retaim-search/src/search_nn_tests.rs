@@ -6631,3 +6631,334 @@ fn issue15_sibling_tie_early_stop_distinguishes_sub_target_but_merges_run_occ() 
         false,
     ));
 }
+
+#[test]
+fn stage1_def_guard_retains_hand_attachments_and_revealed_opp_cards() {
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{AttachmentInst, CharEntityInst};
+    use retaim_core::v2::types::EntryStatusKind;
+
+    let reg = &REGISTRY_V2;
+    let taroumaru_savings = reg.find_entity(302202).expect("302202 Taroumaru's Savings");
+    let technique_dmg = reg.find_entity(313001).expect("313001 dmg Technique");
+    let placeholder = reg.find_entity(332004).expect("332004 placeholder");
+    let cost_inc = reg.find_entity(201).expect("201 CostIncrease");
+    let ineffective = reg.find_entity(208).expect("208 IneffectiveWhenPlayed");
+    let cards = [332004u32; 30];
+    let zero_belief = [0.0f32; PRIVILEGED_DIM];
+
+    // Case 1 (def_guard + opp_evidence = None, Arena 0-dice lethal via revealed 302202 + 313001):
+    let mut g1 = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        707,
+    )
+    .expect("game1");
+    g1.state.phase = PhaseKind::Action;
+    g1.state.waiting = WaitingV2::Action { who: 0 };
+    g1.state.players[0].active_char_uid = g1.state.players[0].characters[0].uid;
+    g1.state.players[0].characters[0].hp = 1;
+    g1.state.players[0].characters[1].hp = 0;
+    g1.state.players[0].characters[1].alive = false;
+    g1.state.players[0].characters[2].hp = 0;
+    g1.state.players[0].characters[2].alive = false;
+    g1.state.players[1].active_char_uid = g1.state.players[1].characters[0].uid;
+    g1.state.players[1].dice = DicePoolV2::EMPTY;
+    g1.state.next_uid = g1.state.next_uid.max(900);
+    g1.state.players[1].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(905),
+            def_idx: technique_dmg,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(technique_dmg)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g1.state.players[1].hands.clear();
+    g1.state.players[1].hands.push(CardInst {
+        uid: Uid(910),
+        def_idx: taroumaru_savings,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g1.state.players[1].hands.push(CardInst {
+        uid: Uid(911),
+        def_idx: taroumaru_savings,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g1.state.players[0].listen_dirty = true;
+    g1.state.players[1].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g1.state);
+
+    // 1a. Unrevealed: def_guard strips both 302202 cards -> opp has 0 dice -> VerifiedSafe.
+    let (v1a, _, _) = find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        &g1,
+        0,
+        &zero_belief,
+        &[(IDX_DECLARE_END, 0)],
+        None,
+        None,
+    );
+    assert_eq!(v1a, vec![DefGuardVerdict::VerifiedSafe]);
+
+    // 1b. Revealed without attachments: 302202 + 302202 + 3130011 kills p0 in 3 plies -> OppLethal.
+    g1.state.players[1].hands.as_mut_slice()[0].is_revealed = true;
+    g1.state.players[1].hands.as_mut_slice()[1].is_revealed = true;
+    let (v1b, _, _) = find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        &g1,
+        0,
+        &zero_belief,
+        &[(IDX_DECLARE_END, 0)],
+        None,
+        None,
+    );
+    assert_eq!(v1b, vec![DefGuardVerdict::OppLethal]);
+
+    // 1c. Revealed with IneffectiveWhenPlayed (208) attached to Uid(910): only 1 die -> VerifiedSafe.
+    g1.state.players[1].attachments.push(AttachmentInst {
+        uid: Uid(920),
+        host_uid: Uid(910),
+        def_idx: ineffective,
+        entry_status: EntryStatusKind::Settled,
+        layer: 1,
+    });
+    g1.state.players[1].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g1.state);
+    let (v1c, _, _) = find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        &g1,
+        0,
+        &zero_belief,
+        &[(IDX_DECLARE_END, 0)],
+        None,
+        None,
+    );
+    assert_eq!(v1c, vec![DefGuardVerdict::VerifiedSafe]);
+
+    // Case 2 (def_guard + Some(&ev), known_hand_slots preserves hc.uid + CostIncrease attachment):
+    let mut g2 = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        708,
+    )
+    .expect("game2");
+    g2.state.phase = PhaseKind::Action;
+    g2.state.waiting = WaitingV2::Action { who: 0 };
+    g2.state.players[0].active_char_uid = g2.state.players[0].characters[0].uid;
+    g2.state.players[0].characters[0].hp = 3;
+    g2.state.players[0].characters[1].hp = 0;
+    g2.state.players[0].characters[1].alive = false;
+    g2.state.players[0].characters[2].hp = 0;
+    g2.state.players[0].characters[2].alive = false;
+    g2.state.players[1].active_char_uid = g2.state.players[1].characters[0].uid;
+    g2.state.players[1].characters[0].energy = 0;
+    g2.state.players[1].dice = DicePoolV2::EMPTY;
+    g2.state.players[1].dice.add(DiceKind::OmniOrAligned, 3);
+    g2.state.next_uid = g2.state.next_uid.max(900);
+    g2.state.players[1].hands.clear();
+    g2.state.players[1].hands.push(CardInst {
+        uid: Uid(910),
+        def_idx: placeholder,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g2.state.players[0].listen_dirty = true;
+    g2.state.players[1].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g2.state);
+
+    let ev = OppDeckEvidence {
+        known_hand_slots: vec![(0, vec![333001], false)],
+        min_known_dice: [3, 0, 0, 0, 0, 0, 0, 0],
+        ..OppDeckEvidence::default()
+    };
+
+    // 2a. No attachment: 0-cost 333001 + 3-die Fischl Normal Attack (2+1=3 dmg) -> OppLethal.
+    let (v2a, _, _) = find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        &g2,
+        0,
+        &zero_belief,
+        &[(IDX_DECLARE_END, 0)],
+        None,
+        Some(&ev),
+    );
+    assert_eq!(v2a, vec![DefGuardVerdict::OppLethal]);
+
+    // 2b. CostIncrease (201) attached to Uid(910): preserved in-place -> 333001 costs 1 -> VerifiedSafe.
+    g2.state.players[1].attachments.push(AttachmentInst {
+        uid: Uid(920),
+        host_uid: Uid(910),
+        def_idx: cost_inc,
+        entry_status: EntryStatusKind::Settled,
+        layer: 1,
+    });
+    g2.state.players[1].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g2.state);
+    let (v2b, _, _) = find_defensive_opp_lethal_candidates_tracked(
+        reg,
+        &g2,
+        0,
+        &zero_belief,
+        &[(IDX_DECLARE_END, 0)],
+        None,
+        Some(&ev),
+    );
+    assert_eq!(v2b, vec![DefGuardVerdict::VerifiedSafe]);
+
+    // Case 3 (S1 P2 #9: unattached is_revealed opp hand card stays pinned in non-blind determinization):
+    let unrev_def = reg.find_entity(332004).expect("332004");
+    let pile_def = reg.find_entity(332005).expect("332005");
+    let mut g_det = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        709,
+    )
+    .expect("game_det");
+    g_det.state.next_uid = g_det.state.next_uid.max(900);
+    g_det.state.players[1].attachments.clear();
+    assert!(g_det.state.players[1].attachments.is_empty());
+    g_det.state.players[1].hands.clear();
+    g_det.state.players[1].hands.push(CardInst {
+        uid: Uid(910),
+        def_idx: taroumaru_savings,
+        is_revealed: true,
+        ..CardInst::default()
+    });
+    g_det.state.players[1].hands.push(CardInst {
+        uid: Uid(911),
+        def_idx: unrev_def,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g_det.state.players[1].hands.push(CardInst {
+        uid: Uid(912),
+        def_idx: unrev_def,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g_det.state.players[1].pile.clear();
+    for i in 0..10u16 {
+        g_det.state.players[1].pile.push(CardInst {
+            uid: Uid(930 + i),
+            def_idx: if i < 6 { pile_def } else { unrev_def },
+            ..CardInst::default()
+        });
+    }
+    let mut unrevealed_changed = false;
+    for seed in 1..=32u32 {
+        let mut rng = MinStdRng::new(seed);
+        let det = sample_belief_determinization(reg, &g_det, 0, &zero_belief, &mut rng);
+        let h = det.state.players[1].hands.as_slice();
+        assert!(
+            h.iter()
+                .any(|c| c.uid == Uid(910) && c.def_idx == taroumaru_savings && c.is_revealed),
+            "seed={seed}: unattached revealed card Uid(910) must stay pinned in hand"
+        );
+        if h.iter().any(|c| !c.is_revealed && c.def_idx == pile_def) {
+            unrevealed_changed = true;
+        }
+    }
+    assert!(
+        unrevealed_changed,
+        "pile shuffle must swap at least one unrevealed hand slot across 32 seeds"
+    );
+}
+
+#[test]
+fn stage1_lethal_dfs_por_pruned_copy_does_not_poison_seen_unatt() {
+    use retaim_core::v2::primitives::ensure_listen_masks;
+
+    let reg = &REGISTRY_V2;
+    let tune_def = reg.find_entity(332004).expect("332004 pure tune card");
+    let cards = [332004u32; 30];
+
+    let mut g = GameV2::new_game(
+        reg,
+        [1401, 1501, 1601],
+        &cards,
+        [1103, 1202, 1101],
+        &cards,
+        GameConfigV2::default(),
+        710,
+    )
+    .expect("game");
+    g.state.phase = PhaseKind::Action;
+    g.state.waiting = WaitingV2::Action { who: 0 };
+    g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+    g.state.players[0].characters[0].energy = 3;
+    g.state.players[0].dice = DicePoolV2::EMPTY;
+    g.state.players[0].dice.add(DiceKind::Electro, 2);
+    g.state.players[0].dice.add(DiceKind::Pyro, 1);
+    g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+    g.state.players[1].characters[0].hp = 4;
+    g.state.players[1].characters[1].hp = 0;
+    g.state.players[1].characters[1].alive = false;
+    g.state.players[1].characters[2].hp = 0;
+    g.state.players[1].characters[2].alive = false;
+    g.state.next_uid = g.state.next_uid.max(900);
+    g.state.players[0].hands.clear();
+    g.state.players[0].hands.push(CardInst {
+        uid: Uid(901),
+        def_idx: tune_def,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g.state.players[0].hands.push(CardInst {
+        uid: Uid(903),
+        def_idx: tune_def,
+        is_revealed: false,
+        ..CardInst::default()
+    });
+    g.state.players[0].listen_dirty = true;
+    g.state.players[1].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g.state);
+    assert!(is_pure_tune_card(
+        reg,
+        &g.state.players[0],
+        &g.state.players[0].hands.as_slice()[0]
+    ));
+    assert!(is_pure_tune_card(
+        reg,
+        &g.state.players[0],
+        &g.state.players[0].hands.as_slice()[1]
+    ));
+
+    let root_bits = g.legal_action_bits(reg);
+    let mut ctx = LethalSolverCtx {
+        reg,
+        root_game: &g,
+        observer: 0,
+        root_bits,
+        nodes_left: 5_000,
+        time_cap: Instant::now() + std::time::Duration::from_secs(5),
+        aborted: false,
+        hit_depth_limit: false,
+        failed_depth: HashMap::new(),
+        scratch: Vec::new(),
+    };
+    let ans = ctx.solve_action(None, 2, false, Some((tune_def, 902)));
+    assert_eq!(
+        ans,
+        Some((IDX_TUNE_BASE + 1, 0)),
+        "POR-pruned Uid(901) must not poison seen_unatt for eligible Uid(903) at slot 1"
+    );
+}

@@ -1203,7 +1203,7 @@ def main() -> None:
         description="Tournament-Strict Deck Forge (`refine` & from-scratch `build` modes)"
     )
     ap.add_argument("mode", nargs="?", choices=["refine", "build"], default="refine")
-    ap.add_argument("--ckpt", required=True, help="v6/v7/v8 .safetensors checkpoint")
+    ap.add_argument("--ckpt", required=True, help="v6/v7/v9 .safetensors checkpoint")
     ap.add_argument("--share-code", default="", help="Target 68-char deck share code")
     ap.add_argument("--chars", default="", help="Comma-separated 3 char official IDs for `build`")
     ap.add_argument("--reference-code", default="", help="Optional reference deck for `build` holdout")

@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v6.0` Compact Core-32 + Context-64).
+"""SOTA Blackwell PyTorch RL trainer for Retaim Invokation (`v6`/`v7`/`v9` Core-32 + Context-64).
 
 Architecture:
 - Zero-copy GIL-free PyO3 `PyBatchEnv` writing directly into double-buffered pinned host tensors.
@@ -11,8 +11,8 @@ Architecture:
 - Separate `torch.compile` regions (`rollout_step`, `rnad_chunk`, `ppo_mb_step`) with static
   shadow networks (`infer_net`, `reg_net`, `active_opp_net`) updated strictly in-place so CUDA
   Graphs stay warm forever.
-- Native PyTorch 2.9+ split `Muon` + `AdamW(fused=True)`, optional SimBaV2 hyperspherical
-  projection, optional `torchao` FP8 for `d >= 512`.
+- Native PyTorch 2.9+ split `SlicedSOAP` / `Muon` + `AdamW(fused=True)`, optional `torchao` FP8
+  for `d >= 512`.
 - Atomic `.safetensors` + `.ema.safetensors` export directly loadable by pure-Rust `retaim-ai`.
 """
 
@@ -5502,7 +5502,7 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         help="Enable cross-rollout deferred exact-MC value supervision (0%% self-bootstrap & 0%% T=128 bias)",
     )
-    parser.add_argument("--frozen-opp", type=str, help="Frozen v6/v7 .safetensors opponent for BR exploiter probes")
+    parser.add_argument("--frozen-opp", type=str, help="Frozen v6/v7/v9 .safetensors opponent for BR exploiter probes")
     parser.add_argument("--frozen-opp-ratio", type=float, help="Fraction of envs playing --frozen-opp (default 1.0)")
     parser.add_argument("--hp-shaping", type=float)
     parser.add_argument("--gamma", type=float)

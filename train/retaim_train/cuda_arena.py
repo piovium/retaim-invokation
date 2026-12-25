@@ -515,7 +515,7 @@ def run_cuda_arena_pool(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Batched CUDA paired-mirror Arena (0-sim, v6/v7)")
+    parser = argparse.ArgumentParser(description="Batched CUDA paired-mirror Arena (0-sim, v6/v7/v9)")
     parser.add_argument("--ckpt-a", type=str, default="", help="Side A safetensors checkpoint")
     parser.add_argument("--ckpt-b", type=str, default="", help="Side B safetensors checkpoint")
     parser.add_argument(

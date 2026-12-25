@@ -8133,3 +8133,186 @@ fn issue15_proto_action_map_and_session_respect_sub_target_across_permuted_reque
         "Koholasaurus sub_target=1 must select summon 201 (index 1)"
     );
 }
+
+#[test]
+fn stage2a_action_map_roundtrip_invariant_to_reversed_server_order() {
+    use retaim_proto::action_map::{
+        pb_action_sub_target, pb_action_to_rl_index, rl_index_to_pb_response_with_pv_and_sub,
+    };
+
+    let st = pb::State {
+        round_number: 1,
+        phase: pb::PhaseType::Action as i32,
+        player: vec![
+            pb::PlayerState {
+                active_character_id: Some(10),
+                dice: vec![8; 6],
+                character: vec![
+                    pb::CharacterState {
+                        id: 10,
+                        definition_id: 1709,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 11,
+                        definition_id: 1301,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 12,
+                        definition_id: 1401,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                ],
+                hand_card: vec![pb::EntityState {
+                    id: 100,
+                    definition_id: 332010,
+                    ..Default::default()
+                }],
+                summon: vec![
+                    pb::EntityState {
+                        id: 201,
+                        definition_id: 112011,
+                        ..Default::default()
+                    },
+                    pb::EntityState {
+                        id: 202,
+                        definition_id: 114011,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            pb::PlayerState {
+                active_character_id: Some(20),
+                character: vec![
+                    pb::CharacterState {
+                        id: 20,
+                        definition_id: 1101,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 21,
+                        definition_id: 1301,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 22,
+                        definition_id: 1401,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let actions = vec![
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 100,
+                target_ids: vec![10, 11],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 100,
+                target_ids: vec![10, 12],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                skill_definition_id: 17092,
+                target_ids: vec![10],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                skill_definition_id: 17092,
+                target_ids: vec![12],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                skill_definition_id: 3130031,
+                target_ids: vec![201],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                skill_definition_id: 3130031,
+                target_ids: vec![202],
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+    ];
+    let mut rev_actions = actions.clone();
+    rev_actions.reverse();
+    let req_fwd = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: actions.clone(),
+        })),
+    };
+    let req_rev = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: rev_actions.clone(),
+        })),
+    };
+    let p_me = &st.player[0];
+    let p_opp = &st.player[1];
+    let mut seen_keys = std::collections::HashSet::new();
+    for (i, a) in actions.iter().enumerate() {
+        let rl = pb_action_to_rl_index(p_me, p_opp, a).expect("rl idx");
+        let sub = pb_action_sub_target(p_me, p_opp, a);
+        assert!(
+            seen_keys.insert((rl, sub)),
+            "collision on action {i}: ({rl}, {sub})"
+        );
+        let pick_f = match rl_index_to_pb_response_with_pv_and_sub(&st, 0, &req_fwd, rl, sub, None)
+            .response
+        {
+            Some(pb::response::Response::Action(ar)) => ar.chosen_action_index as usize,
+            _ => panic!("expected action response"),
+        };
+        let pick_r = match rl_index_to_pb_response_with_pv_and_sub(&st, 0, &req_rev, rl, sub, None)
+            .response
+        {
+            Some(pb::response::Response::Action(ar)) => ar.chosen_action_index as usize,
+            _ => panic!("expected action response"),
+        };
+        assert_eq!(
+            actions[pick_f].action, rev_actions[pick_r].action,
+            "reversed request order changed selected action for ({rl}, {sub})"
+        );
+    }
+}

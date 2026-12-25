@@ -3069,8 +3069,9 @@ fn sample_belief_determinization_with_prepped(
         let mut idx = 0usize;
         for (i, &hc) in p_opp.hands.as_slice().iter().enumerate() {
             let has_att = p_opp.attachments.iter().any(|a| a.host_uid == hc.uid);
-            hand_attached[i] = has_att;
-            if !has_att {
+            let pinned = has_att || hc.is_revealed;
+            hand_attached[i] = pinned;
+            if !pinned {
                 let w = threat_bucket_for_def(reg, hc.def_idx)
                     .map_or(1.0, |bi| 1.0 + 3.0 * sigmoid(root_belief[32 + bi]));
                 let u = ((rng.next_u32() as f32) / 2_147_483_647.0).clamp(1e-6, 1.0 - 1e-6);
@@ -4861,6 +4862,29 @@ impl<'a> LethalSolverCtx<'a> {
             tune_cands[..n_tune_cands].sort_unstable_by_key(|&(_, d, u, _)| (d, u));
             for &(idx, def_idx, uid_raw, hi) in &tune_cands[..n_tune_cands] {
                 let hc = &p_me.hands.as_slice()[hi];
+                let prio = lethal_dfs_priority(idx);
+                let sort_key = (prio, def_idx, uid_raw);
+                let mut pure_tune_meta: Option<(DefIdx, u16)> = None;
+                let is_pure_tune =
+                    !board_has_tune_listener && is_pure_tune_card(self.reg, p_me, hc);
+                if is_pure_tune {
+                    // Pure elemental tuning cannot win in 1 ply (no damage or triggers).
+                    if rem_depth == 1 {
+                        local_hit_depth_limit = true;
+                        continue;
+                    }
+                    // Dynamic POR: canonical non-decreasing `(def_idx, uid)` across
+                    // consecutive pure tuning steps eliminates k! tune permutations.
+                    if let Some((prev_def, prev_uid)) = prev_pure_tune
+                        && (def_idx, uid_raw) < (prev_def, prev_uid)
+                    {
+                        por_pruned = true;
+                        continue;
+                    }
+                }
+                // Deduplicate unattached identical tune copies AFTER `rem_depth == 1` and
+                // consecutive pure-tune POR guards so POR-pruned lower-UID copies never poison
+                // `seen_unatt` for eligible higher-UID copies.
                 if SemanticMoveKey::hand_card_att_sig(p_me, hc.uid) == 0 {
                     let run_occ = if hand_order_live {
                         SemanticMoveKey::hand_card_run_occ(p_me, hi)
@@ -4884,23 +4908,7 @@ impl<'a> LethalSolverCtx<'a> {
                         n_seen_unatt += 1;
                     }
                 }
-                let prio = lethal_dfs_priority(idx);
-                let mut sort_key = (prio, def_idx, uid_raw);
-                let mut pure_tune_meta: Option<(DefIdx, u16)> = None;
-                if !board_has_tune_listener && is_pure_tune_card(self.reg, p_me, hc) {
-                    // Pure elemental tuning cannot win in 1 ply (no damage or triggers).
-                    if rem_depth == 1 {
-                        local_hit_depth_limit = true;
-                        continue;
-                    }
-                    // Dynamic POR: canonical non-decreasing `(def_idx, uid)` across
-                    // consecutive pure tuning steps eliminates k! tune permutations.
-                    if let Some((prev_def, prev_uid)) = prev_pure_tune
-                        && (def_idx, uid_raw) < (prev_def, prev_uid)
-                    {
-                        por_pruned = true;
-                        continue;
-                    }
+                if is_pure_tune {
                     // Permanently unplayable pure-tune fodder of identical `(kind, non-weapon tags, cost, not_initial)`
                     // is 100% interchangeable when no hand-order-sensitive effect is visible; since `tune_cands`
                     // is sorted by `(def_idx, uid)`, the first seen card in each class is always the minimum `(def_idx, uid)`.
@@ -4915,7 +4923,6 @@ impl<'a> LethalSolverCtx<'a> {
                             n_seen_fodder += 1;
                         }
                     }
-                    sort_key = (prio, def_idx, uid_raw);
                     pure_tune_meta = Some((def_idx, uid_raw));
                 }
                 if n_acts < MAX_SEMANTIC_EDGES {
@@ -5561,10 +5568,95 @@ fn find_defensive_opp_lethal_candidates_tracked_sub(
         game.clone_into(&mut probe);
         // Strip hidden opponent hand/pile/initial_pile_defs and replace dice faces with
         // STRICTLY confirmed `min_known_dice` ONLY (zero hallucinated belief dice in hard-veto!).
+        // Retain publicly revealed or unambiguous known opponent hand slots IN-PLACE (keeping
+        // `hc.uid` so hand attachments like `IneffectiveWhenPlayed`/`CostIncrease` stay bound),
+        // resetting `vars` on every retained card (zero Arena private-var leak) and pruning
+        // orphaned attachments.
         let opp_dice_total = probe.state.players[opp as usize].dice.total();
+        let orig_hand_len = probe.state.players[opp as usize].hands.len();
+        let mut slot_map: [Option<(DefIdx, bool)>; MAX_HANDS] = [None; MAX_HANDS];
+        let mut extra_known: [Option<(DefIdx, bool)>; MAX_HANDS] = [None; MAX_HANDS];
+        let mut n_extra_known = 0usize;
+        if let Some(ev) = opp_evidence {
+            for &(slot_idx, ref ids, is_non_initial) in &ev.known_hand_slots {
+                if ids.len() == 1
+                    && let Some(didx) = reg.find_entity(ids[0])
+                {
+                    if slot_idx < orig_hand_len && slot_idx < MAX_HANDS {
+                        slot_map[slot_idx] = Some((didx, is_non_initial));
+                    } else if n_extra_known < MAX_HANDS {
+                        extra_known[n_extra_known] = Some((didx, is_non_initial));
+                        n_extra_known += 1;
+                    }
+                }
+            }
+        }
+        let mut kept_hand: retaim_core::fixed_vec::FixedVec<CardInst, MAX_HANDS> =
+            retaim_core::fixed_vec::FixedVec::new();
+        for (si, hc) in probe.state.players[opp as usize]
+            .hands
+            .as_slice()
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            if let Some((didx, is_ni)) = slot_map.get(si).copied().flatten() {
+                // Overwrite placeholder `fallback_card` while keeping `hc.uid` for attachments.
+                let mut retained = hc;
+                retained.def_idx = didx;
+                retained.not_initial = is_ni;
+                retained.uninit_vars = false;
+                retained.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                    reg.entities[usize::from(didx)].var_configs,
+                    None,
+                    &[],
+                    false,
+                );
+                kept_hand.push(retained);
+            } else if hc.is_revealed {
+                let mut retained = hc;
+                retained.uninit_vars = false;
+                retained.vars = retaim_core::v2::primitives::compute_inserted_vars(
+                    reg.entities[usize::from(hc.def_idx)].var_configs,
+                    None,
+                    &[],
+                    false,
+                );
+                kept_hand.push(retained);
+            }
+        }
         probe.state.players[opp as usize].hands.clear();
-        probe.state.players[opp as usize].pile.clear();
-        probe.state.players[opp as usize].initial_pile_defs.clear();
+        for &hc in kept_hand.as_slice() {
+            if probe.state.players[opp as usize].hands.len() < MAX_HANDS {
+                probe.state.players[opp as usize].hands.push(hc);
+            }
+        }
+        for (didx, is_non_initial) in extra_known[..n_extra_known].iter().copied().flatten() {
+            if probe.state.players[opp as usize].hands.len() < MAX_HANDS {
+                let uid = probe.state.alloc_uid();
+                probe.state.players[opp as usize].hands.push(CardInst {
+                    uid,
+                    def_idx: didx,
+                    not_initial: is_non_initial,
+                    uninit_vars: false,
+                    vars: retaim_core::v2::primitives::compute_inserted_vars(
+                        reg.entities[usize::from(didx)].var_configs,
+                        None,
+                        &[],
+                        false,
+                    ),
+                    ..CardInst::default()
+                });
+            }
+        }
+        {
+            let p_opp = &mut probe.state.players[opp as usize];
+            p_opp
+                .attachments
+                .retain(|a| p_opp.hands.iter().any(|hc| hc.uid == a.host_uid));
+            p_opp.pile.clear();
+            p_opp.initial_pile_defs.clear();
+        }
         let (pinned_counts, _pinned_total) = resolve_pinned_dice(
             opp_evidence.map_or([0u8; 8], |ev| ev.min_known_dice),
             opp_dice_total,
@@ -5576,30 +5668,6 @@ fn find_defensive_opp_lethal_candidates_tracked_sub(
             }
         }
         probe.state.players[opp as usize].dice = opp_dice;
-        if let Some(ev) = opp_evidence {
-            // Only inject strictly unambiguous (single-candidate) publicly known hand cards.
-            for &(_, ref ids, is_non_initial) in &ev.known_hand_slots {
-                if ids.len() == 1
-                    && let Some(didx) = reg.find_entity(ids[0])
-                    && probe.state.players[opp as usize].hands.len() < MAX_HANDS
-                {
-                    let uid = probe.state.alloc_uid();
-                    probe.state.players[opp as usize].hands.push(CardInst {
-                        uid,
-                        def_idx: didx,
-                        not_initial: is_non_initial,
-                        uninit_vars: false,
-                        vars: retaim_core::v2::primitives::compute_inserted_vars(
-                            reg.entities[usize::from(didx)].var_configs,
-                            None,
-                            &[],
-                            false,
-                        ),
-                        ..CardInst::default()
-                    });
-                }
-            }
-        }
         probe.state.players[opp as usize].invalidate_listen();
 
         let Some(act) = Action::from_index(action_idx, false) else {

@@ -355,6 +355,18 @@ pub struct TransitionOutcome {
 }
 
 /// Pure KOTH state-transition logic (defend/swap/instant-forfeit rules).
+#[inline]
+fn should_release_blind_box_after_match(
+    reveal_deck: bool,
+    explicit_hide_slot: bool,
+    streak_blind_threshold: u32,
+    recorded_streak: u32,
+) -> bool {
+    reveal_deck
+        && !explicit_hide_slot
+        && (streak_blind_threshold == 0 || recorded_streak < streak_blind_threshold)
+}
+
 pub fn decide_koth_transition(
     prev: &SlotDeckConfig,
     base_label: &str,
@@ -2340,6 +2352,23 @@ fn run_slot_loop(
                 *panic_room_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
             },
         );
+        // Ghost-room guard: if `delete_if_waiting()` failed transiently and skipped `on_room_done`,
+        // move the orphaned handle into `retry_rooms` so the reconciler retries unconditionally.
+        if let Some(rid) = created_rid_cell.get() {
+            let orphan = slot_active_room
+                .active_rooms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&rid);
+            if let Some(entry) = orphan {
+                slot_active_room
+                    .retry_rooms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((entry.slot, entry.handle));
+            }
+            *panic_room_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         let session_duration = session_started.elapsed();
 
         let mut extracted_ok = false;
@@ -2403,9 +2432,12 @@ fn run_slot_loop(
                     };
                     last_streak = recorded_streak;
                     win_streak_flag.store(recorded_streak, Ordering::SeqCst);
-                    if cfg.streak_blind_threshold == 0
-                        || recorded_streak < cfg.streak_blind_threshold
-                    {
+                    if should_release_blind_box_after_match(
+                        cfg.reveal_deck,
+                        explicit_hide_slot,
+                        cfg.streak_blind_threshold,
+                        recorded_streak,
+                    ) {
                         release_blind_box_with_pid(
                             &cfg.runs_dir,
                             slot,
@@ -4222,5 +4254,12 @@ mod tests {
         assert!(keep_forfeit_fn(false, false, true));
         assert!(keep_forfeit_fn(false, true, false));
         assert!(!keep_forfeit_fn(false, false, false));
+
+        // Permanent --hide-deck (`!reveal_deck`) or --hide-deck-slots must never vacate blind-box seat between matches.
+        assert!(!should_release_blind_box_after_match(false, false, 6, 0));
+        assert!(!should_release_blind_box_after_match(true, true, 6, 0));
+        assert!(!should_release_blind_box_after_match(true, false, 6, 6));
+        assert!(should_release_blind_box_after_match(true, false, 6, 5));
+        assert!(should_release_blind_box_after_match(true, false, 0, 10));
     }
 }
