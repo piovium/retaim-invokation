@@ -110,6 +110,65 @@ class SlicedSoapTest(unittest.TestCase):
                 v2 = opt2.state[p][k]
                 self.assertTrue(torch.equal(v.cpu(), v2.cpu()), f"mismatch on state key {k}")
 
+    def test_batched_3d_matches_single_param_reference_mixed_shapes(self) -> None:
+        torch.manual_seed(2026)
+        d = 8
+        shapes_and_slices = [
+            ((3 * d, d), 3),
+            ((2 * d, d), 2),
+            ((d, 2 * d), 1),
+            ((d, d), 1),
+        ]
+        params_batched: list[nn.Parameter] = []
+        params_ref: list[nn.Parameter] = []
+        groups_batched: list[dict] = []
+        opts_ref: list[SlicedSOAP] = []
+
+        for (r, c), sd in shapes_and_slices:
+            init = torch.randn(r, c, dtype=torch.float32)
+            pb = nn.Parameter(init.clone())
+            pr = nn.Parameter(init.clone())
+            params_batched.append(pb)
+            params_ref.append(pr)
+            groups_batched.append({"params": [pb], "slice_dim0": sd})
+            opts_ref.append(
+                SlicedSOAP(
+                    [{"params": [pr], "slice_dim0": sd}],
+                    lr=1e-2,
+                    betas=(0.9, 0.95),
+                    shampoo_beta=0.95,
+                    weight_decay=1e-2,
+                    precondition_frequency=2,
+                    max_precond_dim=d,
+                    use_qr_refresh=True,
+                )
+            )
+
+        opt_batched = SlicedSOAP(
+            groups_batched,
+            lr=1e-2,
+            betas=(0.9, 0.95),
+            shampoo_beta=0.95,
+            weight_decay=1e-2,
+            precondition_frequency=2,
+            max_precond_dim=d,
+            use_qr_refresh=True,
+        )
+
+        for step in range(6):
+            torch.manual_seed(500 + step)
+            for pb, pr in zip(params_batched, params_ref):
+                g = torch.randn_like(pb)
+                pb.grad = g.clone()
+                pr.grad = g.clone()
+            opt_batched.step()
+            for o in opts_ref:
+                o.step()
+
+        for pb, pr in zip(params_batched, params_ref):
+            diff = (pb.detach() - pr.detach()).abs().max().item()
+            self.assertLess(diff, 1e-5, f"shape {tuple(pb.shape)} max_diff={diff:.2e}")
+
 
 if __name__ == "__main__":
     unittest.main()

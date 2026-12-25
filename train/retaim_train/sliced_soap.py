@@ -1,31 +1,24 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""SlicedSOAP optimizer (Tier B1): Per-projection Shampoo eigenbasis + AdamW in eigenbasis.
+"""Two-Level Batched 3D `SlicedSOAP` optimizer (Tier B1 / v9).
 
-Implements SOAP (Vyas et al., 2024) with `slice_dim0` support so fused projections
-(`qkv [3d, d]`, `cross_kv [2d, d]`, `gate_up [2*h, d]`) maintain decoupled Kronecker
+Per-projection Shampoo eigenbasis + AdamW in eigenbasis with `slice_dim0` support so fused
+projections (`qkv [3d, d]`, `cross_kv [2d, d]`, `gate_up [2h, d]`) maintain decoupled Kronecker
 preconditioners `(L_s, R_s)` and orthogonal eigenbases `(Q_L,s, Q_R,s)` per logical matrix.
 
-For each logical 2D slice `W_s in R^{r x c}`:
-  1. Update Kronecker statistics:
-       L_s <- beta2_s * L_s + (1 - beta2_s) * (G_s @ G_s^T)
-       R_s <- beta2_s * R_s + (1 - beta2_s) * (G_s^T @ G_s)
-  2. Every `precondition_frequency` steps (and on step 1), update `(Q_L, Q_R)` via
-     exact symmetric eigendecomposition (`torch.linalg.eigh` in FP32, damped with `1e-6 I`)
-     or fast single-step orthogonal iteration (`QR(L @ Q_L)` when `use_qr=True`) — preserving
-     per-slice eigenbasis alignment and avoiding `exp_avg_sq` basis shocks.
-  3. Project momentum `m_s` and gradient `g_s` into the eigenbasis:
-       g_rot = Q_L^T @ g_s @ Q_R
-       m_rot = Q_L^T @ m_s @ Q_R
-     Update AdamW second moment `v_rot` in the rotated basis, compute `u_rot = m_rot / (sqrt(v_rot) + eps)`,
-     and project back `u = Q_L @ u_rot @ Q_R^T` with bias correction and decoupled weight decay.
+Level-1 shape batching stacks all slices sharing `(group_idx, device, rows, cols, precond_l, precond_r)`
+for a single batched `bmm` / `lerp_` / rotated-basis update per bucket.
+Level-2 square-`D` batching gathers all `L` / `R` eigenbasis refreshes across ALL buckets sharing
+`(device, D, qr_now)` into a single batched `qr` / `eigh` call per `(D, qr_now)`.
 
-100% pure-tensor state (compatible with `save_optimizer_safetensors` zero-pickle persistence).
+100% pure-tensor per-parameter `self.state[p]` layout (bit-compatible with
+`save_optimizer_safetensors` / `load_optimizer_safetensors`).
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
@@ -44,22 +37,18 @@ def _refresh_eigenbasis(
     eye = torch.eye(d, device=stat.device, dtype=torch.float32).unsqueeze(0).expand(s_cnt, d, d)
     mat = stat.float() + damping * eye
     if use_qr:
-        # 1-step subspace iteration (SOAP paper Algorithm 1): sorts columns by Rayleigh quotient
-        # while keeping Q smoothly aligned with `prev_q` so `v_rot` stays well-calibrated.
         y = mat @ prev_q.float()
         q_new, _ = torch.linalg.qr(y)
-        # Preserve column signs relative to prev_q for smooth `v_rot` continuity
         dots = (q_new * prev_q.float()).sum(dim=-2, keepdim=True)
         signs = torch.where(dots >= 0.0, torch.ones_like(dots), -torch.ones_like(dots))
         return (q_new * signs).to(dtype=prev_q.dtype)
-    # Exact symmetric eigendecomposition (sorted descending so largest curvature directions come first)
     _evals, evecs = torch.linalg.eigh(mat)
     evecs = torch.flip(evecs, dims=(-1,))
     return evecs.to(dtype=prev_q.dtype)
 
 
 class SlicedSOAP(torch.optim.Optimizer):
-    """Per-slice SOAP optimizer (Shampoo eigenbasis + AdamW in eigenbasis) for 2D matrices."""
+    """Two-level batched 3D per-slice SOAP optimizer for 2D matrices."""
 
     def __init__(
         self,
@@ -105,12 +94,19 @@ class SlicedSOAP(torch.optim.Optimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        for group in self.param_groups:
-            lr: float = group["lr"]
-            beta1, beta2 = group["betas"]
-            shampoo_beta: float = group["shampoo_beta"]
-            eps: float = group["eps"]
-            weight_decay: float = group["weight_decay"]
+        # Level-1 buckets: `(group_idx, device, rows, cols, precond_l, precond_r)` -> list of entries
+        shape_buckets: dict[tuple[Any, ...], list[tuple[torch.nn.Parameter, dict[str, Any], int, int]]] = (
+            defaultdict(list)
+        )
+        # Level-2 square-D refresh queues: `(device, D, qr_now)` -> list of `(stat, prev_q, target_state, key)`
+        refresh_queues: dict[tuple[Any, ...], list[tuple[torch.Tensor, torch.Tensor, dict[str, Any], str]]] = (
+            defaultdict(list)
+        )
+        # Cache stacked Kronecker tensors per shape bucket to avoid re-stacking in Phase 3
+        bucket_data: dict[tuple[Any, ...], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = {}
+
+        # Phase 1: Init missing states, increment step, group into Level-1 buckets
+        for group_idx, group in enumerate(self.param_groups):
             freq: int = group["precondition_frequency"]
             max_dim: int = group["max_precond_dim"]
             slice_dim0: int = group["slice_dim0"]
@@ -134,10 +130,16 @@ class SlicedSOAP(torch.optim.Optimizer):
                 state = self.state[p]
                 if len(state) == 0:
                     state["step"] = torch.zeros((), dtype=torch.int64, device="cpu")
-                    state["exp_avg"] = torch.zeros((n_slices, rows, cols), dtype=torch.float32, device=p.device)
-                    state["exp_avg_sq"] = torch.zeros((n_slices, rows, cols), dtype=torch.float32, device=p.device)
+                    state["exp_avg"] = torch.zeros(
+                        (n_slices, rows, cols), dtype=torch.float32, device=p.device
+                    )
+                    state["exp_avg_sq"] = torch.zeros(
+                        (n_slices, rows, cols), dtype=torch.float32, device=p.device
+                    )
                     if precond_l:
-                        state["L"] = torch.zeros((n_slices, rows, rows), dtype=torch.float32, device=p.device)
+                        state["L"] = torch.zeros(
+                            (n_slices, rows, rows), dtype=torch.float32, device=p.device
+                        )
                         state["QL"] = (
                             torch.eye(rows, dtype=torch.float32, device=p.device)
                             .unsqueeze(0)
@@ -145,7 +147,9 @@ class SlicedSOAP(torch.optim.Optimizer):
                             .clone()
                         )
                     if precond_r:
-                        state["R"] = torch.zeros((n_slices, cols, cols), dtype=torch.float32, device=p.device)
+                        state["R"] = torch.zeros(
+                            (n_slices, cols, cols), dtype=torch.float32, device=p.device
+                        )
                         state["QR"] = (
                             torch.eye(cols, dtype=torch.float32, device=p.device)
                             .unsqueeze(0)
@@ -155,55 +159,118 @@ class SlicedSOAP(torch.optim.Optimizer):
 
                 state["step"] += 1
                 step_num = int(state["step"].item())
+                bkey = (group_idx, p.device, rows, cols, precond_l, precond_r)
+                shape_buckets[bkey].append((p, state, n_slices, step_num))
 
-                g = grad.float().view(n_slices, rows, cols)
-                m = state["exp_avg"]
-                v = state["exp_avg_sq"]
-
-                # 1. Update Kronecker statistics in FP32
-                if precond_l:
-                    gg_t = g @ g.mT  # [S, R, R]
-                    state["L"].lerp_(gg_t, 1.0 - shampoo_beta)
-                if precond_r:
-                    gt_g = g.mT @ g  # [S, C, C]
-                    state["R"].lerp_(gt_g, 1.0 - shampoo_beta)
-
-                # 2. Refresh eigenbasis periodically (exact eigh on step 1, QR/eigh on schedule)
                 if step_num == 1 or (step_num % freq == 0):
                     qr_now = use_qr and (step_num > 1)
                     if precond_l:
-                        state["QL"] = _refresh_eigenbasis(state["L"], state["QL"], use_qr=qr_now)
+                        refresh_queues[(p.device, rows, qr_now)].append(
+                            (state["L"], state["QL"], state, "QL")
+                        )
                     if precond_r:
-                        state["QR"] = _refresh_eigenbasis(state["R"], state["QR"], use_qr=qr_now)
+                        refresh_queues[(p.device, cols, qr_now)].append(
+                            (state["R"], state["QR"], state, "QR")
+                        )
 
-                # 3. Update first moment in original basis; rotate both m & g into eigenbasis
-                m.lerp_(g, 1.0 - beta1)
-                g_rot = g
-                m_rot = m
-                if precond_l:
-                    ql_t = state["QL"].mT
-                    g_rot = ql_t @ g_rot
-                    m_rot = ql_t @ m_rot
-                if precond_r:
-                    qr = state["QR"]
-                    g_rot = g_rot @ qr
-                    m_rot = m_rot @ qr
+        # Phase 1b: Level-1 batched Kronecker EMA updates per shape bucket
+        for bkey, entries in shape_buckets.items():
+            group_idx, _dev, rows, cols, precond_l, precond_r = bkey
+            shampoo_beta: float = self.param_groups[group_idx]["shampoo_beta"]
+            g_cat = torch.cat([p.grad.float().view(ns, rows, cols) for p, _, ns, _ in entries], dim=0)
+            m_cat = torch.cat([st["exp_avg"] for _, st, _, _ in entries], dim=0)
+            v_cat = torch.cat([st["exp_avg_sq"] for _, st, _, _ in entries], dim=0)
 
-                # 4. AdamW second moment & step in rotated eigenbasis
-                v.lerp_(g_rot.square(), 1.0 - beta2)
-                bc1 = 1.0 - (beta1**step_num)
-                bc2 = 1.0 - (beta2**step_num)
-                u_rot = (m_rot / bc1) / ((v / bc2).sqrt() + eps)
+            l_cat: torch.Tensor | None = None
+            r_cat: torch.Tensor | None = None
+            if precond_l:
+                l_cat = torch.cat([st["L"] for _, st, _, _ in entries], dim=0)
+                l_cat.lerp_(torch.bmm(g_cat, g_cat.mT), 1.0 - shampoo_beta)
+                off = 0
+                for _, st, ns, _ in entries:
+                    st["L"].copy_(l_cat[off : off + ns])
+                    off += ns
+            if precond_r:
+                r_cat = torch.cat([st["R"] for _, st, _, _ in entries], dim=0)
+                r_cat.lerp_(torch.bmm(g_cat.mT, g_cat), 1.0 - shampoo_beta)
+                off = 0
+                for _, st, ns, _ in entries:
+                    st["R"].copy_(r_cat[off : off + ns])
+                    off += ns
+            bucket_data[bkey] = (g_cat, m_cat, v_cat, l_cat, r_cat)
 
-                # 5. Rotate update back to parameter basis & apply decoupled weight decay
-                u = u_rot
-                if precond_l:
-                    u = state["QL"] @ u
-                if precond_r:
-                    u = u @ state["QR"].mT
+        # Phase 2: Level-2 square-D batched eigenbasis refresh across ALL buckets
+        for (_dev, _dim_d, qr_now), items in refresh_queues.items():
+            stat_cat = torch.cat([s for s, _, _, _ in items], dim=0)
+            q_cat = torch.cat([q for _, q, _, _ in items], dim=0)
+            q_new_cat = _refresh_eigenbasis(stat_cat, q_cat, use_qr=qr_now)
+            off = 0
+            for _s, q_prev, st, key in items:
+                ns = q_prev.shape[0]
+                st[key].copy_(q_new_cat[off : off + ns])
+                off += ns
 
+        # Phase 3: Level-1 batched eigenbasis rotation, AdamW step, and scatter back
+        for bkey, entries in shape_buckets.items():
+            group_idx, _dev, _rows, _cols, precond_l, precond_r = bkey
+            group = self.param_groups[group_idx]
+            lr: float = group["lr"]
+            beta1, beta2 = group["betas"]
+            eps: float = group["eps"]
+            weight_decay: float = group["weight_decay"]
+
+            g_cat, m_cat, v_cat, _, _ = bucket_data[bkey]
+            m_cat.lerp_(g_cat, 1.0 - beta1)
+            g_rot = g_cat
+            m_rot = m_cat
+
+            ql_cat: torch.Tensor | None = None
+            qr_cat: torch.Tensor | None = None
+            if precond_l:
+                ql_cat = torch.cat([st["QL"] for _, st, _, _ in entries], dim=0)
+                ql_t = ql_cat.mT
+                g_rot = torch.bmm(ql_t, g_rot)
+                m_rot = torch.bmm(ql_t, m_rot)
+            if precond_r:
+                qr_cat = torch.cat([st["QR"] for _, st, _, _ in entries], dim=0)
+                g_rot = torch.bmm(g_rot, qr_cat)
+                m_rot = torch.bmm(m_rot, qr_cat)
+
+            v_cat.lerp_(g_rot.square(), 1.0 - beta2)
+
+            # Bias correction per entry (supports mixed step counts after resume)
+            first_step = entries[0][3]
+            if all(step_num == first_step for _, _, _, step_num in entries):
+                bc1 = 1.0 - (beta1**first_step)
+                bc2 = 1.0 - (beta2**first_step)
+                u_rot = (m_rot / bc1) / ((v_cat / bc2).sqrt() + eps)
+            else:
+                u_parts = []
+                off = 0
+                for _, _, ns, step_num in entries:
+                    bc1 = 1.0 - (beta1**step_num)
+                    bc2 = 1.0 - (beta2**step_num)
+                    u_parts.append(
+                        (m_rot[off : off + ns] / bc1)
+                        / ((v_cat[off : off + ns] / bc2).sqrt() + eps)
+                    )
+                    off += ns
+                u_rot = torch.cat(u_parts, dim=0)
+
+            u_cat = u_rot
+            if ql_cat is not None:
+                u_cat = torch.bmm(ql_cat, u_cat)
+            if qr_cat is not None:
+                u_cat = torch.bmm(u_cat, qr_cat.mT)
+
+            off = 0
+            for p, st, ns, _ in entries:
+                st["exp_avg"].copy_(m_cat[off : off + ns])
+                st["exp_avg_sq"].copy_(v_cat[off : off + ns])
+                u_slice = u_cat[off : off + ns]
                 if weight_decay != 0.0:
                     p.mul_(1.0 - lr * weight_decay)
-                p.add_(u.reshape_as(p).to(dtype=p.dtype), alpha=-lr)
+                p.add_(u_slice.reshape_as(p).to(dtype=p.dtype), alpha=-lr)
+                off += ns
 
         return loss
