@@ -29,23 +29,15 @@ use burn::tensor::{
 };
 use retaim_core::action::PLAY_TARGETS_PER_CARD;
 use retaim_core::encoder::{
-    ACTIVE_SKILLS_TOK_START, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS, GLOBAL_CLS_TOK_IDX,
-    GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START, MY_CHARS_TOK_START,
-    MY_HANDS_TOK_START, MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START,
-    OPP_SUMMONS_TOK_START, PRIVILEGED_DIM, REGISTER_TOK_IDX, STATIC_SEM_DIM, TOKEN_FEAT_DIM,
-    VOCAB_SIZE, build_dense_to_vocab_lut,
+    ACTIVE_SKILLS_TOK_START, BUS96_PRIO_FEAT, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
+    GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START,
+    MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS,
+    OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START, PRIVILEGED_DIM, REGISTER_TOK_IDX, STATIC_SEM_DIM,
+    TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
 };
-use retaim_core::generated_schema::{
-    HISTORY_TOK_START, MY_CHAR_STATUS_TOK_START, MY_COMBAT_STATUS_TOK_START, MY_SUMMONS_TOK_START,
-    OPP_ACTIVE_SKILLS_TOK_START, OPP_CHAR_STATUS_TOK_START, OPP_COMBAT_STATUS_TOK_START,
-    OPP_DECK_TOK_IDX, OPP_KNOWN_HAND_TOK_START, OPP_SUPPORTS_TOK_START, SELECT_CANDS_TOK_START,
-};
-use retaim_core::v2::generated::vocab::{
-    THREAT_BUCKET_PREFIX_HASH, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH,
-};
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables, gts_bus_v9_prefix_hash};
-use retaim_core::v2::gts_ir::gts_ir_schema_hash;
-use retaim_env::SAFETENSORS_DIMS_STR;
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables};
+pub use retaim_env::checkpoint_meta::ARCH_V9_NAME;
+use retaim_env::checkpoint_meta::CheckpointMetadata;
 
 use crate::model::{
     ACTIVE_SKILLS_ALL_LEN, CHAR_EQUIP_IN_DIM, EMB_DIM, ForwardAllOut, HEAD_META_DIM, HL_NUM_BINS,
@@ -56,10 +48,8 @@ use crate::model::{
     fused_5bank_pointer_scores, layer_schedule, linear_2d, linear_3d, masked_live_core_mean,
     read_safetensors_header, safetensors_metadata, split_k_mode,
 };
-use crate::model_v7::{BurnSearchModel, parse_meta_bool, parse_meta_usize};
+use crate::model_v7::{BurnSearchModel, parse_meta_bool};
 
-/// Exact `__metadata__["arch"]` string exported by `train/retaim_train/model_v9.py`.
-pub const ARCH_V9_NAME: &str = "v9.0-gts-core";
 pub const BUS_CHANNELS_V9: usize = GTS_BUS_DIM;
 pub const R0_SPEED_DIM: usize = 64;
 pub const MY_DECK_TOK_IDX: usize = retaim_core::encoder::MY_DECK_TOK_IDX;
@@ -113,60 +103,6 @@ pub fn layer_schedule_v9(layer: usize, n_layers: usize) -> (bool, bool) {
     }
 }
 
-/// Exact `[96, 3]` `(prio_side, zone_prio, fifo)` table matching `model_v9.py::_build_bus96_prio_feat`.
-fn build_bus96_prio_feat() -> [f32; NUM_ENTITY_TOKENS * 3] {
-    let mut out = [0.0f32; NUM_ENTITY_TOKENS * 3];
-    let mut fill = |start: usize, len: usize, side: f32, zone_prio: f32, fifo: bool| {
-        for i in 0..len {
-            let base = (start + i) * 3;
-            out[base] = side;
-            out[base + 1] = zone_prio;
-            out[base + 2] = if fifo && len > 1 {
-                (i as f32) / ((len - 1) as f32)
-            } else {
-                0.0
-            };
-        }
-    };
-    fill(MY_CHARS_TOK_START, MY_CHARS_LEN, 1.0, 1.0, true);
-    fill(OPP_CHARS_TOK_START, OPP_CHARS_LEN, -1.0, 1.0, true);
-    fill(MY_HANDS_TOK_START, MY_HANDS_LEN, 1.0, 0.3, true);
-    fill(
-        ACTIVE_SKILLS_TOK_START,
-        ACTIVE_SKILLS_ALL_LEN,
-        1.0,
-        0.9,
-        true,
-    );
-    fill(MY_SUPPORTS_TOK_START, MY_SUPPORTS_LEN, 1.0, 0.6, true);
-    fill(OPP_SUMMONS_TOK_START, OPP_SUMMONS_LEN, -1.0, 0.5, true);
-    fill(GLOBAL_CLS_TOK_IDX, 1, 0.0, 0.0, false);
-    fill(MY_DECK_TOK_IDX, 1, 1.0, 0.1, false);
-    fill(REGISTER_TOK_IDX, 1, 0.0, 0.0, false);
-    fill(SELECT_CANDS_TOK_START, SELECT_CANDS_LEN, 1.0, 0.2, true);
-    fill(MY_SUMMONS_TOK_START, MY_SUMMONS_LEN, 1.0, 0.5, true);
-    fill(OPP_SUPPORTS_TOK_START, 4, -1.0, 0.6, true);
-    fill(OPP_ACTIVE_SKILLS_TOK_START, 4, -1.0, 0.85, true);
-    fill(MY_COMBAT_STATUS_TOK_START, 8, 1.0, 0.75, true);
-    fill(OPP_COMBAT_STATUS_TOK_START, 8, -1.0, 0.75, true);
-    fill(MY_CHAR_STATUS_TOK_START, 6, 1.0, 0.7, true);
-    fill(OPP_CHAR_STATUS_TOK_START, 6, -1.0, 0.7, true);
-    fill(OPP_KNOWN_HAND_TOK_START, 4, -1.0, 0.25, true);
-    fill(HISTORY_TOK_START, 14, 0.0, -0.2, true);
-    fill(OPP_DECK_TOK_IDX, 1, -1.0, 0.1, false);
-    out
-}
-
-fn parse_meta_f32(meta: &HashMap<String, String>, key: &str, path: &str) -> Result<f32, String> {
-    let raw = meta
-        .get(key)
-        .ok_or_else(|| format!("safetensors missing required `{key}` metadata in {path}"))?;
-    raw.parse::<f32>()
-        .ok()
-        .filter(|x| x.is_finite())
-        .ok_or_else(|| format!("safetensors invalid float `{key}` metadata `{raw}` in {path}"))
-}
-
 #[derive(Config, Debug)]
 pub struct RetaimNetV9Config {
     #[config(default = 8192)]
@@ -217,177 +153,34 @@ impl RetaimNetV9Config {
         meta: &HashMap<String, String>,
         path: &str,
     ) -> Result<Self, String> {
-        let arch = meta
-            .get("arch")
-            .ok_or_else(|| format!("safetensors missing required `arch` metadata in {path}"))?;
-        if arch != ARCH_V9_NAME {
-            return Err(format!(
-                "safetensors arch mismatch in {path}: saved=`{arch}` expected=`{ARCH_V9_NAME}`"
-            ));
-        }
-
-        let expected_vh = format!("{VOCAB_HASH:#018x}");
-        let vh = meta.get("vocab_hash").ok_or_else(|| {
-            format!("safetensors missing required `vocab_hash` metadata in {path}")
+        let parsed = CheckpointMetadata::validate_from_map(meta)
+            .map_err(|e| format!("safetensors {path}: {e}"))?;
+        let v9 = parsed.v9.ok_or_else(|| {
+            format!(
+                "safetensors arch mismatch in {path}: saved=`{}` expected=`{ARCH_V9_NAME}`",
+                parsed.arch
+            )
         })?;
-        if vh != &expected_vh {
-            return Err(format!(
-                "safetensors vocab_hash mismatch in {path}: saved=`{vh}` expected=`{expected_vh}`"
-            ));
-        }
-
-        let expected_ph = format!("{VOCAB_PREFIX_HASH:#018x}");
-        let ph = meta.get("vocab_prefix_hash").ok_or_else(|| {
-            format!("safetensors missing required `vocab_prefix_hash` metadata in {path}")
-        })?;
-        if ph != &expected_ph {
-            return Err(format!(
-                "safetensors vocab_prefix_hash mismatch in {path}: saved=`{ph}` expected=`{expected_ph}`"
-            ));
-        }
-
-        let expected_val_len = (VOCAB_ACTIVE_LEN + 1).to_string();
-        let val_len = meta.get("vocab_active_len").ok_or_else(|| {
-            format!("safetensors missing required `vocab_active_len` metadata in {path}")
-        })?;
-        if val_len != &expected_val_len {
-            return Err(format!(
-                "safetensors vocab_active_len mismatch in {path}: saved=`{val_len}` expected=`{expected_val_len}`"
-            ));
-        }
-
-        let expected_sh = format!("{:#018x}", gts_ir_schema_hash());
-        let sh = meta.get("gts_ir_schema_hash").ok_or_else(|| {
-            format!("safetensors missing required `gts_ir_schema_hash` metadata in {path}")
-        })?;
-        if sh != &expected_sh {
-            return Err(format!(
-                "safetensors gts_ir_schema_hash mismatch in {path}: saved=`{sh}` expected=`{expected_sh}`"
-            ));
-        }
-
-        let expected_enc_sh = format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH);
-        let enc_sh = meta.get("schema_hash").ok_or_else(|| {
-            format!("safetensors missing required `schema_hash` metadata in {path}")
-        })?;
-        if enc_sh != &expected_enc_sh {
-            return Err(format!(
-                "safetensors schema_hash mismatch in {path}: saved=`{enc_sh}` expected=`{expected_enc_sh}`"
-            ));
-        }
-
-        let expected_tb_ph = format!("{THREAT_BUCKET_PREFIX_HASH:#018x}");
-        let tb_ph = meta.get("threat_bucket_prefix_hash").ok_or_else(|| {
-            format!("safetensors missing required `threat_bucket_prefix_hash` metadata in {path}")
-        })?;
-        if tb_ph != &expected_tb_ph {
-            return Err(format!(
-                "safetensors threat_bucket_prefix_hash mismatch in {path}: saved=`{tb_ph}` expected=`{expected_tb_ph}`"
-            ));
-        }
-
-        let expected_bus_ph = format!("{:#018x}", gts_bus_v9_prefix_hash());
-        let bus_ph = meta.get("gts_bus_prefix_hash").ok_or_else(|| {
-            format!("safetensors missing required `gts_bus_prefix_hash` metadata in {path}")
-        })?;
-        if bus_ph != &expected_bus_ph {
-            return Err(format!(
-                "safetensors gts_bus_prefix_hash mismatch in {path}: saved=`{bus_ph}` expected=`{expected_bus_ph}`"
-            ));
-        }
-
-        let dims = meta
-            .get("dims")
-            .ok_or_else(|| format!("safetensors missing required `dims` metadata in {path}"))?;
-        if dims != SAFETENSORS_DIMS_STR {
-            return Err(format!(
-                "safetensors dims mismatch in {path}: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
-            ));
-        }
-
-        let _id_emb_baked = parse_meta_bool(meta, "id_emb_baked", path)?;
-
-        let d_model = parse_meta_usize(meta, "d_model", path)?;
-        let n_heads = parse_meta_usize(meta, "n_heads", path)?;
-        let n_layers = parse_meta_usize(meta, "n_layers", path)?;
-        let use_relu_sq = parse_meta_bool(meta, "use_relu_sq", path)?;
-        let ffn_mult = parse_meta_usize(meta, "ffn_mult", path)?;
-        let actor_h3_blocks = parse_meta_usize(meta, "actor_h3_blocks", path)?;
-        let critic_h3_blocks = parse_meta_usize(meta, "critic_h3_blocks", path)?;
-        let use_gts_ir_net = parse_meta_bool(meta, "use_gts_ir_net", path)?;
-        let use_block_attnres = parse_meta_bool(meta, "use_block_attnres", path)?;
-        let attnres_groups = parse_meta_usize(meta, "attnres_groups", path)?;
-        let use_full_bus96 = parse_meta_bool(meta, "use_full_bus96", path)?;
-        let use_r0_deck_compiler = parse_meta_bool(meta, "use_r0_deck_compiler", path)?;
-        let use_adt_modes = parse_meta_bool(meta, "use_adt_modes", path)?;
-        let bus_channels = parse_meta_usize(meta, "bus_channels", path)?;
-        let r0_d_model = parse_meta_usize(meta, "r0_d_model", path)?;
-        let r0_n_heads = parse_meta_usize(meta, "r0_n_heads", path)?;
-        let r0_n_layers = parse_meta_usize(meta, "r0_n_layers", path)?;
-        let adt_num_modes = parse_meta_usize(meta, "adt_num_modes", path)?;
-        let id_soft_cap_radius = parse_meta_f32(meta, "id_soft_cap_radius", path)?;
-
-        if d_model == 0 || n_heads == 0 || n_layers == 0 || !d_model.is_multiple_of(n_heads) {
-            return Err(format!(
-                "safetensors {path} invalid v9 dims: d_model={d_model} n_heads={n_heads} n_layers={n_layers}"
-            ));
-        }
-        if ffn_mult < 1 {
-            return Err(format!(
-                "safetensors {path} invalid `ffn_mult`={ffn_mult} (must be >= 1)"
-            ));
-        }
-        if use_block_attnres && (attnres_groups == 0 || n_layers < 2) {
-            return Err(format!(
-                "safetensors {path} invalid BlockAttnRes config: groups={attnres_groups} n_layers={n_layers}"
-            ));
-        }
-        if (use_full_bus96 || use_r0_deck_compiler) && bus_channels != BUS_CHANNELS_V9 {
-            return Err(format!(
-                "safetensors {path} unsupported `bus_channels`={bus_channels} (SSOT gts_bus requires {BUS_CHANNELS_V9})"
-            ));
-        }
-        if use_r0_deck_compiler
-            && (r0_d_model == 0
-                || r0_n_heads == 0
-                || !r0_d_model.is_multiple_of(r0_n_heads)
-                || r0_n_layers == 0)
-        {
-            return Err(format!(
-                "safetensors {path} invalid R0DeckCompiler dims: r0_d_model={r0_d_model} r0_n_heads={r0_n_heads} r0_n_layers={r0_n_layers}"
-            ));
-        }
-        if use_adt_modes && adt_num_modes == 0 {
-            return Err(format!(
-                "safetensors {path} invalid `adt_num_modes`=0 when `use_adt_modes=true`"
-            ));
-        }
-        if id_soft_cap_radius < 0.0 {
-            return Err(format!(
-                "safetensors {path} invalid `id_soft_cap_radius`={id_soft_cap_radius}"
-            ));
-        }
-
         Ok(Self::new()
-            .with_d_model(d_model)
-            .with_n_heads(n_heads)
-            .with_n_layers(n_layers)
-            .with_use_relu_sq(use_relu_sq)
-            .with_ffn_mult(ffn_mult)
-            .with_actor_h3_blocks(actor_h3_blocks)
-            .with_critic_h3_blocks(critic_h3_blocks)
-            .with_use_gts_ir_net(use_gts_ir_net)
-            .with_use_block_attnres(use_block_attnres)
-            .with_attnres_groups(attnres_groups)
-            .with_use_full_bus96(use_full_bus96)
-            .with_use_r0_deck_compiler(use_r0_deck_compiler)
-            .with_use_adt_modes(use_adt_modes)
-            .with_bus_channels(bus_channels)
-            .with_r0_d_model(r0_d_model)
-            .with_r0_n_heads(r0_n_heads)
-            .with_r0_n_layers(r0_n_layers)
-            .with_adt_num_modes(adt_num_modes)
-            .with_id_soft_cap_radius(id_soft_cap_radius))
+            .with_d_model(parsed.d_model)
+            .with_n_heads(parsed.heads)
+            .with_n_layers(parsed.layers)
+            .with_use_relu_sq(parsed.relu_sq)
+            .with_ffn_mult(parsed.ffn_mult)
+            .with_actor_h3_blocks(parsed.actor_h3_blocks)
+            .with_critic_h3_blocks(parsed.critic_h3_blocks)
+            .with_use_gts_ir_net(v9.use_gts_ir_net)
+            .with_use_block_attnres(v9.use_block_attnres)
+            .with_attnres_groups(v9.attnres_groups)
+            .with_use_full_bus96(v9.use_full_bus96)
+            .with_use_r0_deck_compiler(v9.use_r0_deck_compiler)
+            .with_use_adt_modes(v9.use_adt_modes)
+            .with_bus_channels(v9.bus_channels)
+            .with_r0_d_model(v9.r0_d_model)
+            .with_r0_n_heads(v9.r0_n_heads)
+            .with_r0_n_layers(v9.r0_n_layers)
+            .with_adt_num_modes(v9.adt_num_modes)
+            .with_id_soft_cap_radius(v9.id_soft_cap_radius))
     }
 
     pub fn init(&self, device: &Device) -> RetaimNetV9 {
@@ -414,9 +207,8 @@ impl RetaimNetV9Config {
         let mulligan_bits = Tensor::<1>::from_data(mull_bits.as_slice(), device)
             .reshape([MULLIGAN_HAND_LEN, MULLIGAN_MASKS_LEN]);
 
-        let prio_raw = build_bus96_prio_feat();
-        let bus96_prio_feat =
-            Tensor::<1>::from_data(prio_raw.as_slice(), device).reshape([NUM_ENTITY_TOKENS, 3]);
+        let bus96_prio_feat = Tensor::<1>::from_data(BUS96_PRIO_FEAT.as_slice(), device)
+            .reshape([NUM_ENTITY_TOKENS, 3]);
 
         let (bus_prod, bus_cons) = if self.use_full_bus96 || self.use_r0_deck_compiler {
             let (raw_prod, raw_cons) = build_gts_bus_v9_tables();
@@ -2494,6 +2286,12 @@ mod tests {
     use super::*;
     use retaim_core::action::ACTION_SPACE_SIZE;
     use retaim_core::encoder::ACTOR_OBS_DIM;
+    use retaim_core::v2::generated::vocab::{
+        THREAT_BUCKET_PREFIX_HASH, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH,
+    };
+    use retaim_core::v2::gts_bus::gts_bus_v9_prefix_hash;
+    use retaim_core::v2::gts_ir::gts_ir_schema_hash;
+    use retaim_env::SAFETENSORS_DIMS_STR;
 
     fn make_batch(
         device: &Device,

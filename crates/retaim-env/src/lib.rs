@@ -4,6 +4,7 @@
 // Shared zero-burn pure-Rust RL environment, deck pool resolver, and target math
 // reused verbatim by both `retaim-ai` (Burn) and `retaim-py` (PyO3/PyTorch).
 
+pub mod checkpoint_meta;
 pub mod decks;
 pub mod rl_targets;
 pub mod vec_env;

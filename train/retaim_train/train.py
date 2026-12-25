@@ -1678,6 +1678,37 @@ def build_optimizers(
     raise ValueError(f"Unknown optimizer: {cfg.optimizer}")
 
 
+def _record_nan_grad_skip(nan_count_gpu: torch.Tensor, gn: torch.Tensor) -> torch.Tensor:
+    """Record a non-finite grad norm into `nan_count_gpu` without a CPU sync; returns `isfinite`."""
+    is_fin = torch.isfinite(gn)
+    nan_count_gpu.add_((~is_fin).to(torch.int32))
+    return is_fin
+
+
+def _check_nan_skips_abort(nan_count_gpu: torch.Tensor, update: int, limit: int = 5) -> int:
+    """Sync cumulative PPO+PPG non-finite skip counter once per phase and abort at `>= limit`."""
+    skips = int(nan_count_gpu.item())
+    if skips >= limit:
+        raise RuntimeError(
+            f"Aborting at upd={update}: {skips} non-finite grad skips in one update"
+        )
+    return skips
+
+
+def _fp8_module_filter(mod: nn.Module, fqn: str, use_relu_sq: bool) -> bool:
+    """Filter eligible Linear layers for torchao Float8 training (exempting ReLU^2 FFN down-proj)."""
+    if not isinstance(mod, nn.Linear) or not fqn.startswith("blocks."):
+        return False
+    if use_relu_sq and fqn.endswith((".relu_fc2", ".ffn_down")):
+        return False
+    return (
+        mod.in_features >= 256
+        and mod.out_features >= 256
+        and mod.in_features % 32 == 0
+        and mod.out_features % 32 == 0
+    )
+
+
 def maybe_enable_fp8_(model: AnyNet, cfg: TrainConfig, device: torch.device) -> None:
     if not cfg.fp8:
         return
@@ -1691,23 +1722,10 @@ def maybe_enable_fp8_(model: AnyNet, cfg: TrainConfig, device: torch.device) -> 
             "--fp8 requires torchao (install via `uv sync --extra fp8`)"
         ) from exc
 
-    def _module_filter(mod: nn.Module, fqn: str) -> bool:
-        if not isinstance(mod, nn.Linear) or not fqn.startswith("blocks."):
-            return False
-        # Guard ReLU^2 FFN down-projections against dynamic-range outlier quantization
-        if cfg.use_relu_sq and fqn.endswith((".relu_fc2", ".ffn_down")):
-            return False
-        return (
-            mod.in_features >= 256
-            and mod.out_features >= 256
-            and mod.in_features % 32 == 0
-            and mod.out_features % 32 == 0
-        )
-
     convert_to_float8_training(
         model,
         config=Float8LinearConfig.from_recipe_name(cfg.fp8_recipe),
-        module_filter_fn=_module_filter,
+        module_filter_fn=lambda mod, fqn: _fp8_module_filter(mod, fqn, cfg.use_relu_sq),
     )
     print(f"[Retaim-PT] Enabled torchao Float8Linear ({cfg.fp8_recipe}) on blocks.* Linear>=256")
 
@@ -4793,8 +4811,7 @@ def run_training(cfg: TrainConfig) -> None:
                                 )
                         if zero_sync_scaler is not None:
                             # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
-                            is_fin = torch.isfinite(gn)
-                            nan_count_gpu.add_((~is_fin).to(torch.int32))
+                            is_fin = _record_nan_grad_skip(nan_count_gpu, gn)
                             for opt in optimizers:
                                 zero_sync_scaler.step(opt)
                             zero_sync_scaler.update()
@@ -4833,13 +4850,9 @@ def run_training(cfg: TrainConfig) -> None:
                     early_stopped = True
                     break
             if zero_sync_scaler is not None:
-                upd_nan_skips = int(nan_count_gpu.item())
+                upd_nan_skips = _check_nan_skips_abort(nan_count_gpu, update)
                 if upd_nan_skips > 0 and zero_sync_scaler._scale is not None:
                     zero_sync_scaler._scale.fill_(1.0)
-                if upd_nan_skips >= 5:
-                    raise RuntimeError(
-                        f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
-                    )
             # Mandatory thread-safety join if PPO early-stopped before the final minibatch.
             if lethal_fut is not None:
                 lethal_stats = lethal_fut.result()
@@ -4967,6 +4980,7 @@ def run_training(cfg: TrainConfig) -> None:
                                 r0_loss.backward()
                         gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
                         if zero_sync_scaler is not None:
+                            _record_nan_grad_skip(nan_count_gpu, gn_p)
                             for opt in optimizers:
                                 zero_sync_scaler.step(opt)
                             zero_sync_scaler.update()
@@ -4988,8 +5002,10 @@ def run_training(cfg: TrainConfig) -> None:
                                     f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                                 )
                             continue
-            if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
-                zero_sync_scaler._scale.fill_(1.0)
+                if zero_sync_scaler is not None:
+                    upd_nan_skips = _check_nan_skips_abort(nan_count_gpu, update)
+                    if upd_nan_skips > 0 and zero_sync_scaler._scale is not None:
+                        zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0

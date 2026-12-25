@@ -14,7 +14,7 @@ use retaim_core::deck_pool::DeckPool;
 use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS};
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::generated::vocab::VOCAB_HASH;
-use retaim_env::ARCH_NAME;
+use retaim_env::checkpoint_meta::CheckpointMetadata;
 pub use retaim_env::decks::resolve_deck_pool;
 use retaim_env::decks::{build_mutated_meta_pool, build_unseen_synergy_pool};
 use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
@@ -22,8 +22,8 @@ use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 
 use crate::inference::DirectEvaluator;
 use crate::model::{RetaimNet, RetaimNetConfig, read_safetensors_header, safetensors_metadata};
-use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
-use crate::model_v9::{ARCH_V9_NAME, RetaimNetV9Config};
+use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
+use crate::model_v9::RetaimNetV9Config;
 
 /// Architecture and default checkpoint stem presets shared across `eval`, `bot`, `arena`, and `koth`.
 #[derive(Clone, Debug)]
@@ -505,114 +505,44 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
     if let Some(st_path) = st_candidate {
         let hdr = read_safetensors_header(&st_path)?;
         let meta = safetensors_metadata(&hdr);
-        if meta.get("arch").is_some_and(|a| a == ARCH_V9_NAME) {
-            let v9_cfg =
-                RetaimNetV9Config::from_safetensors_meta(&meta, &st_path.to_string_lossy())?;
-            return Ok(Some(SavedArchCfg {
-                d_model: v9_cfg.d_model,
-                n_heads: v9_cfg.n_heads,
-                n_layers: v9_cfg.n_layers,
-                use_relu_sq: v9_cfg.use_relu_sq,
-                ffn_mult: v9_cfg.ffn_mult,
-                actor_h3_blocks: v9_cfg.actor_h3_blocks,
-                critic_h3_blocks: v9_cfg.critic_h3_blocks,
-                v7: None,
-                v9: Some(SavedV9Meta {
-                    use_gts_ir_net: v9_cfg.use_gts_ir_net,
-                    use_block_attnres: v9_cfg.use_block_attnres,
-                    attnres_groups: v9_cfg.attnres_groups,
-                    use_full_bus96: v9_cfg.use_full_bus96,
-                    use_r0_deck_compiler: v9_cfg.use_r0_deck_compiler,
-                    use_adt_modes: v9_cfg.use_adt_modes,
-                    bus_channels: v9_cfg.bus_channels,
-                    r0_d_model: v9_cfg.r0_d_model,
-                    r0_n_heads: v9_cfg.r0_n_heads,
-                    r0_n_layers: v9_cfg.r0_n_layers,
-                    adt_num_modes: v9_cfg.adt_num_modes,
-                    id_soft_cap_radius: v9_cfg.id_soft_cap_radius,
-                }),
-            }));
-        }
-        if meta.get("arch").is_some_and(|a| a == ARCH_V7_NAME) {
-            let v7_cfg =
-                RetaimNetV7Config::from_safetensors_meta(&meta, &st_path.to_string_lossy())?;
-            return Ok(Some(SavedArchCfg {
-                d_model: v7_cfg.d_model,
-                n_heads: v7_cfg.n_heads,
-                n_layers: v7_cfg.n_layers,
-                use_relu_sq: v7_cfg.use_relu_sq,
-                ffn_mult: v7_cfg.ffn_mult,
-                actor_h3_blocks: v7_cfg.actor_h3_blocks,
-                critic_h3_blocks: v7_cfg.critic_h3_blocks,
-                v7: Some(SavedV7Meta {
-                    use_sheaf_bus: v7_cfg.use_sheaf_bus,
-                    use_r0_hypernet: v7_cfg.use_r0_hypernet,
-                    use_sheaf_sdpa: v7_cfg.use_sheaf_sdpa,
-                    use_mini_evoformer: v7_cfg.use_mini_evoformer,
-                    use_adt_modes: v7_cfg.use_adt_modes,
-                    use_structured_heads: v7_cfg.use_structured_heads,
-                    bus_channels: v7_cfg.bus_channels,
-                    r0_d_model: v7_cfg.r0_d_model,
-                    r0_n_heads: v7_cfg.r0_n_heads,
-                    r0_n_layers: v7_cfg.r0_n_layers,
-                    adt_num_modes: v7_cfg.adt_num_modes,
-                }),
-                v9: None,
-            }));
-        }
-        if let Some(sh) = meta.get("vocab_hash")
-            && sh != &expected_hash
-        {
-            return Err(format!(
-                "safetensors {} vocab_hash mismatch (saved={sh} vs current={expected_hash})",
-                st_path.display()
-            ));
-        }
-        if let (Some(d), Some(h), Some(l)) = (
-            meta.get("d_model").and_then(|s| s.parse::<usize>().ok()),
-            meta.get("n_heads").and_then(|s| s.parse::<usize>().ok()),
-            meta.get("n_layers").and_then(|s| s.parse::<usize>().ok()),
-        ) {
-            let use_relu_sq = meta
-                .get("use_relu_sq")
-                .is_some_and(|s| matches!(s.as_str(), "true" | "1" | "True"));
-            let is_v6_final = meta.get("arch").is_some_and(|a| a == ARCH_NAME);
-            let parse_opt = |key: &str, default_val: usize| -> Result<usize, String> {
-                match meta.get(key) {
-                    Some(raw) => raw.parse::<usize>().map_err(|_| {
-                        format!(
-                            "safetensors {} invalid `{key}` metadata `{raw}`",
-                            st_path.display()
-                        )
-                    }),
-                    None if is_v6_final => Err(format!(
-                        "safetensors {} missing required `{key}` metadata for arch `{ARCH_NAME}`",
-                        st_path.display()
-                    )),
-                    None => Ok(default_val),
-                }
-            };
-            let ffn_mult = parse_opt("ffn_mult", 2)?;
-            if ffn_mult < 1 {
-                return Err(format!(
-                    "safetensors {} invalid `ffn_mult`={ffn_mult} (must be >= 1)",
-                    st_path.display()
-                ));
-            }
-            let actor_h3_blocks = parse_opt("actor_h3_blocks", 0)?;
-            let critic_h3_blocks = parse_opt("critic_h3_blocks", 1)?;
-            return Ok(Some(SavedArchCfg {
-                d_model: d,
-                n_heads: h,
-                n_layers: l,
-                use_relu_sq,
-                ffn_mult,
-                actor_h3_blocks,
-                critic_h3_blocks,
-                v7: None,
-                v9: None,
-            }));
-        }
+        let parsed = CheckpointMetadata::validate_from_map(&meta)
+            .map_err(|e| format!("safetensors {}: {e}", st_path.display()))?;
+        return Ok(Some(SavedArchCfg {
+            d_model: parsed.d_model,
+            n_heads: parsed.heads,
+            n_layers: parsed.layers,
+            use_relu_sq: parsed.relu_sq,
+            ffn_mult: parsed.ffn_mult,
+            actor_h3_blocks: parsed.actor_h3_blocks,
+            critic_h3_blocks: parsed.critic_h3_blocks,
+            v7: parsed.v7.map(|v7| SavedV7Meta {
+                use_sheaf_bus: v7.use_sheaf_bus,
+                use_r0_hypernet: v7.use_r0_hypernet,
+                use_sheaf_sdpa: v7.use_sheaf_sdpa,
+                use_mini_evoformer: v7.use_mini_evoformer,
+                use_adt_modes: v7.use_adt_modes,
+                use_structured_heads: v7.use_structured_heads,
+                bus_channels: v7.bus_channels,
+                r0_d_model: v7.r0_d_model,
+                r0_n_heads: v7.r0_n_heads,
+                r0_n_layers: v7.r0_n_layers,
+                adt_num_modes: v7.adt_num_modes,
+            }),
+            v9: parsed.v9.map(|v9| SavedV9Meta {
+                use_gts_ir_net: v9.use_gts_ir_net,
+                use_block_attnres: v9.use_block_attnres,
+                attnres_groups: v9.attnres_groups,
+                use_full_bus96: v9.use_full_bus96,
+                use_r0_deck_compiler: v9.use_r0_deck_compiler,
+                use_adt_modes: v9.use_adt_modes,
+                bus_channels: v9.bus_channels,
+                r0_d_model: v9.r0_d_model,
+                r0_n_heads: v9.r0_n_heads,
+                r0_n_layers: v9.r0_n_layers,
+                adt_num_modes: v9.adt_num_modes,
+                id_soft_cap_radius: v9.id_soft_cap_radius,
+            }),
+        }));
     }
 
     let state_path = format!("{stem}.state.json");

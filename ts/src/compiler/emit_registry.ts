@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { computeGtsBusTables, fitConstantQBuckets } from "./analyze_semantics.ts";
+import { getBuiltinSpec, requireBuiltinSpec } from "./builtin_specs.ts";
 import {
   DAMAGE_TYPE_MAP,
   DICE_TYPE_MAP,
@@ -1227,23 +1228,6 @@ function newSemAccum(): SemAccum {
   };
 }
 
-const BUILTIN_TO_NUM: Readonly<Record<string, number>> = {
-  disposeOnMasterDefeated: 1,
-  roundEndCleanup: 2,
-  playCardEquipment: 3,
-  playCardSupport: 4,
-  shield: 5,
-  prepareReplace: 6,
-  prepareSwitch: 7,
-  elementalBlessingAutoPlay: 8,
-  selfDiscardEqualsPlay: 9,
-  techniqueNightsoulDispose: 10,
-  techniqueNightsoulSelfDispose: 11,
-  nightsoulAutoDispose: 12,
-  hintSwirled: 13,
-  hintChpeDamaged: 14,
-};
-
 const LISTEN_TO_NUM: Readonly<Record<string, number>> = {
   myself: 1,
   sameArea: 2,
@@ -2175,7 +2159,7 @@ function scanSkillForSem(
     if (ln > acc.listenToNum) acc.listenToNum = ln;
   }
   if (o.builtin) {
-    const bc = BUILTIN_TO_NUM[o.builtin] ?? 0;
+    const bc = requireBuiltinSpec(o.builtin).code;
     if (bc > acc.builtinCode) acc.builtinCode = bc;
   }
   const isReactionSkill =
@@ -3565,8 +3549,7 @@ export async function emitRegistryAndQueries(
                 (o.enableHandTriggering ||
                   sk.enableHandTriggering ||
                   isAttOrEv ||
-                  o.builtin === "elementalBlessingAutoPlay" ||
-                  o.builtin === "selfDiscardEqualsPlay")
+                  getBuiltinSpec(o.builtin)?.enableHandTriggering)
               );
             })
             .map((sk) => sk.triggerOn)
@@ -3587,7 +3570,7 @@ export async function emitRegistryAndQueries(
                 (o.enablePileTriggering ||
                   sk.enablePileTriggering ||
                   e.type === "attachment" ||
-                  o.builtin === "elementalBlessingAutoPlay")
+                  getBuiltinSpec(o.builtin)?.enablePileTriggering)
               );
             })
             .map((sk) => sk.triggerOn)
@@ -3669,49 +3652,19 @@ export async function emitRegistryAndQueries(
     const detName = o.detailedEvent || sk.detailedEvent;
     const ceName = o.customEvent || sk.customEventName;
     let detEv = "DetailedEvent::Raw";
+    const builtinSpec =
+      o.kind === "builtin" && o.builtin ? requireBuiltinSpec(o.builtin) : undefined;
     if (detName && DETAILED_EVENT_MAP[detName]) {
       detEv = DETAILED_EVENT_MAP[detName];
     } else if (ceName) {
       detEv = "DetailedEvent::CustomEvent";
-    } else if (o.kind === "builtin") {
-      if (o.builtin === "disposeOnMasterDefeated") {
-        detEv = "DetailedEvent::Defeated";
-      } else if (o.builtin === "roundEndCleanup") {
-        detEv = "DetailedEvent::RoundEnd";
-      } else if (o.builtin === "shield") {
-        detEv = "DetailedEvent::DecreaseDamaged";
-      } else if (o.builtin === "prepareReplace") {
-        detEv = "DetailedEvent::ReplaceActionBySkill";
-      } else if (o.builtin === "prepareSwitch") {
-        detEv = "DetailedEvent::SwitchActive";
-      } else if (o.builtin === "elementalBlessingAutoPlay") {
-        detEv = "DetailedEvent::ActionPhase";
-      } else if (o.builtin === "selfDiscardEqualsPlay") {
-        detEv = "DetailedEvent::SelfDiscard";
-      } else if (o.builtin === "techniqueNightsoulDispose") {
-        detEv = "DetailedEvent::BeforeAction";
-      } else if (o.builtin === "techniqueNightsoulSelfDispose") {
-        detEv = "DetailedEvent::SelfDispose";
-      } else if (o.builtin === "nightsoulAutoDispose") {
-        detEv = "DetailedEvent::BeforeAction";
-      } else if (o.builtin === "hintSwirled") {
-        detEv = "DetailedEvent::DealDamage";
-      } else if (o.builtin === "hintChpeDamaged") {
-        detEv = "DetailedEvent::Damaged";
-      }
+    } else if (builtinSpec?.defaultDetEv) {
+      detEv = builtinSpec.defaultDetEv;
     }
     const listenKey = o.listenTo || sk.listenTo;
     let listen = (listenKey && LISTEN_TO_MAP[listenKey]) || "ListenTo::SameArea";
-    if (o.kind === "builtin") {
-      if (o.builtin === "nightsoulAutoDispose" || o.builtin === "techniqueNightsoulDispose") {
-        listen = "ListenTo::All";
-      } else if (o.builtin === "disposeOnMasterDefeated") {
-        listen = "ListenTo::SameArea";
-      } else if (o.builtin === "roundEndCleanup") {
-        listen = "ListenTo::All";
-      } else if (o.builtin === "hintSwirled") {
-        listen = "ListenTo::SamePlayer";
-      }
+    if (builtinSpec?.defaultListenTo) {
+      listen = builtinSpec.defaultListenTo;
     }
     const ceId = ceName ? (customEventNameToId.get(ceName) ?? 255) : 255;
 
@@ -3721,8 +3674,7 @@ export async function emitRegistryAndQueries(
       o.enableHandTriggering ||
       sk.enableHandTriggering ||
       isAttachmentOrEvent ||
-      o.builtin === "elementalBlessingAutoPlay" ||
-      o.builtin === "selfDiscardEqualsPlay"
+      builtinSpec?.enableHandTriggering
     ) {
       flags |= 1;
     }
@@ -3730,14 +3682,14 @@ export async function emitRegistryAndQueries(
       o.enablePileTriggering ||
       sk.enablePileTriggering ||
       sk.ownerType === "attachment" ||
-      o.builtin === "elementalBlessingAutoPlay"
+      builtinSpec?.enablePileTriggering
     ) {
       flags |= 2;
     }
     if (
       o.bypassDefeatedFilter ||
       sk.bypassDefeatedFilter ||
-      o.builtin === "disposeOnMasterDefeated"
+      builtinSpec?.bypassDefeatedFilter
     ) {
       flags |= 4;
     }
@@ -3790,22 +3742,8 @@ export async function emitRegistryAndQueries(
       }
       flags |= 16;
     }
-    if (o.builtin === "prepareReplace") {
-      const vid = varNameToId.get("usage");
-      if (vid !== undefined) {
-        usageVar = vid;
-      }
-      flags |= 16;
-    }
-    if (o.builtin === "hintSwirled") {
-      const vid = varNameToId.get("swirledUsage");
-      if (vid !== undefined) {
-        usageVar = vid;
-      }
-      flags |= 16;
-    }
-    if (o.builtin === "hintChpeDamaged") {
-      const vid = varNameToId.get("chpeDamagedUsage");
+    if (builtinSpec?.autoUsageVar) {
+      const vid = varNameToId.get(builtinSpec.autoUsageVar);
       if (vid !== undefined) {
         usageVar = vid;
       }

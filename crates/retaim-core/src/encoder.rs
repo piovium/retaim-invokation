@@ -76,6 +76,92 @@ pub const MAX_OPP_KNOWN_HAND: usize = 4;
 pub const MY_DECK_SLOTS: usize = 30;
 pub const NUM_THREAT_BUCKETS: usize = 32;
 
+/// Exact `[96, 3]` `(prio_side, zone_prio, fifo)` table shared by Burn `model_v9`,
+/// native Metal `model_v9`, and PyTorch `model_v9.py::_build_bus96_prio_feat`.
+pub const fn build_bus96_prio_feat() -> [f32; NUM_ENTITY_TOKENS * 3] {
+    let mut out = [0.0f32; NUM_ENTITY_TOKENS * 3];
+    const fn fill(
+        out: &mut [f32; NUM_ENTITY_TOKENS * 3],
+        start: usize,
+        len: usize,
+        side: f32,
+        zone_prio: f32,
+        fifo: bool,
+    ) {
+        let mut i = 0;
+        while i < len {
+            let base = (start + i) * 3;
+            out[base] = side;
+            out[base + 1] = zone_prio;
+            out[base + 2] = if fifo && len > 1 {
+                (i as f32) / ((len - 1) as f32)
+            } else {
+                0.0
+            };
+            i += 1;
+        }
+    }
+    fill(&mut out, MY_CHARS_TOK_START, MAX_CHARS, 1.0, 1.0, true);
+    fill(&mut out, OPP_CHARS_TOK_START, MAX_CHARS, -1.0, 1.0, true);
+    fill(
+        &mut out,
+        MY_HANDS_TOK_START,
+        MAX_ENCODED_HANDS,
+        1.0,
+        0.3,
+        true,
+    );
+    fill(
+        &mut out,
+        ACTIVE_SKILLS_TOK_START,
+        MAX_ACTIVE_SKILLS,
+        1.0,
+        0.9,
+        true,
+    );
+    fill(
+        &mut out,
+        MY_SUPPORTS_TOK_START,
+        MAX_SUPPORTS,
+        1.0,
+        0.6,
+        true,
+    );
+    fill(
+        &mut out,
+        OPP_SUMMONS_TOK_START,
+        MAX_SUMMONS,
+        -1.0,
+        0.5,
+        true,
+    );
+    fill(&mut out, GLOBAL_CLS_TOK_IDX, 1, 0.0, 0.0, false);
+    fill(&mut out, MY_DECK_TOK_IDX, 1, 1.0, 0.1, false);
+    fill(&mut out, REGISTER_TOK_IDX, 1, 0.0, 0.0, false);
+    fill(
+        &mut out,
+        SELECT_CANDS_TOK_START,
+        MAX_SELECT_CANDS,
+        1.0,
+        0.2,
+        true,
+    );
+    fill(&mut out, MY_SUMMONS_TOK_START, MAX_SUMMONS, 1.0, 0.5, true);
+    fill(&mut out, OPP_SUPPORTS_TOK_START, 4, -1.0, 0.6, true);
+    fill(&mut out, OPP_ACTIVE_SKILLS_TOK_START, 4, -1.0, 0.85, true);
+    fill(&mut out, MY_COMBAT_STATUS_TOK_START, 8, 1.0, 0.75, true);
+    fill(&mut out, OPP_COMBAT_STATUS_TOK_START, 8, -1.0, 0.75, true);
+    fill(&mut out, MY_CHAR_STATUS_TOK_START, 6, 1.0, 0.7, true);
+    fill(&mut out, OPP_CHAR_STATUS_TOK_START, 6, -1.0, 0.7, true);
+    fill(&mut out, OPP_KNOWN_HAND_TOK_START, 4, -1.0, 0.25, true);
+    fill(&mut out, HISTORY_TOK_START, 14, 0.0, -0.2, true);
+    fill(&mut out, OPP_DECK_TOK_IDX, 1, -1.0, 0.1, false);
+    out
+}
+
+/// Compile-time SSOT `[96, 3]` priority feature table for `FullBus96Pass`.
+pub const BUS96_PRIO_FEAT: [f32; NUM_ENTITY_TOKENS * 3] = build_bus96_prio_feat();
+
 /// Compile-time layout assertions (exact zero-overlap Core 32 + Context 64 partition).
 const _: () = assert!(MY_CHARS_TOK_START + MAX_CHARS == OPP_CHARS_TOK_START);
 const _: () = assert!(OPP_CHARS_TOK_START + MAX_CHARS == MY_HANDS_TOK_START);
@@ -3616,5 +3702,43 @@ mod tests {
                 assert_eq!(id, 0);
             }
         }
+    }
+
+    #[test]
+    fn bus96_prio_feat_matches_zone_boundaries_and_is_finite() {
+        assert!(BUS96_PRIO_FEAT.iter().all(|v| v.is_finite()));
+        assert_eq!(&BUS96_PRIO_FEAT[0..3], &[1.0, 1.0, 0.0]);
+        assert_eq!(
+            &BUS96_PRIO_FEAT[OPP_CHARS_TOK_START * 3..(OPP_CHARS_TOK_START + 1) * 3],
+            &[-1.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[MY_HANDS_TOK_START * 3..(MY_HANDS_TOK_START + 1) * 3],
+            &[1.0, 0.3, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[(MY_HANDS_TOK_START + 9) * 3..(MY_HANDS_TOK_START + 10) * 3],
+            &[1.0, 0.3, 1.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[GLOBAL_CLS_TOK_IDX * 3..(GLOBAL_CLS_TOK_IDX + 1) * 3],
+            &[0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[MY_DECK_TOK_IDX * 3..(MY_DECK_TOK_IDX + 1) * 3],
+            &[1.0, 0.1, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[REGISTER_TOK_IDX * 3..(REGISTER_TOK_IDX + 1) * 3],
+            &[0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[HISTORY_TOK_START * 3..(HISTORY_TOK_START + 1) * 3],
+            &[0.0, -0.2, 0.0]
+        );
+        assert_eq!(
+            &BUS96_PRIO_FEAT[OPP_DECK_TOK_IDX * 3..(OPP_DECK_TOK_IDX + 1) * 3],
+            &[-1.0, 0.1, 0.0]
+        );
     }
 }

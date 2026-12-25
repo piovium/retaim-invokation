@@ -19,16 +19,9 @@ use std::path::Path;
 use half::f16;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::encoder::{
-    ACTIVE_SKILLS_TOK_START, ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
-    DENSE_VOCAB_SIZE, GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, MY_CHARS_TOK_START, MY_HANDS_TOK_START,
-    MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS, OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START,
-    PRIVILEGED_DIM, REGISTER_TOK_IDX as CORE_REGISTER_TOK_IDX, STATIC_SEM_DIM, VOCAB_SIZE,
-    build_dense_to_vocab_lut,
-};
-use retaim_core::generated_schema::{
-    HISTORY_TOK_START, MY_CHAR_STATUS_TOK_START, MY_COMBAT_STATUS_TOK_START, MY_SUMMONS_TOK_START,
-    OPP_ACTIVE_SKILLS_TOK_START, OPP_CHAR_STATUS_TOK_START, OPP_COMBAT_STATUS_TOK_START,
-    OPP_DECK_TOK_IDX, OPP_KNOWN_HAND_TOK_START, OPP_SUPPORTS_TOK_START, SELECT_CANDS_TOK_START,
+    ACTOR_OBS_DIM, BUS96_PRIO_FEAT, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
+    DENSE_VOCAB_SIZE, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, STATIC_SEM_DIM,
+    VOCAB_SIZE, build_dense_to_vocab_lut,
 };
 use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables};
 
@@ -77,44 +70,6 @@ pub fn layer_schedule_v9(layer: usize, n_layers: usize) -> (bool, bool) {
     } else {
         layer_schedule(layer, n_layers)
     }
-}
-
-/// Exact `[96, 3]` `(prio_side, zone_prio, fifo)` table matching `model_v9.py` & Burn `model_v9.rs`.
-pub(crate) fn build_bus96_prio_feat() -> [f32; NUM_ENTITY_TOKENS * 3] {
-    let mut out = [0.0f32; NUM_ENTITY_TOKENS * 3];
-    let mut fill = |start: usize, len: usize, side: f32, zone_prio: f32, fifo: bool| {
-        for i in 0..len {
-            let base = (start + i) * 3;
-            out[base] = side;
-            out[base + 1] = zone_prio;
-            out[base + 2] = if fifo && len > 1 {
-                (i as f32) / ((len - 1) as f32)
-            } else {
-                0.0
-            };
-        }
-    };
-    fill(MY_CHARS_TOK_START, 3, 1.0, 1.0, true);
-    fill(OPP_CHARS_TOK_START, 3, -1.0, 1.0, true);
-    fill(MY_HANDS_TOK_START, 10, 1.0, 0.3, true);
-    fill(ACTIVE_SKILLS_TOK_START, 5, 1.0, 0.9, true);
-    fill(MY_SUPPORTS_TOK_START, 4, 1.0, 0.6, true);
-    fill(OPP_SUMMONS_TOK_START, 4, -1.0, 0.5, true);
-    fill(GLOBAL_CLS_TOK_IDX, 1, 0.0, 0.0, false);
-    fill(MY_DECK_TOK_IDX, 1, 1.0, 0.1, false);
-    fill(CORE_REGISTER_TOK_IDX, 1, 0.0, 0.0, false);
-    fill(SELECT_CANDS_TOK_START, 5, 1.0, 0.2, true);
-    fill(MY_SUMMONS_TOK_START, 4, 1.0, 0.5, true);
-    fill(OPP_SUPPORTS_TOK_START, 4, -1.0, 0.6, true);
-    fill(OPP_ACTIVE_SKILLS_TOK_START, 4, -1.0, 0.85, true);
-    fill(MY_COMBAT_STATUS_TOK_START, 8, 1.0, 0.75, true);
-    fill(OPP_COMBAT_STATUS_TOK_START, 8, -1.0, 0.75, true);
-    fill(MY_CHAR_STATUS_TOK_START, 6, 1.0, 0.7, true);
-    fill(OPP_CHAR_STATUS_TOK_START, 6, -1.0, 0.7, true);
-    fill(OPP_KNOWN_HAND_TOK_START, 4, -1.0, 0.25, true);
-    fill(HISTORY_TOK_START, 14, 0.0, -0.2, true);
-    fill(OPP_DECK_TOK_IDX, 1, -1.0, 0.1, false);
-    out
 }
 
 /// Apply FP32 radial soft-cap row-wise: `w[r] *= 1 / sqrt(1 + ||w[r]||^2 / radius^2)`.
@@ -741,9 +696,8 @@ impl MetalRetaimV9 {
                     "full_bus96.bus_prio_proj.weight shape {pp_shape:?} != [{d_bus}, 3]"
                 )));
             }
-            let prio_feat = build_bus96_prio_feat();
             let prio_96_f16: Vec<f16> =
-                matmul_f32_nt(&prio_feat, &pp_f32, NUM_ENTITY_TOKENS, d_bus, 3)
+                matmul_f32_nt(&BUS96_PRIO_FEAT, &pp_f32, NUM_ENTITY_TOKENS, d_bus, 3)
                     .into_iter()
                     .map(f16::from_f32)
                     .collect();

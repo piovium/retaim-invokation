@@ -344,7 +344,26 @@ mod tests {
         assert_eq!(layer_schedule_v9(7, 8), (false, true));
         assert_eq!(layer_schedule_v9(0, 6), layer_schedule(0, 6));
 
-        let prio = model_v9::build_bus96_prio_feat();
+        let prio = &retaim_core::encoder::BUS96_PRIO_FEAT;
+        assert!(model_v6::is_v6_metal_allowed_unused_key(
+            "critic_win.weight"
+        ));
+        assert!(model_v6::is_v6_metal_allowed_unused_key("aux_eor_hp.bias"));
+        assert!(!model_v6::is_v6_metal_allowed_unused_key(
+            "bogus_layer.weight"
+        ));
+        assert!(model_v7::is_v7_metal_allowed_unused_key(
+            "hji_cbf_head.weight",
+            true
+        ));
+        assert!(!model_v7::is_v7_metal_allowed_unused_key(
+            "hji_cbf_head.weight",
+            false
+        ));
+        assert!(!model_v7::is_v7_metal_allowed_unused_key(
+            "bogus_layer.weight",
+            true
+        ));
         // Token 0 (my active char): side=+1, zone=1.0, fifo=0.0
         assert_eq!(&prio[0..3], &[1.0, 1.0, 0.0]);
         // Token 29 (GLOBAL_CLS): side=0, zone=0, fifo=0

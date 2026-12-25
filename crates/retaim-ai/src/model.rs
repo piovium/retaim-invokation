@@ -51,9 +51,8 @@ use retaim_core::encoder::{
     PRIVILEGED_DIM, REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM,
     VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
 };
-use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_env::ARCH_NAME;
 pub use retaim_env::rl_targets::HL_NUM_BINS;
-use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 
 pub(crate) const MY_CHARS_LEN: usize = 3;
 pub(crate) const OPP_CHARS_LEN: usize = 3;
@@ -1027,42 +1026,46 @@ impl RetaimNet {
         let p = std::path::Path::new(path);
         let hdr = read_safetensors_header(p)?;
         let meta = safetensors_metadata(&hdr);
-        let expected_hash = format!("{VOCAB_HASH:#018x}");
-        let arch = meta
-            .get("arch")
-            .ok_or_else(|| format!("safetensors missing required `arch` metadata in {path}"))?;
-        if arch != ARCH_NAME {
+        let parsed = retaim_env::checkpoint_meta::CheckpointMetadata::validate_from_map(&meta)
+            .map_err(|e| format!("safetensors {path}: {e}"))?;
+        if parsed.is_v7() || parsed.is_v9() {
             return Err(format!(
-                "safetensors arch mismatch in {path}: saved=`{arch}` expected=`{ARCH_NAME}`"
+                "safetensors arch mismatch in {path}: saved=`{}` expected=`{ARCH_NAME}`",
+                parsed.arch
             ));
         }
-        let sh = meta.get("vocab_hash").ok_or_else(|| {
-            format!("safetensors missing required `vocab_hash` metadata in {path}")
-        })?;
-        if sh != &expected_hash {
+        let d_self = self.n_heads * self.head_dim;
+        let relu_self = self.blocks.first().is_none_or(|b| b.relu_fc1.is_some());
+        if parsed.d_model != d_self
+            || parsed.heads != self.n_heads
+            || parsed.layers != self.blocks.len()
+            || (!self.blocks.is_empty() && parsed.relu_sq != relu_self)
+        {
             return Err(format!(
-                "safetensors vocab_hash mismatch in {path}: saved=`{sh}` expected=`{expected_hash}`"
+                "safetensors arch dims mismatch in {path}: saved=({}, {}, {}, relu_sq={}) expected=({}, {}, {}, relu_sq={})",
+                parsed.d_model,
+                parsed.heads,
+                parsed.layers,
+                parsed.relu_sq,
+                d_self,
+                self.n_heads,
+                self.blocks.len(),
+                relu_self,
             ));
         }
-        let dims = meta
-            .get("dims")
-            .ok_or_else(|| format!("safetensors missing required `dims` metadata in {path}"))?;
-        if dims != SAFETENSORS_DIMS_STR {
-            return Err(format!(
-                "safetensors dims mismatch in {path}: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
-            ));
-        }
-        for (key, expected) in [
-            ("ffn_mult", self.ffn_mult),
-            ("actor_h3_blocks", self.actor_h3_blocks),
-            ("critic_h3_blocks", self.critic_h3_blocks),
+        for (key, saved, expected) in [
+            ("ffn_mult", parsed.ffn_mult, self.ffn_mult),
+            (
+                "actor_h3_blocks",
+                parsed.actor_h3_blocks,
+                self.actor_h3_blocks,
+            ),
+            (
+                "critic_h3_blocks",
+                parsed.critic_h3_blocks,
+                self.critic_h3_blocks,
+            ),
         ] {
-            let raw = meta.get(key).ok_or_else(|| {
-                format!("safetensors missing required `{key}` metadata in {path}")
-            })?;
-            let saved: usize = raw
-                .parse()
-                .map_err(|_| format!("safetensors invalid `{key}` metadata `{raw}` in {path}"))?;
             if saved != expected {
                 return Err(format!(
                     "safetensors `{key}` mismatch in {path}: saved={saved} expected={expected}"
@@ -1779,6 +1782,8 @@ impl RetaimNet {
 mod tests {
     use super::*;
     use retaim_core::encoder::{ACTOR_OBS_DIM, OPP_DECK_TOK_IDX};
+    use retaim_core::v2::generated::vocab::VOCAB_HASH;
+    use retaim_env::SAFETENSORS_DIMS_STR;
     use retaim_env::rl_targets::{HL_VMAX, HL_VMIN, hl_gauss_targets_f32};
 
     #[test]
@@ -2265,6 +2270,10 @@ mod tests {
             .metadata("arch", ARCH_NAME)
             .metadata("vocab_hash", &expected_hash)
             .metadata("dims", SAFETENSORS_DIMS_STR)
+            .metadata("d_model", "32")
+            .metadata("n_heads", "4")
+            .metadata("n_layers", "2")
+            .metadata("use_relu_sq", "true")
             .metadata("ffn_mult", "2")
             .metadata("actor_h3_blocks", "0")
             .metadata("critic_h3_blocks", "1");
@@ -2299,6 +2308,10 @@ mod tests {
             .metadata("arch", ARCH_NAME)
             .metadata("vocab_hash", "0x000000000000dead")
             .metadata("dims", SAFETENSORS_DIMS_STR)
+            .metadata("d_model", "32")
+            .metadata("n_heads", "4")
+            .metadata("n_layers", "2")
+            .metadata("use_relu_sq", "true")
             .metadata("ffn_mult", "2")
             .metadata("actor_h3_blocks", "0")
             .metadata("critic_h3_blocks", "1");
@@ -2308,7 +2321,7 @@ mod tests {
             .load_safetensors(bad_path.to_str().unwrap(), FloatDType::F32)
             .unwrap_err();
         assert!(
-            err.contains("vocab_hash mismatch"),
+            err.contains("vocab_hash") && err.contains("mismatch"),
             "unexpected error: {err}"
         );
 
@@ -2318,6 +2331,10 @@ mod tests {
             .metadata("arch", ARCH_NAME)
             .metadata("vocab_hash", &expected_hash)
             .metadata("dims", SAFETENSORS_DIMS_STR)
+            .metadata("d_model", "32")
+            .metadata("n_heads", "4")
+            .metadata("n_layers", "2")
+            .metadata("use_relu_sq", "true")
             .metadata("ffn_mult", "3")
             .metadata("actor_h3_blocks", "0")
             .metadata("critic_h3_blocks", "1");
@@ -2331,6 +2348,33 @@ mod tests {
             err_ffn.contains("ffn_mult") && err_ffn.contains("mismatch"),
             "unexpected error: {err_ffn}"
         );
+
+        let bad_heads_path =
+            std::env::temp_dir().join(format!("retaim_st_bad_heads_{ts}.safetensors"));
+        let mut store_bad_heads = SafetensorsStore::from_file(&bad_heads_path)
+            .overwrite(true)
+            .with_to_adapter(BurnToPyTorchAdapter)
+            .metadata("arch", ARCH_NAME)
+            .metadata("vocab_hash", &expected_hash)
+            .metadata("dims", SAFETENSORS_DIMS_STR)
+            .metadata("d_model", "32")
+            .metadata("n_heads", "8")
+            .metadata("n_layers", "2")
+            .metadata("use_relu_sq", "true")
+            .metadata("ffn_mult", "2")
+            .metadata("actor_h3_blocks", "0")
+            .metadata("critic_h3_blocks", "1");
+        src.save_into(&mut store_bad_heads)
+            .expect("save bad heads safetensors");
+        let err_heads = cfg
+            .init(&device)
+            .load_safetensors(bad_heads_path.to_str().unwrap(), FloatDType::F32)
+            .unwrap_err();
+        assert!(
+            err_heads.contains("arch dims mismatch"),
+            "unexpected error: {err_heads}"
+        );
+        let _ = std::fs::remove_file(&bad_heads_path);
 
         let _ = std::fs::remove_file(&ok_path);
         let _ = std::fs::remove_file(&bad_path);

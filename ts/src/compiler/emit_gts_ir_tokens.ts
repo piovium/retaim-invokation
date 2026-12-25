@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
+import { requireBuiltinSpec } from "./builtin_specs.ts";
 import { VOCAB_SIZE } from "./generated_schema.ts";
 
 interface FastOpIr {
@@ -302,23 +303,6 @@ function parseIrGrammar(tomlPath: string): IrGrammar {
     schemaHash: h,
   };
 }
-
-const BUILTIN_TO_OPCODE: Readonly<Record<string, string>> = {
-  disposeOnMasterDefeated: "BUILTIN_DISPOSE_MASTER_DEFEATED",
-  elementalBlessingAutoPlay: "BUILTIN_ELEMENTAL_BLESSING_AUTO_PLAY",
-  hintChpeDamaged: "BUILTIN_HINT_CHPE_DAMAGED",
-  hintSwirled: "BUILTIN_HINT_SWIRLED",
-  nightsoulAutoDispose: "BUILTIN_NIGHTSOUL_AUTO_DISPOSE",
-  playCardEquipment: "BUILTIN_PLAY_CARD_EQUIPMENT",
-  playCardSupport: "BUILTIN_PLAY_CARD_SUPPORT",
-  prepareReplace: "BUILTIN_PREPARE_REPLACE",
-  prepareSwitch: "BUILTIN_PREPARE_SWITCH",
-  roundEndCleanup: "BUILTIN_ROUND_END_CLEANUP",
-  selfDiscardEqualsPlay: "BUILTIN_SELF_DISCARD_EQUALS_PLAY",
-  shield: "BUILTIN_SHIELD",
-  techniqueNightsoulDispose: "BUILTIN_TECHNIQUE_NIGHTSOUL_DISPOSE",
-  techniqueNightsoulSelfDispose: "BUILTIN_TECHNIQUE_NIGHTSOUL_SELF_DISPOSE",
-};
 
 const ATT_MOD_TO_OPCODE: Readonly<Record<string, string>> = {
   increaseCardCost: "ATT_INC_COST_LAYER",
@@ -842,10 +826,10 @@ export function emitGtsIrTokens(
 
     const bn = sk.origin?.builtin;
     if (bn) {
-      const bnOp = BUILTIN_TO_OPCODE[bn];
+      const bnSpec = requireBuiltinSpec(bn);
       addOp(vid, {
         trigId,
-        opId: bnOp ? opIdOf(bnOp) : 1,
+        opId: opIdOf(bnSpec.irToken),
         elemTagId: pickElemTag(grammar, ownerTags),
         qmask: initQmask,
         fmask: filterToMask(sk.hook?.filters),

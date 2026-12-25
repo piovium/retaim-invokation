@@ -9,6 +9,7 @@
 // Legacy v6/v7 `static_sem.bin` and `gts_bus.bin` remain untouched for 0.0 ULP benchmark isolation.
 
 import { VOCAB_SIZE } from "./generated_schema.ts";
+import { getBuiltinSpec, requireBuiltinSpec } from "./builtin_specs.ts";
 
 export const BUS_DIM_V9 = 32;
 
@@ -340,8 +341,13 @@ function assertValidSemSkillIr(sk: unknown, ctx: string): void {
     if (sk.origin.detailedEvent !== undefined && typeof sk.origin.detailedEvent !== "string") {
       throw new Error(`Invalid ${ctx}.origin.detailedEvent: expected string`);
     }
-    if (sk.origin.builtin !== undefined && typeof sk.origin.builtin !== "string") {
-      throw new Error(`Invalid ${ctx}.origin.builtin: expected string`);
+    if (sk.origin.builtin !== undefined) {
+      if (typeof sk.origin.builtin !== "string") {
+        throw new Error(`Invalid ${ctx}.origin.builtin: expected string`);
+      }
+      if (sk.origin.builtin !== "") {
+        requireBuiltinSpec(sk.origin.builtin);
+      }
     }
     if (
       sk.origin.params !== undefined &&
@@ -1160,10 +1166,9 @@ function analyzeSkillClean(
     cons[10] = Math.max(cons[10] ?? 0, 0.7);
     cons[11] = Math.max(cons[11] ?? 0, 0.7);
   }
+  const builtinSpec = builtin !== "" ? requireBuiltinSpec(builtin) : undefined;
   const isBoilerplateNonDamage =
-    builtin === "disposeOnMasterDefeated" ||
-    builtin === "hintSwirled" ||
-    builtin === "hintChpeDamaged" ||
+    Boolean(builtinSpec?.isBoilerplateNonDamage) ||
     det === "healed" ||
     det === "defeated" ||
     det === "cancelHealed" ||
@@ -1187,7 +1192,7 @@ function analyzeSkillClean(
     cons[7] = 1.0;
   }
   if (
-    builtin !== "disposeOnMasterDefeated" &&
+    !builtinSpec?.isBoilerplateNonShield &&
     (trig === "modifyDamage3" || det === "decreaseDamaged" || det === "damaged")
   ) {
     cons[19] = Math.max(cons[19] ?? 0, 0.5);
@@ -1227,23 +1232,12 @@ function analyzeSkillClean(
     cons[31] = 1.0;
   }
 
-  // Exact builtins
-  if (builtin === "shield") {
-    prod[19] = 1.0;
-  } else if (builtin === "hintSwirled" || builtin === "hintChpeDamaged") {
-    cons[10] = 1.0;
-    prod[10] = 1.0;
-  } else if (builtin === "prepareReplace") {
-    prod[30] = Math.max(prod[30] ?? 0, 0.8);
-    cons[31] = Math.max(cons[31] ?? 0, 0.5);
-  } else if (builtin === "elementalBlessingAutoPlay") {
-    prod[12] = Math.max(prod[12] ?? 0, 0.6);
-    prod[30] = Math.max(prod[30] ?? 0, 0.8);
-  } else if (builtin === "selfDiscardEqualsPlay") {
-    cons[28] = 1.0;
-    prod[30] = Math.max(prod[30] ?? 0, 0.8);
-  } else if (builtin === "playCardSupport") {
-    prod[21] = Math.max(prod[21] ?? 0, 0.5);
+  // Exact builtins from declarative SSOT (`builtin_specs.ts`)
+  for (const [ch, val] of builtinSpec?.busProd ?? []) {
+    prod[ch] = Math.max(prod[ch] ?? 0, val);
+  }
+  for (const [ch, val] of builtinSpec?.busCons ?? []) {
+    cons[ch] = Math.max(cons[ch] ?? 0, val);
   }
   if (typeof sk.origin?.params?.nextStatus === "number" && knownEntIds.has(sk.origin.params.nextStatus)) {
     spawnsOut.add(sk.origin.params.nextStatus);

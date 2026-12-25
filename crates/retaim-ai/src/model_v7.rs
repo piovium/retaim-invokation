@@ -44,9 +44,9 @@ use retaim_core::encoder::{
     OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START, PRIVILEGED_DIM, REGISTER_TOK_IDX, STATIC_SEM_DIM,
     TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut, build_static_sem_table,
 };
-use retaim_core::v2::generated::vocab::VOCAB_HASH;
 use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_tables};
-use retaim_env::SAFETENSORS_DIMS_STR;
+pub use retaim_env::checkpoint_meta::ARCH_V7_NAME;
+use retaim_env::checkpoint_meta::CheckpointMetadata;
 
 use crate::model::{
     ACTIVE_SKILLS_ALL_LEN, CHAR_EQUIP_IN_DIM, EMB_DIM, ForwardAllOut, HEAD_META_DIM, HL_NUM_BINS,
@@ -58,8 +58,6 @@ use crate::model::{
     read_safetensors_header, safetensors_metadata, split_k_mode,
 };
 
-/// Exact `__metadata__["arch"]` string exported by `train/retaim_train/model_v7.py`.
-pub const ARCH_V7_NAME: &str = "v7.0-sheaf-evoformer-hypernet-adt";
 pub const BUS_CHANNELS: usize = GTS_BUS_DIM;
 #[cfg(test)]
 pub const ADT_NUM_MODES: usize = 4;
@@ -515,18 +513,6 @@ pub(crate) fn parse_meta_bool(
     }
 }
 
-pub(crate) fn parse_meta_usize(
-    meta: &HashMap<String, String>,
-    key: &str,
-    path: &str,
-) -> Result<usize, String> {
-    let raw = meta
-        .get(key)
-        .ok_or_else(|| format!("safetensors missing required `{key}` metadata in {path}"))?;
-    raw.parse::<usize>()
-        .map_err(|_| format!("safetensors invalid `{key}` metadata `{raw}` in {path}"))
-}
-
 #[derive(Config, Debug)]
 pub struct RetaimNetV7Config {
     #[config(default = 8192)]
@@ -577,111 +563,33 @@ impl RetaimNetV7Config {
         meta: &HashMap<String, String>,
         path: &str,
     ) -> Result<Self, String> {
-        let arch = meta
-            .get("arch")
-            .ok_or_else(|| format!("safetensors missing required `arch` metadata in {path}"))?;
-        if arch != ARCH_V7_NAME {
-            return Err(format!(
-                "safetensors arch mismatch in {path}: saved=`{arch}` expected=`{ARCH_V7_NAME}`"
-            ));
-        }
-        let expected_hash = format!("{VOCAB_HASH:#018x}");
-        let sh = meta.get("vocab_hash").ok_or_else(|| {
-            format!("safetensors missing required `vocab_hash` metadata in {path}")
+        let parsed = CheckpointMetadata::validate_from_map(meta)
+            .map_err(|e| format!("safetensors {path}: {e}"))?;
+        let v7 = parsed.v7.ok_or_else(|| {
+            format!(
+                "safetensors arch mismatch in {path}: saved=`{}` expected=`{ARCH_V7_NAME}`",
+                parsed.arch
+            )
         })?;
-        if sh != &expected_hash {
-            return Err(format!(
-                "safetensors vocab_hash mismatch in {path}: saved=`{sh}` expected=`{expected_hash}`"
-            ));
-        }
-        let dims = meta
-            .get("dims")
-            .ok_or_else(|| format!("safetensors missing required `dims` metadata in {path}"))?;
-        if dims != SAFETENSORS_DIMS_STR {
-            return Err(format!(
-                "safetensors dims mismatch in {path}: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
-            ));
-        }
-
-        let d_model = parse_meta_usize(meta, "d_model", path)?;
-        let n_heads = parse_meta_usize(meta, "n_heads", path)?;
-        let n_layers = parse_meta_usize(meta, "n_layers", path)?;
-        let use_relu_sq = parse_meta_bool(meta, "use_relu_sq", path)?;
-        let ffn_mult = parse_meta_usize(meta, "ffn_mult", path)?;
-        let actor_h3_blocks = parse_meta_usize(meta, "actor_h3_blocks", path)?;
-        let critic_h3_blocks = parse_meta_usize(meta, "critic_h3_blocks", path)?;
-
-        let use_sheaf_bus = parse_meta_bool(meta, "use_sheaf_bus", path)?;
-        let use_r0_hypernet = parse_meta_bool(meta, "use_r0_hypernet", path)?;
-        let use_sheaf_sdpa = parse_meta_bool(meta, "use_sheaf_sdpa", path)?;
-        let use_mini_evoformer = parse_meta_bool(meta, "use_mini_evoformer", path)?;
-        let use_adt_modes = parse_meta_bool(meta, "use_adt_modes", path)?;
-        let use_structured_heads = parse_meta_bool(meta, "use_structured_heads", path)?;
-
-        if use_sheaf_sdpa {
-            return Err(format!(
-                "safetensors {path} has `use_sheaf_sdpa=true`, which is unsupported by locked v7.0 Burn serving (expected `false`)"
-            ));
-        }
-        if use_mini_evoformer {
-            return Err(format!(
-                "safetensors {path} has `use_mini_evoformer=true`, which is unsupported by locked v7.0 Burn serving (expected `false`)"
-            ));
-        }
-
-        let bus_channels = parse_meta_usize(meta, "bus_channels", path)?;
-        let r0_d_model = parse_meta_usize(meta, "r0_d_model", path)?;
-        let r0_n_heads = parse_meta_usize(meta, "r0_n_heads", path)?;
-        let r0_n_layers = parse_meta_usize(meta, "r0_n_layers", path)?;
-        let adt_num_modes = parse_meta_usize(meta, "adt_num_modes", path)?;
-
-        if d_model == 0 || n_heads == 0 || n_layers == 0 || !d_model.is_multiple_of(n_heads) {
-            return Err(format!(
-                "safetensors {path} invalid v7 dims: d_model={d_model} n_heads={n_heads} n_layers={n_layers}"
-            ));
-        }
-        if ffn_mult < 1 {
-            return Err(format!(
-                "safetensors {path} invalid `ffn_mult`={ffn_mult} (must be >= 1)"
-            ));
-        }
-        if use_sheaf_bus && bus_channels != BUS_CHANNELS {
-            return Err(format!(
-                "safetensors {path} unsupported `bus_channels`={bus_channels} (SSOT gts_bus requires {BUS_CHANNELS})"
-            ));
-        }
-        if use_r0_hypernet
-            && (r0_d_model == 0 || r0_n_heads == 0 || !r0_d_model.is_multiple_of(r0_n_heads))
-        {
-            return Err(format!(
-                "safetensors {path} invalid R0-HyperNet dims: r0_d_model={r0_d_model} r0_n_heads={r0_n_heads}"
-            ));
-        }
-        if use_adt_modes && adt_num_modes == 0 {
-            return Err(format!(
-                "safetensors {path} invalid `adt_num_modes`=0 when `use_adt_modes=true`"
-            ));
-        }
-
         Ok(Self::new()
-            .with_d_model(d_model)
-            .with_n_heads(n_heads)
-            .with_n_layers(n_layers)
-            .with_use_relu_sq(use_relu_sq)
-            .with_ffn_mult(ffn_mult)
-            .with_actor_h3_blocks(actor_h3_blocks)
-            .with_critic_h3_blocks(critic_h3_blocks)
-            .with_use_sheaf_bus(use_sheaf_bus)
-            .with_use_r0_hypernet(use_r0_hypernet)
-            .with_use_sheaf_sdpa(use_sheaf_sdpa)
-            .with_use_mini_evoformer(use_mini_evoformer)
-            .with_use_adt_modes(use_adt_modes)
-            .with_use_structured_heads(use_structured_heads)
-            .with_bus_channels(bus_channels)
-            .with_r0_d_model(r0_d_model)
-            .with_r0_n_heads(r0_n_heads)
-            .with_r0_n_layers(r0_n_layers)
-            .with_adt_num_modes(adt_num_modes))
+            .with_d_model(parsed.d_model)
+            .with_n_heads(parsed.heads)
+            .with_n_layers(parsed.layers)
+            .with_use_relu_sq(parsed.relu_sq)
+            .with_ffn_mult(parsed.ffn_mult)
+            .with_actor_h3_blocks(parsed.actor_h3_blocks)
+            .with_critic_h3_blocks(parsed.critic_h3_blocks)
+            .with_use_sheaf_bus(v7.use_sheaf_bus)
+            .with_use_r0_hypernet(v7.use_r0_hypernet)
+            .with_use_sheaf_sdpa(v7.use_sheaf_sdpa)
+            .with_use_mini_evoformer(v7.use_mini_evoformer)
+            .with_use_adt_modes(v7.use_adt_modes)
+            .with_use_structured_heads(v7.use_structured_heads)
+            .with_bus_channels(v7.bus_channels)
+            .with_r0_d_model(v7.r0_d_model)
+            .with_r0_n_heads(v7.r0_n_heads)
+            .with_r0_n_layers(v7.r0_n_layers)
+            .with_adt_num_modes(v7.adt_num_modes))
     }
 
     pub fn init(&self, device: &Device) -> RetaimNetV7 {
@@ -2472,6 +2380,8 @@ mod tests {
     use burn::store::{BurnToPyTorchAdapter, ModuleSnapshot, SafetensorsStore};
     use retaim_core::action::ACTION_SPACE_SIZE;
     use retaim_core::encoder::{ACTOR_OBS_DIM, OPP_DECK_TOK_IDX, SELECT_CANDS_TOK_START};
+    use retaim_core::v2::generated::vocab::VOCAB_HASH;
+    use retaim_env::SAFETENSORS_DIMS_STR;
 
     fn make_v7_test_batch(
         device: &Device,
@@ -2725,6 +2635,7 @@ mod tests {
                 .metadata("r0_d_model", "32")
                 .metadata("r0_n_heads", "4")
                 .metadata("r0_n_layers", "2")
+                .metadata("pair_dim", "32")
                 .metadata("adt_num_modes", "4")
         };
 
@@ -2857,6 +2768,7 @@ mod tests {
             .metadata("r0_d_model", "32")
             .metadata("r0_n_heads", "4")
             .metadata("r0_n_layers", "2")
+            .metadata("pair_dim", "32")
             .metadata("adt_num_modes", "4");
         v7_src.save_into(&mut s7).expect("save v7");
 

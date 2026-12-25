@@ -377,6 +377,26 @@ fn load_r0_weights(
     })
 }
 
+pub(crate) fn is_v7_metal_allowed_unused_key(key: &str, use_structured_heads: bool) -> bool {
+    if key.starts_with("critic_") || key.starts_with("aux_") {
+        return true;
+    }
+    use_structured_heads
+        && matches!(
+            key,
+            "belief_static_fc1.weight"
+                | "belief_static_fc1.bias"
+                | "belief_static_fc2.weight"
+                | "belief_static_fc2.bias"
+                | "hji_cbf_head.weight"
+                | "hji_cbf_head.bias"
+                | "pmp_lambda_head.weight"
+                | "pmp_lambda_head.bias"
+                | "v_jump_head.weight"
+                | "v_jump_head.bias"
+        )
+}
+
 /// End-to-end native Apple Silicon Metal `RetaimNet-v7` (locked `v7.0`) inference model.
 pub struct MetalRetaimV7 {
     engine: MetalEngine,
@@ -718,6 +738,19 @@ impl MetalRetaimV7 {
         } else {
             None
         };
+
+        let mut unexpected: Vec<String> = store
+            .tensors
+            .keys()
+            .filter(|k| !is_v7_metal_allowed_unused_key(k, v7.use_structured_heads))
+            .cloned()
+            .collect();
+        if !unexpected.is_empty() {
+            unexpected.sort_unstable();
+            return Err(MetalError::InvalidDimensions(format!(
+                "safetensors v7 unexpected unused tensors: {unexpected:?}"
+            )));
+        }
 
         Ok(Self {
             engine,

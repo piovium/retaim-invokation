@@ -7,6 +7,7 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { BUILTIN_SPECS, requireBuiltinSpec } from "./builtin_specs.ts";
 import { assertValidSemExportedIr, computeCleanGtsBusV9Tables } from "./op_semantics.ts";
 
 function minimalIr() {
@@ -153,6 +154,16 @@ test("assertValidSemExportedIr rejects malformed filters, ast, stagedHooks, snip
       },
     ],
     [
+      /Unknown compiler builtin/,
+      (ir) => {
+        ir.cards.push({
+          id: 1,
+          type: "eventCard",
+          skills: [{ id: 1, origin: { builtin: "bogusBuiltin" } }],
+        });
+      },
+    ],
+    [
       /initiativeConfig\.costSize/,
       (ir) => {
         ir.cards.push({
@@ -194,4 +205,43 @@ test("assertValidSemExportedIr validates real exported target/gts_ir.json when p
   const validated = assertValidSemExportedIr(raw);
   assert.ok(validated.characters.length >= 100);
   assert.ok(validated.cards.length >= 100);
+});
+
+test("BUILTIN_SPECS has unique codes/tokens and covers all builtins in target/gts_ir.json", (t) => {
+  const entries = Object.entries(BUILTIN_SPECS);
+  assert.equal(entries.length, 14);
+  const codes = new Set<number>();
+  const tokens = new Set<string>();
+  for (const [name, spec] of entries) {
+    assert.ok(!codes.has(spec.code), `duplicate code ${spec.code} on ${name}`);
+    assert.ok(!tokens.has(spec.irToken), `duplicate irToken ${spec.irToken} on ${name}`);
+    codes.add(spec.code);
+    tokens.add(spec.irToken);
+    assert.equal(requireBuiltinSpec(name).code, spec.code);
+  }
+  assert.throws(() => requireBuiltinSpec("nonExistentBuiltin"), /Unknown compiler builtin/);
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const irPath = path.resolve(here, "../../../target/gts_ir.json");
+  if (!fs.existsSync(irPath)) {
+    if (process.env.RETAIM_REQUIRE_GTS_IR === "1") {
+      assert.fail(`RETAIM_REQUIRE_GTS_IR=1 but ${irPath} is missing`);
+    }
+    t.skip(`target/gts_ir.json not present at ${irPath}`);
+    return;
+  }
+  const ir = assertValidSemExportedIr(JSON.parse(fs.readFileSync(irPath, "utf8")));
+  const checkSkills = (skills: Array<{ origin?: { builtin?: string } }> | undefined) => {
+    for (const sk of skills ?? []) {
+      const b = sk.origin?.builtin;
+      if (b) assert.ok(requireBuiltinSpec(b), `missing builtin ${b}`);
+    }
+  };
+  for (const ch of ir.characters) checkSkills(ch.skills);
+  for (const e of [...ir.cards, ...ir.summons, ...ir.statuses, ...ir.combatStatuses, ...ir.attachments]) {
+    checkSkills(e.skills);
+  }
+  for (const top of ir.skills) {
+    if (top.skill?.origin?.builtin) requireBuiltinSpec(top.skill.origin.builtin);
+  }
 });

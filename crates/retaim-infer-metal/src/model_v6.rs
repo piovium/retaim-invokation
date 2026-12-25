@@ -160,6 +160,10 @@ struct V6Weights {
     oracle: Option<OracleCriticWeights>,
 }
 
+pub(crate) fn is_v6_metal_allowed_unused_key(key: &str) -> bool {
+    key.starts_with("critic_") || key.starts_with("aux_")
+}
+
 pub(crate) fn take_tensor(
     store: &mut MetalWeightStore,
     name: &str,
@@ -524,6 +528,19 @@ impl MetalRetaimV6 {
         } else {
             None
         };
+
+        let mut unexpected: Vec<String> = store
+            .tensors
+            .keys()
+            .filter(|k| !is_v6_metal_allowed_unused_key(k))
+            .cloned()
+            .collect();
+        if !unexpected.is_empty() {
+            unexpected.sort_unstable();
+            return Err(MetalError::InvalidDimensions(format!(
+                "safetensors v6 unexpected unused tensors: {unexpected:?}"
+            )));
+        }
 
         Ok(Self {
             engine,
