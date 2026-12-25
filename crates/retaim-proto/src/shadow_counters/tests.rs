@@ -87,6 +87,15 @@ fn absorption_is_local_and_replaces_both_slots() {
 #[test]
 fn normal_attack_uses_pre_payment_charge_and_only_the_initiative_hit() {
     let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
     st.player[0].character[0].entity.push(entity(9, 312044));
     st.player[0].combat_status.push(entity(10, 111072));
     let cast = |kind| {
@@ -101,6 +110,7 @@ fn normal_attack_uses_pre_payment_charge_and_only_the_initiative_hit() {
     };
     let hit = |main| {
         M::Damage(pb::DamageEm {
+            target_id: 17,
             source_id: 7,
             is_skill_main_damage: main,
             damage_type: D::Cryo as i32,
@@ -176,26 +186,180 @@ fn the_return_orders_by_original_hand_not_disposal() {
 #[test]
 fn piercing_bypasses_pearl_and_doll_six_triggers_geo_counter() {
     let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
     let mut c = Counters::default();
     st.player[0].character[0].entity.push(entity(8, PEARL));
     st.player[0].summon = vec![entity(10, 116095), entity(11, 116096)];
-    let hit = |kind| {
+    let hit = |target_id, kind| {
         M::Damage(pb::DamageEm {
-            target_id: 7,
+            target_id,
             source_id: 11,
             source_definition_id: 116096,
             damage_type: kind,
+            value: 1,
             ..Default::default()
         })
     };
-    send(&mut c, &st, vec![hit(D::Piercing as i32)]);
+    send(&mut c, &st, vec![hit(17, D::Piercing as i32)]);
     assert!(c.is_empty());
-    send(&mut c, &st, vec![hit(D::Geo as i32)]);
+    // Self-hit increments Pearl (`on decreaseDamaged`) but must not spend 116095 (`!isDebuff`).
+    send(&mut c, &st, vec![hit(7, D::Geo as i32)]);
     assert_eq!(
         c.values[&(8, REG.find_var_id("decreaseDamageFromSummon").unwrap())],
         1
     );
+    assert!(!c.values.contains_key(&(10, VAR_USAGEPERROUND)));
+    // Hostile hit decrements 116095.
+    send(&mut c, &st, vec![hit(17, D::Geo as i32)]);
     assert_eq!(c.values[&(10, VAR_USAGEPERROUND)], 1);
+}
+
+#[test]
+fn inplace_takemax_refreshes_and_equip_overridden() {
+    let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut c = Counters::default();
+    let quill = REG.find_var_id("noUsageEffect").unwrap();
+    st.player[0].combat_status.push(entity(10, 111072));
+    st.player[0].character[0].entity.push(entity(11, 112042));
+    st.player[0].character[0].entity.push(entity(12, 214012));
+    st.player[0].summon.push(entity(13, 116095));
+
+    // Seed stale values for all 4 refresh targets.
+    c.values.insert((10, quill), 0);
+    c.values.insert((11, VAR_USAGEPERROUND), 1);
+    c.explicit.insert((11, VAR_USAGEPERROUND));
+    c.values.insert((12, VAR_USAGEPERROUND), 0);
+    c.explicit.insert((12, VAR_USAGEPERROUND));
+    c.values.insert((13, VAR_USAGEPERROUND), 1);
+    c.explicit.insert((13, VAR_USAGEPERROUND));
+
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::SkillUsed(pb::SkillUsedEm {
+                caller_id: 7,
+                skill_definition_id: 11072,
+                ..Default::default()
+            }),
+            M::SkillUsed(pb::SkillUsedEm {
+                caller_id: 7,
+                skill_definition_id: 12042,
+                ..Default::default()
+            }),
+            M::ModifyEntityVar(pb::ModifyEntityVarEm {
+                entity_id: 13,
+                entity_definition_id: 116095,
+                variable_name: "usage".into(),
+                direction: pb::ModifyDirection::Increase as i32,
+                ..Default::default()
+            }),
+            M::RemoveEntity(pb::RemoveEntityEm {
+                who: 0,
+                entity: Some(entity(99, 214012)),
+                r#where: pb::EntityArea::Hand as i32,
+                reason: pb::RemoveEntityReason::EquipOverridden as i32,
+            }),
+        ],
+    );
+    assert!(c.is_empty());
+    assert!(c.explicit.is_empty());
+}
+
+#[test]
+fn same_batch_remove_entity_does_not_reinsert_zombie_entry() {
+    let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut c = Counters::default();
+    st.player[0].character[0]
+        .entity
+        .push(entity(20, HIDDEN_DURATION));
+    st.player[0].combat_status.push(entity(21, 111072));
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::RemoveEntity(pb::RemoveEntityEm {
+                who: 0,
+                entity: Some(entity(20, HIDDEN_DURATION)),
+                r#where: pb::EntityArea::Character as i32,
+                ..Default::default()
+            }),
+            M::RemoveEntity(pb::RemoveEntityEm {
+                who: 0,
+                entity: Some(entity(21, 111072)),
+                r#where: pb::EntityArea::CombatStatus as i32,
+                ..Default::default()
+            }),
+            skill(20, HIDDEN_DURATION, 0, "onRoundEnd"),
+            M::SkillUsed(pb::SkillUsedEm {
+                caller_id: 7,
+                caller_definition_id: 1301,
+                skill_definition_id: 13011,
+                skill_type: pb::SkillType::Normal as i32,
+                triggered_on: Some("initiative".into()),
+                ..Default::default()
+            }),
+            M::Damage(pb::DamageEm {
+                target_id: 17,
+                source_id: 7,
+                is_skill_main_damage: true,
+                damage_type: D::Cryo as i32,
+                ..Default::default()
+            }),
+        ],
+    );
+    assert!(c.is_empty());
+}
+
+#[test]
+fn pearl_skips_zero_hit_after_earlier_character_barrier() {
+    let mut st = board();
+    let mut c = Counters::default();
+    st.player[0].character[0].entity.push(entity(6, 311509));
+    st.player[0].character[0].entity.push(entity(8, PEARL));
+    st.player[0].summon.push(entity(11, 116096));
+    let zero_hit = M::Damage(pb::DamageEm {
+        target_id: 7,
+        source_id: 11,
+        source_definition_id: 116096,
+        damage_type: D::Geo as i32,
+        value: 0,
+        ..Default::default()
+    });
+    send(&mut c, &st, vec![zero_hit.clone()]);
+    assert!(c.is_empty());
+    st.player[0].character[0].entity.remove(0);
+    send(&mut c, &st, vec![zero_hit]);
+    assert_eq!(
+        c.values[&(8, REG.find_var_id("decreaseDamageFromSummon").unwrap())],
+        1
+    );
 }
 
 #[test]

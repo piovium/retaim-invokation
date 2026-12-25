@@ -38,6 +38,8 @@ pub(super) fn inline_counter(
         return None;
     }
     let holder = master.is_some_and(|c| c.id == d.source_id);
+    // Upstream `increaseDamage` checks `!isDebuff` (`source.who !== target.who`).
+    let hostile = target.is_some_and(|t| !p.character.iter().any(|c| c.id == t.id));
     // event_batch.ts: only the main hit certifies fromReaction === null.
     let cast = cast.filter(|_| d.is_skill_main_damage);
     let via = own && cast.is_some();
@@ -47,10 +49,11 @@ pub(super) fn inline_counter(
     let active = |c: &pb::CharacterState| Some(c.id) == p.active_character_id;
     let has = |c: &pb::CharacterState, id| c.entity.iter().any(|v| v.definition_id == id);
     let key = match e.definition_id {
-        330016 if own && reaction.is_some() => VAR_USAGEPERROUND,
-        303102 if own && related(D::Anemo) => VAR_USAGEPERROUND,
+        330016 if own && hostile && reaction.is_some() => VAR_USAGEPERROUND,
+        303102 if own && hostile && related(D::Anemo) => VAR_USAGEPERROUND,
         214012
             if own
+                && hostile
                 && related(D::Electro)
                 && p.summon
                     .iter()
@@ -61,12 +64,14 @@ pub(super) fn inline_counter(
         311104 if via && reaction.is_some() => VAR_USAGEPERROUND,
         312038
             if own
+                && hostile
                 && (reaction == Some(ReactionKind::Burning) || d.source_definition_id == 115) =>
         {
             VAR_USAGEPERROUND
         }
         116095
             if own
+                && hostile
                 && damage == D::Geo
                 && matches!(d.source_definition_id, 1609 | 116091..=116096) =>
         {
@@ -74,6 +79,7 @@ pub(super) fn inline_counter(
         }
         216031
             if own
+                && hostile
                 && master.is_some_and(|c| c.health >= 7)
                 && (d.source_definition_id == 1603
                     || (damage == D::Geo && summon(d.source_definition_id))) =>
@@ -82,6 +88,7 @@ pub(super) fn inline_counter(
         }
         215141
             if own
+                && hostile
                 && master.is_some_and(active)
                 && matches!(damage, D::Cryo | D::Hydro | D::Pyro | D::Electro) =>
         {
@@ -89,6 +96,7 @@ pub(super) fn inline_counter(
         }
         303071
             if own
+                && hostile
                 && matches!(damage, D::Pyro | D::Geo)
                 && p.combat_status
                     .iter()
@@ -114,7 +122,12 @@ pub(super) fn inline_counter(
         }
         226051 if via && cast.is_some_and(|s| s.plunging) => VAR_USAGEPERROUND,
         312044 if holder && cast.is_some_and(|s| s.charged) => VAR_USAGEPERROUND,
-        312045 if holder && normal && p.character.iter().filter(|c| !c.defeated).count() == 1 => {
+        312045
+            if holder
+                && hostile
+                && normal
+                && p.character.iter().filter(|c| !c.defeated).count() == 1 =>
+        {
             VAR_USAGEPERROUND1
         }
         311508 if holder && normal && e.variable_value.unwrap_or(0) >= 12 => VAR_USAGEPERROUND1,
@@ -141,7 +154,7 @@ pub(super) fn inline_counter(
         {
             VAR_USAGE
         }
-        111072 if normal && damage == D::Cryo => REG.find_var_id("noUsageEffect")?,
+        111072 if hostile && normal && damage == D::Cryo => REG.find_var_id("noUsageEffect")?,
         _ => return None,
     };
     Some(key)

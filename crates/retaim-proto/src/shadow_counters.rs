@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Estimates from seat-visible notifications, separate from the explicit ledger.
+//! Live shadow recovery estimates from seat-visible notifications.
+//!
+//! Use one `ShadowSession` per seat and match. The explicit ledger handles wire
+//! updates; hidden non-round usage requires agreement across matching subskills.
+//! Chef Mao and Dunyarzad instead latch at `onPlayCard` close, per instance.
+//! Returning a support clears tracked variables. Adventure stages use public
+//! `exp` only at Action boundaries. Card-specific variables are resolved by name.
+//!
+//! `shadow_counters` uses the viewer's dice, public events and the pre-notification
+//! board. It does not infer tuned card identities, hidden costs or character extra
+//! variables. Estimates may be incomplete, especially for simultaneous effects,
+//! missing history or secondary hits. For skill-only damage the main hit is the
+//! wire evidence that excludes reaction splash. Other damage hooks may count
+//! reactions. On rules updates, review `src/shadow_counters/metadata.rs` as well
+//! as card/skill ID sites in `src/entity_vars.rs`, `src/session.rs` and
+//! `src/shadow_counters.rs`.
+//!
+//! `prepare_decision` projects estimates onto a copy only for Action requests.
+//! Search re-encodes the shadow at the root and leaves, independently of the
+//! already encoded `DecisionView` observation. Preserve public per-round availability
+//! across all slots and discard the candidate on zone or action-mask mismatch.
+//! Mask agreement alone does not establish the correctness of hidden counters.
 use crate::pb::{self, exposed_mutation::Mutation as M};
 use retaim_core::{
     REGISTRY_V2 as REG,
@@ -152,6 +173,7 @@ impl Counters {
             .map_or(&[][..], |p| p.dice.as_slice());
         let mut stored = None;
         let mut discarded: [Vec<(usize, i32)>; 2] = Default::default();
+        let mut removed = Vec::new();
         // SkillUsed and its damage are flushed together. A later triggered
         // hit (even by the same character) must not inherit this cast.
         let mut cast = None;
@@ -162,6 +184,15 @@ impl Counters {
                         && per_round(k)
                     {
                         self.explicit.insert((v.entity_id, k));
+                    }
+                    // Chiori re-summoning Tamoto refreshes usagePerRound in place
+                    // and emits a visible `usage` Increase (vs Decrease on endPhase).
+                    if v.entity_definition_id == 116095
+                        && v.variable_name == "usage"
+                        && v.direction == pb::ModifyDirection::Increase as i32
+                    {
+                        self.values.remove(&(v.entity_id, VAR_USAGEPERROUND));
+                        self.explicit.remove(&(v.entity_id, VAR_USAGEPERROUND));
                     }
                 }
                 M::ResetVariables(r) => {
@@ -204,6 +235,22 @@ impl Counters {
                 M::RemoveEntity(r) => {
                     if let Some(e) = &r.entity {
                         self.forget(e.id);
+                        removed.push(e.id);
+                        // Talent overrides emit RemoveEntity(EquipOverridden) with the
+                        // hand card's ID while refreshing the equipped entity in place.
+                        if r.reason() == pb::RemoveEntityReason::EquipOverridden
+                            && let Some(p) = st.player.get(r.who as usize)
+                        {
+                            for eq in p
+                                .character
+                                .iter()
+                                .flat_map(|c| &c.entity)
+                                .filter(|eq| eq.definition_id == e.definition_id)
+                            {
+                                self.forget(eq.id);
+                                removed.push(eq.id);
+                            }
+                        }
                         if r.reason() == pb::RemoveEntityReason::Discarded
                             && r.r#where == pb::EntityArea::Hand as i32
                             && let Some(cards) = discarded.get_mut(r.who as usize)
@@ -280,6 +327,23 @@ impl Counters {
                             self.set(e.id, "duration", None);
                         }
                     }
+                    if s.skill_definition_id == 11072 {
+                        for e in p.combat_status.iter().filter(|e| e.definition_id == 111072) {
+                            self.set(e.id, "noUsageEffect", None);
+                        }
+                    }
+                    if s.skill_definition_id == 12042 {
+                        for e in p
+                            .character
+                            .iter()
+                            .filter(|c| c.id == s.caller_id)
+                            .flat_map(|c| &c.entity)
+                            .filter(|e| e.definition_id == 112042)
+                        {
+                            self.values.remove(&(e.id, VAR_USAGEPERROUND));
+                            self.explicit.remove(&(e.id, VAR_USAGEPERROUND));
+                        }
+                    }
                     stored = None;
                     discarded.iter_mut().for_each(Vec::clear);
                 }
@@ -293,6 +357,12 @@ impl Counters {
                 }
                 _ => {}
             }
+        }
+        // State mutations (RemoveEntity) precede exposed mutations (SkillUsed/Damage)
+        // in the same notification; forget removed IDs again so pre-notification scans
+        // cannot re-insert zombie entries.
+        for id in removed {
+            self.forget(id);
         }
     }
 
@@ -318,6 +388,19 @@ impl Counters {
                     && let Some(c) = master
                     && c.id == d.target_id
                     && summon(d.source_definition_id)
+                    && (d.value > 0
+                        || !c
+                            .entity
+                            .iter()
+                            .take_while(|other| other.id != e.id)
+                            .any(|other| {
+                                REG.find_entity(other.definition_id as u32)
+                                    .is_some_and(|i| {
+                                        REG.entities[i as usize].tags
+                                            & (tag_bit::BARRIER | tag_bit::SHIELD)
+                                            != 0
+                                    })
+                            }))
                     && let Some(var) = REG.find_var_id("decreaseDamageFromSummon")
                 {
                     let cap = if c.entity.iter().any(|v| v.definition_id == PEARL_TALENT) {
