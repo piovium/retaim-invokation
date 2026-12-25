@@ -58,6 +58,22 @@ _EXCLUDED_NAME_SUBSTRS = (
     "critic_opp_hand_",
     "pwin_fc",
     "aux_",
+    # v9 GTS-Core non-SOAP modules (keep R0/Bus/Sheaf trunk matrices in SlicedSOAP)
+    "gts_encoder.",
+    "gts_sem.",
+    "block_attnres.",
+    "full_bus96.bus_gate",
+    "full_bus96.bus_prio_proj",
+    "deck_bus_gate",
+    "deck_attn_gate",
+    "deck_queries",
+    "adt_mode_router",
+    "adt_mod_fused",
+    "belief_static_fc",
+    "nrs_head",
+    "r0_speed_head",
+    "r0_first_ko_head",
+    "r0_duel_oracle_head",
 )
 
 

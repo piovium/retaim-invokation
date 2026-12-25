@@ -13,8 +13,9 @@ import torch
 from . import _retaim_native as native
 from .model import RetaimNet
 from .model_v7 import RetaimNetV7
+from .model_v9 import RetaimNetV9
 
-EvalNet = RetaimNet | RetaimNetV7
+EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9
 
 
 @dataclass
@@ -59,6 +60,7 @@ def _alloc_eval_host(num_games: int) -> tuple[dict[str, torch.Tensor], native.St
         "cur_alive": torch.zeros((num_games,), dtype=torch.uint8),
         "fin_hp_diff": torch.zeros((num_games,), dtype=torch.int16),
         "fin_alive": torch.zeros((num_games,), dtype=torch.uint8),
+        "my_deck": torch.zeros((num_games, native.MY_DECK_SLOTS), dtype=torch.int32),
     }
     ptrs = native.StepBufPtrs(
         num_games,
@@ -79,6 +81,8 @@ def _alloc_eval_host(num_games: int) -> tuple[dict[str, torch.Tensor], native.St
         buf["cur_alive"].data_ptr(),
         buf["fin_hp_diff"].data_ptr(),
         buf["fin_alive"].data_ptr(),
+        0,
+        buf["my_deck"].data_ptr(),
     )
     return buf, ptrs
 
@@ -138,11 +142,18 @@ def _run_eval_env_detailed(
             tok_t = buf["tok"].index_select(0, idx_t).to(device)
             eq_t = buf["eq"].index_select(0, idx_t).to(device)
             msk_t = buf["mask"].index_select(0, idx_t).to(device)
+            md_t = buf["my_deck"].index_select(0, idx_t).to(device) if isinstance(net, RetaimNetV9) else None
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
-                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                    if md_t is not None:
+                        lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                    else:
+                        lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             else:
-                lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                if md_t is not None:
+                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                else:
+                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             preds = lp_t.argmax(dim=-1).cpu().tolist()
             pwins = ((val_t.float() + 1.0) * 0.5).clamp(0.0, 1.0).cpu().tolist()
             pred_map = dict(zip(model_indices, preds))

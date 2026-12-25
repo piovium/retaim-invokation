@@ -32,8 +32,14 @@ from .model_v7 import (
     RetaimNetV7Config,
     load_and_verify_safetensors_v7,
 )
+from .model_v9 import (
+    _TRAIN_ONLY_EXPORT_PREFIXES,
+    ARCH_V9_NAME,
+    RetaimNetV9,
+    RetaimNetV9Config,
+)
 
-EvalNet = RetaimNet | RetaimNetV7
+EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9
 ECE_BINS = 10
 Z_95 = 1.959963984540054
 
@@ -131,6 +137,46 @@ def load_eval_net(
         meta = f.metadata() or {}
     arch = meta.get("arch", "")
     use_relu_sq = _meta_bool(meta, "use_relu_sq", _meta_bool(meta, "relu_sq", True))
+    if arch == ARCH_V9_NAME:
+        defaults9 = RetaimNetV9Config()
+        cfg9 = RetaimNetV9Config(
+            d_model=int(meta["d_model"]),
+            n_heads=int(meta.get("n_heads", meta.get("heads", defaults9.n_heads))),
+            n_layers=int(meta.get("n_layers", meta.get("layers", defaults9.n_layers))),
+            use_relu_sq=use_relu_sq,
+            ffn_mult=int(meta.get("ffn_mult", defaults9.ffn_mult)),
+            actor_h3_blocks=int(meta.get("actor_h3_blocks", defaults9.actor_h3_blocks)),
+            critic_h3_blocks=int(meta.get("critic_h3_blocks", defaults9.critic_h3_blocks)),
+            attn_backend=attn_backend or defaults9.attn_backend,
+            use_gts_ir_net=_meta_bool(meta, "use_gts_ir_net", defaults9.use_gts_ir_net),
+            use_block_attnres=_meta_bool(meta, "use_block_attnres", defaults9.use_block_attnres),
+            attnres_groups=int(meta.get("attnres_groups", defaults9.attnres_groups)),
+            use_full_bus96=_meta_bool(meta, "use_full_bus96", defaults9.use_full_bus96),
+            use_r0_deck_compiler=_meta_bool(meta, "use_r0_deck_compiler", defaults9.use_r0_deck_compiler),
+            use_adt_modes=_meta_bool(meta, "use_adt_modes", defaults9.use_adt_modes),
+            bus_channels=int(meta.get("bus_channels", defaults9.bus_channels)),
+            r0_d_model=int(meta.get("r0_d_model", defaults9.r0_d_model)),
+            r0_n_heads=int(meta.get("r0_n_heads", defaults9.r0_n_heads)),
+            r0_n_layers=int(meta.get("r0_n_layers", defaults9.r0_n_layers)),
+            adt_num_modes=int(meta.get("adt_num_modes", defaults9.adt_num_modes)),
+            id_soft_cap_radius=float(meta.get("id_soft_cap_radius", defaults9.id_soft_cap_radius)),
+            use_critic_opp_hand=False,
+        )
+        net9 = RetaimNetV9(cfg9).to(device)
+        from .model_v9 import load_and_verify_safetensors_v9
+
+        sd9, meta9 = load_and_verify_safetensors_v9(p, cfg9, device=device, strict_meta=True)
+        incompat = net9.load_state_dict(sd9, strict=False)
+        bad_missing = [
+            k for k in incompat.missing_keys if not any(k.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES)
+        ]
+        if bad_missing or incompat.unexpected_keys:
+            raise RuntimeError(
+                f"v9 eval load mismatch for {p}: missing={bad_missing}, unexpected={incompat.unexpected_keys}"
+            )
+        net9._id_emb_baked = meta9.get("id_emb_baked") == "true"
+        net9.eval()
+        return net9, arch
     if arch == ARCH_V7_NAME or "v7" in arch:
         defaults = RetaimNetV7Config()
         cfg = RetaimNetV7Config(
@@ -205,11 +251,18 @@ def _compute_on_policy_1ply_markout(
     tok_t = buf["tok"][:n].to(device)
     eq_t = buf["eq"][:n].to(device)
     msk_t = buf["mask"][:n].to(device)
+    md_t = buf["my_deck"][:n].to(device) if isinstance(net, RetaimNetV9) else None
     if amp_dtype is not None and device.type == "cuda":
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+            if md_t is not None:
+                lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+            else:
+                lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
     else:
-        lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+        if md_t is not None:
+            lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+        else:
+            lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
 
     # Mask illegal actions before softmax / top-k so padded/invalid slots never get mass.
     lp_masked = torch.where(msk_t > 0.5, lp_t.float(), torch.full_like(lp_t.float(), -1e9))
@@ -226,11 +279,24 @@ def _compute_on_policy_1ply_markout(
     c_tok_d = c_buf["tok"].to(device)
     c_eq_d = c_buf["eq"].to(device)
     c_msk_d = c_buf["mask"].to(device)
+    c_act_d = c_buf["next_actors"].view(n, k).to(device)
+    parent_act_d = buf["next_actors"][:n].to(device).view(n, 1)
+    c_md_d: torch.Tensor | None = None
+    if md_t is not None:
+        rep_md = md_t.unsqueeze(1).expand(n, k, -1)
+        same_act_mask = (c_act_d == parent_act_d).unsqueeze(-1)
+        c_md_d = torch.where(same_act_mask, rep_md, torch.zeros_like(rep_md)).reshape(nk, -1)
     if amp_dtype is not None and device.type == "cuda":
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
+            if c_md_d is not None:
+                _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_deck_ids=c_md_d)
+            else:
+                _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
     else:
-        _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
+        if c_md_d is not None:
+            _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_deck_ids=c_md_d)
+        else:
+            _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
 
     c_v = c_v.float().view(n, k)
     v_pub = v_pub_t.float()
@@ -239,8 +305,8 @@ def _compute_on_policy_1ply_markout(
     valid_child = c_dones != 2
     c_term = c_dones == 1
     c_win = c_buf["winners"].view(n, k).to(device)
-    c_act = c_buf["next_actors"].view(n, k).to(device)
-    parent_act = buf["next_actors"][:n].to(device).view(n, 1)
+    c_act = c_act_d
+    parent_act = parent_act_d
 
     q_child = torch.where(c_act == parent_act, c_v, -c_v)
     q_term = torch.where(c_win == parent_act, 1.0, torch.where(c_win <= 1, -1.0, 0.0))
@@ -282,11 +348,18 @@ def measure_on_policy_1ply_markout(
         tok_t = buf["tok"].to(device)
         eq_t = buf["eq"].to(device)
         msk_t = buf["mask"].to(device)
+        md_t = buf["my_deck"].to(device) if isinstance(net, RetaimNetV9) else None
         if amp_dtype is not None and device.type == "cuda":
             with torch.amp.autocast("cuda", dtype=amp_dtype):
-                lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                if md_t is not None:
+                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                else:
+                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
         else:
-            lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+            if md_t is not None:
+                lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+            else:
+                lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
         acts = lp_t.argmax(dim=-1).to(torch.int64).cpu().contiguous()
         for i in range(n):
             if finished[i]:
@@ -362,11 +435,18 @@ def run_cuda_arena_pool(
             tok_t = buf["tok"].index_select(0, idx_t).to(device)
             eq_t = buf["eq"].index_select(0, idx_t).to(device)
             msk_t = buf["mask"].index_select(0, idx_t).to(device)
+            md_t = buf["my_deck"].index_select(0, idx_t).to(device) if isinstance(net, RetaimNetV9) else None
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
-                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                    if md_t is not None:
+                        lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                    else:
+                        lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             else:
-                lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                if md_t is not None:
+                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                else:
+                    lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             acts = lp_t.argmax(dim=-1).cpu().tolist()
             pwins = ((val_t.float() + 1.0) * 0.5).clamp(0.0, 1.0).cpu().tolist()
             for gi, act, pw in zip(idxs, acts, pwins):

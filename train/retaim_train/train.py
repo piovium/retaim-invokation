@@ -48,6 +48,7 @@ from .eval import (
     evaluate_pool,
     evaluate_pool_detailed,
 )
+from .gts_ir_net import GtsIrNet
 from .health_gate import HealthGateState
 from .model import (
     ACTION_SPACE_SIZE,
@@ -73,6 +74,19 @@ from .model_v7 import (
     export_safetensors_v7,
     load_and_verify_safetensors_v7,
 )
+from .model_v9 import (
+    _TRAIN_ONLY_EXPORT_PREFIXES,
+    ARCH_V9_NAME,
+    MY_DECK_SLOTS,
+    RetaimNetV9,
+    RetaimNetV9Config,
+    export_safetensors_v9,
+    load_and_verify_safetensors_v9,
+    radial_soft_cap,
+)
+
+AnyNet = RetaimNet | RetaimNetV7 | RetaimNetV9
+AnyNetCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
 from .pfsp import (
     StratifiedPfspPool,
     copy_state_into_net_,
@@ -347,6 +361,11 @@ V7_V_JUMP_COEF = 0.10
 V7_HJI_CBF_COEF = 0.10
 V7_HJI_CBF_TAU = 0.15
 V7_ADT_ENT_COEF = 0.005
+V9_IAAC_WIN_COEF = 0.25
+V9_BELIEF_STATIC_COEF = 0.08
+V9_ADT_ENT_COEF = 0.005
+V9_PPO_EOR_SCALE = 0.60  # 0.60 * 0.20 = 0.12 in PPO; PPG keeps full 0.20
+PHASE_ACTION = 3
 
 PRESETS: tuple[str, ...] = (
     "cpu",
@@ -360,6 +379,9 @@ PRESETS: tuple[str, ...] = (
     "blackwell-v7",
     "blackwell-v8",
     "blackwell-v8-unified",
+    "blackwell-v9-fast",
+    "blackwell-v9-base",
+    "blackwell-v9-deep",
 )
 
 
@@ -472,7 +494,7 @@ def compute_rnad_eta(
 @dataclass
 class TrainConfig:
     preset: str = "blackwell"
-    arch: str = "v6"  # "v6" | "v7"
+    arch: str = "v6"  # "v6" | "v7" | "v9"
     num_envs: int = 4096
     rollout_steps: int = 64
     total_updates: int = 100
@@ -555,14 +577,36 @@ class TrainConfig:
     champ_ckpt_path: str | None = None
     champ_eval_every: int = 0
     champ_eval_games: int = 512
+    # v9 GTS-Core architecture, curriculum, and aux controls
+    use_gts_ir_net: bool = True
+    use_block_attnres: bool = True
+    attnres_groups: int = 4
+    use_full_bus96: bool = True
+    use_r0_deck_compiler: bool = True
+    use_adt_modes: bool = True
+    deck_dropout: float = 0.10
+    id_soft_cap_radius: float = 1.5
+    id_emb_wd: float = 0.08
+    gts_encoder_lr_scale: float = 0.5
+    gts_encoder_grad_clip: float = 0.25
+    ppg_id_dropout: float = 0.25
+    ppg_char_id_dropout: float = 0.15
+    ppg_ir_slot_dropout: float = 0.10
+    v9_curriculum: bool = False
+    sharp_decks_path: str | None = None
+    lethal_mine_cap: int = 0
+    lethal_mine_coef: float = 0.04
+    nrs_aux_coef: float = 0.125
+    r0_aux_coef: float = 0.10
+    gts_ir_aux_coef: float = 0.05
     seed: int = 42
     profile: bool = False
 
 
 def validate_train_cfg(cfg: TrainConfig) -> None:
     """Fail-fast validation of training configuration invariants."""
-    if cfg.arch not in ("v6", "v7"):
-        raise ValueError(f"--arch must be 'v6' or 'v7', got {cfg.arch!r}")
+    if cfg.arch not in ("v6", "v7", "v9"):
+        raise ValueError(f"--arch must be 'v6', 'v7', or 'v9', got {cfg.arch!r}")
     if cfg.resume_path is not None and cfg.init_from_path is not None:
         raise ValueError("--resume and --init-from are mutually exclusive")
     if cfg.keep_pfsp_from is not None and cfg.init_from_path is None:
@@ -594,6 +638,16 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
             raise ValueError(f"{name} must be in [0.0, 1.0], got {val}")
     if not (0.0 <= cfg.id_dropout < 1.0):
         raise ValueError(f"id_dropout must be in [0.0, 1.0), got {cfg.id_dropout}")
+    for name, val in (
+        ("deck_dropout", cfg.deck_dropout),
+        ("ppg_id_dropout", cfg.ppg_id_dropout),
+        ("ppg_char_id_dropout", cfg.ppg_char_id_dropout),
+        ("ppg_ir_slot_dropout", cfg.ppg_ir_slot_dropout),
+    ):
+        if not (0.0 <= val < 1.0):
+            raise ValueError(f"{name} must be in [0.0, 1.0), got {val}")
+    if cfg.lethal_mine_cap < 0:
+        raise ValueError(f"lethal_mine_cap must be >= 0, got {cfg.lethal_mine_cap}")
     if not (0.0 < cfg.gamma <= 1.0):
         raise ValueError(f"gamma must be in (0.0, 1.0], got {cfg.gamma}")
     if cfg.ffn_mult < 1:
@@ -956,10 +1010,90 @@ def preset_config(preset: str) -> TrainConfig:
             mutate_ratio=0.15,
             save_path="checkpoints/pt_bw_d384_l6_v8_unified",
         )
+    if preset in ("blackwell-v9-fast", "blackwell-v9-base", "blackwell-v9-deep"):
+        is_fast = preset == "blackwell-v9-fast"
+        is_deep = preset == "blackwell-v9-deep"
+        return TrainConfig(
+            preset=preset,
+            arch="v9",
+            num_envs=2048,
+            rollout_steps=128,
+            total_updates=800 if is_fast else 7630,
+            minibatch_size=16384,
+            ppo_epochs=1,
+            ppg_every=4,
+            ppg_beta_kl=1.0,
+            lr=2.5e-4,
+            lr_schedule="wsd",
+            weight_decay=1e-2,
+            warmup_updates=50,
+            gamma=1.0,
+            gae_lambda=0.95,
+            ent_coef=0.015,
+            ent_coef_end=0.004,
+            rnad_eta=0.025,
+            rnad_eta_end=0.008,
+            rnad_sync_every=50,
+            reg_ema_tau=0.0,
+            sp_only_value_loss=True,
+            pwin_z_weight=0.50,
+            use_critic_opp_hand=True,
+            deferred_mc_value=True,
+            d_model=256 if is_fast else 384,
+            n_heads=4 if is_fast else 6,
+            n_layers=4 if is_fast else (8 if is_deep else 6),
+            use_relu_sq=True,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            id_dropout=0.0,
+            attn_backend="hybrid",
+            compile_mode="default",
+            optimizer="sliced-soap",
+            soap_freq=20,
+            use_block_attnres=is_deep,
+            attnres_groups=4,
+            v9_curriculum=True,
+            lethal_mine_cap=64,
+            pfsp_pool_size=24,
+            pfsp_snapshot_every=35,
+            pfsp_switch_every=4,
+            eval_every=100,
+            eval_games=64,
+            save_every=100,
+            decks_path="decks/universal_v6.toml",
+            mix_random=0.05,
+            mutate_ratio=0.15,
+            save_path=(
+                "checkpoints/pt_bw_v9_fast"
+                if is_fast
+                else ("checkpoints/pt_bw_d384_l8_v9_deep" if is_deep else "checkpoints/pt_bw_d384_l6_v9_base")
+            ),
+        )
     raise ValueError(f"Unknown preset: {preset}")
 
 
-def _build_net_cfg(cfg: TrainConfig) -> RetaimNetConfig | RetaimNetV7Config:
+def _build_net_cfg(cfg: TrainConfig) -> AnyNetCfg:
+    if cfg.arch == "v9":
+        return RetaimNetV9Config(
+            d_model=cfg.d_model,
+            n_heads=cfg.n_heads,
+            n_layers=cfg.n_layers,
+            use_relu_sq=cfg.use_relu_sq,
+            ffn_mult=cfg.ffn_mult,
+            actor_h3_blocks=cfg.actor_h3_blocks,
+            critic_h3_blocks=cfg.critic_h3_blocks,
+            attn_backend=cfg.attn_backend,
+            use_gts_ir_net=cfg.use_gts_ir_net,
+            use_block_attnres=cfg.use_block_attnres,
+            attnres_groups=cfg.attnres_groups,
+            use_full_bus96=cfg.use_full_bus96,
+            use_r0_deck_compiler=cfg.use_r0_deck_compiler,
+            use_adt_modes=cfg.use_adt_modes,
+            deck_dropout=cfg.deck_dropout,
+            id_soft_cap_radius=cfg.id_soft_cap_radius,
+            use_critic_opp_hand=cfg.use_critic_opp_hand,
+        )
     if cfg.arch == "v7":
         return RetaimNetV7Config.v7_locked(
             d_model=cfg.d_model,
@@ -987,7 +1121,9 @@ def _build_net_cfg(cfg: TrainConfig) -> RetaimNetConfig | RetaimNetV7Config:
     )
 
 
-def _build_net(net_cfg: RetaimNetConfig | RetaimNetV7Config) -> RetaimNet | RetaimNetV7:
+def _build_net(net_cfg: AnyNetCfg) -> AnyNet:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        return RetaimNetV9(net_cfg)
     if isinstance(net_cfg, RetaimNetV7Config):
         return RetaimNetV7(net_cfg)
     return RetaimNet(net_cfg)
@@ -996,10 +1132,12 @@ def _build_net(net_cfg: RetaimNetConfig | RetaimNetV7Config) -> RetaimNet | Reta
 def _export_ckpt(
     state_dict: dict[str, torch.Tensor],
     path: str | Path,
-    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    net_cfg: AnyNetCfg,
     dtype: torch.dtype = torch.float32,
 ) -> None:
-    if isinstance(net_cfg, RetaimNetV7Config):
+    if isinstance(net_cfg, RetaimNetV9Config):
+        export_safetensors_v9(state_dict, path, net_cfg, dtype=dtype, bake_serving=True)
+    elif isinstance(net_cfg, RetaimNetV7Config):
         export_safetensors_v7(state_dict, path, net_cfg, dtype=dtype)
     else:
         export_safetensors(state_dict, path, net_cfg, dtype=dtype)
@@ -1007,24 +1145,141 @@ def _export_ckpt(
 
 def _load_and_verify_ckpt(
     path: str | Path,
-    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    net_cfg: AnyNetCfg,
     device: str | torch.device = "cpu",
     dtype: torch.dtype | None = None,
 ) -> dict[str, torch.Tensor]:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        sd, _meta = load_and_verify_safetensors_v9(path, net_cfg, device=device, dtype=dtype)
+        return sd
     if isinstance(net_cfg, RetaimNetV7Config):
         return load_and_verify_safetensors_v7(path, net_cfg, device=device, dtype=dtype)
     return load_and_verify_safetensors(path, net_cfg, device=device, dtype=dtype)
 
 
-def _arch_name_for_cfg(net_cfg: RetaimNetConfig | RetaimNetV7Config) -> str:
+def _arch_name_for_cfg(net_cfg: AnyNetCfg) -> str:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        return ARCH_V9_NAME
     return ARCH_V7_NAME if isinstance(net_cfg, RetaimNetV7Config) else native.ARCH_NAME
 
 
+def _export_v9_ema_serving(
+    raw_model: RetaimNetV9,
+    ema_params: list[torch.Tensor],
+    path: str | Path,
+    net_cfg: RetaimNetV9Config,
+    *,
+    sidecar_path: str | Path | None = None,
+) -> None:
+    """Export EMA serving `.safetensors` with EMA `gts_encoder` baked and `id_emb` soft-capped."""
+    ema_sd: dict[str, torch.Tensor] = {}
+    enc_sd: dict[str, torch.Tensor] = {}
+    for (name, _), ema_p in zip(raw_model.named_parameters(), ema_params):
+        if name.startswith("gts_encoder."):
+            enc_sd[name.removeprefix("gts_encoder.")] = ema_p.detach().to(device="cpu", dtype=torch.float32)
+        if any(name.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES):
+            continue
+        t = ema_p.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        if name == "id_emb.weight" and net_cfg.id_soft_cap_radius > 0.0:
+            t = radial_soft_cap(t, net_cfg.id_soft_cap_radius).contiguous()
+        ema_sd[name] = t
+
+    schema_h: int | None = None
+    prefix_h: int | None = None
+    vocab_h: str | None = None
+    vocab_act_len: int | None = None
+    if raw_model.gts_encoder is not None and enc_sd:
+        enc_cpu = GtsIrNet(
+            d_ir=raw_model.gts_encoder.d_ir,
+            d_out=raw_model.gts_encoder.d_out,
+            vocab_size=raw_model.gts_encoder.vocab_size,
+        ).eval()
+        enc_cpu.load_state_dict(enc_sd, strict=True)
+        with torch.no_grad():
+            baked = enc_cpu(raw_model.static_sem.detach().cpu(), ir_slot_dropout=0.0, return_hidden=False)
+            assert isinstance(baked, torch.Tensor)
+            ema_sd["gts_sem.weight"] = baked.contiguous()
+        schema_h = enc_cpu.gts_ir_schema_hash
+        prefix_h = enc_cpu.vocab_prefix_hash
+        vocab_h = f"{enc_cpu.vocab_hash:#018x}"
+        vocab_act_len = enc_cpu.vocab_active_len
+        if sidecar_path is not None:
+            from .gts_ir_net import export_gts_encoder_sidecar
+
+            export_gts_encoder_sidecar(enc_cpu, sidecar_path)
+
+    from safetensors.torch import save_file as _st_save_ema
+
+    meta = net_cfg.metadata_dict(
+        id_emb_baked=True,
+        gts_ir_schema_hash=schema_h,
+        vocab_prefix_hash=prefix_h,
+        vocab_hash=vocab_h,
+        vocab_active_len=vocab_act_len,
+    )
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    _st_save_ema(ema_sd, str(tmp), metadata=meta)
+    os.replace(tmp, p)
+
+
 def _verify_attention_backward_any(
-    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    net_cfg: AnyNetCfg,
     device: torch.device,
     amp_dtype: torch.dtype | None,
 ) -> None:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        if device.type != "cuda":
+            return
+        with torch.random.fork_rng(devices=[device]):
+            torch.manual_seed(0)
+            bsz = 16
+            obs = torch.randn((bsz, ACTOR_OBS_DIM), device=device, dtype=torch.float32)
+            tok = torch.randint(0, 100, (bsz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
+            eq = torch.randint(0, 50, (bsz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
+            priv = torch.randn((bsz, PRIVILEGED_DIM), device=device, dtype=torch.float32)
+            mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+            md = torch.randint(1, 500, (bsz, MY_DECK_SLOTS), device=device, dtype=torch.int32)
+            m_ref = RetaimNetV9(replace(net_cfg, attn_backend="math")).to(device)
+            m_tst = RetaimNetV9(net_cfg).to(device)
+            m_tst.load_state_dict(m_ref.state_dict())
+
+            def run_v9(m: RetaimNetV9) -> dict[str, torch.Tensor]:
+                m.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+                    out = m.forward_all(obs, tok, eq, priv, mask, my_deck_ids=md, use_live_encoder=True)
+                    loss = (
+                        out.log_probs.mean()
+                        + out.v_oracle_logits.square().mean()
+                        + out.oracle_win_iaac_logit.square().mean()
+                        + out.p_win_logit.square().mean()
+                        + out.belief_pred.square().mean()
+                        + out.nrs_pred.square().mean()
+                    )
+                    if out.belief_static is not None:
+                        loss = loss + out.belief_static.square().mean()
+                    if out.mode_probs is not None:
+                        loss = loss - 0.005 * adt_mode_entropy(out.mode_probs).mean()
+                loss.backward()
+                return {n: p.grad.detach().float() for n, p in m.named_parameters() if p.grad is not None}
+
+            g_ref = run_v9(m_ref)
+            g_tst = run_v9(m_tst)
+            max_rel = 0.0
+            for name, gr in g_ref.items():
+                gt = g_tst[name]
+                if not torch.isfinite(gt).all():
+                    raise RuntimeError(f"Non-finite gradient in `{name}` with attn_backend={net_cfg.attn_backend}")
+                diff = (gt - gr).abs().max().item()
+                denom = max(1.0, gr.abs().max().item())
+                max_rel = max(max_rel, diff / denom)
+            if max_rel > 0.05:
+                raise RuntimeError(
+                    f"V9 attention backward mismatch vs MATH for backend={net_cfg.attn_backend} "
+                    f"dtype={amp_dtype}: max_rel={max_rel:.4f}"
+                )
+        return
     if not isinstance(net_cfg, RetaimNetV7Config):
         verify_attention_backward(net_cfg, device, amp_dtype)
         return
@@ -1123,6 +1378,11 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
         "fin_alive": torch.empty((count,), dtype=torch.uint8, **kw),
         "actions_in": torch.empty((count,), dtype=torch.int32, **kw),
         "opp_hand": torch.empty((count, OPP_HAND_SLOTS), dtype=torch.int32, **kw),
+        "my_deck": torch.empty((count, MY_DECK_SLOTS), dtype=torch.int32, **kw),
+        "cur_nrs": torch.empty((count,), dtype=torch.uint32, **kw),
+        "fin_ko_who": torch.empty((count,), dtype=torch.uint8, **kw),
+        "fin_ko_round": torch.empty((count,), dtype=torch.uint8, **kw),
+        "fin_slice_id": torch.empty((count,), dtype=torch.uint8, **kw),
     }
     ptrs = native.StepBufPtrs(
         count,
@@ -1144,14 +1404,142 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
         buf["fin_hp_diff"].data_ptr(),
         buf["fin_alive"].data_ptr(),
         buf["opp_hand"].data_ptr(),
+        buf["my_deck"].data_ptr(),
+        buf["cur_nrs"].data_ptr(),
+        buf["fin_ko_who"].data_ptr(),
+        buf["fin_ko_round"].data_ptr(),
+        buf["fin_slice_id"].data_ptr(),
     )
     return buf, ptrs
 
 
 def build_optimizers(
-    model: RetaimNet | RetaimNetV7, cfg: TrainConfig, device: torch.device
+    model: AnyNet, cfg: TrainConfig, device: torch.device
 ) -> tuple[list[torch.optim.Optimizer], list[torch.Tensor]]:
     fused = device.type == "cuda"
+    if cfg.arch == "v9":
+        muon_groups_raw, _adam_groups_raw = build_sliced_muon_param_groups(
+            model,
+            lr=cfg.lr,
+            momentum=cfg.muon_momentum,
+            weight_decay=cfg.weight_decay,
+            adamw_lr=cfg.lr,
+            adamw_wd=cfg.weight_decay,
+        )
+        # Re-partition non-SOAP parameters into explicit v9 groups (`gts_encoder`, `id_emb`, other).
+        muon_ids = {id(p) for grp in muon_groups_raw for p in grp["params"]}
+        trunk_2d = [p for grp in muon_groups_raw for p in grp["params"]]
+        enc_decay: list[torch.Tensor] = []
+        enc_nodecay: list[torch.Tensor] = []
+        id_emb_params: list[torch.Tensor] = []
+        other_decay: list[torch.Tensor] = []
+        other_nodecay: list[torch.Tensor] = []
+        for name, p in model.named_parameters():
+            if not p.requires_grad or id(p) in muon_ids:
+                continue
+            lname = name.lower()
+            is_decay = p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname
+            if name.startswith("gts_encoder."):
+                (enc_decay if is_decay else enc_nodecay).append(p)
+            elif name == "id_emb.weight":
+                id_emb_params.append(p)
+            else:
+                (other_decay if is_decay else other_nodecay).append(p)
+
+        v9_adam_groups: list[dict[str, Any]] = []
+        if enc_decay:
+            v9_adam_groups.append(
+                {
+                    "params": enc_decay,
+                    "lr": cfg.lr * cfg.gts_encoder_lr_scale,
+                    "lr_scale": cfg.gts_encoder_lr_scale,
+                    "weight_decay": cfg.weight_decay,
+                }
+            )
+        if enc_nodecay:
+            v9_adam_groups.append(
+                {
+                    "params": enc_nodecay,
+                    "lr": cfg.lr * cfg.gts_encoder_lr_scale,
+                    "lr_scale": cfg.gts_encoder_lr_scale,
+                    "weight_decay": 0.0,
+                }
+            )
+        if id_emb_params:
+            v9_adam_groups.append(
+                {
+                    "params": id_emb_params,
+                    "lr": cfg.lr,
+                    "lr_scale": 1.0,
+                    "weight_decay": cfg.id_emb_wd,
+                }
+            )
+        if other_decay:
+            v9_adam_groups.append(
+                {
+                    "params": other_decay,
+                    "lr": cfg.lr,
+                    "lr_scale": 1.0,
+                    "weight_decay": cfg.weight_decay,
+                }
+            )
+        if other_nodecay:
+            v9_adam_groups.append(
+                {
+                    "params": other_nodecay,
+                    "lr": cfg.lr,
+                    "lr_scale": 1.0,
+                    "weight_decay": 0.0,
+                }
+            )
+
+        opts: list[torch.optim.Optimizer] = []
+        if cfg.optimizer == "sliced-soap":
+            soap_groups = [
+                {k: v for k, v in grp.items() if k != "momentum"}
+                for grp in muon_groups_raw
+            ]
+            if soap_groups:
+                opts.append(
+                    SlicedSOAP(
+                        soap_groups,
+                        lr=cfg.lr,
+                        weight_decay=cfg.weight_decay,
+                        precondition_frequency=cfg.soap_freq,
+                        max_precond_dim=cfg.d_model,
+                    )
+                )
+            if v9_adam_groups:
+                opts.append(torch.optim.AdamW(v9_adam_groups, lr=cfg.lr, fused=fused))
+            cov = sliced_muon_coverage(model, muon_groups_raw)
+            print(
+                f"[Retaim-PT] v9 SlicedSOAP(freq={cfg.soap_freq}, max_dim={cfg.d_model}) coverage: "
+                f"{cov['muon_params']:,}/{cov['total_params']:,} ({cov['coverage_frac'] * 100:.1f}%) "
+                f"| slices={cov['slice_tensor_counts']} | gts_lr_scale={cfg.gts_encoder_lr_scale} id_wd={cfg.id_emb_wd}"
+            )
+            return opts, trunk_2d
+        if cfg.optimizer == "sliced-muon":
+            if muon_groups_raw:
+                opts.append(
+                    SlicedMuon(
+                        muon_groups_raw,
+                        lr=cfg.lr,
+                        momentum=cfg.muon_momentum,
+                        weight_decay=cfg.weight_decay,
+                        nesterov=True,
+                        ns_steps=5,
+                    )
+                )
+            if v9_adam_groups:
+                opts.append(torch.optim.AdamW(v9_adam_groups, lr=cfg.lr, fused=fused))
+            return opts, trunk_2d
+        if cfg.optimizer == "adamw":
+            all_adam = [
+                {"params": trunk_2d, "lr": cfg.lr, "lr_scale": 1.0, "weight_decay": cfg.weight_decay},
+                *v9_adam_groups,
+            ]
+            return [torch.optim.AdamW(all_adam, lr=cfg.lr, fused=fused)], trunk_2d
+        raise ValueError(f"Unsupported optimizer for v9: {cfg.optimizer}")
     trunk_2d: list[torch.Tensor] = []
     adam_decay: list[torch.Tensor] = []
     adam_nodecay: list[torch.Tensor] = []
@@ -1269,7 +1657,7 @@ def build_optimizers(
     raise ValueError(f"Unknown optimizer: {cfg.optimizer}")
 
 
-def maybe_enable_fp8_(model: RetaimNet | RetaimNetV7, cfg: TrainConfig, device: torch.device) -> None:
+def maybe_enable_fp8_(model: AnyNet, cfg: TrainConfig, device: torch.device) -> None:
     if not cfg.fp8:
         return
     if device.type != "cuda":
@@ -1404,8 +1792,175 @@ def _compute_v7_structured_aux_loss(
     return loss
 
 
+class R0EpisodeBuffer:
+    """Bounded CPU ring buffer of finished-episode R0 opening states for `v9` PPG aux."""
+
+    def __init__(self, num_envs: int, max_cap: int = 8192) -> None:
+        self.num_envs = num_envs
+        self.max_cap = max_cap
+        self._cur_obs: list[torch.Tensor | None] = [None] * num_envs
+        self._cur_tok: list[torch.Tensor | None] = [None] * num_envs
+        self._cur_eq: list[torch.Tensor | None] = [None] * num_envs
+        self._cur_md: list[torch.Tensor | None] = [None] * num_envs
+        self._cur_mask: list[torch.Tensor | None] = [None] * num_envs
+        self._cur_actor: list[int] = [0] * num_envs
+        self._pending: set[int] = set(range(num_envs))
+        self._rows: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int, int]] = []
+        self._write_idx: int = 0
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def capture_start(
+        self,
+        env_idx: int,
+        obs: torch.Tensor,
+        tok: torch.Tensor,
+        eq: torch.Tensor,
+        md: torch.Tensor,
+        mask: torch.Tensor,
+        actor: int,
+    ) -> None:
+        if self._cur_obs[env_idx] is None:
+            self._cur_obs[env_idx] = obs.detach().to(device="cpu", dtype=torch.float32, copy=True)
+            self._cur_tok[env_idx] = tok.detach().to(device="cpu", dtype=torch.int32, copy=True)
+            self._cur_eq[env_idx] = eq.detach().to(device="cpu", dtype=torch.int32, copy=True)
+            self._cur_md[env_idx] = md.detach().to(device="cpu", dtype=torch.int32, copy=True)
+            self._cur_mask[env_idx] = mask.detach().to(device="cpu", dtype=torch.float32, copy=True)
+            self._cur_actor[env_idx] = int(actor)
+            self._pending.discard(env_idx)
+
+    def finish_env(self, env_idx: int, winner: int, fin_round: int, ko_who: int) -> None:
+        obs0 = self._cur_obs[env_idx]
+        if obs0 is not None:
+            rec = (
+                obs0,
+                self._cur_tok[env_idx],
+                self._cur_eq[env_idx],
+                self._cur_md[env_idx],
+                self._cur_mask[env_idx],
+                self._cur_actor[env_idx],
+                int(winner),
+                int(fin_round),
+                int(ko_who),
+            )
+            if len(self._rows) < self.max_cap:
+                self._rows.append(rec)  # type: ignore[arg-type]
+            else:
+                self._rows[self._write_idx] = rec  # type: ignore[assignment]
+                self._write_idx = (self._write_idx + 1) % self.max_cap
+        self._cur_obs[env_idx] = None
+        self._cur_tok[env_idx] = None
+        self._cur_eq[env_idx] = None
+        self._cur_md[env_idx] = None
+        self._cur_mask[env_idx] = None
+        self._pending.add(env_idx)
+
+    def sample_batch(self, batch_size: int, device: torch.device, rng: random.Random) -> dict[str, torch.Tensor] | None:
+        if not self._rows:
+            return None
+        k = min(batch_size, len(self._rows))
+        idxs = rng.sample(range(len(self._rows)), k) if k < len(self._rows) else list(range(len(self._rows)))
+        rows = [self._rows[i] for i in idxs]
+        obs = torch.stack([r[0] for r in rows], dim=0).to(device)
+        tok = torch.stack([r[1] for r in rows], dim=0).to(device)
+        eq = torch.stack([r[2] for r in rows], dim=0).to(device)
+        md = torch.stack([r[3] for r in rows], dim=0).to(device)
+        mask = torch.stack([r[4] for r in rows], dim=0).to(device)
+        z_r0 = torch.tensor(
+            [0.5 if r[6] > 1 else (1.0 if r[6] == r[5] else 0.0) for r in rows],
+            dtype=torch.float32,
+            device=device,
+        )
+        speed_tgt = torch.tensor(
+            [max(1, min(10, r[7])) / 10.0 for r in rows],
+            dtype=torch.float32,
+            device=device,
+        )
+        ko_tgt = torch.tensor(
+            [0 if r[8] == r[5] else (1 if r[8] == (1 - r[5]) else 2) for r in rows],
+            dtype=torch.long,
+            device=device,
+        )
+        return {
+            "obs": obs,
+            "tok": tok,
+            "eq": eq,
+            "md": md,
+            "mask": mask,
+            "z": z_r0,
+            "speed": speed_tgt,
+            "ko": ko_tgt,
+        }
+
+
+def _compute_nrs_aux_loss(
+    nrs_pred: torch.Tensor,
+    cur_nrs_packed: torch.Tensor,
+    actor: torch.Tensor,
+    lm: torch.Tensor,
+) -> torch.Tensor:
+    """5-head perspective-relative Action-Start NRS loss (`[B, 8]` vs packed u32)."""
+    pk = cur_nrs_packed.to(torch.int64)
+    p0_en = (pk & 0xF).float()
+    p1_en = ((pk >> 4) & 0xF).float()
+    p0_h = ((pk >> 8) & 0xF).float()
+    p1_h = ((pk >> 12) & 0xF).float()
+    p0_b = ((pk >> 16) & 0xF).float()
+    p1_b = ((pk >> 20) & 0xF).float()
+    phase = (pk >> 24) & 0xF
+    ko_bits = (pk >> 28) & 0x3
+
+    is_p0 = actor.to(torch.int64) == 0
+    my_en = torch.where(is_p0, p0_en, p1_en)
+    opp_en = torch.where(is_p0, p1_en, p0_en)
+    my_h = torch.where(is_p0, p0_h, p1_h)
+    opp_h = torch.where(is_p0, p1_h, p0_h)
+    my_b = torch.where(is_p0, p0_b, p1_b)
+    opp_b = torch.where(is_p0, p1_b, p0_b)
+
+    ko_me = ((ko_bits == 0) & is_p0) | ((ko_bits == 1) & (~is_p0))
+    ko_opp = ((ko_bits == 1) & is_p0) | ((ko_bits == 0) & (~is_p0))
+    ko_cls = torch.where(ko_me, 0, torch.where(ko_opp, 1, 2)).long()
+
+    nrs_mask = lm * (phase == PHASE_ACTION).float()
+    denom = nrs_mask.sum().clamp_min(1.0)
+    l1 = F.smooth_l1_loss(nrs_pred[:, 0], (my_en - opp_en) / 15.0, beta=0.25, reduction="none")
+    l2 = F.smooth_l1_loss(nrs_pred[:, 1], (my_h - opp_h) / 10.0, beta=0.25, reduction="none")
+    l3 = F.smooth_l1_loss(nrs_pred[:, 2], (my_b - opp_b) / 8.0, beta=0.25, reduction="none")
+    l4 = 0.5 * (
+        F.smooth_l1_loss(nrs_pred[:, 3], my_en / 15.0, beta=0.25, reduction="none")
+        + F.smooth_l1_loss(nrs_pred[:, 4], opp_en / 15.0, beta=0.25, reduction="none")
+    )
+    l5 = F.cross_entropy(nrs_pred[:, 5:8], ko_cls, reduction="none")
+    return (((l1 + l2 + l3 + l4 + l5) * 0.2) * nrs_mask).sum() / denom
+
+
+def _clip_grads_v9_or_default(
+    model: nn.Module,
+    raw_model: AnyNet,
+    cfg: TrainConfig,
+) -> torch.Tensor:
+    if isinstance(raw_model, RetaimNetV9) and raw_model.gts_encoder is not None:
+        enc_params = [p for p in raw_model.gts_encoder.parameters() if p.grad is not None]
+        enc_ids = {id(p) for p in raw_model.gts_encoder.parameters()}
+        rest_params = [p for p in model.parameters() if p.grad is not None and id(p) not in enc_ids]
+        gn_enc = (
+            torch.nn.utils.clip_grad_norm_(enc_params, cfg.gts_encoder_grad_clip)
+            if enc_params
+            else torch.zeros((), device=next(model.parameters()).device, dtype=torch.float32)
+        )
+        gn_rest = (
+            torch.nn.utils.clip_grad_norm_(rest_params, GLOBAL_GRAD_CLIP_NORM)
+            if rest_params
+            else torch.zeros((), device=next(model.parameters()).device, dtype=torch.float32)
+        )
+        return torch.maximum(gn_enc.float(), gn_rest.float())
+    return torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+
+
 def _compute_ppg_aux_loss(
-    model: RetaimNet | RetaimNetV7,
+    model: AnyNet,
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -1427,11 +1982,37 @@ def _compute_ppg_aux_loss(
     opp_hand: torch.Tensor | None = None,
     mc_grounded: torch.Tensor | None = None,
     in_mc_weight: float | torch.Tensor = 1.0,
+    my_deck: torch.Tensor | None = None,
+    cur_nrs: torch.Tensor | None = None,
+    actor_ids: torch.Tensor | None = None,
+    ppg_id_dropout: float = 0.0,
+    ppg_char_id_dropout: float = 0.0,
+    ppg_ir_slot_dropout: float = 0.0,
+    nrs_aux_coef: float = 0.125,
+    gts_ir_aux_coef: float = 0.05,
 ) -> torch.Tensor:
     """Lean-PPG auxiliary distillation phase: train critic/belief/EOR while anchoring policy via KL."""
     use_amp = amp_dtype is not None and obs.is_cuda
+    raw_m = model._orig_mod if hasattr(model, "_orig_mod") else model
+    is_v9 = isinstance(raw_m, RetaimNetV9)
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        out = model.forward_all(obs, tok, eq, priv, mask, opp_hand_ids=opp_hand)
+        if is_v9:
+            out = model.forward_all(
+                obs,
+                tok,
+                eq,
+                priv,
+                mask,
+                my_deck_ids=my_deck,
+                opp_hand_ids=opp_hand,
+                use_live_encoder=True,
+                ir_slot_dropout=ppg_ir_slot_dropout,
+                ppg_id_dropout=ppg_id_dropout,
+                ppg_char_id_dropout=ppg_char_id_dropout,
+                apply_deck_dropout=True,
+            )
+        else:
+            out = model.forward_all(obs, tok, eq, priv, mask, opp_hand_ids=opp_hand)
     lp = out.log_probs
     v_old = tgt[:, 1]
     ret = tgt[:, 3]
@@ -1474,7 +2055,7 @@ def _compute_ppg_aux_loss(
         eor_hp_loss * AUX_EOR_HP_COEF
         + eor_surv_loss * AUX_EOR_SURV_COEF
         + eor_ko_loss * AUX_EOR_KO_COEF
-    )
+    ) * (V9_PPO_EOR_SCALE if is_v9 else 1.0)
 
     priv_f32 = priv.float()
     h_32 = F.smooth_l1_loss(out.belief_pred[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
@@ -1495,17 +2076,38 @@ def _compute_ppg_aux_loss(
         + aux_total_loss
         + bc_kl * ppg_beta_kl
     )
-    v7_aux_loss = _compute_v7_structured_aux_loss(
-        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
-        val_mask=val_mask, val_denom=val_denom,
-    )
-    if v7_aux_loss is not None:
-        ppg_loss = ppg_loss + v7_aux_loss
+    if is_v9:
+        iaac_win_loss = (
+            (F.binary_cross_entropy_with_logits(out.oracle_win_iaac_logit, z_t, reduction="none") * win_mask).sum()
+            / win_denom
+        ) * in_mc_weight
+        ppg_loss = ppg_loss + (V9_IAAC_WIN_COEF * vf_coef) * iaac_win_loss
+        if out.belief_static is not None:
+            bs_h32 = F.smooth_l1_loss(out.belief_static[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
+            bs_row = (bs_h32 * belief_col_w).sum(dim=1) + F.binary_cross_entropy_with_logits(
+                out.belief_static[:, 32:], priv_f32[:, 32:], reduction="none"
+            ).mean(dim=1)
+            ppg_loss = ppg_loss + V9_BELIEF_STATIC_COEF * ((bs_row * lm).sum() / lm_denom)
+        if out.mode_probs is not None:
+            ppg_loss = ppg_loss - V9_ADT_ENT_COEF * adt_mode_entropy(out.mode_probs).mean()
+        if cur_nrs is not None and actor_ids is not None and nrs_aux_coef > 0.0:
+            ppg_loss = ppg_loss + nrs_aux_coef * _compute_nrs_aux_loss(out.nrs_pred, cur_nrs, actor_ids, lm)
+        if out.ir_hidden is not None and raw_m.gts_encoder is not None and gts_ir_aux_coef > 0.0:
+            ppg_loss = ppg_loss + gts_ir_aux_coef * raw_m.gts_encoder.compute_aux_loss(
+                out.ir_hidden, raw_m.static_sem, raw_m.bus_prod, raw_m.bus_cons
+            )
+    else:
+        v7_aux_loss = _compute_v7_structured_aux_loss(
+            out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
+            val_mask=val_mask, val_denom=val_denom,
+        )
+        if v7_aux_loss is not None:
+            ppg_loss = ppg_loss + v7_aux_loss
     return ppg_loss
 
 
 def _compute_ppo_loss(
-    model: RetaimNet | RetaimNetV7,
+    model: AnyNet,
     obs: torch.Tensor,
     tok: torch.Tensor,
     eq: torch.Tensor,
@@ -1534,10 +2136,28 @@ def _compute_ppo_loss(
     opp_hand: torch.Tensor | None = None,
     mc_grounded: torch.Tensor | None = None,
     in_mc_weight: float | torch.Tensor = 1.0,
+    my_deck: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
+    raw_m = model._orig_mod if hasattr(model, "_orig_mod") else model
+    is_v9 = isinstance(raw_m, RetaimNetV9)
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        if opp_hand is not None:
+        if is_v9:
+            out = model.forward_all(
+                obs,
+                tok,
+                eq,
+                priv,
+                mask,
+                my_deck_ids=my_deck,
+                opp_hand_ids=opp_hand,
+                use_live_encoder=True,
+                ir_slot_dropout=0.0,
+                ppg_id_dropout=0.0,
+                ppg_char_id_dropout=0.0,
+                apply_deck_dropout=False,
+            )
+        elif opp_hand is not None:
             out = model.forward_all(obs, tok, eq, priv, mask, opp_hand_ids=opp_hand)
         else:
             out = model.forward_all(obs, tok, eq, priv, mask)
@@ -1594,7 +2214,7 @@ def _compute_ppo_loss(
         eor_hp_loss * AUX_EOR_HP_COEF
         + eor_surv_loss * AUX_EOR_SURV_COEF
         + eor_ko_loss * AUX_EOR_KO_COEF
-    )
+    ) * (V9_PPO_EOR_SCALE if is_v9 else 1.0)
 
     # 4. Permutation-invariant 3-part Belief Head loss
     priv_f32 = priv.float()
@@ -1622,12 +2242,27 @@ def _compute_ppo_loss(
         + aux_total_loss
         + z_loss * Z_LOSS_COEF
     )
-    v7_aux_loss = _compute_v7_structured_aux_loss(
-        out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
-        val_mask=val_mask, val_denom=val_denom,
-    )
-    if v7_aux_loss is not None:
-        total_loss = total_loss + v7_aux_loss
+    if is_v9:
+        iaac_win_loss = (
+            (F.binary_cross_entropy_with_logits(out.oracle_win_iaac_logit, z_t, reduction="none") * win_mask).sum()
+            / win_denom
+        ) * in_mc_weight
+        total_loss = total_loss + (V9_IAAC_WIN_COEF * vf_coef) * iaac_win_loss
+        if out.belief_static is not None:
+            bs_h32 = F.smooth_l1_loss(out.belief_static[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
+            bs_row = (bs_h32 * belief_col_w).sum(dim=1) + F.binary_cross_entropy_with_logits(
+                out.belief_static[:, 32:], priv_f32[:, 32:], reduction="none"
+            ).mean(dim=1)
+            total_loss = total_loss + V9_BELIEF_STATIC_COEF * ((bs_row * lm).sum() / lm_denom)
+        if out.mode_probs is not None:
+            total_loss = total_loss - V9_ADT_ENT_COEF * adt_mode_entropy(out.mode_probs).mean()
+    else:
+        v7_aux_loss = _compute_v7_structured_aux_loss(
+            out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
+            val_mask=val_mask, val_denom=val_denom,
+        )
+        if v7_aux_loss is not None:
+            total_loss = total_loss + v7_aux_loss
 
     # 6. Regularization: either A-stable IMEX Forward-KL (Tier B3, handles both R-NaD & PFSP MaxEnt)
     #    or standard explicit MaxEnt + Rao-Blackwellized R-NaD KL.
@@ -1736,14 +2371,14 @@ def compact_lm_indices(lm_col: torch.Tensor, mb: int) -> torch.Tensor | None:
 
 
 def _save_full_checkpoint(
-    model: RetaimNet | RetaimNetV7,
+    model: AnyNet,
     ema_params: list[torch.Tensor] | None,
-    reg_net: RetaimNet | RetaimNetV7,
+    reg_net: AnyNet,
     reg_ema_params: list[torch.Tensor] | None,
     optimizers: list[torch.optim.Optimizer],
     pfsp_pool: StratifiedPfspPool,
     cfg: TrainConfig,
-    net_cfg: RetaimNetConfig | RetaimNetV7Config,
+    net_cfg: AnyNetCfg,
     updates_done: int,
     global_steps: int,
     ema_adv_std: float,
@@ -1757,28 +2392,58 @@ def _save_full_checkpoint(
     Path(stem).parent.mkdir(parents=True, exist_ok=True)
     save_p = Path(f"{stem}.safetensors")
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
-    _export_ckpt(raw_model.state_dict(), save_p, net_cfg, dtype=torch.float32)
+    if isinstance(raw_model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
+        raw_model.refresh_baked_gts_sem_()
+        sidecar_p = Path(f"{stem}.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
+        export_safetensors_v9(
+            raw_model,
+            save_p,
+            net_cfg,
+            dtype=torch.float32,
+            bake_serving=True,
+            sidecar_path=sidecar_p,
+        )
+        export_safetensors_v9(
+            raw_model,
+            Path(f"{stem}.train_weights.safetensors"),
+            net_cfg,
+            dtype=torch.float32,
+            bake_serving=False,
+        )
+        if ema_params is not None:
+            ema_sidecar = (
+                Path(f"{stem}.ema.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
+            )
+            _export_v9_ema_serving(
+                raw_model,
+                ema_params,
+                Path(f"{stem}.ema.safetensors"),
+                net_cfg,
+                sidecar_path=ema_sidecar,
+            )
+    else:
+        _export_ckpt(raw_model.state_dict(), save_p, net_cfg, dtype=torch.float32)
 
-    if cfg.use_critic_opp_hand:
-        from safetensors.torch import save_file as _st_save_aux
+        if cfg.use_critic_opp_hand:
+            from safetensors.torch import save_file as _st_save_aux
 
-        aux_critic = {
-            k: v.detach().to(device="cpu", dtype=torch.float32).contiguous()
-            for k, v in raw_model.state_dict().items()
-            if k.startswith("critic_opp_hand_")
-        }
-        if aux_critic:
-            aux_p = Path(f"{stem}.aux_critic.safetensors")
-            aux_tmp = Path(f"{stem}.aux_critic.safetensors.tmp")
-            _st_save_aux(aux_critic, str(aux_tmp))
-            os.replace(aux_tmp, aux_p)
+            aux_critic = {
+                k: v.detach().to(device="cpu", dtype=torch.float32).contiguous()
+                for k, v in raw_model.state_dict().items()
+                if k.startswith("critic_opp_hand_")
+            }
+            if aux_critic:
+                aux_p = Path(f"{stem}.aux_critic.safetensors")
+                aux_tmp = Path(f"{stem}.aux_critic.safetensors.tmp")
+                _st_save_aux(aux_critic, str(aux_tmp))
+                os.replace(aux_tmp, aux_p)
 
-    if ema_params is not None:
-        ema_sd = {
-            name: ema_p
-            for (name, _), ema_p in zip(raw_model.named_parameters(), ema_params)
-        }
-        _export_ckpt(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
+        if ema_params is not None:
+            ema_sd = {
+                name: ema_p
+                for (name, _), ema_p in zip(raw_model.named_parameters(), ema_params)
+            }
+            _export_ckpt(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
 
     opt_classes = [type(o).__name__ for o in optimizers]
     eff_decks_spec = raw_decks_spec if raw_decks_spec is not None else (cfg.decks_path or "v7.3")
@@ -1828,7 +2493,25 @@ def _save_full_checkpoint(
         "critic_h3_blocks": cfg.critic_h3_blocks,
         "id_dropout": cfg.id_dropout,
     }
-    if isinstance(net_cfg, RetaimNetV7Config):
+    if isinstance(net_cfg, RetaimNetV9Config):
+        arch_cfg.update(
+            {
+                "use_gts_ir_net": net_cfg.use_gts_ir_net,
+                "use_block_attnres": net_cfg.use_block_attnres,
+                "attnres_groups": net_cfg.attnres_groups,
+                "use_full_bus96": net_cfg.use_full_bus96,
+                "use_r0_deck_compiler": net_cfg.use_r0_deck_compiler,
+                "use_adt_modes": net_cfg.use_adt_modes,
+                "deck_dropout": net_cfg.deck_dropout,
+                "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
+                "bus_channels": net_cfg.bus_channels,
+                "r0_d_model": net_cfg.r0_d_model,
+                "r0_n_heads": net_cfg.r0_n_heads,
+                "r0_n_layers": net_cfg.r0_n_layers,
+                "adt_num_modes": net_cfg.adt_num_modes,
+            }
+        )
+    elif isinstance(net_cfg, RetaimNetV7Config):
         arch_cfg.update(
             {
                 "use_sheaf_bus": net_cfg.use_sheaf_bus,
@@ -1893,7 +2576,28 @@ def _save_full_checkpoint(
         "use_critic_opp_hand": cfg.use_critic_opp_hand,
         "deferred_mc_value": cfg.deferred_mc_value,
     }
-    if isinstance(net_cfg, RetaimNetV7Config):
+    if isinstance(net_cfg, RetaimNetV9Config):
+        meta_json.update(
+            {
+                "use_gts_ir_net": net_cfg.use_gts_ir_net,
+                "use_block_attnres": net_cfg.use_block_attnres,
+                "attnres_groups": net_cfg.attnres_groups,
+                "use_full_bus96": net_cfg.use_full_bus96,
+                "use_r0_deck_compiler": net_cfg.use_r0_deck_compiler,
+                "use_adt_modes": net_cfg.use_adt_modes,
+                "deck_dropout": net_cfg.deck_dropout,
+                "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
+                "id_emb_wd": cfg.id_emb_wd,
+                "gts_encoder_lr_scale": cfg.gts_encoder_lr_scale,
+                "gts_encoder_grad_clip": cfg.gts_encoder_grad_clip,
+                "v9_curriculum": cfg.v9_curriculum,
+                "lethal_mine_cap": cfg.lethal_mine_cap,
+                "nrs_aux_coef": cfg.nrs_aux_coef,
+                "r0_aux_coef": cfg.r0_aux_coef,
+                "gts_ir_aux_coef": cfg.gts_ir_aux_coef,
+            }
+        )
+    elif isinstance(net_cfg, RetaimNetV7Config):
         meta_json.update(
             {
                 "use_sheaf_bus": net_cfg.use_sheaf_bus,
@@ -1956,12 +2660,19 @@ def run_training(cfg: TrainConfig) -> None:
             f"(arch={frozen_opp_arch}, ratio={cfg.frozen_opp_ratio:.2f})"
         )
     else:
-        # `opp_net` only ever runs `forward_policy`, and PFSP snapshots strip `critic_opp_hand_*`.
-        opp_net_cfg = (
-            replace(net_cfg, use_critic_opp_hand=False)
-            if getattr(net_cfg, "use_critic_opp_hand", False)
-            else net_cfg
-        )
+        # `opp_net` only ever runs `forward_policy`, and PFSP snapshots strip train-only heads.
+        if isinstance(net_cfg, RetaimNetV9Config):
+            opp_net_cfg: AnyNetCfg = replace(
+                net_cfg,
+                use_critic_opp_hand=False,
+                use_gts_ir_net=False,
+            )
+        else:
+            opp_net_cfg = (
+                replace(net_cfg, use_critic_opp_hand=False)
+                if getattr(net_cfg, "use_critic_opp_hand", False)
+                else net_cfg
+            )
         opp_net = _build_net(opp_net_cfg).to(device).eval()
     for p in infer_net.parameters():
         p.requires_grad_(False)
@@ -2000,16 +2711,31 @@ def run_training(cfg: TrainConfig) -> None:
         init_path = Path(cfg.init_from_path)
         if not init_path.exists():
             raise FileNotFoundError(f"--init-from checkpoint not found: {init_path}")
-        sd = _load_and_verify_ckpt(init_path, net_cfg, device=device)
-        if cfg.use_critic_opp_hand:
-            incompatible = model.load_state_dict(sd, strict=False)
-            bad_missing = [k for k in incompatible.missing_keys if not k.startswith("critic_opp_hand_")]
+        if isinstance(model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
+            sd_v9, meta_v9 = load_and_verify_safetensors_v9(init_path, net_cfg, device=device)
+            incompatible = model.load_state_dict(sd_v9, strict=False)
+            bad_missing = [
+                k
+                for k in incompatible.missing_keys
+                if not any(k.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES)
+            ]
             if bad_missing or incompatible.unexpected_keys:
                 raise RuntimeError(
-                    f"--init-from mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
+                    f"--init-from v9 mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
                 )
+            model._id_emb_baked = meta_v9.get("id_emb_baked") == "true"
+            model.refresh_baked_gts_sem_()
         else:
-            model.load_state_dict(sd, strict=True)
+            sd = _load_and_verify_ckpt(init_path, net_cfg, device=device)
+            if cfg.use_critic_opp_hand:
+                incompatible = model.load_state_dict(sd, strict=False)
+                bad_missing = [k for k in incompatible.missing_keys if not k.startswith("critic_opp_hand_")]
+                if bad_missing or incompatible.unexpected_keys:
+                    raise RuntimeError(
+                        f"--init-from mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
+                    )
+            else:
+                model.load_state_dict(sd, strict=True)
         copy_state_into_net_(reg_net, {n: p.detach() for n, p in model.named_parameters()})
         if reg_ema_params is not None:
             for dst, src in zip(reg_ema_params, reg_net.parameters()):
@@ -2031,26 +2757,37 @@ def run_training(cfg: TrainConfig) -> None:
         )
     elif cfg.resume_path is not None:
         stem = ckpt_stem(cfg.resume_path)
-        st_path = Path(f"{stem}.safetensors")
-        sd = _load_and_verify_ckpt(st_path, net_cfg, device=device)
-        if cfg.use_critic_opp_hand:
-            aux_p = Path(f"{stem}.aux_critic.safetensors")
-            if aux_p.exists():
-                from safetensors import safe_open as _so_aux
-
-                with _so_aux(str(aux_p), framework="pt", device=str(device)) as af:
-                    for ak in af.keys():  # noqa: SIM118
-                        sd[ak] = af.get_tensor(ak)
-                model.load_state_dict(sd, strict=True)
-            else:
-                incompatible = model.load_state_dict(sd, strict=False)
-                bad_missing = [k for k in incompatible.missing_keys if not k.startswith("critic_opp_hand_")]
-                if bad_missing or incompatible.unexpected_keys:
-                    raise RuntimeError(
-                        f"--resume mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
-                    )
+        if isinstance(model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
+            tw_path = Path(f"{stem}.train_weights.safetensors")
+            if not tw_path.exists():
+                raise FileNotFoundError(
+                    f"v9 --resume requires unbaked training weights at {tw_path}"
+                )
+            sd_v9, _meta_v9 = load_and_verify_safetensors_v9(tw_path, net_cfg, device=device)
+            model.load_state_dict(sd_v9, strict=True)
+            model._id_emb_baked = False
+            model.refresh_baked_gts_sem_()
         else:
-            model.load_state_dict(sd, strict=True)
+            st_path = Path(f"{stem}.safetensors")
+            sd = _load_and_verify_ckpt(st_path, net_cfg, device=device)
+            if cfg.use_critic_opp_hand:
+                aux_p = Path(f"{stem}.aux_critic.safetensors")
+                if aux_p.exists():
+                    from safetensors import safe_open as _so_aux
+
+                    with _so_aux(str(aux_p), framework="pt", device=str(device)) as af:
+                        for ak in af.keys():  # noqa: SIM118
+                            sd[ak] = af.get_tensor(ak)
+                    model.load_state_dict(sd, strict=True)
+                else:
+                    incompatible = model.load_state_dict(sd, strict=False)
+                    bad_missing = [k for k in incompatible.missing_keys if not k.startswith("critic_opp_hand_")]
+                    if bad_missing or incompatible.unexpected_keys:
+                        raise RuntimeError(
+                            f"--resume mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
+                        )
+            else:
+                model.load_state_dict(sd, strict=True)
         state_p = Path(f"{stem}.state.json")
         if state_p.exists():
             st = json.loads(state_p.read_text(encoding="utf-8"))
@@ -2235,15 +2972,41 @@ def run_training(cfg: TrainConfig) -> None:
         cfg.focus_ratio,
         cfg.gamma,
     )
+    is_v9 = cfg.arch == "v9"
+    if cfg.v9_curriculum:
+        sharp_spec = _resolve_deck_spec(cfg.sharp_decks_path) if cfg.sharp_decks_path is not None else None
+        env.configure_v9_curriculum(sharp_spec, [0.25, 0.20, 0.40, 0.15])
+        print(f"[Retaim-PT] Configured v9 4-slice curriculum (sharp={sharp_spec or 'default'})")
+    use_lethal_mine = is_v9 and cfg.lethal_mine_cap > 0
+    if use_lethal_mine:
+        env.enable_lethal_capture(cfg.lethal_mine_cap)
+        print(f"[Retaim-PT] Enabled idle-CPU 9-ply lethal capture (cap={cfg.lethal_mine_cap}, coef={cfg.lethal_mine_coef})")
 
     # Pre-allocated static pinned host double-buffers + CPU GAE/metadata buffers
     buf_a, ptrs_a = alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda)
     buf_b, ptrs_b = alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda) if use_ping_pong else (buf_a, ptrs_a)
+    if use_lethal_mine:
+        buf_a["argmax_in"] = torch.empty((half,), dtype=torch.int32, pin_memory=use_cuda)
+        if use_ping_pong:
+            buf_b["argmax_in"] = torch.empty((half,), dtype=torch.int32, pin_memory=use_cuda)
+    lm_cap = cfg.lethal_mine_cap if use_lethal_mine else 0
+    lm_obs = torch.zeros((lm_cap, ACTOR_OBS_DIM), dtype=torch.float32) if use_lethal_mine else None
+    lm_tok = torch.zeros((lm_cap, NUM_ENTITY_TOKENS), dtype=torch.int32) if use_lethal_mine else None
+    lm_eq = torch.zeros((lm_cap, CHAR_EQUIP_SLOTS), dtype=torch.int32) if use_lethal_mine else None
+    lm_mask = torch.zeros((lm_cap, ACTION_SPACE_SIZE), dtype=torch.float32) if use_lethal_mine else None
+    lm_tgt = torch.full((lm_cap,), -1, dtype=torch.int32) if use_lethal_mine else None
+    lm_md = torch.zeros((lm_cap, MY_DECK_SLOTS), dtype=torch.int32) if use_lethal_mine else None
+    lethal_executor = ThreadPoolExecutor(max_workers=1) if (use_lethal_mine and use_cuda) else None
 
     # Static GPU rollout buffers (zero torch.cat copies!)
     gpu_obs = torch.empty((t_steps, n, ACTOR_OBS_DIM), device=device, dtype=obs_gpu_dtype)
     gpu_tok = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
     gpu_eq = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
+    gpu_my_deck = (
+        torch.empty((t_steps, n, MY_DECK_SLOTS), device=device, dtype=torch.int32)
+        if is_v9
+        else None
+    )
     gpu_opp_hand = (
         torch.empty((t_steps, n, OPP_HAND_SLOTS), device=device, dtype=torch.int32)
         if cfg.use_critic_opp_hand
@@ -2251,6 +3014,13 @@ def run_training(cfg: TrainConfig) -> None:
     )
     gpu_priv = torch.empty((t_steps, n, PRIVILEGED_DIM), device=device, dtype=obs_gpu_dtype)
     gpu_mask = torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+    h_nrs_cpu = torch.empty((t_steps, n), dtype=torch.uint32) if is_v9 else None
+    gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.uint32) if is_v9 else None
+    r0_buf = (
+        R0EpisodeBuffer(n, max_cap=8192)
+        if (is_v9 and cfg.r0_aux_coef > 0.0 and cfg.ppg_every > 0)
+        else None
+    )
     gpu_old_lp = (
         torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
         if use_rnad
@@ -2320,27 +3090,50 @@ def run_training(cfg: TrainConfig) -> None:
     h_tok_def = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32) if cfg.deferred_mc_value else None
     h_eq_def = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32) if cfg.deferred_mc_value else None
     h_priv_def = torch.empty((t_steps, n, PRIVILEGED_DIM), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
+    h_md_def = torch.empty((t_steps, n, MY_DECK_SLOTS), dtype=torch.int32) if (cfg.deferred_mc_value and is_v9) else None
+    h_oh_def = (
+        torch.empty((t_steps, n, OPP_HAND_SLOTS), dtype=torch.int32)
+        if (cfg.deferred_mc_value and cfg.use_critic_opp_hand)
+        else None
+    )
     in_mc_weight_t = torch.ones((), device=device, dtype=torch.float32)
     def_mc_weight_t = torch.zeros((), device=device, dtype=torch.float32)
     d_mb_static = max(1, cfg.minibatch_size // 4)
 
     # Compiled step closures
-    def _rollout_infer_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None):
+    def _rollout_infer_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None, md_h=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
-            lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+            if md_h is not None:
+                lp, v, pw = infer_net.forward_rollout(
+                    obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+                )
+            else:
+                lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             acts, clp = _sample_gumbel_argmax(lp)
             return acts, clp, v, pw
 
-    def _rollout_infer_pfsp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None):
+    def _rollout_infer_pfsp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None, md_h=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lim = opp_mask.shape[0]
-            lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
-            lp_o, _ = opp_net.forward_policy(
-                obs_h[:lim],
-                tok_h[:lim],
-                eq_h[:lim],
-                msk_h[:lim],
-            )
+            if md_h is not None:
+                lp_l, v, pw = infer_net.forward_rollout(
+                    obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+                )
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                    my_deck_ids=md_h[:lim],
+                )
+            else:
+                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                )
             acts_l, clp_l = _sample_gumbel_argmax(lp_l)
             acts_o, clp_o = _sample_gumbel_argmax(lp_o)
             acts = acts_l.clone()
@@ -2349,32 +3142,54 @@ def run_training(cfg: TrainConfig) -> None:
             clp[:lim] = torch.where(opp_mask, clp_o, clp_l[:lim])
             return acts, clp, v, pw
 
-    def _rnad_chunk_raw(obs_c, tok_c, eq_c, msk_c):
+    def _rnad_chunk_raw(obs_c, tok_c, eq_c, msk_c, md_c=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
-            lp, _ = reg_net.forward_policy(obs_c, tok_c, eq_c, msk_c)
+            if md_c is not None:
+                lp, _ = reg_net.forward_policy(obs_c, tok_c, eq_c, msk_c, my_deck_ids=md_c)
+            else:
+                lp, _ = reg_net.forward_policy(obs_c, tok_c, eq_c, msk_c)
             return lp.to(reg_gpu_dtype)
 
-    def _boot_raw(obs_h, tok_h, eq_h, priv_h, oh_h=None):
+    def _boot_raw(obs_h, tok_h, eq_h, priv_h, oh_h=None, md_h=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+            if md_h is not None:
+                return infer_net.forward_bootstrap(obs_h, tok_h, eq_h, priv_h, my_deck_ids=md_h, opp_hand_ids=oh_h)
             return infer_net.forward_bootstrap(obs_h, tok_h, eq_h, priv_h, opp_hand_ids=oh_h)
 
-    def _rollout_infer_save_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None):
+    def _rollout_infer_save_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None, md_h=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
-            lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+            if md_h is not None:
+                lp, v, pw = infer_net.forward_rollout(
+                    obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+                )
+            else:
+                lp, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
             acts, clp = _sample_gumbel_argmax(lp)
             safe_old = torch.where(msk_h > 0.5, lp, 0.0).to(reg_gpu_dtype)
             return acts, clp, v, pw, safe_old
 
-    def _rollout_infer_with_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None):
+    def _rollout_infer_with_old_lp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h=None, md_h=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
             lim = opp_mask.shape[0]
-            lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
-            lp_o, _ = opp_net.forward_policy(
-                obs_h[:lim],
-                tok_h[:lim],
-                eq_h[:lim],
-                msk_h[:lim],
-            )
+            if md_h is not None:
+                lp_l, v, pw = infer_net.forward_rollout(
+                    obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+                )
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                    my_deck_ids=md_h[:lim],
+                )
+            else:
+                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                )
             acts_l, clp_l = _sample_gumbel_argmax(lp_l)
             acts_o, clp_o = _sample_gumbel_argmax(lp_o)
             acts = acts_l.clone()
@@ -2400,13 +3215,111 @@ def run_training(cfg: TrainConfig) -> None:
         if use_distinct_pfsp_b
         else rollout_infer_pfsp_save_old
     )
+
+    def _rollout_infer_lethal_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h, md_h):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+            lp_l, v, pw = infer_net.forward_rollout(
+                obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+            )
+            acts_l, clp_l = _sample_gumbel_argmax(lp_l)
+            argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
+            return acts_l, clp_l, v, pw, argmax_l
+
+    def _rollout_infer_lethal_save_old_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h, md_h):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+            lp_l, v, pw = infer_net.forward_rollout(
+                obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+            )
+            acts_l, clp_l = _sample_gumbel_argmax(lp_l)
+            argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
+            safe_old = torch.where(msk_h > 0.5, lp_l, 0.0).to(reg_gpu_dtype)
+            return acts_l, clp_l, v, pw, argmax_l, safe_old
+
+    def _rollout_infer_lethal_pfsp_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h, md_h):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+            lim = opp_mask.shape[0]
+            lp_l, v, pw = infer_net.forward_rollout(
+                obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+            )
+            lp_o, _ = opp_net.forward_policy(
+                obs_h[:lim],
+                tok_h[:lim],
+                eq_h[:lim],
+                msk_h[:lim],
+                my_deck_ids=md_h[:lim],
+            )
+            acts_l, clp_l = _sample_gumbel_argmax(lp_l)
+            acts_o, clp_o = _sample_gumbel_argmax(lp_o)
+            argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
+            acts = acts_l.clone()
+            clp = clp_l.clone()
+            argmax_out = argmax_l.clone()
+            acts[:lim] = torch.where(opp_mask, acts_o, acts_l[:lim])
+            clp[:lim] = torch.where(opp_mask, clp_o, clp_l[:lim])
+            argmax_out[:lim] = torch.where(opp_mask, torch.full_like(argmax_l[:lim], -1), argmax_l[:lim])
+            return acts, clp, v, pw, argmax_out
+
+    def _rollout_infer_lethal_pfsp_save_old_raw(obs_h, tok_h, eq_h, priv_h, msk_h, opp_mask, oh_h, md_h):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+            lim = opp_mask.shape[0]
+            lp_l, v, pw = infer_net.forward_rollout(
+                obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
+            )
+            lp_o, _ = opp_net.forward_policy(
+                obs_h[:lim],
+                tok_h[:lim],
+                eq_h[:lim],
+                msk_h[:lim],
+                my_deck_ids=md_h[:lim],
+            )
+            acts_l, clp_l = _sample_gumbel_argmax(lp_l)
+            acts_o, clp_o = _sample_gumbel_argmax(lp_o)
+            argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
+            acts = acts_l.clone()
+            clp = clp_l.clone()
+            argmax_out = argmax_l.clone()
+            acts[:lim] = torch.where(opp_mask, acts_o, acts_l[:lim])
+            clp[:lim] = torch.where(opp_mask, clp_o, clp_l[:lim])
+            argmax_out[:lim] = torch.where(opp_mask, torch.full_like(argmax_l[:lim], -1), argmax_l[:lim])
+            safe_old = torch.where(msk_h > 0.5, lp_l, 0.0).to(reg_gpu_dtype)
+            return acts, clp, v, pw, argmax_out, safe_old
+
+    rollout_infer_lethal = (
+        _maybe_compile(_rollout_infer_lethal_raw, cfg.compile_mode, device) if use_lethal_mine else None
+    )
+    rollout_infer_lethal_save_old = (
+        _maybe_compile(_rollout_infer_lethal_save_old_raw, cfg.compile_mode, device)
+        if use_lethal_mine
+        else None
+    )
+    rollout_infer_lethal_pfsp = (
+        _maybe_compile(_rollout_infer_lethal_pfsp_raw, cfg.compile_mode, device) if use_lethal_mine else None
+    )
+    rollout_infer_lethal_pfsp_save_old = (
+        _maybe_compile(_rollout_infer_lethal_pfsp_save_old_raw, cfg.compile_mode, device)
+        if use_lethal_mine
+        else None
+    )
+    rollout_infer_lethal_pfsp_b = (
+        _maybe_compile(_rollout_infer_lethal_pfsp_raw, cfg.compile_mode, device)
+        if (use_lethal_mine and use_distinct_pfsp_b)
+        else rollout_infer_lethal_pfsp
+    )
+    rollout_infer_lethal_pfsp_save_old_b = (
+        _maybe_compile(_rollout_infer_lethal_pfsp_save_old_raw, cfg.compile_mode, device)
+        if (use_lethal_mine and use_distinct_pfsp_b)
+        else rollout_infer_lethal_pfsp_save_old
+    )
     rnad_chunk = _maybe_compile(_rnad_chunk_raw, cfg.compile_mode, device)
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
-    def _def_val_bwd_raw(d_obs, d_tok, d_eq, d_priv, d_z, def_w):
+    def _def_val_bwd_raw(d_obs, d_tok, d_eq, d_priv, d_z, def_w, d_md=None):
         use_amp = amp_dtype is not None and d_obs.is_cuda
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-            d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
+            if d_md is not None:
+                d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv, my_deck_ids=d_md)
+            else:
+                d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
         d_ow_loss = F.binary_cross_entropy_with_logits(d_ow_l, d_z)
         d_pw_tgt = cfg.pwin_z_weight * d_z + (1.0 - cfg.pwin_z_weight) * torch.sigmoid(d_ow_l.detach())
         d_pw_loss = F.binary_cross_entropy_with_logits(d_pw_l, d_pw_tgt)
@@ -2421,7 +3334,7 @@ def run_training(cfg: TrainConfig) -> None:
     )
 
     def _fwd_bwd_raw(
-        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, base_m, ent_c, lam_kl, ds_m, oh_m, mcg_m
+        obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m, base_m, ent_c, lam_kl, ds_m, oh_m, mcg_m, md_m=None
     ):
         loss, metrics = _compute_ppo_loss(
             model, obs_m, tok_m, eq_m, priv_m, msk_m, act_m, tgt_m, hl_m, ko_m, surv_m, reg_m,
@@ -2436,13 +3349,14 @@ def run_training(cfg: TrainConfig) -> None:
             opp_hand=oh_m,
             mc_grounded=mcg_m,
             in_mc_weight=in_mc_weight_t,
+            my_deck=md_m,
         )
         loss.backward()
         return metrics.clone()
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
 
-    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m, ds_m, oh_m, mcg_m):
+    def _ppg_aux_raw(obs_m, tok_m, eq_m, priv_m, msk_m, tgt_m, hl_m, ko_m, surv_m, anc_m, ds_m, oh_m, mcg_m, md_m=None, nrs_m=None, act_id_m=None):
         aux_loss = _compute_ppg_aux_loss(
             model,
             obs_m,
@@ -2466,15 +3380,26 @@ def run_training(cfg: TrainConfig) -> None:
             opp_hand=oh_m,
             mc_grounded=mcg_m,
             in_mc_weight=in_mc_weight_t,
+            my_deck=md_m,
+            cur_nrs=nrs_m,
+            actor_ids=act_id_m,
+            ppg_id_dropout=cfg.ppg_id_dropout,
+            ppg_char_id_dropout=cfg.ppg_char_id_dropout,
+            ppg_ir_slot_dropout=cfg.ppg_ir_slot_dropout,
+            nrs_aux_coef=cfg.nrs_aux_coef,
+            gts_ir_aux_coef=cfg.gts_ir_aux_coef,
         )
         aux_loss.backward()
         return aux_loss.detach()
 
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
 
-    def _ppg_anchor_raw(obs_m, tok_m, eq_m, msk_m):
+    def _ppg_anchor_raw(obs_m, tok_m, eq_m, msk_m, md_m=None):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-            alp, _ = raw_model.forward_policy(obs_m, tok_m, eq_m, msk_m)
+            if md_m is not None:
+                alp, _ = raw_model.forward_policy(obs_m, tok_m, eq_m, msk_m, my_deck_ids=md_m)
+            else:
+                alp, _ = raw_model.forward_policy(obs_m, tok_m, eq_m, msk_m)
             return torch.where(msk_m > 0.5, alp.float(), 0.0).to(reg_gpu_dtype)
 
     ppg_aux_step = _maybe_compile(_ppg_aux_raw, cfg.compile_mode, device) if cfg.ppg_every > 0 else None
@@ -2626,6 +3551,8 @@ def run_training(cfg: TrainConfig) -> None:
             gpu_obs[t, sl].copy_(buf["obs"], non_blocking=use_cuda)
             gpu_tok[t, sl].copy_(buf["tok"], non_blocking=use_cuda)
             gpu_eq[t, sl].copy_(buf["eq"], non_blocking=use_cuda)
+            if gpu_my_deck is not None:
+                gpu_my_deck[t, sl].copy_(buf["my_deck"], non_blocking=use_cuda)
             if gpu_opp_hand is not None:
                 gpu_opp_hand[t, sl].copy_(buf["opp_hand"], non_blocking=use_cuda)
             gpu_priv[t, sl].copy_(buf["priv"], non_blocking=use_cuda)
@@ -2637,12 +3564,32 @@ def run_training(cfg: TrainConfig) -> None:
             h_tok_def[t, sl].copy_(buf["tok"])
             h_eq_def[t, sl].copy_(buf["eq"])
             h_priv_def[t, sl].copy_(buf["priv"])
+            if h_md_def is not None:
+                h_md_def[t, sl].copy_(buf["my_deck"])
+            if h_oh_def is not None:
+                h_oh_def[t, sl].copy_(buf["opp_hand"])
+        if r0_buf is not None and r0_buf._pending:
+            start_i = sl.start or 0
+            stop_i = sl.stop if sl.stop is not None else n
+            for gi in [gi for gi in list(r0_buf._pending) if start_i <= gi < stop_i]:
+                loc = gi - start_i
+                r0_buf.capture_start(
+                    gi,
+                    buf["obs"][loc],
+                    buf["tok"][loc],
+                    buf["eq"][loc],
+                    buf["my_deck"][loc],
+                    buf["mask"][loc],
+                    int(buf["next_actors"][loc].item()),
+                )
 
     def _store_step_meta(t: int, sl: slice, buf: dict[str, torch.Tensor], opp_idx: int | None):
         h_actor[t, sl].copy_(buf["next_actors"])
         h_cur_round[t, sl].copy_(buf["cur_rounds"])
         h_cur_hp[t, sl].copy_(buf["cur_hp_diff"])
         h_cur_alive[t, sl].copy_(buf["cur_alive"])
+        if h_nrs_cpu is not None:
+            h_nrs_cpu[t, sl].copy_(buf["cur_nrs"])
         start_i = sl.start or 0
         stop_i = sl.stop if sl.stop is not None else n
         if opp_idx is None or start_i >= pfsp_envs_total:
@@ -2688,6 +3635,8 @@ def run_training(cfg: TrainConfig) -> None:
             gi = start_i + loc
             w = int(winners[loc].item())
             fr = int(f_rounds[loc].item())
+            if r0_buf is not None:
+                r0_buf.finish_env(gi, w, fr, int(buf["fin_ko_who"][loc].item()))
             rounds_sum += fr
             if fr <= 3:
                 round_bins[0] += 1
@@ -2758,7 +3707,7 @@ def run_training(cfg: TrainConfig) -> None:
             )
             for opt in optimizers:
                 for pg in opt.param_groups:
-                    pg["lr"] = cur_lr
+                    pg["lr"] = cur_lr * float(pg.get("lr_scale", 1.0))
             ent_end_eff = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
             cur_ent_coef = compute_ent_coef(
                 upd,
@@ -2797,6 +3746,8 @@ def run_training(cfg: TrainConfig) -> None:
                 and update > 1
                 and (update - 1) % cfg.rnad_sync_every == 0
             ):
+                if isinstance(raw_model, RetaimNetV9):
+                    raw_model.refresh_baked_gts_sem_()
                 copy_state_into_net_(reg_net, {k: v.detach() for k, v in raw_model.named_parameters()})
                 reg_matches_infer = True
 
@@ -2847,23 +3798,54 @@ def run_training(cfg: TrainConfig) -> None:
 
             def _run_half_infer(t: int, sl: slice, om, is_half_b: bool = False):
                 oh_sl = gpu_opp_hand[t, sl] if gpu_opp_hand is not None else None
+                md_sl = gpu_my_deck[t, sl] if gpu_my_deck is not None else None
+                if use_lethal_mine:
+                    assert md_sl is not None
+                    if gpu_old_lp is None:
+                        if om is None:
+                            assert rollout_infer_lethal is not None
+                            acts, clp, v, pw, argmax_out = rollout_infer_lethal(
+                                gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl, md_sl
+                            )
+                        else:
+                            fn_l = rollout_infer_lethal_pfsp_b if is_half_b else rollout_infer_lethal_pfsp
+                            assert fn_l is not None
+                            acts, clp, v, pw, argmax_out = fn_l(
+                                gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl, md_sl
+                            )
+                    else:
+                        if om is None:
+                            assert rollout_infer_lethal_save_old is not None
+                            acts, clp, v, pw, argmax_out, old_lp_s = rollout_infer_lethal_save_old(
+                                gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl, md_sl
+                            )
+                        else:
+                            fn_lo = rollout_infer_lethal_pfsp_save_old_b if is_half_b else rollout_infer_lethal_pfsp_save_old
+                            assert fn_lo is not None
+                            acts, clp, v, pw, argmax_out, old_lp_s = fn_lo(
+                                gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl, md_sl
+                            )
+                        gpu_old_lp[t, sl].copy_(old_lp_s)
+                    dst_buf = buf_b if is_half_b else buf_a
+                    dst_buf["argmax_in"].copy_(argmax_out, non_blocking=use_cuda)
+                    return acts, clp, v, pw
                 if gpu_old_lp is None:
                     if om is None:
                         return rollout_infer(
-                            gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl
+                            gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl, md_sl
                         )
                     fn = rollout_infer_pfsp_b if is_half_b else rollout_infer_pfsp
                     return fn(
-                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl
+                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl, md_sl
                     )
                 if om is None:
                     acts, clp, v, pw, old_lp_s = rollout_infer_save_old(
-                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl
+                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], oh_sl, md_sl
                     )
                 else:
                     fn_old = rollout_infer_pfsp_save_old_b if is_half_b else rollout_infer_pfsp_save_old
                     acts, clp, v, pw, old_lp_s = fn_old(
-                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl
+                        gpu_obs[t, sl], gpu_tok[t, sl], gpu_eq[t, sl], gpu_priv[t, sl], gpu_mask[t, sl], om, oh_sl, md_sl
                     )
                 gpu_old_lp[t, sl].copy_(old_lp_s)
                 return acts, clp, v, pw
@@ -2884,9 +3866,16 @@ def run_training(cfg: TrainConfig) -> None:
                     buf_a["actions_in"].copy_(act_a, non_blocking=False)
 
                     # Kick off Rust stepping half A while finishing prior half B & inferring half B
-                    fut_a = executor.submit(
-                        env.step_range_into_ptrs, 0, half, buf_a["actions_in"].data_ptr(), False, ptrs_a
-                    )
+                    if use_lethal_mine:
+                        fut_a = executor.submit(
+                            env.step_range_into_ptrs_with_argmax,
+                            0, half, buf_a["actions_in"].data_ptr(), False, ptrs_a,
+                            buf_a["argmax_in"].data_ptr(), False,
+                        )
+                    else:
+                        fut_a = executor.submit(
+                            env.step_range_into_ptrs, 0, half, buf_a["actions_in"].data_ptr(), False, ptrs_a
+                        )
                     if fut_b is not None:
                         fut_b.result()
                         dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t - 1, sl_b, buf_b, opp_idx)
@@ -2915,9 +3904,16 @@ def run_training(cfg: TrainConfig) -> None:
                     buf_b["actions_in"].copy_(act_b, non_blocking=False)
 
                     # Overlap half B Rust stepping with half A copy/next-step inference!
-                    fut_b = executor.submit(
-                        env.step_range_into_ptrs, half, n, buf_b["actions_in"].data_ptr(), False, ptrs_b
-                    )
+                    if use_lethal_mine:
+                        fut_b = executor.submit(
+                            env.step_range_into_ptrs_with_argmax,
+                            half, n, buf_b["actions_in"].data_ptr(), False, ptrs_b,
+                            buf_b["argmax_in"].data_ptr(), False,
+                        )
+                    else:
+                        fut_b = executor.submit(
+                            env.step_range_into_ptrs, half, n, buf_b["actions_in"].data_ptr(), False, ptrs_b
+                        )
                     fut_a.result()
                     dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
@@ -2963,7 +3959,13 @@ def run_training(cfg: TrainConfig) -> None:
                     gpu_val[t, sl_a].copy_(v_a)
                     gpu_pwin[t, sl_a].copy_(pw_a)
                     buf_a["actions_in"].copy_(act_a)
-                    env.step_range_into_ptrs(0, n, buf_a["actions_in"].data_ptr(), False, ptrs_a)
+                    if use_lethal_mine:
+                        env.step_range_into_ptrs_with_argmax(
+                            0, n, buf_a["actions_in"].data_ptr(), False, ptrs_a,
+                            buf_a["argmax_in"].data_ptr(), False,
+                        )
+                    else:
+                        env.step_range_into_ptrs(0, n, buf_a["actions_in"].data_ptr(), False, ptrs_a)
                     dc, rs, fw, fc, pc, pw, pfc, pfw, s0d, s0w, rb, drw = _record_done_meta(t, sl_a, buf_a, opp_idx)
                     ep_done_cnt += dc
                     ep_rounds_sum += rs
@@ -2996,12 +3998,18 @@ def run_training(cfg: TrainConfig) -> None:
                 if cfg.use_critic_opp_hand
                 else None
             )
+            md_boot_a = (
+                buf_a["my_deck"].to(device, non_blocking=use_cuda)
+                if is_v9
+                else None
+            )
             nv_a, npw_a = boot_fn(
                 buf_a["obs"].to(device, non_blocking=use_cuda),
                 buf_a["tok"].to(device, non_blocking=use_cuda),
                 buf_a["eq"].to(device, non_blocking=use_cuda),
                 buf_a["priv"].to(device, non_blocking=use_cuda),
                 oh_boot_a,
+                md_boot_a,
             )
             nv_a = nv_a.clone()
             npw_a = npw_a.clone()
@@ -3016,12 +4024,18 @@ def run_training(cfg: TrainConfig) -> None:
                     if cfg.use_critic_opp_hand
                     else None
                 )
+                md_boot_b = (
+                    buf_b["my_deck"].to(device, non_blocking=use_cuda)
+                    if is_v9
+                    else None
+                )
                 nv_b, npw_b = boot_fn(
                     buf_b["obs"].to(device, non_blocking=use_cuda),
                     buf_b["tok"].to(device, non_blocking=use_cuda),
                     buf_b["eq"].to(device, non_blocking=use_cuda),
                     buf_b["priv"].to(device, non_blocking=use_cuda),
                     oh_boot_b,
+                    md_boot_b,
                 )
                 nv_b = nv_b.clone()
                 npw_b = npw_b.clone()
@@ -3039,14 +4053,59 @@ def run_training(cfg: TrainConfig) -> None:
                 torch.cuda.synchronize(device)
             prof_roll_ms = (time.perf_counter() - t_roll0) * 1000.0
 
+            # Start 1u-fresh idle-CPU 9-ply lethal mining overlapped with GPU PPO!
+            lethal_fut = None
+            lethal_stats: dict[str, int] = {"candidates_seen": 0, "mined_total": 0, "written": 0}
+            if use_lethal_mine:
+                assert (
+                    lm_obs is not None
+                    and lm_tok is not None
+                    and lm_eq is not None
+                    and lm_mask is not None
+                    and lm_tgt is not None
+                    and lm_md is not None
+                )
+                if lethal_executor is not None:
+                    lethal_fut = lethal_executor.submit(
+                        env.mine_lethal_into_ptrs,
+                        lm_cap,
+                        lm_obs.data_ptr(),
+                        lm_tok.data_ptr(),
+                        lm_eq.data_ptr(),
+                        lm_mask.data_ptr(),
+                        lm_tgt.data_ptr(),
+                        lm_md.data_ptr(),
+                        9,
+                        512,
+                        2,
+                    )
+                else:
+                    lethal_stats = env.mine_lethal_into_ptrs(
+                        lm_cap,
+                        lm_obs.data_ptr(),
+                        lm_tok.data_ptr(),
+                        lm_eq.data_ptr(),
+                        lm_mask.data_ptr(),
+                        lm_tgt.data_ptr(),
+                        lm_md.data_ptr(),
+                        9,
+                        512,
+                        2,
+                    )
+
             # Flat views on GPU (zero copy!)
             all_obs = gpu_obs.view(batch_total, ACTOR_OBS_DIM)
             all_tok = gpu_tok.view(batch_total, NUM_ENTITY_TOKENS)
             all_eq = gpu_eq.view(batch_total, CHAR_EQUIP_SLOTS)
+            all_md = gpu_my_deck.view(batch_total, MY_DECK_SLOTS) if gpu_my_deck is not None else None
             all_oh = gpu_opp_hand.view(batch_total, OPP_HAND_SLOTS) if gpu_opp_hand is not None else None
             all_priv = gpu_priv.view(batch_total, PRIVILEGED_DIM)
             all_mask = gpu_mask.view(batch_total, ACTION_SPACE_SIZE)
             all_act = gpu_act.view(batch_total)
+            if gpu_nrs is not None and h_nrs_cpu is not None:
+                gpu_nrs.copy_(h_nrs_cpu, non_blocking=use_cuda)
+            all_nrs = gpu_nrs.view(batch_total) if gpu_nrs is not None else None
+            all_act_ids = h_actor.view(batch_total).to(device, non_blocking=use_cuda) if is_v9 else None
 
             # ---- 2. Frozen R-NaD Reference Policy & Reward Transform (MUST run BEFORE GAE!) ----
             t_rnad0 = time.perf_counter()
@@ -3066,6 +4125,7 @@ def run_training(cfg: TrainConfig) -> None:
                         tok_sp = gpu_tok[:, sp_start:, :].reshape(t_steps * sp_n, NUM_ENTITY_TOKENS)
                         eq_sp = gpu_eq[:, sp_start:, :].reshape(t_steps * sp_n, CHAR_EQUIP_SLOTS)
                         msk_sp = gpu_mask[:, sp_start:, :].reshape(t_steps * sp_n, ACTION_SPACE_SIZE)
+                        md_sp = gpu_my_deck[:, sp_start:, :].reshape(t_steps * sp_n, MY_DECK_SLOTS) if gpu_my_deck is not None else None
                         old_sp = gpu_old_lp[:, sp_start:, :].reshape(t_steps * sp_n, ACTION_SPACE_SIZE)
                         sp_total = t_steps * sp_n
                         kt_all = torch.empty((sp_total,), device=device, dtype=torch.float32)
@@ -3074,15 +4134,21 @@ def run_training(cfg: TrainConfig) -> None:
                         for start in range(0, sp_total, chunk):
                             end = min(start + chunk, sp_total)
                             m_c = msk_sp[start:end]
+                            md_c = md_sp[start:end] if md_sp is not None else None
                             if end - start == chunk:
                                 mark_step()
-                                reg_lp_c = rnad_chunk(obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c)
+                                reg_lp_c = rnad_chunk(obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, md_c)
                             else:
                                 # Tail chunk (e.g. 75% self-play not multiple of mb): eager avoids recompile
                                 with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
-                                    reg_lp_c, _ = reg_net.forward_policy(
-                                        obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c
-                                    )
+                                    if md_c is not None:
+                                        reg_lp_c, _ = reg_net.forward_policy(
+                                            obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, my_deck_ids=md_c
+                                        )
+                                    else:
+                                        reg_lp_c, _ = reg_net.forward_policy(
+                                            obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c
+                                        )
                             reg_f32 = torch.where(m_c > 0.5, reg_lp_c.float(), 0.0)
                             old_f32 = torch.where(m_c > 0.5, old_sp[start:end].float(), 0.0)
                             probs_old = torch.exp(old_f32) * m_c
@@ -3163,6 +4229,8 @@ def run_training(cfg: TrainConfig) -> None:
                     h_done,
                     h_win,
                     valid_env_mask=def_valid_env_mask,
+                    my_deck=h_md_def,
+                    opp_hand=h_oh_def,
                 )
                 n_in = def_stats["in_grounded"]
                 n_def = def_stats["deferred_drained"]
@@ -3205,9 +4273,14 @@ def run_training(cfg: TrainConfig) -> None:
                         b1 = min(b0 + cfg.minibatch_size, batch_total)
                         m_b = all_mask[b0:b1]
                         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                            blp_c, _ = raw_model.forward_policy(
-                                all_obs[b0:b1], all_tok[b0:b1], all_eq[b0:b1], m_b
-                            )
+                            if all_md is not None:
+                                blp_c, _ = raw_model.forward_policy(
+                                    all_obs[b0:b1], all_tok[b0:b1], all_eq[b0:b1], m_b, my_deck_ids=all_md[b0:b1]
+                                )
+                            else:
+                                blp_c, _ = raw_model.forward_policy(
+                                    all_obs[b0:b1], all_tok[b0:b1], all_eq[b0:b1], m_b
+                                )
                         base_lp_buf[b0:b1] = torch.where(m_b > 0.5, blp_c.float(), 0.0).to(reg_gpu_dtype)
                 all_base_lp = base_lp_buf
             else:
@@ -3218,7 +4291,7 @@ def run_training(cfg: TrainConfig) -> None:
             # Pre-stage deferred exact-MC batch on GPU with 100% static minibatch shape `d_mb_static`
             # and fold its backward directly into each PPO step (convex gradient mix, zero extra
             # unanchored backbone AdamW steps, zero single-sample tail steps, zero scaler halving).
-            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = def_idx_table = None
+            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = d_md_g = def_idx_table = None
             def_mb_cursor = 0
             if def_ready_batch is not None and def_mc_weight > 0.0 and def_val_bwd_step is not None:
                 d_n = int(def_ready_batch["z_mc"].shape[0])
@@ -3236,6 +4309,8 @@ def run_training(cfg: TrainConfig) -> None:
                 d_eq_g = def_ready_batch["eq"].to(device, non_blocking=use_cuda)
                 d_priv_g = def_ready_batch["priv"].to(device, non_blocking=use_cuda)
                 d_z_g = def_ready_batch["z_mc"].to(device, non_blocking=use_cuda)
+                if "my_deck" in def_ready_batch:
+                    d_md_g = def_ready_batch["my_deck"].to(device, non_blocking=use_cuda)
             zg_check_mb = 1 if (cfg.use_critic_opp_hand and (train_n // mb) >= 2) else 0
             nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
             for epoch in range(cfg.ppo_epochs):
@@ -3255,6 +4330,7 @@ def run_training(cfg: TrainConfig) -> None:
                     ds_slice = all_downside.index_select(0, idx) if all_downside is not None else None
                     oh_slice = all_oh.index_select(0, idx) if all_oh is not None else None
                     mcg_slice = all_mc_grounded.index_select(0, idx) if all_mc_grounded is not None else None
+                    md_slice = all_md.index_select(0, idx) if all_md is not None else None
                     m_vec = fwd_bwd_step(
                         all_obs.index_select(0, idx),
                         all_tok.index_select(0, idx),
@@ -3273,6 +4349,7 @@ def run_training(cfg: TrainConfig) -> None:
                         ds_slice,
                         oh_slice,
                         mcg_slice,
+                        md_slice,
                     )
                     if (
                         d_obs_g is not None
@@ -3293,8 +4370,9 @@ def run_training(cfg: TrainConfig) -> None:
                             d_priv_g.index_select(0, d_idx),
                             d_z_g.index_select(0, d_idx),
                             def_mc_weight_t,
+                            d_md_g.index_select(0, d_idx) if d_md_g is not None else None,
                         )
-                    gn = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    gn = _clip_grads_v9_or_default(model, raw_model, cfg)
                     if not health_gate.zero_grad_checked and update == start_update + 1 and mb_count == zg_check_mb:
                         dead_params = health_gate.check_zero_grad(model.named_parameters())
                         if dead_params:
@@ -3401,6 +4479,46 @@ def run_training(cfg: TrainConfig) -> None:
                     raise RuntimeError(
                         f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                     )
+            # Finalize 1u-fresh Idle-CPU 9-ply Lethal-Mine BC step (`0.04` coef)
+            if lethal_fut is not None:
+                lethal_stats = lethal_fut.result()
+            if (
+                use_lethal_mine
+                and cfg.lethal_mine_coef > 0.0
+                and lethal_stats["written"] > 0
+                and lm_obs is not None
+                and lm_tok is not None
+                and lm_eq is not None
+                and lm_mask is not None
+                and lm_tgt is not None
+                and lm_md is not None
+            ):
+                k_bc = int(lethal_stats["written"])
+                bc_obs = lm_obs[:k_bc].to(device, dtype=obs_gpu_dtype, non_blocking=use_cuda)
+                bc_tok = lm_tok[:k_bc].to(device, non_blocking=use_cuda)
+                bc_eq = lm_eq[:k_bc].to(device, non_blocking=use_cuda)
+                bc_mask = lm_mask[:k_bc].to(device, non_blocking=use_cuda)
+                bc_tgt = lm_tgt[:k_bc].to(device, dtype=torch.long, non_blocking=use_cuda)
+                bc_md = lm_md[:k_bc].to(device, non_blocking=use_cuda)
+                for opt in optimizers:
+                    opt.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
+                    bc_lp, _ = raw_model.forward_policy(
+                        bc_obs, bc_tok, bc_eq, bc_mask, my_deck_ids=bc_md
+                    )
+                bc_loss = F.nll_loss(bc_lp.float(), bc_tgt) * cfg.lethal_mine_coef
+                bc_loss.backward()
+                gn_bc = _clip_grads_v9_or_default(model, raw_model, cfg)
+                if zero_sync_scaler is not None:
+                    for opt in optimizers:
+                        zero_sync_scaler.step(opt)
+                    zero_sync_scaler.update()
+                elif bool(torch.isfinite(gn_bc).item()):
+                    for opt in optimizers:
+                        opt.step()
+                else:
+                    for opt in optimizers:
+                        opt.zero_grad(set_to_none=True)
             # Optional Lean-PPG auxiliary distillation phase (Tier B1 Rescue #9)
             if cfg.ppg_every > 0 and (update % cfg.ppg_every == 0):
                 ppg_perm = torch.randperm(train_n, device=device)
@@ -3411,6 +4529,8 @@ def run_training(cfg: TrainConfig) -> None:
                 anchor_lp_buf = torch.empty((train_n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
                 prev_training = raw_model.training
                 raw_model.eval()
+                if isinstance(raw_model, RetaimNetV9):
+                    raw_model.refresh_baked_gts_sem_()
                 try:
                     with torch.no_grad():
                         for p0 in range(0, train_n, mb):
@@ -3419,14 +4539,18 @@ def run_training(cfg: TrainConfig) -> None:
                             o_p = all_obs.index_select(0, p_idx)
                             t_p = all_tok.index_select(0, p_idx)
                             e_p = all_eq.index_select(0, p_idx)
+                            md_p = all_md.index_select(0, p_idx) if all_md is not None else None
                             if ppg_anchor_step is not None and p_idx.shape[0] == mb:
                                 mark_step()
-                                anchor_lp_buf[p0 : p0 + mb] = ppg_anchor_step(o_p, t_p, e_p, m_p)
+                                anchor_lp_buf[p0 : p0 + mb] = ppg_anchor_step(o_p, t_p, e_p, m_p, md_p)
                             else:
                                 with torch.amp.autocast(
                                     "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
                                 ):
-                                    alp, _ = raw_model.forward_policy(o_p, t_p, e_p, m_p)
+                                    if md_p is not None:
+                                        alp, _ = raw_model.forward_policy(o_p, t_p, e_p, m_p, my_deck_ids=md_p)
+                                    else:
+                                        alp, _ = raw_model.forward_policy(o_p, t_p, e_p, m_p)
                                 anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(
                                     reg_gpu_dtype
                                 )
@@ -3441,6 +4565,9 @@ def run_training(cfg: TrainConfig) -> None:
                     ds_p = all_downside.index_select(0, p_idx) if all_downside is not None else None
                     oh_p = all_oh.index_select(0, p_idx) if all_oh is not None else None
                     mcg_p = all_mc_grounded.index_select(0, p_idx) if all_mc_grounded is not None else None
+                    md_p = all_md.index_select(0, p_idx) if all_md is not None else None
+                    nrs_p = all_nrs.index_select(0, p_idx) if all_nrs is not None else None
+                    act_id_p = all_act_ids.index_select(0, p_idx) if all_act_ids is not None else None
                     ppg_aux_step(
                         all_obs.index_select(0, p_idx),
                         all_tok.index_select(0, p_idx),
@@ -3455,6 +4582,9 @@ def run_training(cfg: TrainConfig) -> None:
                         ds_p,
                         oh_p,
                         mcg_p,
+                        md_p,
+                        nrs_p,
+                        act_id_p,
                     )
                     if (
                         def_val_bwd_step is not None
@@ -3475,8 +4605,9 @@ def run_training(cfg: TrainConfig) -> None:
                             d_priv_g.index_select(0, d_idx_p),
                             d_z_g.index_select(0, d_idx_p),
                             def_mc_weight_t,
+                            d_md_g.index_select(0, d_idx_p) if d_md_g is not None else None,
                         )
-                    gn_p = torch.nn.utils.clip_grad_norm_(model.parameters(), GLOBAL_GRAD_CLIP_NORM)
+                    gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
                     if zero_sync_scaler is not None:
                         for opt in optimizers:
                             zero_sync_scaler.step(opt)
@@ -3497,12 +4628,57 @@ def run_training(cfg: TrainConfig) -> None:
                                 f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                             )
                         continue
+                # R0EpisodeBuffer Speed / First-KO / DuelOracle aux step (`0.10` coef)
+                if r0_buf is not None and len(r0_buf) > 0 and cfg.r0_aux_coef > 0.0:
+                    r0_batch = r0_buf.sample_batch(256, device, py_rng)
+                    if r0_batch is not None:
+                        for opt in optimizers:
+                            opt.zero_grad(set_to_none=True)
+                        r0_priv = torch.zeros(
+                            (r0_batch["obs"].shape[0], PRIVILEGED_DIM),
+                            device=device,
+                            dtype=obs_gpu_dtype,
+                        )
+                        with torch.amp.autocast(
+                            "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
+                        ):
+                            r0_out = raw_model.forward_all(
+                                r0_batch["obs"].to(obs_gpu_dtype),
+                                r0_batch["tok"],
+                                r0_batch["eq"],
+                                r0_priv,
+                                r0_batch["mask"],
+                                my_deck_ids=r0_batch["md"],
+                                use_live_encoder=True,
+                                ir_slot_dropout=cfg.ppg_ir_slot_dropout,
+                                ppg_id_dropout=cfg.ppg_id_dropout,
+                                ppg_char_id_dropout=cfg.ppg_char_id_dropout,
+                                apply_deck_dropout=False,
+                            )
+                        r0_spd = F.smooth_l1_loss(r0_out.r0_speed_pred, r0_batch["speed"], beta=0.25)
+                        r0_ko = F.cross_entropy(r0_out.r0_first_ko_logits, r0_batch["ko"])
+                        r0_duel = F.binary_cross_entropy_with_logits(r0_out.r0_duel_oracle_logit, r0_batch["z"])
+                        r0_loss = ((r0_spd + r0_ko + r0_duel) / 3.0) * cfg.r0_aux_coef
+                        r0_loss.backward()
+                        gn_r0 = _clip_grads_v9_or_default(model, raw_model, cfg)
+                        if zero_sync_scaler is not None:
+                            for opt in optimizers:
+                                zero_sync_scaler.step(opt)
+                            zero_sync_scaler.update()
+                        elif bool(torch.isfinite(gn_r0).item()):
+                            for opt in optimizers:
+                                opt.step()
+                        else:
+                            for opt in optimizers:
+                                opt.zero_grad(set_to_none=True)
                 if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
                     zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
 
+            if isinstance(raw_model, RetaimNetV9):
+                raw_model.refresh_baked_gts_sem_()
             # In-place sync shadow `infer_net` (with optional PEG lookahead), optional EMA `reg_net`, & update FP32 EMA / AA
             if peg_helper is not None:
                 peg_helper.write_lookahead_into_(infer_net, raw_model)
@@ -3671,6 +4847,8 @@ def run_training(cfg: TrainConfig) -> None:
                     "val_mask_scope": "sp" if cfg.sp_only_value_loss else "lm",
                     "brier_scope": "lm",
                     "nan_grad_skips": upd_nan_skips,
+                    "lethal_mined": lethal_stats["written"],
+                    "r0_buf_len": len(r0_buf) if r0_buf is not None else 0,
                     "raw_decks_spec": raw_decks_spec,
                 }
                 with metrics_path.open("a", encoding="utf-8") as mf:
@@ -3712,6 +4890,8 @@ def run_training(cfg: TrainConfig) -> None:
                 else:
                     sd_eval = {name: p.detach() for name, p in raw_model.named_parameters()}
                 eval_net.load_state_dict(sd_eval, strict=True)
+                if isinstance(eval_net, RetaimNetV9):
+                    eval_net.refresh_baked_gts_sem_()
                 meta_cand = _resolve_deck_spec("decks/meta.toml")
                 meta_eval_path = meta_cand if (meta_cand is not None and Path(meta_cand).exists()) else "v7.3"
                 rep = evaluate_generalization_suite(eval_net, device, meta_eval_path, 16, amp_dtype)
@@ -3758,6 +4938,8 @@ def run_training(cfg: TrainConfig) -> None:
                 ):
                     raw_sd = {name: p.detach() for name, p in raw_model.named_parameters()}
                     eval_net.load_state_dict(raw_sd, strict=True)
+                    if isinstance(eval_net, RetaimNetV9):
+                        eval_net.refresh_baked_gts_sem_()
                     raw_qv = measure_on_policy_1ply_markout(
                         eval_net,
                         device,
@@ -3875,6 +5057,8 @@ def run_training(cfg: TrainConfig) -> None:
                     champ_rows: list[dict[str, Any]] = []
                     for vname, sd_v in eval_variants:
                         cand_net.load_state_dict(sd_v, strict=True)
+                        if isinstance(cand_net, RetaimNetV9):
+                            cand_net.refresh_baked_gts_sem_()
                         for plabel, ppath in cand_pools:
                             ares = run_cuda_arena_pool(
                                 cand_net,
@@ -3928,6 +5112,8 @@ def run_training(cfg: TrainConfig) -> None:
         spot_watcher.close()
         if executor is not None:
             executor.shutdown(wait=True)
+        if lethal_executor is not None:
+            lethal_executor.shutdown(wait=True)
         if preempted and cfg.save_every > 0:
             _save_full_checkpoint(
                 model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
@@ -3947,7 +5133,7 @@ def main() -> None:
         default="blackwell",
         choices=list(PRESETS),
     )
-    parser.add_argument("--arch", choices=["v6", "v7"])
+    parser.add_argument("--arch", choices=["v6", "v7", "v9"])
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--rollout-steps", type=int)
     parser.add_argument("--updates", type=int)
@@ -4044,6 +5230,24 @@ def main() -> None:
     parser.add_argument("--keep-pfsp-from", type=str, help="When used with --init-from, load PFSP snapshots from this checkpoint stem")
     parser.add_argument("--allow-resume-override", action="store_true", help="Allow --weight-decay / --muon-momentum CLI flags to override resumed optimizer state")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--no-gts-ir-net", action="store_true")
+    parser.add_argument("--block-attnres", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--attnres-groups", type=int)
+    parser.add_argument("--v9-curriculum", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--sharp-decks", type=str)
+    parser.add_argument("--lethal-mine-cap", type=int)
+    parser.add_argument("--lethal-mine-coef", type=float)
+    parser.add_argument("--nrs-aux-coef", type=float)
+    parser.add_argument("--r0-aux-coef", type=float)
+    parser.add_argument("--gts-ir-aux-coef", type=float)
+    parser.add_argument("--deck-dropout", type=float)
+    parser.add_argument("--id-soft-cap-radius", type=float)
+    parser.add_argument("--id-emb-wd", type=float)
+    parser.add_argument("--gts-encoder-lr-scale", type=float)
+    parser.add_argument("--gts-encoder-grad-clip", type=float)
+    parser.add_argument("--ppg-id-dropout", type=float)
+    parser.add_argument("--ppg-char-id-dropout", type=float)
+    parser.add_argument("--ppg-ir-slot-dropout", type=float)
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
 
@@ -4114,6 +5318,21 @@ def main() -> None:
         ("resume_path", "resume"),
         ("init_from_path", "init_from"),
         ("keep_pfsp_from", "keep_pfsp_from"),
+        ("attnres_groups", "attnres_groups"),
+        ("sharp_decks_path", "sharp_decks"),
+        ("lethal_mine_cap", "lethal_mine_cap"),
+        ("lethal_mine_coef", "lethal_mine_coef"),
+        ("nrs_aux_coef", "nrs_aux_coef"),
+        ("r0_aux_coef", "r0_aux_coef"),
+        ("gts_ir_aux_coef", "gts_ir_aux_coef"),
+        ("deck_dropout", "deck_dropout"),
+        ("id_soft_cap_radius", "id_soft_cap_radius"),
+        ("id_emb_wd", "id_emb_wd"),
+        ("gts_encoder_lr_scale", "gts_encoder_lr_scale"),
+        ("gts_encoder_grad_clip", "gts_encoder_grad_clip"),
+        ("ppg_id_dropout", "ppg_id_dropout"),
+        ("ppg_char_id_dropout", "ppg_char_id_dropout"),
+        ("ppg_ir_slot_dropout", "ppg_ir_slot_dropout"),
         ("seed", "seed"),
     ):
         val = getattr(args, cli)
@@ -4135,6 +5354,12 @@ def main() -> None:
         cfg.use_critic_opp_hand = bool(args.critic_opp_hand)
     if args.deferred_mc_value is not None:
         cfg.deferred_mc_value = bool(args.deferred_mc_value)
+    if args.no_gts_ir_net:
+        cfg.use_gts_ir_net = False
+    if args.block_attnres is not None:
+        cfg.use_block_attnres = bool(args.block_attnres)
+    if args.v9_curriculum is not None:
+        cfg.v9_curriculum = bool(args.v9_curriculum)
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

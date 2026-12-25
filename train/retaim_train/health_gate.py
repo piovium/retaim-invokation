@@ -29,7 +29,14 @@ class HealthGateConfig:
     markout_max_abs_gap: float = 0.045
     markout_hard_abs_gap: float = 0.090
     markout_consec_required: int = 2
-    ignored_dead_param_substrings: tuple[str, ...] = ("pmp_lambda_head",)
+    ignored_dead_param_substrings: tuple[str, ...] = (
+        "pmp_lambda_head",
+        "gts_encoder.aux_",
+        "nrs_head.",
+        "r0_speed_head.",
+        "r0_first_ko_head.",
+        "r0_duel_oracle_head.",
+    )
 
 
 @dataclass

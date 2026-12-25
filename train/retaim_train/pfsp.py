@@ -15,7 +15,17 @@ from typing import Any
 import torch
 
 from .model import RetaimNet, RetaimNetConfig, export_safetensors, load_and_verify_safetensors
-from .model_v7 import RetaimNetV7Config, export_safetensors_v7, load_and_verify_safetensors_v7
+from .model_v7 import RetaimNetV7, RetaimNetV7Config, export_safetensors_v7, load_and_verify_safetensors_v7
+from .model_v9 import (
+    _TRAIN_ONLY_EXPORT_PREFIXES,
+    RetaimNetV9,
+    RetaimNetV9Config,
+    export_safetensors_v9,
+    load_and_verify_safetensors_v9,
+)
+
+AnyPfspNet = RetaimNet | RetaimNetV7 | RetaimNetV9
+AnyPfspCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
 
 MAX_ACTIVE_PFSP_OPPS = 1
 PFSP_ANCHOR_SLOTS = 4
@@ -95,21 +105,29 @@ class PfspEntry:
         }
 
 
-def _snapshot_cpu_state(net: RetaimNet, snap_dtype: torch.dtype) -> dict[str, torch.Tensor]:
+def _snapshot_cpu_state(net: AnyPfspNet, snap_dtype: torch.dtype) -> dict[str, torch.Tensor]:
+    if isinstance(net, RetaimNetV9):
+        net.refresh_baked_gts_sem_()
     out: dict[str, torch.Tensor] = {}
     with torch.no_grad():
         for name, p in net.named_parameters():
-            if name.startswith("critic_opp_hand_"):
+            if isinstance(net, RetaimNetV9):
+                if any(name.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES):
+                    continue
+            elif name.startswith("critic_opp_hand_"):
                 continue
             out[name] = p.detach().to(device="cpu", dtype=snap_dtype, copy=True)
     return out
 
 
-def copy_state_into_net_(target: RetaimNet, cpu_state: dict[str, torch.Tensor]) -> None:
+def copy_state_into_net_(target: AnyPfspNet, cpu_state: dict[str, torch.Tensor]) -> None:
     """Copy a CPU snapshot strictly in-place so CUDA Graphs stay bound to fixed GPU addresses."""
     with torch.no_grad():
         for name, p in target.named_parameters():
-            p.copy_(cpu_state[name], non_blocking=True)
+            if name in cpu_state:
+                p.copy_(cpu_state[name], non_blocking=True)
+    if isinstance(target, RetaimNetV9):
+        target._id_emb_baked = False
 
 
 class StratifiedPfspPool:
@@ -187,7 +205,7 @@ class StratifiedPfspPool:
 
     def push_snapshot(
         self,
-        net: RetaimNet,
+        net: AnyPfspNet,
         global_steps: int,
         total_target_steps: int,
         rng: random.Random,
@@ -275,7 +293,7 @@ class StratifiedPfspPool:
                 return i
         return total - 1
 
-    def save_to_dir(self, stem: str, cfg: RetaimNetConfig | RetaimNetV7Config) -> dict[str, Any]:
+    def save_to_dir(self, stem: str, cfg: AnyPfspCfg) -> dict[str, Any]:
         pdir = Path(f"{stem}.pfsp")
         if self.is_empty() and not pdir.exists():
             return {
@@ -297,7 +315,9 @@ class StratifiedPfspPool:
                 fpath = pdir / fname
                 keep_files.add(fname)
                 if not fpath.exists():
-                    if isinstance(cfg, RetaimNetV7Config):
+                    if isinstance(cfg, RetaimNetV9Config):
+                        export_safetensors_v9(e.cpu_state, fpath, cfg, dtype=torch.float32, bake_serving=False)
+                    elif isinstance(cfg, RetaimNetV7Config):
                         export_safetensors_v7(e.cpu_state, fpath, cfg, dtype=torch.float32)
                     else:
                         export_safetensors(e.cpu_state, fpath, cfg, dtype=torch.float32)
@@ -319,7 +339,7 @@ class StratifiedPfspPool:
         self,
         stem: str,
         pfsp_state: dict[str, Any],
-        cfg: RetaimNetConfig | RetaimNetV7Config,
+        cfg: AnyPfspCfg,
         *,
         allow_legacy_arch: bool = False,
     ) -> int:
@@ -337,7 +357,15 @@ class StratifiedPfspPool:
             fpath = pdir / f"{eid}.safetensors"
             if not fpath.exists():
                 continue
-            if isinstance(cfg, RetaimNetV7Config):
+            if isinstance(cfg, RetaimNetV9Config):
+                raw, _meta = load_and_verify_safetensors_v9(
+                    fpath,
+                    cfg,
+                    device="cpu",
+                    dtype=self.snap_dtype,
+                    strict_meta=True,
+                )
+            elif isinstance(cfg, RetaimNetV7Config):
                 raw = load_and_verify_safetensors_v7(
                     fpath,
                     cfg,
