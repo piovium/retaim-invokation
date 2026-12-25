@@ -1789,6 +1789,15 @@ fn hash_public_obs(
 }
 
 #[inline]
+fn hash_mix_my_deck(mut h: u64, md: &[i32; MY_DECK_SLOTS]) -> u64 {
+    for &id in md {
+        h ^= (id as u32) as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[inline]
 fn hash_mix_priv(mut h: u64, priv_vec: &[f32; PRIVILEGED_DIM]) -> u64 {
     for chunk in priv_vec.as_chunks::<2>().0 {
         let w = (chunk[0].to_bits() as u64) | ((chunk[1].to_bits() as u64) << 32);
@@ -5649,7 +5658,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         );
         let mut tmp_md = [0i32; MY_DECK_SLOTS];
         encode_my_deck_ids(game, &mut tmp_md);
-        let r_hash = hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, r_bits);
+        let r_hash = hash_mix_my_deck(
+            hash_public_obs(&tmp_obs, &tmp_tok, &tmp_eq, r_bits),
+            &tmp_md,
+        );
         root_obs_hash = r_hash;
         let t_gpu0 = Instant::now();
         let pvec =
@@ -6605,7 +6617,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             reg, leaf_game, item.bits, &mut obs, &mut tok, &mut eq, &mut mask,
                         );
                         encode_my_deck_ids(leaf_game, &mut md);
-                        let mut hash = hash_public_obs(&obs, &tok, &eq, bits);
+                        let mut hash =
+                            hash_mix_my_deck(hash_public_obs(&obs, &tok, &eq, bits), &md);
                         let is_opp = use_opp_oracle && item.leaf_actor != observer;
                         if is_opp {
                             encode_critic_priv(reg, &leaf_game.state, &mut priv_vec);

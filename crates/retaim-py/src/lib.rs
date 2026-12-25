@@ -783,6 +783,9 @@ impl PyBatchEnv {
                     }
                     ensure_listen_masks(reg, &mut stripped.state);
 
+                    if cand.model_argmax < 0 {
+                        return None;
+                    }
                     let dfs_act = iterative_deepening_lethal_dfs_bounded(
                         reg,
                         &stripped,

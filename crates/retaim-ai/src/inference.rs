@@ -79,20 +79,32 @@ pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
         let obs = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
         let tok = Tensor::<2, Int>::zeros([bsz, NUM_ENTITY_TOKENS], device);
         let eq = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
+        let md = Tensor::<2, Int>::zeros([bsz, MY_DECK_SLOTS], device);
         let mask = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
 
         if bsz == 1 {
-            let (lp, val, bel) =
-                net.forward_search_with_belief(obs.clone(), tok.clone(), eq.clone(), mask.clone());
+            let (lp, val, bel) = net.forward_search_with_belief_deck(
+                obs.clone(),
+                tok.clone(),
+                eq.clone(),
+                Some(md.clone()),
+                mask.clone(),
+            );
             let _ = Tensor::cat(vec![lp, val.unsqueeze_dim::<2>(1), bel], 1)
                 .slice([0..1, 0..1])
                 .into_data();
         }
 
         let (lp_s, val_s) = if warm_oracle {
-            net.forward_search(obs.clone(), tok.clone(), eq.clone(), mask.clone())
+            net.forward_search_deck(
+                obs.clone(),
+                tok.clone(),
+                eq.clone(),
+                Some(md.clone()),
+                mask.clone(),
+            )
         } else {
-            net.forward_search(obs, tok, eq, mask)
+            net.forward_search_deck(obs, tok, eq, Some(md.clone()), mask)
         };
         let _ = Tensor::cat(vec![lp_s, val_s.unsqueeze_dim::<2>(1)], 1)
             .slice([0..1, 0..1])
@@ -105,7 +117,7 @@ pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
             let priv_o = Tensor::<2>::zeros([bsz, PRIVILEGED_DIM], device);
             let mask_o = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
             let (lp_o, pwin_o, owin_o) =
-                net.forward_search_with_oracle(obs_o, tok_o, eq_o, priv_o, mask_o);
+                net.forward_search_with_oracle_deck(obs_o, tok_o, eq_o, Some(md), priv_o, mask_o);
             let _ = Tensor::cat(
                 vec![
                     lp_o,

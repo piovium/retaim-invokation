@@ -48,7 +48,7 @@ from .eval import (
     evaluate_pool,
     evaluate_pool_detailed,
 )
-from .gts_ir_net import GtsIrNet
+from .gts_ir_net import GtsIrNet, load_gts_encoder_sidecar
 from .health_gate import HealthGateState
 from .model import (
     ACTION_SPACE_SIZE,
@@ -81,6 +81,7 @@ from .model_v9 import (
     RetaimNetV9,
     RetaimNetV9Config,
     export_safetensors_v9,
+    invert_radial_soft_cap,
     load_and_verify_safetensors_v9,
     radial_soft_cap,
 )
@@ -564,6 +565,7 @@ class TrainConfig:
     keep_pfsp_from: str | None = None
     allow_resume_override: bool = False
     explicit_weight_decay: bool = False
+    explicit_id_emb_wd: bool = False
     explicit_muon_momentum: bool = False
     explicit_hp_shaping: bool = False
     decks_path: str | None = None
@@ -1472,6 +1474,7 @@ def build_optimizers(
                     "lr": cfg.lr,
                     "lr_scale": 1.0,
                     "weight_decay": cfg.id_emb_wd,
+                    "is_id_emb": True,
                 }
             )
         if other_decay:
@@ -1894,6 +1897,54 @@ class R0EpisodeBuffer:
         }
 
 
+def _compute_next_round_nrs_targets(
+    cur_nrs: torch.Tensor,
+    cur_round: torch.Tensor,
+    dones: torch.Tensor,
+) -> torch.Tensor:
+    """Build per-step next-round Action-Start NRS targets `[T, N]` (uint32).
+
+    Walks backward `t = T - 1 .. 0`, resetting at episode boundaries (`dones[t] != 0`)
+    and tracking 2 future Action-Start `(round, packed)` slots per env so each step in
+    round `r` predicts the exact Action-Start snapshot of round `r + 1`. Terminal or
+    truncated steps without an observed next-round Action-Start receive `0` (phase 0),
+    which `_compute_nrs_aux_loss` masks out cleanly.
+    """
+    t_steps, n_envs = cur_nrs.shape
+    out = torch.zeros((t_steps, n_envs), dtype=torch.uint32, device=cur_nrs.device)
+    r0 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
+    p0 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
+    r1 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
+    p1 = torch.zeros((n_envs,), dtype=torch.int64, device=cur_nrs.device)
+    rounds_i64 = cur_round.to(torch.int64)
+    nrs_i64 = cur_nrs.to(torch.int64)
+    dones_bool = dones != 0
+    for t in range(t_steps - 1, -1, -1):
+        d_t = dones_bool[t]
+        if d_t.any():
+            keep = ~d_t
+            r0 = torch.where(keep, r0, 0)
+            p0 = torch.where(keep, p0, 0)
+            r1 = torch.where(keep, r1, 0)
+            p1 = torch.where(keep, p1, 0)
+        rt = rounds_i64[t]
+        nt = nrs_i64[t]
+        target_r = rt + 1
+        m0 = (r0 == target_r) & (p0 != 0)
+        m1 = (~m0) & (r1 == target_r) & (p1 != 0)
+        tgt = torch.where(m0, p0, torch.where(m1, p1, 0))
+        out[t] = tgt.to(torch.uint32)
+        is_action = (~d_t) & (((nt >> 24) & 0xF) == PHASE_ACTION)
+        if is_action.any():
+            same_r = is_action & (r0 == rt)
+            diff_r = is_action & (r0 != rt)
+            r1 = torch.where(diff_r, r0, r1)
+            p1 = torch.where(diff_r, p0, p1)
+            r0 = torch.where(diff_r, rt, r0)
+            p0 = torch.where(same_r | diff_r, nt, p0)
+    return out
+
+
 def _compute_nrs_aux_loss(
     nrs_pred: torch.Tensor,
     cur_nrs_packed: torch.Tensor,
@@ -2055,7 +2106,7 @@ def _compute_ppg_aux_loss(
         eor_hp_loss * AUX_EOR_HP_COEF
         + eor_surv_loss * AUX_EOR_SURV_COEF
         + eor_ko_loss * AUX_EOR_KO_COEF
-    ) * (V9_PPO_EOR_SCALE if is_v9 else 1.0)
+    )
 
     priv_f32 = priv.float()
     h_32 = F.smooth_l1_loss(out.belief_pred[:, :32], priv_f32[:, :32], beta=1.0, reduction="none")
@@ -2712,7 +2763,14 @@ def run_training(cfg: TrainConfig) -> None:
         if not init_path.exists():
             raise FileNotFoundError(f"--init-from checkpoint not found: {init_path}")
         if isinstance(model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
-            sd_v9, meta_v9 = load_and_verify_safetensors_v9(init_path, net_cfg, device=device)
+            init_stem = ckpt_stem(str(init_path))
+            tw_sibling = Path(f"{init_stem}.train_weights.safetensors")
+            load_path = (
+                tw_sibling
+                if (init_path.name != tw_sibling.name and tw_sibling.exists())
+                else init_path
+            )
+            sd_v9, meta_v9 = load_and_verify_safetensors_v9(load_path, net_cfg, device=device)
             incompatible = model.load_state_dict(sd_v9, strict=False)
             bad_missing = [
                 k
@@ -2723,8 +2781,29 @@ def run_training(cfg: TrainConfig) -> None:
                 raise RuntimeError(
                     f"--init-from v9 mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
                 )
-            model._id_emb_baked = meta_v9.get("id_emb_baked") == "true"
-            model.refresh_baked_gts_sem_()
+            loaded_gts_enc = any(k.startswith("gts_encoder.") for k in sd_v9)
+            if not loaded_gts_enc and model.gts_encoder is not None:
+                enc_sidecar = Path(f"{init_stem}.gts_encoder.safetensors")
+                if enc_sidecar.exists():
+                    enc_loaded, _row_hashes, _enc_meta = load_gts_encoder_sidecar(
+                        enc_sidecar, device=device
+                    )
+                    model.gts_encoder.load_state_dict(enc_loaded.state_dict(), strict=True)
+                    loaded_gts_enc = True
+            if meta_v9.get("id_emb_baked") == "true" and net_cfg.id_soft_cap_radius > 0.0:
+                with torch.no_grad():
+                    model.id_emb.weight.copy_(
+                        invert_radial_soft_cap(model.id_emb.weight, net_cfg.id_soft_cap_radius)
+                    )
+            model._id_emb_baked = False
+            if loaded_gts_enc:
+                model.refresh_baked_gts_sem_()
+            elif model.gts_encoder is not None:
+                raise RuntimeError(
+                    f"--init-from v9 serving checkpoint {init_path} has no sibling "
+                    f"{tw_sibling} or {init_stem}.gts_encoder.safetensors; "
+                    f"refusing to overwrite baked gts_sem with random GtsIrNet weights."
+                )
         else:
             sd = _load_and_verify_ckpt(init_path, net_cfg, device=device)
             if cfg.use_critic_opp_hand:
@@ -2821,14 +2900,27 @@ def run_training(cfg: TrainConfig) -> None:
             orig_opt_meta = [
                 (
                     [pg.get("weight_decay", 0.0) != 0.0 for pg in opt.param_groups],
+                    [bool(pg.get("is_id_emb", False)) for pg in opt.param_groups],
                     ["momentum" in pg for pg in opt.param_groups],
                 )
                 for opt in optimizers
             ]
             extras = load_optimizer_safetensors(opt_st_path, optimizers)
-            for opt, (orig_has_wd, orig_has_mom) in zip(optimizers, orig_opt_meta):
-                for pg, has_wd, has_mom in zip(opt.param_groups, orig_has_wd, orig_has_mom):
-                    if cfg.explicit_weight_decay and has_wd:
+            for opt, (orig_has_wd, orig_is_id_emb, orig_has_mom) in zip(optimizers, orig_opt_meta):
+                for pg, has_wd, is_id_emb, has_mom in zip(
+                    opt.param_groups, orig_has_wd, orig_is_id_emb, orig_has_mom
+                ):
+                    if is_id_emb:
+                        if cfg.explicit_id_emb_wd:
+                            loaded_wd = float(pg.get("weight_decay", 0.0))
+                            if not math.isclose(loaded_wd, cfg.id_emb_wd, rel_tol=1e-6, abs_tol=1e-12):
+                                if not cfg.allow_resume_override:
+                                    raise ValueError(
+                                        f"Refusing to silently override {type(opt).__name__} id_emb weight_decay on --resume "
+                                        f"(loaded={loaded_wd}, cli={cfg.id_emb_wd}). Pass --allow-resume-override."
+                                    )
+                                pg["weight_decay"] = cfg.id_emb_wd
+                    elif cfg.explicit_weight_decay and has_wd:
                         loaded_wd = float(pg.get("weight_decay", 0.0))
                         if not math.isclose(loaded_wd, cfg.weight_decay, rel_tol=1e-6, abs_tol=1e-12):
                             if not cfg.allow_resume_override:
@@ -2876,10 +2968,27 @@ def run_training(cfg: TrainConfig) -> None:
                 )
             for opt, osd in zip(optimizers, saved_opts):
                 orig_has_wd = [pg.get("weight_decay", 0.0) != 0.0 for pg in opt.param_groups]
+                orig_is_id_emb = [bool(pg.get("is_id_emb", False)) for pg in opt.param_groups]
                 orig_has_mom = ["momentum" in pg for pg in opt.param_groups]
                 opt.load_state_dict(osd)
-                for pg, has_wd, has_mom in zip(opt.param_groups, orig_has_wd, orig_has_mom):
-                    if cfg.explicit_weight_decay and has_wd:
+                for pg, has_wd, is_id_emb, has_mom in zip(
+                    opt.param_groups, orig_has_wd, orig_is_id_emb, orig_has_mom
+                ):
+                    if is_id_emb:
+                        if cfg.explicit_id_emb_wd:
+                            loaded_wd = float(pg.get("weight_decay", 0.0))
+                            if not math.isclose(loaded_wd, cfg.id_emb_wd, rel_tol=1e-6, abs_tol=1e-12):
+                                if not cfg.allow_resume_override:
+                                    raise ValueError(
+                                        f"Refusing to silently override {type(opt).__name__} id_emb weight_decay on --resume "
+                                        f"(loaded={loaded_wd}, cli={cfg.id_emb_wd}). Pass --allow-resume-override."
+                                    )
+                                pg["weight_decay"] = cfg.id_emb_wd
+                                print(
+                                    f"[Retaim-PT] --allow-resume-override: {type(opt).__name__} id_emb weight_decay "
+                                    f"{loaded_wd} -> {cfg.id_emb_wd}"
+                                )
+                    elif cfg.explicit_weight_decay and has_wd:
                         loaded_wd = float(pg.get("weight_decay", 0.0))
                         if not math.isclose(loaded_wd, cfg.weight_decay, rel_tol=1e-6, abs_tol=1e-12):
                             if not cfg.allow_resume_override:
@@ -3119,6 +3228,9 @@ def run_training(cfg: TrainConfig) -> None:
                 lp_l, v, pw = infer_net.forward_rollout(
                     obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
                 )
+            else:
+                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+            if md_h is not None and isinstance(opp_net, RetaimNetV9):
                 lp_o, _ = opp_net.forward_policy(
                     obs_h[:lim],
                     tok_h[:lim],
@@ -3127,7 +3239,6 @@ def run_training(cfg: TrainConfig) -> None:
                     my_deck_ids=md_h[:lim],
                 )
             else:
-                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
                 lp_o, _ = opp_net.forward_policy(
                     obs_h[:lim],
                     tok_h[:lim],
@@ -3175,6 +3286,9 @@ def run_training(cfg: TrainConfig) -> None:
                 lp_l, v, pw = infer_net.forward_rollout(
                     obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
                 )
+            else:
+                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
+            if md_h is not None and isinstance(opp_net, RetaimNetV9):
                 lp_o, _ = opp_net.forward_policy(
                     obs_h[:lim],
                     tok_h[:lim],
@@ -3183,7 +3297,6 @@ def run_training(cfg: TrainConfig) -> None:
                     my_deck_ids=md_h[:lim],
                 )
             else:
-                lp_l, v, pw = infer_net.forward_rollout(obs_h, tok_h, eq_h, priv_h, msk_h, opp_hand_ids=oh_h)
                 lp_o, _ = opp_net.forward_policy(
                     obs_h[:lim],
                     tok_h[:lim],
@@ -3241,13 +3354,21 @@ def run_training(cfg: TrainConfig) -> None:
             lp_l, v, pw = infer_net.forward_rollout(
                 obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
             )
-            lp_o, _ = opp_net.forward_policy(
-                obs_h[:lim],
-                tok_h[:lim],
-                eq_h[:lim],
-                msk_h[:lim],
-                my_deck_ids=md_h[:lim],
-            )
+            if isinstance(opp_net, RetaimNetV9):
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                    my_deck_ids=md_h[:lim],
+                )
+            else:
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                )
             acts_l, clp_l = _sample_gumbel_argmax(lp_l)
             acts_o, clp_o = _sample_gumbel_argmax(lp_o)
             argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
@@ -3265,13 +3386,21 @@ def run_training(cfg: TrainConfig) -> None:
             lp_l, v, pw = infer_net.forward_rollout(
                 obs_h, tok_h, eq_h, priv_h, msk_h, my_deck_ids=md_h, opp_hand_ids=oh_h
             )
-            lp_o, _ = opp_net.forward_policy(
-                obs_h[:lim],
-                tok_h[:lim],
-                eq_h[:lim],
-                msk_h[:lim],
-                my_deck_ids=md_h[:lim],
-            )
+            if isinstance(opp_net, RetaimNetV9):
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                    my_deck_ids=md_h[:lim],
+                )
+            else:
+                lp_o, _ = opp_net.forward_policy(
+                    obs_h[:lim],
+                    tok_h[:lim],
+                    eq_h[:lim],
+                    msk_h[:lim],
+                )
             acts_l, clp_l = _sample_gumbel_argmax(lp_l)
             acts_o, clp_o = _sample_gumbel_argmax(lp_o)
             argmax_l = lp_l.argmax(dim=-1).to(torch.int32)
@@ -3313,17 +3442,31 @@ def run_training(cfg: TrainConfig) -> None:
     rnad_chunk = _maybe_compile(_rnad_chunk_raw, cfg.compile_mode, device)
     boot_fn = _maybe_compile(_boot_raw, cfg.compile_mode, device)
 
-    def _def_val_bwd_raw(d_obs, d_tok, d_eq, d_priv, d_z, def_w, d_md=None):
+    def _def_val_bwd_raw(d_obs, d_tok, d_eq, d_priv, d_z, def_w, d_md=None, d_oh=None):
         use_amp = amp_dtype is not None and d_obs.is_cuda
+        d_iaac_l = None
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-            if d_md is not None:
+            if is_v9:
+                d_ow_l, d_iaac_l, d_pw_l = model.forward_deferred_win_heads(
+                    d_obs,
+                    d_tok,
+                    d_eq,
+                    d_priv,
+                    my_deck_ids=d_md,
+                    opp_hand_ids=d_oh,
+                    use_live_encoder=True,
+                )
+            elif d_md is not None:
                 d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv, my_deck_ids=d_md)
             else:
                 d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
         d_ow_loss = F.binary_cross_entropy_with_logits(d_ow_l, d_z)
         d_pw_tgt = cfg.pwin_z_weight * d_z + (1.0 - cfg.pwin_z_weight) * torch.sigmoid(d_ow_l.detach())
         d_pw_loss = F.binary_cross_entropy_with_logits(d_pw_l, d_pw_tgt)
-        d_loss = (0.5 * d_ow_loss + d_pw_loss) * cfg.vf_coef * def_w
+        d_base = 0.5 * d_ow_loss + d_pw_loss
+        if d_iaac_l is not None:
+            d_base = d_base + V9_IAAC_WIN_COEF * F.binary_cross_entropy_with_logits(d_iaac_l, d_z)
+        d_loss = d_base * cfg.vf_coef * def_w
         d_loss.backward()
         return d_loss.detach()
 
@@ -4103,7 +4246,8 @@ def run_training(cfg: TrainConfig) -> None:
             all_mask = gpu_mask.view(batch_total, ACTION_SPACE_SIZE)
             all_act = gpu_act.view(batch_total)
             if gpu_nrs is not None and h_nrs_cpu is not None:
-                gpu_nrs.copy_(h_nrs_cpu, non_blocking=use_cuda)
+                nrs_tgt_cpu = _compute_next_round_nrs_targets(h_nrs_cpu, h_cur_round, h_done)
+                gpu_nrs.copy_(nrs_tgt_cpu, non_blocking=use_cuda)
             all_nrs = gpu_nrs.view(batch_total) if gpu_nrs is not None else None
             all_act_ids = h_actor.view(batch_total).to(device, non_blocking=use_cuda) if is_v9 else None
 
@@ -4291,7 +4435,7 @@ def run_training(cfg: TrainConfig) -> None:
             # Pre-stage deferred exact-MC batch on GPU with 100% static minibatch shape `d_mb_static`
             # and fold its backward directly into each PPO step (convex gradient mix, zero extra
             # unanchored backbone AdamW steps, zero single-sample tail steps, zero scaler halving).
-            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = d_md_g = def_idx_table = None
+            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = d_md_g = d_oh_g = def_idx_table = None
             def_mb_cursor = 0
             if def_ready_batch is not None and def_mc_weight > 0.0 and def_val_bwd_step is not None:
                 d_n = int(def_ready_batch["z_mc"].shape[0])
@@ -4311,6 +4455,8 @@ def run_training(cfg: TrainConfig) -> None:
                 d_z_g = def_ready_batch["z_mc"].to(device, non_blocking=use_cuda)
                 if "my_deck" in def_ready_batch:
                     d_md_g = def_ready_batch["my_deck"].to(device, non_blocking=use_cuda)
+                if "opp_hand" in def_ready_batch:
+                    d_oh_g = def_ready_batch["opp_hand"].to(device, non_blocking=use_cuda)
             zg_check_mb = 1 if (cfg.use_critic_opp_hand and (train_n // mb) >= 2) else 0
             nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
             for epoch in range(cfg.ppo_epochs):
@@ -4371,6 +4517,7 @@ def run_training(cfg: TrainConfig) -> None:
                             d_z_g.index_select(0, d_idx),
                             def_mc_weight_t,
                             d_md_g.index_select(0, d_idx) if d_md_g is not None else None,
+                            d_oh_g.index_select(0, d_idx) if d_oh_g is not None else None,
                         )
                     gn = _clip_grads_v9_or_default(model, raw_model, cfg)
                     if not health_gate.zero_grad_checked and update == start_update + 1 and mb_count == zg_check_mb:
@@ -4504,7 +4651,7 @@ def run_training(cfg: TrainConfig) -> None:
                     opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
                     bc_lp, _ = raw_model.forward_policy(
-                        bc_obs, bc_tok, bc_eq, bc_mask, my_deck_ids=bc_md
+                        bc_obs, bc_tok, bc_eq, bc_mask, my_deck_ids=bc_md, use_live_encoder=True
                     )
                 bc_loss = F.nll_loss(bc_lp.float(), bc_tgt) * cfg.lethal_mine_coef
                 bc_loss.backward()
@@ -4606,6 +4753,7 @@ def run_training(cfg: TrainConfig) -> None:
                             d_z_g.index_select(0, d_idx_p),
                             def_mc_weight_t,
                             d_md_g.index_select(0, d_idx_p) if d_md_g is not None else None,
+                            d_oh_g.index_select(0, d_idx_p) if d_oh_g is not None else None,
                         )
                     gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
                     if zero_sync_scaler is not None:
@@ -4634,30 +4782,20 @@ def run_training(cfg: TrainConfig) -> None:
                     if r0_batch is not None:
                         for opt in optimizers:
                             opt.zero_grad(set_to_none=True)
-                        r0_priv = torch.zeros(
-                            (r0_batch["obs"].shape[0], PRIVILEGED_DIM),
-                            device=device,
-                            dtype=obs_gpu_dtype,
-                        )
                         with torch.amp.autocast(
                             "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
                         ):
-                            r0_out = raw_model.forward_all(
-                                r0_batch["obs"].to(obs_gpu_dtype),
+                            r0_spd_p, r0_ko_p, r0_duel_p = raw_model.forward_r0_aux(
                                 r0_batch["tok"],
-                                r0_batch["eq"],
-                                r0_priv,
-                                r0_batch["mask"],
-                                my_deck_ids=r0_batch["md"],
+                                r0_batch["md"],
                                 use_live_encoder=True,
                                 ir_slot_dropout=cfg.ppg_ir_slot_dropout,
                                 ppg_id_dropout=cfg.ppg_id_dropout,
                                 ppg_char_id_dropout=cfg.ppg_char_id_dropout,
-                                apply_deck_dropout=False,
                             )
-                        r0_spd = F.smooth_l1_loss(r0_out.r0_speed_pred, r0_batch["speed"], beta=0.25)
-                        r0_ko = F.cross_entropy(r0_out.r0_first_ko_logits, r0_batch["ko"])
-                        r0_duel = F.binary_cross_entropy_with_logits(r0_out.r0_duel_oracle_logit, r0_batch["z"])
+                        r0_spd = F.smooth_l1_loss(r0_spd_p, r0_batch["speed"], beta=0.25)
+                        r0_ko = F.cross_entropy(r0_ko_p, r0_batch["ko"])
+                        r0_duel = F.binary_cross_entropy_with_logits(r0_duel_p, r0_batch["z"])
                         r0_loss = ((r0_spd + r0_ko + r0_duel) / 3.0) * cfg.r0_aux_coef
                         r0_loss.backward()
                         gn_r0 = _clip_grads_v9_or_default(model, raw_model, cfg)
@@ -5340,6 +5478,8 @@ def main() -> None:
             setattr(cfg, attr, val)
     if args.weight_decay is not None:
         cfg.explicit_weight_decay = True
+    if args.id_emb_wd is not None:
+        cfg.explicit_id_emb_wd = True
     if args.muon_momentum is not None:
         cfg.explicit_muon_momentum = True
     if args.hp_shaping is not None:

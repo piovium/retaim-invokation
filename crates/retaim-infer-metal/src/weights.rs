@@ -4,8 +4,9 @@
 // Zero-copy `memmap2` + `safetensors` checkpoint reader with fail-closed `__metadata__`
 // validation and direct upload to Unified Memory (`MTLResourceStorageModeShared`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
+use std::hash::Hash;
 use std::path::Path;
 
 use half::{bf16, f16};
@@ -642,4 +643,40 @@ fn upload_tensor_bytes(
             dtype: format!("{other:?}"),
         }),
     }
+}
+
+/// Insert `(key, value)` into a bounded FIFO cache while refusing to evict any key in `pinned`.
+///
+/// Used by both `MetalRetaimV7` and `MetalRetaimV9` so compiling missing keys for a heterogeneous
+/// batch can never evict already-cached keys needed by rows in that same batch.
+pub(crate) fn insert_r0_fifo_pinned<K: Copy + Eq + Hash, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    cap: usize,
+    key: K,
+    value: V,
+    pinned: Option<&HashSet<K>>,
+) {
+    if let std::collections::hash_map::Entry::Occupied(mut occupied) = map.entry(key) {
+        occupied.insert(value);
+        return;
+    }
+    let mut rotations = 0usize;
+    while map.len() >= cap {
+        if let Some(old_key) = order.pop_front() {
+            if pinned.is_some_and(|p| p.contains(&old_key)) {
+                order.push_back(old_key);
+                rotations += 1;
+                if rotations >= order.len() {
+                    break;
+                }
+                continue;
+            }
+            map.remove(&old_key);
+        } else {
+            break;
+        }
+    }
+    map.insert(key, value);
+    order.push_back(key);
 }

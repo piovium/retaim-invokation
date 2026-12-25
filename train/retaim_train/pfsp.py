@@ -120,14 +120,19 @@ def _snapshot_cpu_state(net: AnyPfspNet, snap_dtype: torch.dtype) -> dict[str, t
     return out
 
 
-def copy_state_into_net_(target: AnyPfspNet, cpu_state: dict[str, torch.Tensor]) -> None:
+def copy_state_into_net_(
+    target: AnyPfspNet,
+    cpu_state: dict[str, torch.Tensor],
+    *,
+    id_emb_baked: bool = False,
+) -> None:
     """Copy a CPU snapshot strictly in-place so CUDA Graphs stay bound to fixed GPU addresses."""
     with torch.no_grad():
         for name, p in target.named_parameters():
             if name in cpu_state:
                 p.copy_(cpu_state[name], non_blocking=True)
     if isinstance(target, RetaimNetV9):
-        target._id_emb_baked = False
+        target._id_emb_baked = id_emb_baked
 
 
 class StratifiedPfspPool:

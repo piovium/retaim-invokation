@@ -94,7 +94,7 @@ from .model_v7 import (
 )
 
 ARCH_V9_NAME = "v9.0-gts-core"
-MY_DECK_SLOTS = int(_schema.MY_DECK_TOK_IDX)  # 30
+MY_DECK_SLOTS = int(native.MY_DECK_SLOTS)  # 30
 MY_DECK_TOK_IDX = int(_schema.MY_DECK_TOK_IDX)  # 30
 R0_SPEED_DIM = 64
 NRS_AUX_DIM = 8
@@ -138,11 +138,26 @@ def radial_soft_cap(e: torch.Tensor, radius: float = 1.5) -> torch.Tensor:
     return (ef * scale).to(dtype=e.dtype)
 
 
-def _hash_id_keep(vocab_ids: torch.Tensor, salt: int, drop_prob: float) -> torch.Tensor:
+def invert_radial_soft_cap(e_capped: torch.Tensor, radius: float = 1.5) -> torch.Tensor:
+    """FP32 inverse of `radial_soft_cap`: `e_capped / sqrt(max(1 - ||e_capped||_2^2 / R^2, 1e-4))`."""
+    if radius <= 0.0:
+        return e_capped
+    ef = e_capped.float()
+    inv_r2 = 1.0 / (radius * radius)
+    denom_sq = (1.0 - (ef * ef).sum(dim=-1, keepdim=True) * inv_r2).clamp_min(1e-4)
+    return (ef * torch.rsqrt(denom_sq)).to(dtype=e_capped.dtype)
+
+
+def _hash_id_keep(
+    vocab_ids: torch.Tensor,
+    salt: int | torch.Tensor,
+    drop_prob: float,
+) -> torch.Tensor:
     """Deterministic hash-correlated keep mask keyed by `vocab_id` (0 padding always kept)."""
     if drop_prob <= 0.0:
         return torch.ones_like(vocab_ids, dtype=torch.bool)
-    h = (vocab_ids.long() * 2654435761) ^ int(salt)
+    salt_val: int | torch.Tensor = salt if isinstance(salt, torch.Tensor) else int(salt)
+    h = (vocab_ids.long() * 2654435761) ^ salt_val
     u = h.bitwise_and(0xFFFF).to(dtype=torch.float32) * (1.0 / 65536.0)
     return (u >= drop_prob) | (vocab_ids == 0)
 
@@ -474,7 +489,11 @@ class R0DeckCompiler(nn.Module):
             safe_valid = valid_1d.clone()
             safe_valid[:, 0:1] = safe_valid[:, 0:1] | no_cards
             deck_bias = ((~safe_valid).to(dtype) * (-mask_scale)).view(bsz, 1, 1, MY_DECK_SLOTS)
-            attn_out = _cross_attention(q, k, v, deck_bias, self.attn_backend).transpose(1, 2)
+            # Direct FP32-score matmul for tiny 4x30 avoids unaligned S_kv=30 on cutlass efficient_attention.
+            scale = 1.0 / math.sqrt(self.head_dim)
+            scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale + deck_bias.float()
+            attn_w = F.softmax(scores, dim=-1).to(v.dtype)
+            attn_out = torch.matmul(attn_w, v).transpose(1, 2)
             gate = torch.sigmoid(self.deck_attn_gate(hq)).unsqueeze(-1)
             pooled = self.deck_attn_o((attn_out * gate).reshape(bsz, 4, self.d_m)).reshape(bsz, 4 * self.d_m)
             z_deck = self.deck_out_proj(pooled) * has_deck
@@ -809,10 +828,16 @@ class RetaimNetV9(nn.Module):
         sem = F.embedding(ids, sem_table)
         return sem.to(target_dtype) if sem.dtype != target_dtype else sem
 
-    def _next_drop_salt(self, drop_seed: int | None) -> int:
+    def _make_drop_salt(
+        self,
+        drop_seed: int | torch.Tensor | None,
+        device: torch.device,
+    ) -> torch.Tensor:
+        if isinstance(drop_seed, torch.Tensor):
+            return drop_seed
         if drop_seed is not None:
-            return int(drop_seed) & 0xFFFF
-        return int(torch.randint(0, 65536, (1,), device="cpu").item())
+            return torch.tensor(int(drop_seed) & 0xFFFF, device=device, dtype=torch.int64)
+        return torch.randint(0, 65536, (), device=device, dtype=torch.int64)
 
     def compile_matchup(
         self,
@@ -925,7 +950,9 @@ class RetaimNetV9(nn.Module):
         eq_vocab_ids = raw_mapped_all[:, NUM_ENTITY_TOKENS : NUM_ENTITY_TOKENS + CHAR_EQUIP_SLOTS]
 
         do_ppg_drop = self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0)
-        salt = self._next_drop_salt(drop_seed) if do_ppg_drop else 0
+        salt: torch.Tensor | int = (
+            self._make_drop_salt(drop_seed, raw_mapped_all.device) if do_ppg_drop else 0
+        )
 
         g_feat = obs[:, :GLOBAL_FEAT_DIM]
         t_feat = obs[:, GLOBAL_FEAT_DIM : GLOBAL_FEAT_DIM + NUM_ENTITY_TOKENS * TOKEN_FEAT_DIM].view(
@@ -1217,7 +1244,7 @@ class RetaimNetV9(nn.Module):
         sem_table: torch.Tensor,
         *,
         ppg_id_dropout: float = 0.0,
-        drop_seed: int | None = None,
+        drop_seed: int | torch.Tensor | None = None,
     ) -> torch.Tensor:
         if (
             not self.cfg.use_critic_opp_hand
@@ -1230,7 +1257,7 @@ class RetaimNetV9(nn.Module):
         valid = (opp_hand_ids > 0).unsqueeze(-1).to(v_h.dtype)
         id_vec = self._embed_ids(mapped, v_h.dtype)
         if self.training and ppg_id_dropout > 0.0:
-            salt = self._next_drop_salt(drop_seed)
+            salt = self._make_drop_salt(drop_seed, mapped.device)
             id_vec = id_vec * _hash_id_keep(mapped, salt, ppg_id_dropout).to(v_h.dtype).unsqueeze(-1)
         oh_emb = torch.cat((id_vec, self._lookup_sem(mapped, sem_table, v_h.dtype)), dim=-1)
         oh_pool = (oh_emb * valid).sum(dim=1) / valid.sum(dim=1).clamp_min(1.0)
@@ -1255,9 +1282,16 @@ class RetaimNetV9(nn.Module):
         *,
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
+        use_live_encoder: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, *_ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, True, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            use_live_encoder=use_live_encoder,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         return self.policy_from_backbone(self._apply_actor_h3(ctx), core, ptr_ctx, hb, action_mask), ctx
@@ -1289,12 +1323,105 @@ class RetaimNetV9(nn.Module):
         *,
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
+        use_live_encoder: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, *_ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, False, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            False,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            use_live_encoder=use_live_encoder,
         )
         v_h = self._oracle_critic_hidden(ctx, critic_priv)
         return self.critic_win(v_h).squeeze(-1).float(), self._pwin_logit(self._apply_actor_h3(ctx))
+
+    def forward_deferred_win_heads(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        *,
+        my_deck_ids: torch.Tensor | None = None,
+        opp_hand_ids: torch.Tensor | None = None,
+        matchup_cache: MatchupCacheV9 | None = None,
+        use_live_encoder: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Deferred exact-MC win heads with live `GTS-IR-Net` & opponent-hand IAAC grounding."""
+        ctx, _, _, _, _, _, _, _, sem_table, _ = self.encode_backbone(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            False,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            use_live_encoder=use_live_encoder,
+        )
+        v_h = self._oracle_critic_hidden(ctx, critic_priv)
+        v_h_iaac = self._apply_critic_opp_hand(v_h, opp_hand_ids, sem_table)
+        return (
+            self.critic_win(v_h).squeeze(-1).float(),
+            self.critic_win_iaac(v_h_iaac).squeeze(-1).float(),
+            self._pwin_logit(self._apply_actor_h3(ctx)),
+        )
+
+    def forward_r0_aux(
+        self,
+        token_ids: torch.Tensor,
+        my_deck_ids: torch.Tensor | None,
+        *,
+        use_live_encoder: bool = True,
+        ir_slot_dropout: float = 0.0,
+        ppg_id_dropout: float = 0.0,
+        ppg_char_id_dropout: float = 0.0,
+        drop_seed: int | torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Lightweight R0-only aux forward skipping the 8-layer Transformer trunk."""
+        sem_table, _ = self._active_sem_table(
+            use_live_encoder=use_live_encoder,
+            ir_slot_dropout=ir_slot_dropout,
+        )
+        bsz = token_ids.shape[0]
+        w_dtype = _compute_dtype(self.static_sem, self.token_fc.weight)
+        char_vocab_ids = self.remap_dense_ids(token_ids[:, :TOTAL_CHARS_LEN])
+        deck_v = self.remap_dense_ids(my_deck_ids) if my_deck_ids is not None else None
+        do_drop = self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0)
+        salt = self._make_drop_salt(drop_seed, char_vocab_ids.device) if do_drop else 0
+
+        if self.r0_compiler is None:
+            z_matchup = torch.zeros((bsz, self.cfg.d_model), device=token_ids.device, dtype=w_dtype)
+            z_speed = torch.zeros((bsz, R0_SPEED_DIM), device=token_ids.device, dtype=w_dtype)
+        else:
+            c_id = self._embed_ids(char_vocab_ids, w_dtype)
+            if do_drop and ppg_char_id_dropout > 0.0:
+                c_id = c_id * _hash_id_keep(char_vocab_ids, salt, ppg_char_id_dropout).to(w_dtype).unsqueeze(-1)
+            c_sem = self._lookup_sem(char_vocab_ids, sem_table, w_dtype)
+            if deck_v is not None:
+                d_id = self._embed_ids(deck_v, w_dtype)
+                if do_drop and ppg_id_dropout > 0.0:
+                    d_id = d_id * _hash_id_keep(deck_v, salt, ppg_id_dropout).to(w_dtype).unsqueeze(-1)
+                d_sem = self._lookup_sem(deck_v, sem_table, w_dtype)
+                d_pres = (deck_v > 0).to(w_dtype).unsqueeze(-1)
+            else:
+                d_id = d_sem = d_pres = None
+            rc = self.r0_compiler(
+                c_id,
+                c_sem,
+                deck_id_vec=d_id,
+                deck_sem_vec=d_sem,
+                deck_vocab_ids=deck_v,
+                deck_present=d_pres,
+                bus_prod_table=self.bus_prod,
+                bus_cons_table=self.bus_cons,
+            )
+            z_matchup, z_speed = rc.z_matchup, rc.z_speed
+        return (
+            self.r0_speed_head(z_speed).squeeze(-1).float(),
+            self.r0_first_ko_head(z_matchup).float(),
+            self.r0_duel_oracle_head(z_matchup).squeeze(-1).float(),
+        )
 
     def forward_value_and_win_heads(
         self,
@@ -1414,8 +1541,13 @@ class RetaimNetV9(nn.Module):
         ppg_id_dropout: float = 0.0,
         ppg_char_id_dropout: float = 0.0,
         apply_deck_dropout: bool = False,
-        drop_seed: int | None = None,
+        drop_seed: int | torch.Tensor | None = None,
     ) -> ForwardAllV9Out:
+        shared_salt: int | torch.Tensor | None = (
+            self._make_drop_salt(drop_seed, token_ids.device)
+            if (self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0))
+            else drop_seed
+        )
         (
             ctx,
             core,
@@ -1439,14 +1571,14 @@ class RetaimNetV9(nn.Module):
             ppg_id_dropout=ppg_id_dropout,
             ppg_char_id_dropout=ppg_char_id_dropout,
             apply_deck_dropout=apply_deck_dropout,
-            drop_seed=drop_seed,
+            drop_seed=shared_salt,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)
         lp = self.policy_from_backbone(ctx_h3, core, ptr_ctx, hb, action_mask)
         v_h = self._oracle_critic_hidden(ctx, critic_priv)
         v_h_hl = self._apply_critic_opp_hand(
-            v_h, opp_hand_ids, sem_table, ppg_id_dropout=ppg_id_dropout, drop_seed=drop_seed
+            v_h, opp_hand_ids, sem_table, ppg_id_dropout=ppg_id_dropout, drop_seed=shared_salt
         )
         v_oracle_logits = self.critic_hl(v_h_hl).float()
         oracle_win_logit = self.critic_win(v_h).squeeze(-1).float()

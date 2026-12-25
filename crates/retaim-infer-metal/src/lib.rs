@@ -456,6 +456,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn r0_fifo_pinned_eviction_never_drops_pinned_keys() {
+        use std::collections::{HashMap, HashSet, VecDeque};
+        let mut map: HashMap<u32, u32> = HashMap::new();
+        let mut order: VecDeque<u32> = VecDeque::new();
+        let cap = 256usize;
+        for k in 0..(cap as u32) {
+            weights::insert_r0_fifo_pinned(&mut map, &mut order, cap, k, k * 10, None);
+        }
+        assert_eq!(map.len(), cap);
+        let pinned: HashSet<u32> = (0..64u32).collect();
+        for k in (cap as u32)..((cap + 16) as u32) {
+            weights::insert_r0_fifo_pinned(&mut map, &mut order, cap, k, k * 10, Some(&pinned));
+        }
+        assert_eq!(map.len(), cap);
+        for pk in &pinned {
+            assert_eq!(
+                map.get(pk).copied(),
+                Some(pk * 10),
+                "pinned key {pk} was evicted!"
+            );
+        }
+        for unpinned_front in 64u32..80u32 {
+            assert!(
+                !map.contains_key(&unpinned_front),
+                "expected unpinned key {unpinned_front} to be evicted"
+            );
+        }
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn non_macos_returns_unsupported_platform() {

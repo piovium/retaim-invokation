@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,11 +13,32 @@ from pathlib import Path
 
 import torch
 
+from retaim_train import _retaim_native as native
 from retaim_train.cuda_arena import load_eval_net, measure_on_policy_1ply_markout
 from retaim_train.eval import evaluate_pool
-from retaim_train.model_v9 import RetaimNetV9, RetaimNetV9Config
+from retaim_train.model import (
+    ACTION_SPACE_SIZE,
+    ACTOR_OBS_DIM,
+    CHAR_EQUIP_SLOTS,
+    NUM_ENTITY_TOKENS,
+    PRIVILEGED_DIM,
+)
+from retaim_train.model_v9 import (
+    MY_DECK_SLOTS,
+    RetaimNetV9,
+    RetaimNetV9Config,
+    invert_radial_soft_cap,
+    radial_soft_cap,
+)
 from retaim_train.sliced_muon import build_sliced_muon_param_groups
-from retaim_train.train import TrainConfig, build_optimizers, preset_config, run_training
+from retaim_train.train import (
+    TrainConfig,
+    _compute_next_round_nrs_targets,
+    alloc_step_host_buf,
+    build_optimizers,
+    preset_config,
+    run_training,
+)
 from retaim_train.verify_parity import collect_diverse_states_v9, export_golden_v9
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +48,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import forge_v9
+import rebake_gts_ir
 
 
 class TestV9Train(unittest.TestCase):
@@ -218,6 +241,323 @@ class TestV9Train(unittest.TestCase):
         self.assertTrue(rep2["anti_cheese_active"])
         md = forge_v9.render_forge_v9_dossier(rep2, forge_v9.load_chs_names())
         self.assertIn("Forge v9", md)
+
+    def test_v9_init_from_serving_and_resume_with_explicit_wd(self) -> None:
+        raw_e = torch.randn((16, 32)) * 2.5
+        capped = radial_soft_cap(raw_e, 1.5)
+        restored = invert_radial_soft_cap(capped, 1.5)
+        self.assertTrue(torch.allclose(raw_e, restored, rtol=1e-4, atol=1e-4))
+
+        with tempfile.TemporaryDirectory(prefix="retaim_v9_init_") as td:
+            td_p = Path(td)
+            stem = str(td_p / "src")
+            base_cfg = TrainConfig(
+                preset="cpu",
+                arch="v9",
+                num_envs=8,
+                rollout_steps=8,
+                total_updates=1,
+                minibatch_size=32,
+                ppo_epochs=1,
+                ppg_every=1,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                use_block_attnres=True,
+                attnres_groups=2,
+                compile_mode="none",
+                precision="f32",
+                optimizer="sliced-soap",
+                soap_freq=20,
+                weight_decay=0.01,
+                id_emb_wd=0.08,
+                use_critic_opp_hand=True,
+                deferred_mc_value=True,
+                pfsp_pool_size=0,
+                eval_every=0,
+                save_every=1,
+                log_every=1,
+                save_path=stem,
+                decks_path=str(META_TOML),
+                seed=11,
+            )
+            run_training(base_cfg)
+
+            # Serving-only checkpoint WITHOUT sidecar or `.train_weights.safetensors` must fail closed.
+            bare_dir = td_p / "bare"
+            bare_dir.mkdir()
+            bare_ckpt = bare_dir / "model.safetensors"
+            shutil.copy2(f"{stem}.safetensors", bare_ckpt)
+            with self.assertRaises(RuntimeError):
+                run_training(
+                    TrainConfig(
+                        **{
+                            **base_cfg.__dict__,
+                            "init_from_path": str(bare_ckpt),
+                            "save_path": str(td_p / "out_bare"),
+                        }
+                    )
+                )
+
+            # Serving checkpoint + `.gts_encoder.safetensors` sidecar (no `.train_weights`) succeeds & unbakes.
+            sidecar_dir = td_p / "with_sidecar"
+            sidecar_dir.mkdir()
+            sc_ckpt = sidecar_dir / "model.safetensors"
+            shutil.copy2(f"{stem}.safetensors", sc_ckpt)
+            shutil.copy2(f"{stem}.gts_encoder.safetensors", sidecar_dir / "model.gts_encoder.safetensors")
+            run_training(
+                TrainConfig(
+                    **{
+                        **base_cfg.__dict__,
+                        "init_from_path": str(sc_ckpt),
+                        "save_path": str(td_p / "out_sc"),
+                    }
+                )
+            )
+            self.assertTrue((td_p / "out_sc.safetensors").exists())
+
+            # `--resume` with explicit matching `weight_decay` must NOT trip on `id_emb_wd` group.
+            run_training(
+                TrainConfig(
+                    **{
+                        **base_cfg.__dict__,
+                        "resume_path": stem,
+                        "explicit_weight_decay": True,
+                        "weight_decay": 0.01,
+                        "save_path": stem,
+                    }
+                )
+            )
+            # `--resume` with explicit mismatched `id_emb_wd` fails closed without override flag.
+            with self.assertRaises(ValueError):
+                run_training(
+                    TrainConfig(
+                        **{
+                            **base_cfg.__dict__,
+                            "resume_path": stem,
+                            "explicit_id_emb_wd": True,
+                            "id_emb_wd": 0.15,
+                            "save_path": stem,
+                        }
+                    )
+                )
+            # With `--allow-resume-override`, mismatched `id_emb_wd` succeeds.
+            run_training(
+                TrainConfig(
+                    **{
+                        **base_cfg.__dict__,
+                        "resume_path": stem,
+                        "explicit_id_emb_wd": True,
+                        "id_emb_wd": 0.15,
+                        "allow_resume_override": True,
+                        "save_path": stem,
+                    }
+                )
+            )
+
+    def test_v9_next_round_nrs_targets_and_ppg_compile_zero_breaks(self) -> None:
+        # Phase nibble sits at bits 24..27; PHASE_ACTION == 3.
+        cur_nrs = torch.tensor(
+            [
+                [0x03_000011, 0x03_000077],
+                [0x03_000022, 0x03_000088],
+                [0x04_000033, 0x03_000099],
+                [0x02_000044, 0x03_0000AA],
+                [0x03_000055, 0x03_0000BB],
+                [0x03_000066, 0x03_0000CC],
+            ],
+            dtype=torch.uint32,
+        )
+        cur_round = torch.tensor(
+            [
+                [1, 1],
+                [1, 1],
+                [1, 2],
+                [2, 1],
+                [2, 2],
+                [2, 2],
+            ],
+            dtype=torch.uint16,
+        )
+        dones = torch.tensor(
+            [
+                [0, 0],
+                [0, 1],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+            ],
+            dtype=torch.uint8,
+        )
+        tgt = _compute_next_round_nrs_targets(cur_nrs, cur_round, dones)
+        # Env 0: round 1 steps predict earliest round-2 Action-Start (0x03_000055); round 2 -> 0.
+        self.assertEqual(
+            tgt[:, 0].tolist(),
+            [0x03_000055, 0x03_000055, 0x03_000055, 0, 0, 0],
+        )
+        # Env 1: done boundary at t=1 isolates episodes; round 1 new ep at t=3 predicts 0x03_0000BB.
+        self.assertEqual(tgt[:, 1].tolist(), [0, 0, 0, 0x03_0000BB, 0, 0])
+
+        cfg = RetaimNetV9Config.v9_fast_val(d_model=64, n_heads=4, n_layers=2)
+        net = RetaimNetV9(cfg).train()
+        bsz = 4
+        obs = torch.randn((bsz, ACTOR_OBS_DIM))
+        tok = torch.zeros((bsz, NUM_ENTITY_TOKENS), dtype=torch.int32)
+        eq = torch.zeros((bsz, CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        priv = torch.zeros((bsz, PRIVILEGED_DIM))
+        mask = torch.ones((bsz, ACTION_SPACE_SIZE))
+        md = torch.zeros((bsz, MY_DECK_SLOTS), dtype=torch.int32)
+        oh = torch.zeros((bsz, 10), dtype=torch.int32)
+        seed_t = torch.tensor(12345, dtype=torch.int64)
+        out1 = net.forward_all(
+            obs,
+            tok,
+            eq,
+            priv,
+            mask,
+            my_deck_ids=md,
+            opp_hand_ids=oh,
+            use_live_encoder=True,
+            ppg_id_dropout=0.25,
+            ppg_char_id_dropout=0.15,
+            ir_slot_dropout=0.0,
+            drop_seed=seed_t,
+        )
+        out2 = net.forward_all(
+            obs,
+            tok,
+            eq,
+            priv,
+            mask,
+            my_deck_ids=md,
+            opp_hand_ids=oh,
+            use_live_encoder=True,
+            ppg_id_dropout=0.25,
+            ppg_char_id_dropout=0.15,
+            ir_slot_dropout=0.0,
+            drop_seed=seed_t,
+        )
+        self.assertTrue(torch.allclose(out1.oracle_win_logit, out2.oracle_win_logit))
+        self.assertTrue(torch.allclose(out1.oracle_win_iaac_logit, out2.oracle_win_iaac_logit))
+
+        torch._dynamo.reset()
+        explanation = torch._dynamo.explain(net.forward_all)(
+            obs,
+            tok,
+            eq,
+            priv,
+            mask,
+            my_deck_ids=md,
+            opp_hand_ids=oh,
+            use_live_encoder=True,
+            ppg_id_dropout=0.25,
+            ppg_char_id_dropout=0.15,
+            ir_slot_dropout=0.10,
+            drop_seed=seed_t,
+        )
+        self.assertEqual(explanation.graph_break_count, 0, f"Unexpected Dynamo graph breaks: {explanation}")
+
+    def test_rebake_loads_real_sparse_static_sem_bin(self) -> None:
+        bin_path = REPO_ROOT / "crates" / "retaim-core" / "src" / "v2" / "generated" / "static_sem.bin"
+        self.assertTrue(bin_path.exists())
+        got = rebake_gts_ir._load_static_sem(bin_path)
+        ref = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+            rebake_gts_ir.VOCAB_SIZE, rebake_gts_ir.STATIC_SEM_DIM
+        )
+        self.assertEqual(tuple(got.shape), tuple(ref.shape))
+        self.assertEqual((got - ref).abs().max().item(), 0.0)
+
+    def test_forge_v9_generates_mutations_with_large_seed_pool_and_draw_credit(self) -> None:
+        m_wr, s0_wr, s1_wr, mr = forge_v9._summarize_eval(
+            {
+                "a_wins": 1,
+                "b_wins": 1,
+                "draws": 2,
+                "a_s0_wins": 1,
+                "a_s1_wins": 0,
+                "pair_scores_a": [0.75, 0.25],
+                "mean_round": 4.0,
+                "game_winners": [0, 255, 255, 1],
+            }
+        )
+        self.assertAlmostEqual(m_wr, 0.5)
+        self.assertAlmostEqual(s0_wr, 0.75)
+        self.assertAlmostEqual(s1_wr, 0.25)
+        self.assertAlmostEqual(mr, 4.0)
+
+        decks = forge_v9.load_decks(META_TOML)[:20]
+        self.assertGreaterEqual(len(decks), 20)
+        opps = [str(d["share_code"]) for d in decks[:4]]
+        net = RetaimNetV9(RetaimNetV9Config.v9_fast_val(d_model=64, n_heads=4, n_layers=2)).eval()
+        ev = forge_v9.BlindDeckEvaluator(net, torch.device("cpu"), num_workers=2)
+        rep = forge_v9.run_forge_v9(
+            ev,
+            decks,
+            opps,
+            num_candidates=8,
+            stage1_pairs=1,
+            stage1_sims=1,
+            stage2_top=8,
+            stage2_pairs=1,
+            stage2_sims=1,
+            num_worlds=1,
+            max_lethal_depth=2,
+            seed=7,
+        )
+        self.assertEqual(len(rep["stage2_results"]), 8)
+        self.assertTrue(any(int(c["swap_k"]) == 0 for c in rep["stage2_results"]))
+        self.assertTrue(any(int(c["swap_k"]) > 0 for c in rep["stage2_results"]))
+
+    def test_v9_lethal_capture_skips_pfsp_and_expand_topk_populates_my_deck(self) -> None:
+        n_envs = 4
+        k = 2
+        env = native.PyBatchEnv(n_envs, 77, 0.0, str(META_TOML), 0.0, 0.0, None, 0.0, 1.0)
+        env.enable_lethal_capture(16)
+        buf, ptrs = alloc_step_host_buf(n_envs, is_bf16=False, pin=False)
+        env.encode_all_into_ptrs(ptrs)
+        acts = torch.zeros((n_envs,), dtype=torch.int32)
+        for i in range(n_envs):
+            legal = torch.nonzero(buf["mask"][i] > 0.5, as_tuple=False).squeeze(-1)
+            acts[i] = legal[0].to(torch.int32)
+        pfsp_am = torch.full((n_envs,), -1, dtype=torch.int32)
+        env.step_range_into_ptrs_with_argmax(
+            0, n_envs, acts.data_ptr(), False, ptrs, pfsp_am.data_ptr(), False
+        )
+        lm_cap = 16
+        lm_obs = torch.zeros((lm_cap, ACTOR_OBS_DIM), dtype=torch.float32)
+        lm_tok = torch.zeros((lm_cap, NUM_ENTITY_TOKENS), dtype=torch.int32)
+        lm_eq = torch.zeros((lm_cap, CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        lm_mask = torch.zeros((lm_cap, ACTION_SPACE_SIZE), dtype=torch.float32)
+        lm_tgt = torch.zeros((lm_cap,), dtype=torch.int32)
+        lm_md = torch.zeros((lm_cap, MY_DECK_SLOTS), dtype=torch.int32)
+        stats = env.mine_lethal_into_ptrs(
+            lm_cap,
+            lm_obs.data_ptr(),
+            lm_tok.data_ptr(),
+            lm_eq.data_ptr(),
+            lm_mask.data_ptr(),
+            lm_tgt.data_ptr(),
+            lm_md.data_ptr(),
+            5,
+            128,
+            2,
+        )
+        self.assertEqual(stats["candidates_seen"], 0)
+        self.assertEqual(stats["written"], 0)
+
+        env.encode_all_into_ptrs(ptrs)
+        actions_k = torch.full((2, k), -1, dtype=torch.int64)
+        for r in range(2):
+            legal = torch.nonzero(buf["mask"][r] > 0.5, as_tuple=False).squeeze(-1)
+            actions_k[r, 0] = legal[0].to(torch.int64)
+        c_buf, c_ptrs = alloc_step_host_buf(2 * k, is_bf16=False, pin=False)
+        c_buf["my_deck"].fill_(-999)
+        env.expand_topk_into_ptrs(2, k, actions_k.data_ptr(), c_ptrs, 0)
+        dones = c_buf["dones"]
+        for idx in range(2 * k):
+            if int(dones[idx].item()) == 0:
+                self.assertTrue(bool((c_buf["my_deck"][idx] >= 0).all()))
 
 
 if __name__ == "__main__":

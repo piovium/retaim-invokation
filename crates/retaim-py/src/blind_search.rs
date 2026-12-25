@@ -22,7 +22,7 @@ use retaim_core::deck_pool::{
 };
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
-    encode_observation_f32_mask_with_bits,
+    encode_my_deck_ids, encode_observation_f32_mask_with_bits,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::share_code::decode_share_code;
@@ -231,6 +231,7 @@ struct AnchorReq {
     obs: Box<[f32; ACTOR_OBS_DIM]>,
     tok: Box<[i32; NUM_ENTITY_TOKENS]>,
     eq: Box<[i32; CHAR_EQUIP_SLOTS]>,
+    my_deck: Box<[i32; MY_DECK_SLOTS]>,
     mask: Box<[f32; ACTION_SPACE_SIZE]>,
     resp: Arc<ResponseSlot<i32>>,
 }
@@ -415,7 +416,14 @@ impl BatchEvalBroker {
         resp.wait()
     }
 
-    fn submit_anchor(&self, obs: &[f32], tok: &[i32], eq: &[i32], mask: &[f32]) -> Option<i32> {
+    fn submit_anchor(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: &[i32; MY_DECK_SLOTS],
+        mask: &[f32],
+    ) -> Option<i32> {
         let resp = ResponseSlot::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -434,6 +442,7 @@ impl BatchEvalBroker {
                 obs: o,
                 tok: t,
                 eq: e,
+                my_deck: Box::new(*my_deck),
                 mask: m,
                 resp: Arc::clone(&resp),
             });
@@ -1279,8 +1288,10 @@ impl PyBatchBlindSearch {
                             res.was_anchor = true;
                             res.v_mix = 0.0;
                             res.policy_valid = 0.0;
-                            let Some(a_raw) =
-                                broker_ref.submit_anchor(&res.obs, &res.tok, &res.eq, &res.mask)
+                            let mut md_buf = [0i32; MY_DECK_SLOTS];
+                            encode_my_deck_ids(&env.game, &mut md_buf);
+                            let Some(a_raw) = broker_ref
+                                .submit_anchor(&res.obs, &res.tok, &res.eq, &md_buf, &res.mask)
                             else {
                                 break;
                             };
@@ -1514,6 +1525,10 @@ impl PyBatchBlindSearch {
                                 .copy_from_slice(&*req.eq);
                             in_mask[j * ACTION_SPACE_SIZE..(j + 1) * ACTION_SPACE_SIZE]
                                 .copy_from_slice(&*req.mask);
+                            if let Some(md_buf) = in_my_deck.as_deref_mut() {
+                                md_buf[j * MY_DECK_SLOTS..(j + 1) * MY_DECK_SLOTS]
+                                    .copy_from_slice(&*req.my_deck);
+                            }
                         }
                         if let Err(err) = eval_anchor_fn.call1((bsz,)) {
                             callback_err = Some(err);

@@ -355,7 +355,11 @@ class GtsIrNet(nn.Module):
         ir_slot_dropout: float = 0.0,
         return_hidden: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        dtype = self.w_out.weight.dtype
+        dtype = (
+            torch.get_autocast_dtype("cuda")
+            if (static_sem.is_cuda and torch.is_autocast_enabled("cuda"))
+            else self.w_out.weight.dtype
+        )
         v = self.v_act
         active = self.ir_row_active.to(dtype=dtype).unsqueeze(-1)  # [V, 1]
 

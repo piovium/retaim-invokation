@@ -37,7 +37,9 @@ use crate::model_v6::{
     TOKEN_IN_PADDED_DIM, TOTAL_CHARS_LEN, concat_buffers, layer_schedule, pad_f16_rows,
     take_tensor, take_tensor_any_rows,
 };
-use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType};
+use crate::weights::{
+    CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType, insert_r0_fifo_pinned,
+};
 
 const MAX_R0_CACHE_ENTRIES: usize = 256;
 
@@ -253,7 +255,7 @@ fn required_arena_bytes_v7(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * CORE_TOKENS * ff_inter * 2)
         + align(b * CORE_TOKENS * d_ff * 2)
         + align(b * 3 * d * 2)
-        + align(b * d * 2) * 4
+        + align(b * d * 2) * 5
         + align(b * (d + PRIVILEGED_DIM) * 2)
         + align(b * 2 * d * 2)
         + align(b * MY_HANDS_LEN * PTR_DIM * 2)
@@ -824,21 +826,20 @@ impl MetalRetaimV7 {
         Some(key0)
     }
 
-    fn insert_r0_cache(&mut self, key: [u16; TOTAL_CHARS_LEN], entry: CachedR0Entry) {
-        if let std::collections::hash_map::Entry::Occupied(mut occupied) = self.r0_cache.entry(key)
-        {
-            occupied.insert(entry);
-            return;
-        }
-        while self.r0_cache.len() >= MAX_R0_CACHE_ENTRIES {
-            if let Some(old_key) = self.r0_cache_order.pop_front() {
-                self.r0_cache.remove(&old_key);
-            } else {
-                break;
-            }
-        }
-        self.r0_cache.insert(key, entry);
-        self.r0_cache_order.push_back(key);
+    fn insert_r0_cache_pinned(
+        &mut self,
+        key: [u16; TOTAL_CHARS_LEN],
+        entry: CachedR0Entry,
+        pinned: Option<&std::collections::HashSet<[u16; TOTAL_CHARS_LEN]>>,
+    ) {
+        insert_r0_fifo_pinned(
+            &mut self.r0_cache,
+            &mut self.r0_cache_order,
+            MAX_R0_CACHE_ENTRIES,
+            key,
+            entry,
+            pinned,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1097,6 +1098,7 @@ impl MetalRetaimV7 {
     fn populate_r0_cache_for_keys(
         &mut self,
         missing: &[([u16; TOTAL_CHARS_LEN], [i32; TOTAL_CHARS_LEN])],
+        pinned: &std::collections::HashSet<[u16; TOTAL_CHARS_LEN]>,
     ) -> Result<(), MetalError> {
         if missing.is_empty() || self.weights.r0_hypernet.is_none() {
             return Ok(());
@@ -1212,7 +1214,7 @@ impl MetalRetaimV7 {
                 }
             }
             for (key, entry) in entries {
-                self.insert_r0_cache(key, entry);
+                self.insert_r0_cache_pinned(key, entry, Some(pinned));
             }
         }
         Ok(())
@@ -1462,7 +1464,9 @@ impl MetalRetaimV7 {
                         row_keys.push(key);
                     }
                     if !missing.is_empty() {
-                        self.populate_r0_cache_for_keys(&missing)?;
+                        let pinned: std::collections::HashSet<[u16; TOTAL_CHARS_LEN]> =
+                            row_keys.iter().copied().collect();
+                        self.populate_r0_cache_for_keys(&missing, &pinned)?;
                     }
                     R0ExecPlan::GatheredCache(row_keys)
                 }
@@ -1531,6 +1535,7 @@ impl MetalRetaimV7 {
             h3_tmp,
             head_tmp1,
             head_tmp2,
+            ctx_h3_alt,
             critic_in,
             q_card,
             k_banks,
@@ -1715,6 +1720,7 @@ impl MetalRetaimV7 {
             let h3_tmp = arena.alloc_f16(bsz * 2 * d)?;
             let head_tmp1 = arena.alloc_f16(bsz * d)?;
             let head_tmp2 = arena.alloc_f16(bsz * d)?;
+            let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
             let critic_in = arena.alloc_f16(bsz * (d + PRIVILEGED_DIM))?;
 
             let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
@@ -1781,6 +1787,7 @@ impl MetalRetaimV7 {
                 h3_tmp,
                 head_tmp1,
                 head_tmp2,
+                ctx_h3_alt,
                 critic_in,
                 q_card,
                 k_banks,
@@ -2592,7 +2599,7 @@ impl MetalRetaimV7 {
                     let dst = if bi == 0 {
                         ctx_b
                     } else if cur_h == ctx_b {
-                        head_tmp2
+                        ctx_h3_alt
                     } else {
                         ctx_b
                     };
@@ -2849,7 +2856,7 @@ impl MetalRetaimV7 {
 
         // 4. Commit newly compiled matchup entry to R0 cache after GPU completion.
         if let R0ExecPlan::CacheMiss { key, entry } = r0_plan {
-            self.insert_r0_cache(key, entry);
+            self.insert_r0_cache_pinned(key, entry, None);
         }
 
         Ok(MetalForwardResult {

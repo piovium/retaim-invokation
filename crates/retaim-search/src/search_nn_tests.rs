@@ -5599,3 +5599,20 @@ fn p0_1b_init_actives_samples_from_opp_view_policy_and_separates_seat0_leads() {
         "Seat-0 InitActives must partition distinct revealed opponent leads into separate depth-1 nodes"
     );
 }
+
+#[test]
+fn hash_mix_my_deck_distinguishes_identical_boards_with_different_decks() {
+    let obs = [0.25f32; ACTOR_OBS_DIM];
+    let toks = [1i32; NUM_ENTITY_TOKENS];
+    let eqs = [0i32; CHAR_EQUIP_SLOTS];
+    let base = hash_public_obs(&obs, &toks, &eqs, 0x5a);
+    let mut md_a = [332004i32; MY_DECK_SLOTS];
+    let mut md_b = [332004i32; MY_DECK_SLOTS];
+    md_a[0] = 311101;
+    md_b[0] = 311202;
+    assert_ne!(
+        hash_mix_my_deck(base, &md_a),
+        hash_mix_my_deck(base, &md_b),
+        "identical public board with distinct my_deck_ids must not collide in eval cache"
+    );
+}

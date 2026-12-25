@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import struct
 import time
 from pathlib import Path
 from typing import Any
@@ -39,17 +40,28 @@ def _load_static_sem(static_sem_bin_path: str | Path | None) -> torch.Tensor:
             VOCAB_SIZE, STATIC_SEM_DIM
         )
     raw = Path(static_sem_bin_path).read_bytes()
-    expected = VOCAB_SIZE * STATIC_SEM_DIM * 4
-    if len(raw) != expected:
-        raise ValueError(
-            f"static_sem.bin byte length mismatch: got {len(raw)} expected {expected}"
+    dense_bytes = VOCAB_SIZE * STATIC_SEM_DIM * 4
+    if len(raw) == dense_bytes:
+        return (
+            torch.frombuffer(bytearray(raw), dtype=torch.float32)
+            .view(VOCAB_SIZE, STATIC_SEM_DIM)
+            .clone()
+            .contiguous()
         )
-    return (
-        torch.frombuffer(bytearray(raw), dtype=torch.float32)
-        .view(VOCAB_SIZE, STATIC_SEM_DIM)
-        .clone()
-        .contiguous()
-    )
+    rec_bytes = 2 + STATIC_SEM_DIM * 4
+    if len(raw) == 0 or len(raw) % rec_bytes != 0:
+        raise ValueError(
+            f"static_sem.bin byte length mismatch: got {len(raw)} "
+            f"(expected dense {dense_bytes} or multiple of sparse record {rec_bytes})"
+        )
+    out = torch.zeros((VOCAB_SIZE, STATIC_SEM_DIM), dtype=torch.float32)
+    fmt = f"<H{STATIC_SEM_DIM}f"
+    for off in range(0, len(raw), rec_bytes):
+        vals = struct.unpack_from(fmt, raw, off)
+        vid = vals[0]
+        if vid < VOCAB_SIZE:
+            out[vid] = torch.tensor(vals[1:], dtype=torch.float32)
+    return out
 
 
 def rebake_checkpoint(

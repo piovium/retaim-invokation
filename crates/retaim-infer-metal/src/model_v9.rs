@@ -45,7 +45,9 @@ use crate::model_v6::{
     take_tensor, take_tensor_any_rows,
 };
 use crate::model_v7::{hcat_f16_cols, split_f16_cols};
-use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType};
+use crate::weights::{
+    CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType, insert_r0_fifo_pinned,
+};
 
 pub const R0_SPEED_DIM: usize = 64;
 pub const R0_DECK_BUS_DIM: usize = 64;
@@ -339,7 +341,7 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * CORE_TOKENS * ff_inter * 2)
         + align(b * CORE_TOKENS * d_ff * 2)
         + align(b * 3 * d * 2)
-        + align(b * d * 2) * 4
+        + align(b * d * 2) * 5
         + align(b * (d + PRIVILEGED_DIM) * 2)
         + align(b * 2 * d * 2)
         + align(b * MY_HANDS_LEN * PTR_DIM * 2)
@@ -359,7 +361,7 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * TOTAL_CHARS_LEN * r0_h * 2)
         + align(b * TOTAL_CHARS_LEN * 4 * r0_d * 2)
         + align(b * TOTAL_CHARS_LEN * 2 * r0_d * 2)
-        + align(b * 2 * r0_d * 2)
+        + align(b * (2 * r0_d).max(d) * 2)
         + align(b * TOTAL_CHARS_LEN * d * 2)
         + align(b * d * 2) * 3 // z_chars_matchup, z_matchup, z_deck
         + align(b * R0_SPEED_DIM * 2)
@@ -1116,21 +1118,20 @@ impl MetalRetaimV9 {
         Some(key0)
     }
 
-    fn insert_r0_cache(&mut self, key: R0V9CacheKey, entry: CachedR0V9Entry) {
-        if let std::collections::hash_map::Entry::Occupied(mut occupied) = self.r0_cache.entry(key)
-        {
-            occupied.insert(entry);
-            return;
-        }
-        while self.r0_cache.len() >= MAX_R0_V9_CACHE_ENTRIES {
-            if let Some(old_key) = self.r0_cache_order.pop_front() {
-                self.r0_cache.remove(&old_key);
-            } else {
-                break;
-            }
-        }
-        self.r0_cache.insert(key, entry);
-        self.r0_cache_order.push_back(key);
+    fn insert_r0_cache_pinned(
+        &mut self,
+        key: R0V9CacheKey,
+        entry: CachedR0V9Entry,
+        pinned: Option<&HashSet<R0V9CacheKey>>,
+    ) {
+        insert_r0_fifo_pinned(
+            &mut self.r0_cache,
+            &mut self.r0_cache_order,
+            MAX_R0_V9_CACHE_ENTRIES,
+            key,
+            entry,
+            pinned,
+        );
     }
 
     fn alloc_r0_scratch(
@@ -1155,7 +1156,7 @@ impl MetalRetaimV9 {
             r0_attn: arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * r0_d)?,
             r0_ff1: arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * 4 * r0_d)?,
             r0_ff2: arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * 2 * r0_d)?,
-            r0_pooled: arena.alloc_f16(r0_b * 2 * r0_d)?,
+            r0_pooled: arena.alloc_f16(r0_b * (2 * r0_d).max(d))?,
             r0_zc_arena: alloc_outputs
                 .then(|| arena.alloc_f16(r0_b * TOTAL_CHARS_LEN * d))
                 .transpose()?,
@@ -1651,6 +1652,7 @@ impl MetalRetaimV9 {
     fn populate_r0_cache_for_keys(
         &mut self,
         missing: &[(R0V9CacheKey, [i32; TOTAL_CHARS_LEN], [i32; MY_DECK_SLOTS])],
+        pinned: &HashSet<R0V9CacheKey>,
     ) -> Result<(), MetalError> {
         if missing.is_empty() || self.weights.r0_compiler.is_none() {
             return Ok(());
@@ -1745,7 +1747,7 @@ impl MetalRetaimV9 {
                 }
             }
             for (key, entry) in entries {
-                self.insert_r0_cache(key, entry);
+                self.insert_r0_cache_pinned(key, entry, Some(pinned));
             }
         }
         Ok(())
@@ -2020,7 +2022,8 @@ impl MetalRetaimV9 {
                         row_keys.push(key);
                     }
                     if !missing.is_empty() {
-                        self.populate_r0_cache_for_keys(&missing)?;
+                        let pinned: HashSet<R0V9CacheKey> = row_keys.iter().copied().collect();
+                        self.populate_r0_cache_for_keys(&missing, &pinned)?;
                     }
                     R0ExecPlan::GatheredCache(row_keys)
                 }
@@ -2084,6 +2087,7 @@ impl MetalRetaimV9 {
             h3_tmp,
             head_tmp1,
             head_tmp2,
+            ctx_h3_alt,
             critic_in,
             q_card,
             k_banks,
@@ -2222,6 +2226,7 @@ impl MetalRetaimV9 {
             let h3_tmp = arena.alloc_f16(bsz * 2 * d)?;
             let head_tmp1 = arena.alloc_f16(bsz * d)?;
             let head_tmp2 = arena.alloc_f16(bsz * d)?;
+            let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
             let critic_in = arena.alloc_f16(bsz * (d + PRIVILEGED_DIM))?;
 
             let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
@@ -2284,6 +2289,7 @@ impl MetalRetaimV9 {
                 h3_tmp,
                 head_tmp1,
                 head_tmp2,
+                ctx_h3_alt,
                 critic_in,
                 q_card,
                 k_banks,
@@ -3127,7 +3133,7 @@ impl MetalRetaimV9 {
                     let dst = if bi == 0 {
                         ctx_b
                     } else if cur_h == ctx_b {
-                        head_tmp2
+                        ctx_h3_alt
                     } else {
                         ctx_b
                     };
@@ -3373,7 +3379,7 @@ impl MetalRetaimV9 {
         };
 
         if let R0ExecPlan::CacheMiss { key, entry } = r0_plan {
-            self.insert_r0_cache(key, entry);
+            self.insert_r0_cache_pinned(key, entry, None);
         }
 
         Ok(MetalForwardResult {

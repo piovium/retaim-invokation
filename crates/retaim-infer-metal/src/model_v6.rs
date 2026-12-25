@@ -275,7 +275,7 @@ fn required_arena_bytes(meta: &CheckpointMetadata, max_batch: usize) -> usize {
         + align(b * CORE_TOKENS * ff_inter * 2) // ff_buf1
         + align(b * CORE_TOKENS * d_ff * 2) // ff_buf2
         + align(b * 3 * d * 2) // ctx_in
-        + align(b * d * 2) * 4 // ctx_a, ctx_b, head_tmp1, head_tmp2
+        + align(b * d * 2) * 5 // ctx_a, ctx_b, ctx_h3_alt, head_tmp1, head_tmp2
         + align(b * (d + PRIVILEGED_DIM) * 2) // critic_in
         + align(b * 2 * d * 2) // h3_tmp
         + align(b * MY_HANDS_LEN * PTR_DIM * 2) // q_card
@@ -808,6 +808,7 @@ impl MetalRetaimV6 {
             h3_tmp,
             head_tmp1,
             head_tmp2,
+            ctx_h3_alt,
             critic_in,
             q_card,
             k_banks,
@@ -874,6 +875,7 @@ impl MetalRetaimV6 {
             let h3_tmp = arena.alloc_f16(bsz * 2 * d)?;
             let head_tmp1 = arena.alloc_f16(bsz * d)?;
             let head_tmp2 = arena.alloc_f16(bsz * d)?;
+            let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
             let critic_in = arena.alloc_f16(bsz * (d + PRIVILEGED_DIM))?;
 
             let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
@@ -931,6 +933,7 @@ impl MetalRetaimV6 {
                 h3_tmp,
                 head_tmp1,
                 head_tmp2,
+                ctx_h3_alt,
                 critic_in,
                 q_card,
                 k_banks,
@@ -1437,7 +1440,7 @@ impl MetalRetaimV6 {
                     let dst = if bi == 0 {
                         ctx_b
                     } else if cur_h == ctx_b {
-                        head_tmp2
+                        ctx_h3_alt
                     } else {
                         ctx_b
                     };
@@ -1457,7 +1460,7 @@ impl MetalRetaimV6 {
                         },
                     )?;
                     cur_h = dst;
-                    nxt_h = if dst == ctx_b { head_tmp2 } else { ctx_b };
+                    nxt_h = if dst == ctx_b { ctx_h3_alt } else { ctx_b };
                 }
                 let _ = nxt_h;
                 ctx_h3_slice = cur_h;

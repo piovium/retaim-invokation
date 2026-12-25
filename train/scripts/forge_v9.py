@@ -194,7 +194,7 @@ class BlindDeckEvaluator:
         self.bufs, self.ptrs = _alloc_search_io(max_batch)
 
     def _make_callbacks(self, model: EvalNet):
-        is_v9 = isinstance(model, RetaimNetV9)
+        is_v9 = isinstance(getattr(model, "_orig_mod", model), RetaimNetV9)
 
         def _eval_root(bsz: int) -> None:
             obs = self.bufs["in_obs"][:bsz].to(self.device)
@@ -339,9 +339,16 @@ def mutate_package_strict(
 def _summarize_eval(res: dict[str, Any]) -> tuple[float, float, float, float]:
     total = max(1, int(res["a_wins"]) + int(res["b_wins"]) + int(res["draws"]))
     main_wr = (float(res["a_wins"]) + 0.5 * float(res["draws"])) / float(total)
-    n_pairs = max(1, len(res["pair_scores_a"]))
-    s0_wr = float(res["a_s0_wins"]) / float(n_pairs)
-    s1_wr = float(res["a_s1_wins"]) / float(n_pairs)
+    winners = res.get("game_winners")
+    if winners is not None and len(winners) >= 2:
+        s0_games = list(winners[0::2])
+        s1_games = list(winners[1::2])
+        s0_wr = sum(1.0 if w == 0 else (0.0 if w == 1 else 0.5) for w in s0_games) / max(1, len(s0_games))
+        s1_wr = sum(1.0 if w == 0 else (0.0 if w == 1 else 0.5) for w in s1_games) / max(1, len(s1_games))
+    else:
+        n_pairs = max(1, len(res["pair_scores_a"]))
+        s0_wr = float(res["a_s0_wins"]) / float(n_pairs)
+        s1_wr = float(res["a_s1_wins"]) / float(n_pairs)
     mean_r = float(res["mean_round"])
     return main_wr, s0_wr, s1_wr, mean_r
 
@@ -383,9 +390,30 @@ def run_forge_v9(
     trio_counts: Counter[tuple[int, int, int]] = Counter()
     seen_codes: set[str] = set()
 
-    # Keep seeds plus 2/4/6/8-slot package mutations
-    for name, chars_l, cards_l, code in parsed_seeds:
-        if len(candidates) >= num_candidates:
+    # Reserve up to half the candidate budget for unmutated seeds (distinct trios first) so
+    # `mutate_package_strict` always explores 2/4/6/8-slot swaps even with large seed pools.
+    seed_quota = (
+        min(len(parsed_seeds), max(1, num_candidates // 2))
+        if num_candidates >= 2
+        else 1
+    )
+    deferred_seeds: list[tuple[str, list[int], list[int], str]] = []
+    for rec in parsed_seeds:
+        if len(candidates) >= seed_quota:
+            break
+        name, chars_l, cards_l, code = rec
+        trio_key = tuple(sorted(chars_l))
+        assert len(trio_key) == 3
+        if code in seen_codes:
+            continue
+        if trio_counts[trio_key] > 0:
+            deferred_seeds.append(rec)
+            continue
+        seen_codes.add(code)
+        trio_counts[trio_key] += 1
+        candidates.append({"name": name, "chars": chars_l, "cards": cards_l, "share_code": code, "swap_k": 0})
+    for name, chars_l, cards_l, code in deferred_seeds:
+        if len(candidates) >= seed_quota:
             break
         trio_key = tuple(sorted(chars_l))
         assert len(trio_key) == 3

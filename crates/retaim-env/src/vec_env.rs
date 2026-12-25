@@ -910,6 +910,8 @@ pub struct RustBatchEnv {
     v9_curriculum: Option<V9CurriculumConfig>,
     lethal_capture_cap: usize,
     lethal_ring: Vec<LethalCandidate>,
+    lethal_seen_total: u64,
+    lethal_rng: MinStdRng,
 }
 
 impl RustBatchEnv {
@@ -964,6 +966,8 @@ impl RustBatchEnv {
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
+            lethal_seen_total: 0,
+            lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
         }
     }
 
@@ -1018,6 +1022,8 @@ impl RustBatchEnv {
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
+            lethal_seen_total: 0,
+            lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
         }
     }
 
@@ -1086,6 +1092,8 @@ impl RustBatchEnv {
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
+            lethal_seen_total: 0,
+            lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
         }
     }
 
@@ -1130,11 +1138,13 @@ impl RustBatchEnv {
         self.lethal_capture_cap = cap;
         if cap == 0 {
             self.lethal_ring.clear();
+            self.lethal_seen_total = 0;
         }
     }
 
     /// Drain all captured lethal-mining candidates since the previous call.
     pub fn take_lethal_candidates(&mut self) -> Vec<LethalCandidate> {
+        self.lethal_seen_total = 0;
         std::mem::take(&mut self.lethal_ring)
     }
 
@@ -1403,10 +1413,12 @@ impl RustBatchEnv {
         if let Some(am) = model_argmax {
             assert_eq!(am.len(), range.len());
         }
-        if self.lethal_capture_cap > 0 && self.lethal_ring.len() < self.lethal_capture_cap {
+        if self.lethal_capture_cap > 0 {
             for (i, slot) in self.envs[range.clone()].iter().enumerate() {
-                if self.lethal_ring.len() >= self.lethal_capture_cap {
-                    break;
+                // Skip frozen PFSP opponent turns (`am < 0`) so BC targets strictly reflect learner misses.
+                let am = model_argmax.map_or(actions[i] as i32, |s| s[i]);
+                if am < 0 {
+                    continue;
                 }
                 if !matches!(slot.game.state.waiting, WaitingV2::Action { .. })
                     || slot.legal_bits.count_ones() < 2
@@ -1425,12 +1437,20 @@ impl RustBatchEnv {
                     }
                 }
                 if opp_alive == 1 || opp_total_hp <= 14 {
-                    let am = model_argmax.map_or(actions[i] as i32, |s| s[i]);
-                    self.lethal_ring.push(LethalCandidate {
+                    self.lethal_seen_total = self.lethal_seen_total.saturating_add(1);
+                    let cand = LethalCandidate {
                         game: Box::new(slot.game),
                         legal_bits: slot.legal_bits,
                         model_argmax: am,
-                    });
+                    };
+                    if self.lethal_ring.len() < self.lethal_capture_cap {
+                        self.lethal_ring.push(cand);
+                    } else {
+                        let j = (self.lethal_rng.next_u32() as u64) % self.lethal_seen_total;
+                        if (j as usize) < self.lethal_capture_cap {
+                            self.lethal_ring[j as usize] = cand;
+                        }
+                    }
                 }
             }
         }
@@ -2234,9 +2254,7 @@ impl RustBatchEnv {
         if let Some(oh) = out.opp_hand_ids.as_deref_mut() {
             oh.fill(0);
         }
-        if let Some(md) = out.my_deck_ids.as_deref_mut() {
-            md.fill(0);
-        }
+        let mut scratch_md = vec![0i32; actions1_i64.len() * MY_DECK_SLOTS];
         if let Some(nrs) = out.cur_nrs_packed.as_deref_mut() {
             nrs.fill(0);
         }
@@ -2273,6 +2291,7 @@ impl RustBatchEnv {
                     .zip(out.cur_char_alive_bits.par_iter_mut())
                     .zip(out.finished_hp_diff_p0.par_iter_mut())
                     .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .zip(scratch_md.par_chunks_exact_mut(MY_DECK_SLOTS))
                     .for_each(
                         |(
                             (
@@ -2291,40 +2310,43 @@ impl RustBatchEnv {
                                                                                 (
                                                                                     (
                                                                                         (
-                                                                                            idx,
-                                                                                            &a1_raw,
+                                                                                            (
+                                                                                                idx,
+                                                                                                &a1_raw,
+                                                                                            ),
+                                                                                            a_out,
                                                                                         ),
-                                                                                        a_out,
+                                                                                        t_out,
                                                                                     ),
-                                                                                    t_out,
+                                                                                    eq_out,
                                                                                 ),
-                                                                                eq_out,
+                                                                                c_out,
                                                                             ),
-                                                                            c_out,
+                                                                            m_out,
                                                                         ),
-                                                                        m_out,
+                                                                        n_act,
                                                                     ),
-                                                                    n_act,
+                                                                    rew,
                                                                 ),
-                                                                rew,
+                                                                done,
                                                             ),
-                                                            done,
+                                                            win_out,
                                                         ),
-                                                        win_out,
+                                                        fin_round,
                                                     ),
-                                                    fin_round,
+                                                    fin_focus,
                                                 ),
-                                                fin_focus,
+                                                cr,
                                             ),
-                                            cr,
+                                            chp,
                                         ),
-                                        chp,
+                                        cal,
                                     ),
-                                    cal,
+                                    fhp,
                                 ),
-                                fhp,
+                                fal,
                             ),
-                            fal,
+                            md_out,
                         )| {
                             let slot = &envs[idx / k];
                             let root_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -2394,6 +2416,7 @@ impl RustBatchEnv {
                                         encode_game_bf16(
                                             scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
                                         );
+                                        encode_my_deck_ids(scratch, md_out.try_into().unwrap());
                                     }
                                     ProbeStepResult::Pad | ProbeStepResult::Terminal { .. } => {
                                         fill_dummy_bf16(a_out, t_out, eq_out, c_out, m_out);
@@ -2426,6 +2449,7 @@ impl RustBatchEnv {
                     .zip(out.cur_char_alive_bits.par_iter_mut())
                     .zip(out.finished_hp_diff_p0.par_iter_mut())
                     .zip(out.finished_char_alive_bits.par_iter_mut())
+                    .zip(scratch_md.par_chunks_exact_mut(MY_DECK_SLOTS))
                     .for_each(
                         |(
                             (
@@ -2444,40 +2468,43 @@ impl RustBatchEnv {
                                                                                 (
                                                                                     (
                                                                                         (
-                                                                                            idx,
-                                                                                            &a1_raw,
+                                                                                            (
+                                                                                                idx,
+                                                                                                &a1_raw,
+                                                                                            ),
+                                                                                            a_out,
                                                                                         ),
-                                                                                        a_out,
+                                                                                        t_out,
                                                                                     ),
-                                                                                    t_out,
+                                                                                    eq_out,
                                                                                 ),
-                                                                                eq_out,
+                                                                                c_out,
                                                                             ),
-                                                                            c_out,
+                                                                            m_out,
                                                                         ),
-                                                                        m_out,
+                                                                        n_act,
                                                                     ),
-                                                                    n_act,
+                                                                    rew,
                                                                 ),
-                                                                rew,
+                                                                done,
                                                             ),
-                                                            done,
+                                                            win_out,
                                                         ),
-                                                        win_out,
+                                                        fin_round,
                                                     ),
-                                                    fin_round,
+                                                    fin_focus,
                                                 ),
-                                                fin_focus,
+                                                cr,
                                             ),
-                                            cr,
+                                            chp,
                                         ),
-                                        chp,
+                                        cal,
                                     ),
-                                    cal,
+                                    fhp,
                                 ),
-                                fhp,
+                                fal,
                             ),
-                            fal,
+                            md_out,
                         )| {
                             let slot = &envs[idx / k];
                             let root_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -2547,6 +2574,7 @@ impl RustBatchEnv {
                                         encode_game_f32(
                                             scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
                                         );
+                                        encode_my_deck_ids(scratch, md_out.try_into().unwrap());
                                     }
                                     ProbeStepResult::Pad | ProbeStepResult::Terminal { .. } => {
                                         fill_dummy_f32(a_out, t_out, eq_out, c_out, m_out);
@@ -2556,6 +2584,9 @@ impl RustBatchEnv {
                         },
                     );
             }
+        }
+        if let Some(md) = out.my_deck_ids.as_deref_mut() {
+            md.copy_from_slice(&scratch_md);
         }
     }
 

@@ -279,13 +279,7 @@ def _compute_on_policy_1ply_markout(
     c_tok_d = c_buf["tok"].to(device)
     c_eq_d = c_buf["eq"].to(device)
     c_msk_d = c_buf["mask"].to(device)
-    c_act_d = c_buf["next_actors"].view(n, k).to(device)
-    parent_act_d = buf["next_actors"][:n].to(device).view(n, 1)
-    c_md_d: torch.Tensor | None = None
-    if md_t is not None:
-        rep_md = md_t.unsqueeze(1).expand(n, k, -1)
-        same_act_mask = (c_act_d == parent_act_d).unsqueeze(-1)
-        c_md_d = torch.where(same_act_mask, rep_md, torch.zeros_like(rep_md)).reshape(nk, -1)
+    c_md_d = c_buf["my_deck"][:nk].to(device) if md_t is not None else None
     if amp_dtype is not None and device.type == "cuda":
         with torch.amp.autocast("cuda", dtype=amp_dtype):
             if c_md_d is not None:
@@ -305,8 +299,8 @@ def _compute_on_policy_1ply_markout(
     valid_child = c_dones != 2
     c_term = c_dones == 1
     c_win = c_buf["winners"].view(n, k).to(device)
-    c_act = c_act_d
-    parent_act = parent_act_d
+    c_act = c_buf["next_actors"].view(n, k).to(device)
+    parent_act = buf["next_actors"][:n].to(device).view(n, 1)
 
     q_child = torch.where(c_act == parent_act, c_v, -c_v)
     q_term = torch.where(c_win == parent_act, 1.0, torch.where(c_win <= 1, -1.0, 0.0))
