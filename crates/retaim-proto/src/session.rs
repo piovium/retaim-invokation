@@ -2180,6 +2180,24 @@ impl ShadowSession {
                         self.last_skill_caller_def[w] = cid;
                     }
                     self.active_gen_skill[w] = (sid, cid);
+                    // Candace Burst (12073) refreshes 112073 in place without emitting ResetVariables.
+                    if sid == 12073
+                        && let Some(p_st) = notif
+                            .state
+                            .as_ref()
+                            .or(self.prev_state.as_ref())
+                            .and_then(|s| s.player.get(w))
+                    {
+                        for cs in p_st
+                            .combat_status
+                            .iter()
+                            .filter(|cs| cs.definition_id == 112073)
+                        {
+                            if let Some(rec) = self.entities.get_mut(&cs.id) {
+                                rec.clear_usage_per_round(112073);
+                            }
+                        }
+                    }
 
                     if cid == 303183 && sk.triggered_on.as_deref() == Some("onPlayCard") {
                         // The follow-up can be refreshed without CreateEntity. An
@@ -2775,6 +2793,27 @@ impl ShadowSession {
                         // Upstream `primitive_operations.ts:814-819`: same-def equipment override
                         // discards the NEW card from Hand via `EquipOverridden` (committed PlayCard).
                         // `EquipmentReplaced` on Character is the OLD equipment and MUST NOT count.
+                        // Talent/equipment overrides emit RemoveEntity(EquipOverridden) with the
+                        // hand card's ID (no target character ID). Only clear when unambiguous (exactly 1 match).
+                        if did != 0
+                            && let Some(p_st) = notif
+                                .state
+                                .as_ref()
+                                .or(self.prev_state.as_ref())
+                                .and_then(|s| s.player.get(w))
+                        {
+                            let mut matches = p_st
+                                .character
+                                .iter()
+                                .flat_map(|c| &c.entity)
+                                .filter(|eq| eq.definition_id == did as i32);
+                            if let Some(eq) = matches.next()
+                                && matches.next().is_none()
+                                && let Some(rec) = self.entities.get_mut(&eq.id)
+                            {
+                                rec.clear_usage_per_round(did);
+                            }
+                        }
                         if w == me && did != 0 && !is_non_initial {
                             self.legacy_my_spent_cards.push(did);
                             self.own_deck.record_initial_seen(ent_id, did, prev_origin);
@@ -3893,8 +3932,11 @@ impl ShadowSession {
             }
         };
         // Search re-encodes the shadow at the root and leaves. Preserve public
-        // usage flags as well as the request mask; never patch mid-chain RPCs.
-        if !self.counters.is_empty() && matches!(req.request, Some(pb::request::Request::Action(_)))
+        // usage flags as well as the request mask; never patch mid-chain Action RPCs.
+        if !self.counters.is_empty()
+            && (matches!(req.request, Some(pb::request::Request::Action(_)))
+                || (state.phase == pb::PhaseType::Roll as i32
+                    && matches!(req.request, Some(pb::request::Request::RerollDice(_)))))
         {
             let mut candidate = chosen_shadow;
             if self.counters.project(&mut candidate, state, |id, var| {
@@ -4277,7 +4319,12 @@ impl ShadowSession {
                     if matches!(
                         req.and_then(|r| r.request.as_ref()),
                         Some(pb::request::Request::Action(_))
-                    ) {
+                    ) || (phase == PhaseKind::Roll
+                        && matches!(
+                            req.and_then(|r| r.request.as_ref()),
+                            Some(pb::request::Request::RerollDice(_))
+                        ))
+                    {
                         reconcile_adventure_stages(
                             &reg.entities[sidx as usize],
                             sp,

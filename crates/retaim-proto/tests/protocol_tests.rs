@@ -8789,3 +8789,229 @@ fn stage1_roll_phase_reroll_budget_tracks_321002_and_reroll_done() {
         })
     ));
 }
+
+#[test]
+fn wave_b1_roll_phase_reroll_projects_vanarana_321011_and_action_reroll_skips() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::session::ShadowSession;
+
+    let reg = &REGISTRY_V2;
+    let d1_vid = reg.find_var_id("d1").unwrap();
+    let d2_vid = reg.find_var_id("d2").unwrap();
+    let v_def = reg.find_entity(321011).unwrap();
+    let v_cfg = reg.entities[v_def as usize].var_configs;
+    let d1_slot = v_cfg.iter().position(|vc| vc.var_id == d1_vid).unwrap();
+    let d2_slot = v_cfg.iter().position(|vc| vc.var_id == d2_vid).unwrap();
+
+    let mut st_end = sample_pb_state();
+    st_end.round_number = 1;
+    st_end.phase = pb::PhaseType::End as i32;
+    st_end.player[0].dice = vec![pb::DiceType::Pyro as i32, pb::DiceType::Hydro as i32];
+    st_end.player[0].support = vec![pb::EntityState {
+        id: 700,
+        definition_id: 321011, // Vanarana
+        variable_name: Some("d1d2".into()),
+        variable_value: Some(2),
+        ..Default::default()
+    }];
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_end.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    // Simulate Vanarana absorbing Pyro (3) and Hydro (2) at End phase.
+    let mut st_absorbed = st_end.clone();
+    st_absorbed.player[0].dice.clear();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_absorbed.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Absorb as i32,
+                        dice: vec![],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        caller_id: 700,
+                        caller_definition_id: 321011,
+                        triggered_on: Some("onEndPhase".into()),
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+
+    // 1. Roll-phase RerollDice MUST project Vanarana's stored (d1, d2).
+    let mut st_roll = st_absorbed.clone();
+    st_roll.round_number = 2;
+    st_roll.phase = pb::PhaseType::Roll as i32;
+    st_roll.player[0].dice = vec![pb::DiceType::Cryo as i32; 8];
+    let reroll_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    let g_roll = session
+        .prepare_decision(&st_roll, &reroll_req)
+        .shadow_game
+        .expect("roll shadow");
+    let van_roll = &g_roll.state.players[0].supports.as_slice()[0];
+    assert_eq!(van_roll.vars[d1_slot], pb::DiceType::Pyro as i32);
+    assert_eq!(van_roll.vars[d2_slot], pb::DiceType::Hydro as i32);
+
+    // 2. Action-phase mid-chain RerollDice MUST NOT project counters.
+    let mut st_act = st_roll.clone();
+    st_act.phase = pb::PhaseType::Action as i32;
+    let g_act = session
+        .prepare_decision(&st_act, &reroll_req)
+        .shadow_game
+        .expect("action reroll shadow");
+    let van_act = &g_act.state.players[0].supports.as_slice()[0];
+    assert_eq!(van_act.vars[d1_slot], 0);
+    assert_eq!(van_act.vars[d2_slot], 0);
+}
+
+#[test]
+fn wave_b1_equip_overridden_clears_entity_ledger_per_round_vars() {
+    use retaim_core::v2::generated::meta::VAR_USAGEPERROUND;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[0].character[0].definition_id = 1401;
+    st.player[0].character[0].entity = vec![pb::EntityState {
+        id: 501,
+        definition_id: 214012, // multi-UPR Talent
+        has_usage_per_round: false,
+        ..Default::default()
+    }];
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 502,
+        definition_id: 214012,
+        ..Default::default()
+    }];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                    pb::ModifyEntityVarEm {
+                        entity_id: 501,
+                        entity_definition_id: 214012,
+                        variable_name: "usagePerRound".into(),
+                        old_value: 1,
+                        variable_value: 0,
+                        direction: pb::ModifyDirection::Decrease as i32,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert!(
+        session
+            .tracked_entity_vars(501)
+            .unwrap()
+            .contains(&(VAR_USAGEPERROUND, 0))
+    );
+
+    // Override with second copy from Hand via EquipOverridden -> must reset entity 501's per-round vars.
+    let mut st_after = st.clone();
+    st_after.player[0].hand_card.clear();
+    st_after.player[0].character[0].entity[0].has_usage_per_round = true;
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                        entity: Some(pb::EntityState {
+                            id: 502,
+                            definition_id: 214012,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let vars_after = session.tracked_entity_vars(501).unwrap();
+    assert!(
+        !vars_after.contains(&(VAR_USAGEPERROUND, 0)),
+        "EquipOverridden must clear stale VAR_USAGEPERROUND=0, got {vars_after:?}"
+    );
+
+    // Ambiguous EquipOverridden (2 characters holding the same equipment def_id) must NOT wipe either.
+    let mut st_dup = st.clone();
+    st_dup.player[0].character[1].entity = vec![pb::EntityState {
+        id: 503,
+        definition_id: 214012,
+        has_usage_per_round: false,
+        ..Default::default()
+    }];
+    let mut sess_dup = ShadowSession::new(0, None);
+    for eid in [501, 503] {
+        sess_dup.observe_notification(
+            &pb::Notification {
+                state: Some(st_dup.clone()),
+                mutation: vec![pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                        pb::ModifyEntityVarEm {
+                            entity_id: eid,
+                            entity_definition_id: 214012,
+                            variable_name: "usagePerRound".into(),
+                            old_value: 1,
+                            variable_value: 0,
+                            direction: pb::ModifyDirection::Decrease as i32,
+                        },
+                    )),
+                }],
+            },
+            0,
+        );
+    }
+    sess_dup.observe_notification(
+        &pb::Notification {
+            state: Some(st_dup),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EquipOverridden as i32,
+                        entity: Some(pb::EntityState {
+                            id: 504,
+                            definition_id: 214012,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    for eid in [501, 503] {
+        assert!(
+            sess_dup
+                .tracked_entity_vars(eid)
+                .unwrap()
+                .contains(&(VAR_USAGEPERROUND, 0)),
+            "ambiguous EquipOverridden must not wipe entity {eid}"
+        );
+    }
+}

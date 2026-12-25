@@ -28,7 +28,7 @@ use retaim_core::{
         defs::EntityDefV2,
         game::GameV2,
         generated::meta::{VAR_USAGE, VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2},
-        types::{DamageKind as D, PlungingKind, ReactionKind, tag_bit},
+        types::{DamageKind as D, PlungingKind, ReactionKind, TriggerOn, tag_bit},
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -196,6 +196,10 @@ impl Counters {
         let mut echoes_triggers: HashMap<(usize, i32), usize> = HashMap::new();
         let mut stored = None;
         let mut discarded: [Vec<(usize, i32)>; 2] = Default::default();
+        let mut narwhal_cards: [Vec<i32>; 2] = Default::default();
+        let mut narwhal_end_phase_cleared: Vec<i32> = Vec::new();
+        let mut tamoto_usage_inc: Vec<i32> = Vec::new();
+        let mut has_summon_usage_card = false;
         let mut removed = Vec::new();
         // SkillUsed and its damage are flushed together. A later triggered
         // hit (even by the same character) must not inherit this cast.
@@ -239,12 +243,21 @@ impl Counters {
                     }
                     // Chiori re-summoning Tamoto refreshes usagePerRound in place
                     // and emits a visible `usage` Increase (vs Decrease on endPhase).
+                    // Defer until post-batch so Quick Knit (332012) / Friendly Companion (116146)
+                    // do not falsely reset it.
                     if v.entity_definition_id == 116095
                         && v.variable_name == "usage"
                         && v.direction == pb::ModifyDirection::Increase as i32
                     {
-                        self.values.remove(&(v.entity_id, VAR_USAGEPERROUND));
-                        self.explicit.remove(&(v.entity_id, VAR_USAGEPERROUND));
+                        tamoto_usage_inc.push(v.entity_id);
+                    }
+                    // Splendor of Tranquil Waters (311508): consuming 12 lake marks
+                    // the per-round damage/heal bonus spent (`VAR_USAGEPERROUND1`).
+                    if v.entity_definition_id == 311508
+                        && v.variable_name == "lake"
+                        && v.direction == pb::ModifyDirection::Decrease as i32
+                    {
+                        self.values.insert((v.entity_id, VAR_USAGEPERROUND1), 0);
                     }
                 }
                 M::ResetVariables(r) => {
@@ -303,18 +316,43 @@ impl Counters {
                 }
                 M::RemoveEntity(r) => {
                     if let Some(e) = &r.entity {
+                        if r.reason() == pb::RemoveEntityReason::EventCardPlayed
+                            && matches!(e.definition_id, QUICK_KNIT | FRIENDLY_COMPANION)
+                        {
+                            has_summon_usage_card = true;
+                        }
+                        if r.r#where == pb::EntityArea::Hand as i32
+                            && matches!(
+                                r.reason(),
+                                pb::RemoveEntityReason::Discarded
+                                    | pb::RemoveEntityReason::ElementalTuning
+                            )
+                            && e.definition_id != 0
+                            && let Some(cards) = narwhal_cards.get_mut(r.who as usize)
+                        {
+                            // Base printed dice cost; RemoveEntity does not carry hand attachments
+                            // like CostIncrease (201) on wire.
+                            let cost = REG
+                                .find_entity(e.definition_id as u32)
+                                .and_then(|di| REG.skill(REG.entities[di as usize].play_skill))
+                                .and_then(|sk| sk.init_cfg)
+                                .map_or(0, |ic| i32::from(ic.required_cost.dice_total()));
+                            cards.push(cost);
+                        }
                         self.forget(e.id);
                         removed.push(e.id);
-                        // Talent overrides emit RemoveEntity(EquipOverridden) with the
-                        // hand card's ID while refreshing the equipped entity in place.
+                        // Talent/equipment overrides emit RemoveEntity(EquipOverridden) with the
+                        // hand card's ID (no target character ID). Only clear when unambiguous (exactly 1 match).
                         if r.reason() == pb::RemoveEntityReason::EquipOverridden
                             && let Some(p) = st.player.get(r.who as usize)
                         {
-                            for eq in p
+                            let mut matches = p
                                 .character
                                 .iter()
                                 .flat_map(|c| &c.entity)
-                                .filter(|eq| eq.definition_id == e.definition_id)
+                                .filter(|eq| eq.definition_id == e.definition_id);
+                            if let Some(eq) = matches.next()
+                                && matches.next().is_none()
                             {
                                 self.forget(eq.id);
                                 removed.push(eq.id);
@@ -349,7 +387,17 @@ impl Counters {
                         sayu_dash_casts.push((who, s.caller_id));
                     }
                     cast = Cast::new(s, p, charged[who], plunging[who]);
+                    if matches!(s.caller_definition_id, QUICK_KNIT | FRIENDLY_COMPANION)
+                        || matches!(s.skill_definition_id, QUICK_KNIT | FRIENDLY_COMPANION)
+                    {
+                        has_summon_usage_card = true;
+                    }
                     match (s.caller_definition_id, s.triggered_on.as_deref()) {
+                        (DEEP_DEVOURERS_DOMAIN, Some("onEndPhase")) => {
+                            // Defer clear until post-batch because upstream emits stateMutations
+                            // (RemoveEntity Discarded) BEFORE exposedMutations (SkillUsed onEndPhase).
+                            narwhal_end_phase_cleared.push(s.caller_id);
+                        }
                         (STORED_DICE, Some("onEndPhase")) if who == me => {
                             for (i, key) in ["d1", "d2"].into_iter().enumerate() {
                                 self.set(
@@ -409,6 +457,14 @@ impl Counters {
                             self.set(e.id, "noUsageEffect", None);
                         }
                     }
+                    if s.skill_definition_id == 12073 {
+                        for e in p.combat_status.iter().filter(|e| e.definition_id == 112073) {
+                            self.values.remove(&(e.id, VAR_USAGEPERROUND));
+                            self.explicit.remove(&(e.id, VAR_USAGEPERROUND));
+                            self.values.remove(&(e.id, VAR_USAGEPERROUND1));
+                            self.explicit.remove(&(e.id, VAR_USAGEPERROUND1));
+                        }
+                    }
                     if s.skill_definition_id == 12042 {
                         for e in p
                             .character
@@ -441,6 +497,95 @@ impl Counters {
         }
         // Post-batch reconciliations (run before final `removed` cleanup so removed IDs
         // are still forgotten cleanly).
+        if !has_summon_usage_card {
+            for tid in tamoto_usage_inc {
+                self.values.remove(&(tid, VAR_USAGEPERROUND));
+                self.explicit.remove(&(tid, VAR_USAGEPERROUND));
+            }
+        }
+        for (w, cards_w) in narwhal_cards.iter().enumerate() {
+            if cards_w.is_empty() {
+                continue;
+            }
+            // Only process against pre-state `st`: if `122041` was created mid-batch and only
+            // exists in `n.state`, `n.state`'s `cardCount` is already post-discard.
+            let Some(domain) = st.player.get(w).and_then(|p| {
+                p.combat_status
+                    .iter()
+                    .find(|e| e.definition_id == DEEP_DEVOURERS_DOMAIN)
+            }) else {
+                continue;
+            };
+            let Some(v_count) = REG.find_var_id("cardCount") else {
+                continue;
+            };
+            let Some(v_c0) = REG.find_var_id("card0Cost") else {
+                continue;
+            };
+            let Some(v_c1) = REG.find_var_id("card1Cost") else {
+                continue;
+            };
+            let Some(v_max) = REG.find_var_id("totalMaxCost") else {
+                continue;
+            };
+            let Some(v_max_cnt) = REG.find_var_id("totalMaxCostCount") else {
+                continue;
+            };
+            let Some(v_extra) = REG.find_var_id("extraMaxHealth") else {
+                continue;
+            };
+            // Prefer authoritative wire-visible `cardCount` from pre-state `st` so hidden
+            // opponent tunes (`definition_id == 0`) never permanently desync `cardCount mod 3`.
+            let mut card_count = if domain.variable_name.as_deref() == Some("cardCount") {
+                domain.variable_value.unwrap_or(0)
+            } else {
+                self.values.get(&(domain.id, v_count)).copied().unwrap_or(0)
+            };
+            let mut c0 = self.values.get(&(domain.id, v_c0)).copied().unwrap_or(0);
+            let mut c1 = self.values.get(&(domain.id, v_c1)).copied().unwrap_or(0);
+            let mut max_cost = self.values.get(&(domain.id, v_max)).copied().unwrap_or(0);
+            let mut max_cnt = self
+                .values
+                .get(&(domain.id, v_max_cnt))
+                .copied()
+                .unwrap_or(0);
+            let mut extra_hp = self.values.get(&(domain.id, v_extra)).copied().unwrap_or(0);
+            for &cost in cards_w {
+                card_count += 1;
+                match card_count {
+                    1 => c0 = cost,
+                    2 => c1 = cost,
+                    3 => {
+                        let mut distinct = 1;
+                        if c1 != c0 {
+                            distinct += 1;
+                        }
+                        if cost != c0 && cost != c1 {
+                            distinct += 1;
+                        }
+                        extra_hp += 4 - distinct;
+                        card_count = 0;
+                    }
+                    _ => {}
+                }
+                if cost == max_cost {
+                    max_cnt += 1;
+                } else if cost > max_cost {
+                    max_cost = cost;
+                    max_cnt = 1;
+                }
+            }
+            self.values.insert((domain.id, v_count), card_count);
+            self.values.insert((domain.id, v_c0), c0);
+            self.values.insert((domain.id, v_c1), c1);
+            self.values.insert((domain.id, v_max), max_cost);
+            self.values.insert((domain.id, v_max_cnt), max_cnt);
+            self.values.insert((domain.id, v_extra), extra_hp);
+        }
+        // Apply deferred `122041` `onEndPhase` clears AFTER same-batch `narwhal_cards`.
+        for domain_id in narwhal_end_phase_cleared {
+            self.set(domain_id, "extraMaxHealth", Some(0));
+        }
         for (w, p) in st.player.iter().enumerate().take(2) {
             if scorpion_gains[w] > 0 {
                 let mut rem_gains = scorpion_gains[w];

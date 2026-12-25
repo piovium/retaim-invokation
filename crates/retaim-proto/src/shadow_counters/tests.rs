@@ -128,6 +128,7 @@ fn normal_attack_uses_pre_payment_charge_and_only_the_initiative_hit() {
     };
     let mut c = Counters::default();
     let normal = cast(pb::SkillType::Normal as i32);
+    let quill = REG.find_var_id("noUsageEffect").unwrap();
     send(
         &mut c,
         &st,
@@ -138,9 +139,13 @@ fn normal_attack_uses_pre_payment_charge_and_only_the_initiative_hit() {
             hit(false),
         ],
     );
+    // `312044` is `on increaseSkillDamage` (ignores non-main `hit(false)`),
+    // while `111072` is `on increaseDamage` (fires on Cryo reaction/Swirl splash too!).
+    assert!(!c.values.contains_key(&(9, VAR_USAGEPERROUND)));
+    assert_eq!(c.values[&(10, quill)], 0);
+    c.reset_round();
     send(&mut c, &st, vec![hit(true)]);
     assert!(c.is_empty());
-    let quill = REG.find_var_id("noUsageEffect").unwrap();
     for reset in [
         M::HandleEvent(pb::HandleEventEm {
             event_name: "onRoundEnd".into(),
@@ -683,6 +688,45 @@ fn queued_modify_action_discounts_tracked_by_shadow_session_and_not_corrupted_by
     st.player[0].character[0]
         .entity
         .push(entity_upr(50, 312045)); // GladiatorsFinale
+    // Verify `312045` (`on increaseDamage`) consumes `VAR_USAGEPERROUND1` even on non-main splash hits.
+    st.player[0].character[0].defeated = false;
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut c_glad = Counters::default();
+    send(
+        &mut c_glad,
+        &st,
+        vec![
+            M::SkillUsed(pb::SkillUsedEm {
+                caller_id: 7,
+                caller_definition_id: 1301,
+                skill_definition_id: 13011,
+                skill_type: pb::SkillType::Normal as i32,
+                triggered_on: Some("initiative".into()),
+                ..Default::default()
+            }),
+            M::Damage(pb::DamageEm {
+                target_id: 17,
+                source_id: 7,
+                is_skill_main_damage: false,
+                damage_type: D::Cryo as i32,
+                ..Default::default()
+            }),
+        ],
+    );
+    assert_eq!(
+        c_glad.values.get(&(50, VAR_USAGEPERROUND1)).copied(),
+        Some(1),
+        "312045 on increaseDamage must consume VAR_USAGEPERROUND1 on non-main normal splash"
+    );
+    st.player.pop();
     st.player[0].character[0]
         .entity
         .push(entity_upr(51, 311107)); // Tulaytullah
@@ -748,4 +792,240 @@ fn queued_modify_action_discounts_tracked_by_shadow_session_and_not_corrupted_by
             "entity {id} ({def_id}) expected VAR_USAGEPERROUND=1, got {vars:?}"
         );
     }
+}
+
+#[test]
+fn wave_b1_narwhal_122041_tracks_devoured_costs_and_ignores_hidden_opp_tunes() {
+    let mut st = board();
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        combat_status: vec![entity(60, DEEP_DEVOURERS_DOMAIN)],
+        ..Default::default()
+    });
+    st.player[0]
+        .combat_status
+        .push(entity(50, DEEP_DEVOURERS_DOMAIN));
+    let mut c = Counters::default();
+    let v_count = REG.find_var_id("cardCount").unwrap();
+    let v_c0 = REG.find_var_id("card0Cost").unwrap();
+    let v_c1 = REG.find_var_id("card1Cost").unwrap();
+    let v_max = REG.find_var_id("totalMaxCost").unwrap();
+    let v_max_cnt = REG.find_var_id("totalMaxCostCount").unwrap();
+    let v_extra = REG.find_var_id("extraMaxHealth").unwrap();
+
+    // Discard 331804 (cost 1), tune 311201 (cost 2), discard 311201 (cost 2) -> 2 distinct -> +2 extraMaxHealth.
+    // Hidden opponent tune (`definition_id == 0`) MUST be ignored (no fabricated cost).
+    let rm_card = |who: i32, id: i32, def_id: i32, reason: pb::RemoveEntityReason| {
+        M::RemoveEntity(pb::RemoveEntityEm {
+            who,
+            r#where: pb::EntityArea::Hand as i32,
+            reason: reason as i32,
+            entity: Some(entity(id, def_id)),
+        })
+    };
+    send(
+        &mut c,
+        &st,
+        vec![
+            rm_card(0, 701, 331804, pb::RemoveEntityReason::Discarded),
+            rm_card(0, 702, 311201, pb::RemoveEntityReason::ElementalTuning),
+            rm_card(0, 703, 311201, pb::RemoveEntityReason::Discarded),
+            rm_card(1, 801, 0, pb::RemoveEntityReason::ElementalTuning),
+        ],
+    );
+    assert_eq!(c.values[&(50, v_count)], 0);
+    assert_eq!(c.values[&(50, v_c0)], 1);
+    assert_eq!(c.values[&(50, v_c1)], 2);
+    assert_eq!(c.values[&(50, v_max)], 2);
+    assert_eq!(c.values[&(50, v_max_cnt)], 2);
+    assert_eq!(c.values[&(50, v_extra)], 2);
+    assert!(!c.values.contains_key(&(60, v_count)));
+
+    // onEndPhase clears `extraMaxHealth` to 0 even when sharing a batch with discard #3.
+    send(
+        &mut c,
+        &st,
+        vec![
+            rm_card(0, 704, 331804, pb::RemoveEntityReason::Discarded),
+            rm_card(0, 705, 331804, pb::RemoveEntityReason::Discarded),
+            rm_card(0, 706, 331804, pb::RemoveEntityReason::Discarded),
+            M::SkillUsed(pb::SkillUsedEm {
+                who: 0,
+                caller_id: 50,
+                caller_definition_id: DEEP_DEVOURERS_DOMAIN,
+                triggered_on: Some("onEndPhase".into()),
+                ..Default::default()
+            }),
+        ],
+    );
+    assert_eq!(c.values[&(50, v_extra)], 0);
+
+    // Authoritative wire-visible pre-state `cardCount` overrides stale cached `cardCount`.
+    let mut st_sync = st.clone();
+    st_sync.player[0].combat_status[0].variable_name = Some("cardCount".into());
+    st_sync.player[0].combat_status[0].variable_value = Some(2);
+    c.values.insert((50, v_count), 0); // stale after a hidden tune
+    send(
+        &mut c,
+        &st_sync,
+        vec![rm_card(0, 707, 311201, pb::RemoveEntityReason::Discarded)],
+    );
+    assert_eq!(
+        c.values[&(50, v_count)],
+        0,
+        "wire cardCount=2 + 1 visible discard must wrap to 0"
+    );
+    assert_eq!(
+        c.values[&(50, v_extra)],
+        2,
+        "wire cardCount=2 with c0=1,c1=1 and cost=2 -> 2 distinct -> +2 extraMaxHealth"
+    );
+}
+
+#[test]
+fn wave_b1_quick_knit_splendor_candace_and_untagged_ushi_reducer() {
+    // 1. Quick Knit (332012) +usage on 116095 Tamoto MUST NOT reset VAR_USAGEPERROUND.
+    let mut st = board();
+    st.player[0].summon.push(entity(13, 116095));
+    let mut c = Counters::default();
+    c.values.insert((13, VAR_USAGEPERROUND), 1);
+    c.explicit.insert((13, VAR_USAGEPERROUND));
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::RemoveEntity(pb::RemoveEntityEm {
+                who: 0,
+                r#where: pb::EntityArea::Hand as i32,
+                reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                entity: Some(entity(91, QUICK_KNIT)),
+            }),
+            M::ModifyEntityVar(pb::ModifyEntityVarEm {
+                entity_id: 13,
+                entity_definition_id: 116095,
+                variable_name: "usage".into(),
+                direction: pb::ModifyDirection::Increase as i32,
+                ..Default::default()
+            }),
+        ],
+    );
+    assert_eq!(c.values.get(&(13, VAR_USAGEPERROUND)).copied(), Some(1));
+    assert!(c.explicit.contains(&(13, VAR_USAGEPERROUND)));
+    // 1b. Friendly Companion (116146) +usage on 116095 Tamoto MUST NOT reset VAR_USAGEPERROUND.
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::RemoveEntity(pb::RemoveEntityEm {
+                who: 0,
+                r#where: pb::EntityArea::Hand as i32,
+                reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                entity: Some(entity(92, FRIENDLY_COMPANION)),
+            }),
+            M::ModifyEntityVar(pb::ModifyEntityVarEm {
+                entity_id: 13,
+                entity_definition_id: 116095,
+                variable_name: "usage".into(),
+                direction: pb::ModifyDirection::Increase as i32,
+                ..Default::default()
+            }),
+        ],
+    );
+    assert_eq!(c.values.get(&(13, VAR_USAGEPERROUND)).copied(), Some(1));
+    assert!(c.explicit.contains(&(13, VAR_USAGEPERROUND)));
+
+    // 2. Splendor (311508): consumes VAR_USAGEPERROUND1 ONLY on lake Decrease, not normal hit.
+    st.player[0].character[0].entity.push(pb::EntityState {
+        id: 22,
+        definition_id: 311508,
+        variable_name: Some("lake".into()),
+        variable_value: Some(12),
+        ..Default::default()
+    });
+    st.player.push(pb::PlayerState {
+        active_character_id: Some(17),
+        character: vec![pb::CharacterState {
+            id: 17,
+            definition_id: 1301,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    send(
+        &mut c,
+        &st,
+        vec![
+            M::SkillUsed(pb::SkillUsedEm {
+                caller_id: 7,
+                caller_definition_id: 1301,
+                skill_definition_id: 13011,
+                skill_type: pb::SkillType::Normal as i32,
+                triggered_on: Some("initiative".into()),
+                ..Default::default()
+            }),
+            M::Damage(pb::DamageEm {
+                target_id: 17,
+                source_id: 7,
+                is_skill_main_damage: true,
+                damage_type: D::Hydro as i32,
+                ..Default::default()
+            }),
+        ],
+    );
+    assert!(!c.values.contains_key(&(22, VAR_USAGEPERROUND1)));
+    send(
+        &mut c,
+        &st,
+        vec![M::ModifyEntityVar(pb::ModifyEntityVarEm {
+            entity_id: 22,
+            entity_definition_id: 311508,
+            variable_name: "lake".into(),
+            old_value: 12,
+            variable_value: 0,
+            direction: pb::ModifyDirection::Decrease as i32,
+        })],
+    );
+    assert_eq!(c.values.get(&(22, VAR_USAGEPERROUND1)).copied(), Some(0));
+
+    // 3. Candace Burst (12073) clears both VAR_USAGEPERROUND and VAR_USAGEPERROUND1 on 112073.
+    st.player[0].combat_status.push(entity(33, 112073));
+    c.values.insert((33, VAR_USAGEPERROUND), 0);
+    c.explicit.insert((33, VAR_USAGEPERROUND));
+    c.values.insert((33, VAR_USAGEPERROUND1), 0);
+    c.explicit.insert((33, VAR_USAGEPERROUND1));
+    send(
+        &mut c,
+        &st,
+        vec![M::SkillUsed(pb::SkillUsedEm {
+            who: 0,
+            caller_id: 7,
+            skill_definition_id: 12073,
+            ..Default::default()
+        })],
+    );
+    assert!(!c.values.contains_key(&(33, VAR_USAGEPERROUND)));
+    assert!(!c.values.contains_key(&(33, VAR_USAGEPERROUND1)));
+    assert!(!c.explicit.contains(&(33, VAR_USAGEPERROUND)));
+    assert!(!c.explicit.contains(&(33, VAR_USAGEPERROUND1)));
+
+    // 4. Ushi (116051): 0-damage hit with untagged ModifyDamage3 combat_status (112023) must not spend usage.
+    st.player[0].combat_status = vec![entity(44, 112023)];
+    st.player[0].summon = vec![entity(45, 116051)];
+    let mut c_ushi = Counters::default();
+    let zero_hit = M::Damage(pb::DamageEm {
+        target_id: 7,
+        value: 0,
+        damage_type: D::Anemo as i32,
+        ..Default::default()
+    });
+    send(&mut c_ushi, &st, vec![zero_hit.clone()]);
+    assert!(!c_ushi.values.contains_key(&(45, VAR_USAGE)));
+    st.player[0].combat_status.clear();
+    send(&mut c_ushi, &st, vec![zero_hit]);
+    assert_eq!(c_ushi.values.get(&(45, VAR_USAGE)).copied(), Some(0));
 }

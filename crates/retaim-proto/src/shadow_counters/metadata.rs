@@ -13,6 +13,9 @@ pub(super) const SCORPION_BLESSING: i32 = 123032;
 pub(super) const ECHOES_OF_AN_OFFERING: i32 = 312020;
 pub(super) const FUUFUU_WINDWHEEL: i32 = 115071;
 pub(super) const SAYU_DASH: i32 = 15072;
+pub(super) const DEEP_DEVOURERS_DOMAIN: i32 = 122041;
+pub(super) const QUICK_KNIT: i32 = 332012;
+pub(super) const FRIENDLY_COMPANION: i32 = 116146;
 
 pub(super) fn aura_to_sayu_swirled(aura: i32) -> i32 {
     match aura {
@@ -57,10 +60,12 @@ pub(super) fn inline_counter(
     let holder = master.is_some_and(|c| c.id == d.source_id);
     // Upstream `increaseDamage` checks `!isDebuff` (`source.who !== target.who`).
     let hostile = target.is_some_and(|t| !p.character.iter().any(|c| c.id == t.id));
-    // event_batch.ts: only the main hit certifies fromReaction === null.
-    let cast = cast.filter(|_| d.is_skill_main_damage);
-    let via = own && cast.is_some();
-    let normal = via && cast.is_some_and(|s| s.normal);
+    // `on increaseDamage` fires on reaction/Swirl splash too; `on increaseSkillDamage`
+    // only certifies `fromReaction === null` (`d.is_skill_main_damage`).
+    let cast_any = cast;
+    let normal_any = own && cast_any.is_some_and(|s| s.normal);
+    let cast_main = cast.filter(|_| d.is_skill_main_damage);
+    let via = own && cast_main.is_some();
     let reaction = ReactionKind::from_u16(d.reaction_type as u16);
     let related = |element| reaction.is_some_and(|r| r.related_to(element));
     let active = |c: &pb::CharacterState| Some(c.id) == p.active_character_id;
@@ -128,7 +133,7 @@ pub(super) fn inline_counter(
         112042 if via && holder && target.is_some_and(|c| has(c, 112043)) => VAR_USAGEPERROUND,
         214041
             if holder
-                && cast.is_some_and(|s| s.skill == 14042)
+                && cast_main.is_some_and(|s| s.skill == 14042)
                 && master.is_some_and(|c| {
                     c.entity
                         .iter()
@@ -137,17 +142,16 @@ pub(super) fn inline_counter(
         {
             VAR_USAGEPERROUND
         }
-        226051 if via && cast.is_some_and(|s| s.plunging) => VAR_USAGEPERROUND,
-        312044 if holder && cast.is_some_and(|s| s.charged) => VAR_USAGEPERROUND,
+        226051 if via && cast_main.is_some_and(|s| s.plunging) => VAR_USAGEPERROUND,
+        312044 if holder && cast_main.is_some_and(|s| s.charged) => VAR_USAGEPERROUND,
         312045
             if holder
                 && hostile
-                && normal
+                && normal_any
                 && p.character.iter().filter(|c| !c.defeated).count() == 1 =>
         {
             VAR_USAGEPERROUND1
         }
-        311508 if holder && normal && e.variable_value.unwrap_or(0) >= 12 => VAR_USAGEPERROUND1,
         // A zero hit can have been fully absorbed before Ushi's barrier
         // runs. Do not spend it when a competing reducer was present.
         116051
@@ -163,15 +167,16 @@ pub(super) fn inline_counter(
                                 && REG
                                     .find_entity(other.definition_id as u32)
                                     .is_some_and(|i| {
-                                        REG.entities[i as usize].tags
-                                            & (tag_bit::BARRIER | tag_bit::SHIELD)
-                                            != 0
+                                        let def = &REG.entities[i as usize];
+                                        (def.tags & (tag_bit::BARRIER | tag_bit::SHIELD) != 0)
+                                            || (def.listen_mask & TriggerOn::ModifyDamage3.bit()
+                                                != 0)
                                     })
                         })) =>
         {
             VAR_USAGE
         }
-        111072 if hostile && normal && damage == D::Cryo => REG.find_var_id("noUsageEffect")?,
+        111072 if hostile && normal_any && damage == D::Cryo => REG.find_var_id("noUsageEffect")?,
         _ => return None,
     };
     Some(key)
