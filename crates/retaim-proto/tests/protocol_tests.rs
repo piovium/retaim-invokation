@@ -7224,6 +7224,107 @@ fn adventure_stages_are_derived_only_on_action_rpcs() {
 }
 
 #[test]
+fn shadow_projection_respects_action_mask_ledger_and_dual_round_flag() {
+    use retaim_core::REGISTRY_V2 as reg;
+    use retaim_proto::pb::exposed_mutation::Mutation as M;
+    use retaim_proto::session::ShadowSession;
+    let mut st = sample_pb_state();
+    st.player[0].dice.clear();
+    st.player[0].hand_card.clear();
+    st.player[0].combat_status.push(pb::EntityState {
+        id: 701,
+        definition_id: 330016,
+        has_usage_per_round: true,
+        ..Default::default()
+    });
+    let mut session = ShadowSession::new(0, None);
+    let send = |s: &mut ShadowSession, events: Vec<M>| {
+        s.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: events
+                    .into_iter()
+                    .map(|m| pb::ExposedMutation { mutation: Some(m) })
+                    .collect(),
+            },
+            0,
+        )
+    };
+    send(&mut session, vec![]);
+    let action = pb::request::Request::Action(pb::ActionRequest {
+        action: vec![pb::Action {
+            action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+            validity: pb::ActionValidity::Valid as i32,
+            ..Default::default()
+        }],
+    });
+    let project = |s: &ShadowSession, req| {
+        let view = s.prepare_decision(&st, &pb::Request { request: Some(req) });
+        let game = view.shadow_game.unwrap();
+        let status = &game.state.players[0].combat_statuses.as_slice()[0];
+        let get = |name| {
+            status.vars[reg.entities[status.def_idx as usize]
+                .var_configs
+                .iter()
+                .position(|vc| Some(vc.var_id) == reg.find_var_id(name))
+                .unwrap()]
+        };
+        (
+            get("usagePerRound"),
+            get("usagePerRound1"),
+            view.mask_bits == view.shadow_mask_bits,
+        )
+    };
+    let hit = M::Damage(pb::DamageEm {
+        source_id: 101,
+        target_id: 301,
+        damage_type: pb::DamageType::Pyro as i32,
+        reaction_type: 101,
+        ..Default::default()
+    });
+    let explicit = |name: &str, value| {
+        M::ModifyEntityVar(pb::ModifyEntityVarEm {
+            entity_id: 701,
+            entity_definition_id: 330016,
+            variable_name: name.into(),
+            variable_value: value,
+            ..Default::default()
+        })
+    };
+    send(&mut session, vec![hit.clone()]);
+    assert_eq!(project(&session, action.clone()), (2, 3, true));
+    assert_eq!(
+        project(&session, pb::request::Request::Action(Default::default())),
+        (3, 3, false)
+    );
+    assert_eq!(
+        project(
+            &session,
+            pb::request::Request::ChooseActive(Default::default())
+        )
+        .0,
+        3
+    );
+    send(
+        &mut session,
+        vec![explicit("usagePerRound1", 0), hit.clone(), hit.clone()],
+    );
+    assert_eq!(
+        project(&session, action.clone()),
+        (3, 0, true),
+        "cannot clear the last positive slot"
+    );
+    send(&mut session, vec![explicit("usagePerRound1", 1)]);
+    assert_eq!(project(&session, action.clone()), (0, 1, true));
+    send(&mut session, vec![explicit("usagePerRound", 3), hit]);
+    assert_eq!(
+        project(&session, action),
+        (3, 1, true),
+        "explicit value equal to default still wins"
+    );
+}
+
+#[test]
 fn auto_dec_usage_per_round_tracks_hidden_var_dedups_and_resets() {
     use retaim_core::REGISTRY_V2;
     use retaim_core::v2::generated::meta::VAR_USAGEPERROUND;

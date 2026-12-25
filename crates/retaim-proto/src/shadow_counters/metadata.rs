@@ -3,42 +3,17 @@
 //! the rules engine remains authoritative for actual trigger execution.
 use super::*;
 
-pub(super) const DOMAIN: i32 = 122041;
 pub(super) const STORED_DICE: i32 = 321011;
-pub(super) const NORMAL_PAIR: i32 = 115171;
-pub(super) const PLAYED_REFERENCE: i32 = 303184;
 pub(super) const HIDDEN_DURATION: i32 = 111141;
 pub(super) const PEARL: i32 = 124032;
 pub(super) const PEARL_TALENT: i32 = 224031;
-pub(super) const SWIRL_STATUS: i32 = 115071;
 pub(super) const DISCARD_SLOTS: i32 = 300012;
-pub(super) const DUAL_OUTPUT: i32 = 312020;
 
 pub(super) fn per_round(var: u8) -> bool {
     matches!(
         var,
         VAR_USAGEPERROUND | VAR_USAGEPERROUND1 | VAR_USAGEPERROUND2
     )
-}
-
-pub(super) fn skill_update(s: &pb::SkillUsedEm, trigger: &str) -> Option<(u8, Option<i32>)> {
-    match (s.caller_definition_id, trigger) {
-        (111121, "onHandCardInserted") => Some((VAR_LEVEL, Some(1))),
-        (323008, "onPlayCard") => Some((VAR_CARDPLAYED, Some(1))),
-        (323008, "onActionPhase") => Some((VAR_CARDPLAYED, None)),
-        (116140, "onDamageOrHeal") if s.skill_definition_id == 116140 => {
-            Some((VAR_FEROCITY, Some(1)))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn revival_armor(def: u32, variable: u8) -> Option<i32> {
-    match (def, variable) {
-        (2203, VAR_WATERYREBIRTHTRIGGERED) => Some(122031),
-        (2302, VAR_FIERYREBIRTHTRIGGERED) => Some(123022),
-        _ => None,
-    }
 }
 
 pub(super) fn summon(id: i32) -> bool {
@@ -48,7 +23,7 @@ pub(super) fn summon(id: i32) -> bool {
 }
 
 /// Inline hooks do not emit SkillUsed. Match public evidence from the
-/// pre-hit board; these are estimates, never inputs to the live policy.
+/// pre-hit board. Search re-encodes the resulting shadow.
 pub(super) fn inline_counter(
     e: &pb::EntityState,
     p: &pb::PlayerState,
@@ -63,6 +38,8 @@ pub(super) fn inline_counter(
         return None;
     }
     let holder = master.is_some_and(|c| c.id == d.source_id);
+    // event_batch.ts: only the main hit certifies fromReaction === null.
+    let cast = cast.filter(|_| d.is_skill_main_damage);
     let via = own && cast.is_some();
     let normal = via && cast.is_some_and(|s| s.normal);
     let reaction = ReactionKind::from_u16(d.reaction_type as u16);
@@ -91,7 +68,7 @@ pub(super) fn inline_counter(
         116095
             if own
                 && damage == D::Geo
-                && matches!(d.source_definition_id, 1609 | 116091..=116095) =>
+                && matches!(d.source_definition_id, 1609 | 116091..=116096) =>
         {
             VAR_USAGEPERROUND
         }
@@ -141,7 +118,6 @@ pub(super) fn inline_counter(
             VAR_USAGEPERROUND1
         }
         311508 if holder && normal && e.variable_value.unwrap_or(0) >= 12 => VAR_USAGEPERROUND1,
-        123031 if master.is_some_and(|c| c.id == d.target_id && c.energy > 0) => VAR_USAGEPERROUND,
         // A zero hit can have been fully absorbed before Ushi's barrier
         // runs. Do not spend it when a competing reducer was present.
         116051
@@ -165,11 +141,7 @@ pub(super) fn inline_counter(
         {
             VAR_USAGE
         }
-        111164 | 303053 | 303112 if holder && via => VAR_USAGE,
-        302204 if via => VAR_USAGE,
-        303132 if holder && via && related(D::Pyro) => VAR_USAGE,
-        303220 if holder && normal => VAR_USAGE,
-        111072 if normal && damage == D::Cryo => VAR_NOUSAGEEFFECT,
+        111072 if normal && damage == D::Cryo => REG.find_var_id("noUsageEffect")?,
         _ => return None,
     };
     Some(key)

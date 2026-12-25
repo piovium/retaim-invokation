@@ -516,6 +516,8 @@ struct EventFrame {
     active_switch_who: Option<usize>,
     // Chef Mao and Dunyarzad: once per support instance, not once per round.
     pending_support_usage: Vec<(i32, u32)>,
+    played: Option<PlayCardInfo>,
+    counted_normals: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -1351,8 +1353,13 @@ impl ShadowSession {
         }
         self.seen_mutations = true;
 
-        self.counters
-            .observe(self.prev_state.as_ref(), notif, me, self.plunging);
+        self.counters.observe(
+            self.prev_state.as_ref(),
+            notif,
+            me,
+            self.plunging,
+            self.can_charged,
+        );
 
         let mut damaged_in_notif: HashSet<i32> = HashSet::new();
 
@@ -1580,6 +1587,7 @@ impl ShadowSession {
                         }
                     } else {
                         let mut active_dispose: Option<ActiveDispose> = None;
+                        let mut played = None;
                         let mut active_switch_who: Option<usize> = None;
                         match he.event_name.as_str() {
                             "onActionPhase" => {
@@ -1615,6 +1623,7 @@ impl ShadowSession {
                                 if let Some(pc) = self.top_frame_mut().queued_play_cards.pop_front()
                                 {
                                     self.record_on_play_card_exts(pc.who, pc.ent_id, pc.def_id);
+                                    played = Some(pc);
                                     // Kusava (`323008`, `item.gts:270`): hidden `cardPlayed` becomes 1 on `onPlayCard`.
                                     self.set_support_hidden_var(
                                         st_snap.as_ref(),
@@ -1691,6 +1700,7 @@ impl ShadowSession {
                         }
                         self.event_stack.push(EventFrame {
                             event_name: he.event_name.clone(),
+                            played,
                             active_dispose,
                             active_switch_who,
                             ..EventFrame::default()
@@ -2072,6 +2082,39 @@ impl ShadowSession {
                         self.last_skill_caller_def[w] = cid;
                     }
                     self.active_gen_skill[w] = (sid, cid);
+
+                    if cid == 303183 && sk.triggered_on.as_deref() == Some("onPlayCard") {
+                        // The follow-up can be refreshed without CreateEntity. An
+                        // unknown inner play must never inherit the outer card.
+                        let card = self
+                            .event_stack
+                            .iter()
+                            .rev()
+                            .find(|f| f.event_name == "onPlayCard")
+                            .and_then(|f| f.played)
+                            .filter(|p| p.who == w && p.def_id != 0);
+                        if let Some(e) = notif
+                            .state
+                            .as_ref()
+                            .or(self.prev_state.as_ref())
+                            .and_then(|s| s.player.get(w))
+                            .and_then(|p| {
+                                p.combat_status.iter().find(|e| e.definition_id == 303184)
+                            })
+                        {
+                            self.counters
+                                .played_card(e.id, card.map(|p| p.def_id as i32));
+                        }
+                    }
+                    if cid == 115171
+                        && sk.triggered_on.as_deref() == Some("onUseSkill")
+                        && let Some(frame) = self.event_stack.last_mut()
+                        && frame.event_name == "onUseSkill"
+                        && !frame.counted_normals.contains(&sk.caller_id)
+                    {
+                        frame.counted_normals.push(sk.caller_id);
+                        self.counters.normal_pair(sk.caller_id);
+                    }
 
                     // `cards/support/ally.gts`: Chef Mao's two onPlayCard skills
                     // share a wire ID and food predicate. Once the chain closes,
@@ -2772,17 +2815,17 @@ impl ShadowSession {
                             rec.entered_round = Some(self.last_round.clamp(0, 255) as u8);
                         }
                     }
-                    if ent_id != 0 && mv.reason == pb::MoveEntityReason::Unequip as i32 {
+                    if ent_id != 0
+                        && matches!(
+                            mv.reason(),
+                            pb::MoveEntityReason::Unequip | pb::MoveEntityReason::Unsupport
+                        )
+                    {
                         self.entities.entry(ent_id).or_default().vars.clear();
                     }
                     if ent_id != 0 && mv.reason == pb::MoveEntityReason::Unsupport as i32 {
                         for frame in &mut self.event_stack {
                             frame.pending_support_usage.retain(|&(id, _)| id != ent_id);
-                        }
-                        if let Some(rec) = self.entities.get_mut(&ent_id)
-                            && matches!(rec.def_id, 322005 | 322016)
-                        {
-                            rec.vars.retain(|&(vid, _)| vid != VAR_USAGE);
                         }
                     }
                     if ent_id != 0
@@ -3612,9 +3655,10 @@ impl ShadowSession {
                 shadow
             }
         };
-        // Only search consumes estimates. Never alter the actor features, RPC
-        // legality or a replayed continuation midway through resolution.
-        if matches!(req.request, Some(pb::request::Request::Action(_))) {
+        // Search re-encodes the shadow at the root and leaves. Preserve public
+        // usage flags as well as the request mask; never patch mid-chain RPCs.
+        if !self.counters.is_empty() && matches!(req.request, Some(pb::request::Request::Action(_)))
+        {
             let mut candidate = chosen_shadow;
             if self.counters.project(&mut candidate, state, |id, var| {
                 self.tracked_entity_vars(id)
