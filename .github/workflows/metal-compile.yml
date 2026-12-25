@@ -1,0 +1,78 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Metal Compile Gate (macOS-15)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/retaim-infer-metal/**"
+      - "crates/retaim-ai/**"
+      - "crates/retaim-core/**"
+      - "crates/retaim-env/**"
+      - "crates/retaim-search/**"
+      - "crates/retaim-proto/**"
+      - "crates/retaim-build-info/**"
+      - "proto/**"
+      - "schema/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "mise.toml"
+      - ".github/workflows/metal-compile.yml"
+  pull_request:
+    paths:
+      - "crates/retaim-infer-metal/**"
+      - "crates/retaim-ai/**"
+      - "crates/retaim-core/**"
+      - "crates/retaim-env/**"
+      - "crates/retaim-search/**"
+      - "crates/retaim-proto/**"
+      - "crates/retaim-build-info/**"
+      - "proto/**"
+      - "schema/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "mise.toml"
+      - ".github/workflows/metal-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_RUSTFLAGS: "-C target-cpu=apple-m1"
+
+jobs:
+  macos-metal-compile:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-v2-macos-15-metal
+      - name: Clippy retaim-infer-metal & retaim-ai (--features metal)
+        run: |
+          cargo clippy -p retaim-infer-metal --all-targets -- -D warnings
+          cargo clippy -p retaim-ai --no-default-features --features metal --all-targets -- -D warnings
+      - name: Run non-GPU unit tests (retaim-infer-metal)
+        run: cargo test -p retaim-infer-metal
+      - name: Offline Metal shader compile check (retaim_kernels.metal)
+        run: |
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal -c crates/retaim-infer-metal/src/shaders/retaim_kernels.metal -o /tmp/retaim_kernels.air
+          rm -f /tmp/retaim_kernels.air

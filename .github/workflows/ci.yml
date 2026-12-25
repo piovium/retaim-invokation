@@ -101,7 +101,7 @@ jobs:
         run: mise x cargo-deny@0.22.3 -- cargo-deny --manifest-path crates/retaim-py/Cargo.toml --locked check advisories sources
       - name: Build retaim-ai (release-fast flex)
         run: cargo build --profile release-fast -p retaim-ai
-      - name: Verify PyTorch <-> Burn safetensors parity (v6 & v7, d=32)
+      - name: Verify PyTorch <-> Burn safetensors parity (v6, v7 & v9, d=32)
         working-directory: train
         run: |
           .venv/bin/python -m retaim_train.verify_parity \
@@ -110,3 +110,6 @@ jobs:
           .venv/bin/python -m retaim_train.verify_parity \
             --retaim-ai ../target/release-fast/retaim-ai \
             --arch v7 --d-model 32 --heads 2 --layers 2
+          .venv/bin/python -m retaim_train.verify_parity \
+            --retaim-ai ../target/release-fast/retaim-ai \
+            --arch v9 --d-model 32 --heads 2 --layers 8

@@ -1,6 +1,19 @@
 name: Differential Parity (Pinned Submodule)
 
 on:
+  pull_request:
+    paths:
+      - "proto/**"
+      - "ts/**"
+      - "crates/retaim-core/**"
+      - "crates/retaim-proto/**"
+      - "crates/retaim-diff/**"
+      - "decks/**"
+      - "vendor/genius-invokation"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "mise.toml"
+      - ".github/workflows/diff-parity.yml"
   workflow_dispatch:
     inputs:
       games:
@@ -11,6 +24,13 @@ on:
     # Weekly Monday 03:00 UTC differential parity audit against pinned vendor/genius-invokation submodule
     - cron: "0 3 * * 1"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_RUSTFLAGS: "-C target-cpu=x86-64-v2"
@@ -18,6 +38,7 @@ env:
 jobs:
   diff-parity:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout retaim-invokation with pinned upstream submodule
         uses: actions/checkout@v7
@@ -42,7 +63,7 @@ jobs:
       - name: Typecheck TS verification & compiler harness
         run: npm --prefix ts run typecheck
 
-      - name: Run v2 zero-ignored-fields upstream Vitest (190/190) & live-oracle fuzz parity
+      - name: Run v2 zero-ignored-fields upstream Vitest & live-oracle fuzz parity
         run: |
           cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1
 
