@@ -398,7 +398,7 @@ class V7TrainerTest(unittest.TestCase):
 
             # 2. Resume for 1 more update (reaches update=3, loads opt.safetensors + PFSP v7 snapshots)
             res2 = subprocess.run(
-                [*base_cmd, "--resume", str(save_stem), "--updates", "1"],
+                [*base_cmd, "--resume", str(save_stem), "--target-updates", "3"],
                 check=False,
                 text=True,
                 capture_output=True,

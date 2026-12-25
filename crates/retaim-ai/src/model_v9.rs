@@ -86,6 +86,19 @@ pub const V9_TRAIN_ONLY_PREFIXES: &[&str] = &[
     "r0_duel_oracle_head.",
 ];
 
+/// Row-wise FP32 radial soft-cap: `w / sqrt(1 + ||w||^2 / r^2)`.
+fn radial_soft_cap_f32_inplace(data: &mut [f32], rows: usize, cols: usize, radius: f32) {
+    let r2_inv = 1.0f32 / (radius * radius);
+    for r in 0..rows {
+        let row = &mut data[r * cols..(r + 1) * cols];
+        let norm_sq: f32 = row.iter().map(|&v| v * v).sum();
+        let scale = (1.0f32 + norm_sq * r2_inv).sqrt().recip();
+        for v in row {
+            *v *= scale;
+        }
+    }
+}
+
 #[inline]
 pub fn is_v9_train_only_key(key: &str) -> bool {
     V9_TRAIN_ONLY_PREFIXES.iter().any(|p| key.starts_with(p))
@@ -1514,14 +1527,21 @@ impl RetaimNetV9 {
             }
         }
 
-        // Apply FP32 radial soft-cap once when loading an unbaked training checkpoint.
+        // Apply FP32 radial soft-cap on raw FP32 weights BEFORE casting to target_dtype
+        // (avoids F16/BF16 overflow -> NaN and double-quantization drift vs PyTorch & Metal).
         if !id_emb_baked && self.id_soft_cap_radius > 0.0 {
-            let r2_inv = 1.0f32 / (self.id_soft_cap_radius * self.id_soft_cap_radius);
-            let w_orig = self.id_emb.weight.val();
-            let w_f32 = w_orig.clone().cast(FloatDType::F32);
-            let norm_sq = (w_f32.clone() * w_f32.clone()).sum_dim(1);
-            let scale = norm_sq.mul_scalar(r2_inv).add_scalar(1.0).sqrt().recip();
-            let capped = (w_f32 * scale).cast(target_dtype);
+            let (shape, mut raw_w) =
+                crate::model::read_safetensors_tensor_f32(p, &hdr, "id_emb.weight")?;
+            if shape.len() != 2 {
+                return Err(format!(
+                    "safetensors v9 id_emb.weight expected 2D shape in {path}, got {shape:?}"
+                ));
+            }
+            let (rows, cols) = (shape[0], shape[1]);
+            radial_soft_cap_f32_inplace(&mut raw_w, rows, cols, self.id_soft_cap_radius);
+            let device = self.id_emb.weight.device();
+            let capped = Tensor::<2>::from_data(TensorData::new(raw_w, [rows, cols]), &device)
+                .cast(target_dtype);
             self.id_emb.weight = Param::from_tensor(capped);
         }
 
@@ -2632,5 +2652,17 @@ mod tests {
                 "expected failure when {key} mismatches"
             );
         }
+    }
+
+    #[test]
+    fn radial_soft_cap_f32_prevents_f16_overflow_and_preserves_norm_bound() {
+        let mut raw = vec![500.0f32; 4]; // ||w|| = 1000, > f16 max if squared in f16!
+        radial_soft_cap_f32_inplace(&mut raw, 1, 4, 1.5);
+        assert!(raw.iter().all(|v| v.is_finite()));
+        let norm = raw.iter().map(|&v| v * v).sum::<f32>().sqrt();
+        assert!(
+            norm < 1.5 && norm > 1.499,
+            "capped norm should approach radius=1.5 from below, got {norm}"
+        );
     }
 }

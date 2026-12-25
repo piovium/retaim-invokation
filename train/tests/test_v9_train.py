@@ -177,7 +177,15 @@ class TestV9Train(unittest.TestCase):
             self.assertTrue(qv is None or (-2.0 <= qv <= 2.0))
 
             # Resume for 1 additional update from `.train_weights.safetensors`
-            cfg_res = TrainConfig(**{**cfg.__dict__, "resume_path": stem, "total_updates": 1, "save_every": 1})
+            cfg_res = TrainConfig(
+                **{
+                    **cfg.__dict__,
+                    "resume_path": stem,
+                    "target_updates": 3,
+                    "total_updates": 1,
+                    "save_every": 1,
+                }
+            )
             run_training(cfg_res)
             st2 = json.loads(Path(f"{stem}.state.json").read_text(encoding="utf-8"))
             self.assertEqual(st2["update"], 3)
@@ -334,6 +342,7 @@ class TestV9Train(unittest.TestCase):
                     **{
                         **base_cfg.__dict__,
                         "resume_path": stem,
+                        "target_updates": 2,
                         "explicit_weight_decay": True,
                         "weight_decay": 0.01,
                         "save_path": stem,
@@ -347,6 +356,7 @@ class TestV9Train(unittest.TestCase):
                         **{
                             **base_cfg.__dict__,
                             "resume_path": stem,
+                            "target_updates": 3,
                             "explicit_id_emb_wd": True,
                             "id_emb_wd": 0.15,
                             "save_path": stem,
@@ -359,6 +369,7 @@ class TestV9Train(unittest.TestCase):
                     **{
                         **base_cfg.__dict__,
                         "resume_path": stem,
+                        "target_updates": 3,
                         "explicit_id_emb_wd": True,
                         "id_emb_wd": 0.15,
                         "allow_resume_override": True,
@@ -723,6 +734,197 @@ class TestV9Train(unittest.TestCase):
             self.assertEqual(rows[0]["update"], 1)
             # Confirm WSD plateau LR stayed at peak (target=4, decay_start=3 -> u0 is plateau)
             self.assertAlmostEqual(rows[0]["lr"], tcfg.lr, places=9)
+
+    def test_m4_safety_gates_resume_gen_ckpt_and_sliced_soap_lockstep(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="retaim_m4_gates_") as td:
+            td_p = Path(td)
+            stem = str(td_p / "m4g")
+            # 1. `--resume` without `target_updates` must raise ValueError.
+            with self.assertRaises(ValueError):
+                run_training(
+                    TrainConfig(
+                        preset="cpu",
+                        arch="v9",
+                        num_envs=8,
+                        rollout_steps=8,
+                        total_updates=1,
+                        minibatch_size=32,
+                        resume_path=stem,
+                        save_path=stem,
+                    )
+                )
+            # 2. Eager `--champ-ckpt` validation fails fast before update 1 on corrupt safetensors.
+            from safetensors import SafetensorError
+
+            bad_champ = td_p / "bad_champ.safetensors"
+            bad_champ.write_bytes(b"not a safetensors file")
+            with self.assertRaises((ValueError, RuntimeError, SafetensorError)):
+                run_training(
+                    TrainConfig(
+                        preset="cpu",
+                        arch="v9",
+                        num_envs=8,
+                        rollout_steps=8,
+                        total_updates=1,
+                        minibatch_size=32,
+                        champ_ckpt_path=str(bad_champ),
+                        champ_eval_every=10,
+                        champ_eval_games=2,
+                        save_path=stem,
+                    )
+                )
+            # 3. Atomic generation checkpoints (zero `.train.pt`, <=2 gens pruned),
+            #    rewind safety (never self-deletes newly written `u000001` when higher stale dirs exist),
+            #    Gate 4 persistence, and load-bearing SlicedSOAP lockstep across BOTH lethal_mine + r0_aux!
+            from unittest.mock import patch
+
+            from retaim_train import train as train_mod
+
+            # Pre-seed stale higher-numbered gen dirs (regression test for P0 self-delete bug).
+            gen_root = Path(f"{stem}_gen")
+            (gen_root / "u000010").mkdir(parents=True, exist_ok=True)
+            (gen_root / "u000020").mkdir(parents=True, exist_ok=True)
+
+            cfg = TrainConfig(
+                preset="cpu",
+                arch="v9",
+                num_envs=8,
+                rollout_steps=16,
+                total_updates=3,
+                minibatch_size=64,
+                ppo_epochs=1,
+                ppg_every=1,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                use_gts_ir_net=False,
+                use_block_attnres=False,
+                compile_mode="none",
+                precision="f32",
+                optimizer="sliced-soap",
+                soap_freq=20,
+                lethal_mine_cap=8,
+                lethal_mine_coef=0.04,
+                r0_aux_coef=0.10,
+                use_critic_opp_hand=True,
+                deferred_mc_value=True,
+                pfsp_pool_size=0,
+                eval_every=0,
+                save_every=1,
+                log_every=1,
+                save_path=stem,
+                decks_path=str(META_TOML),
+                seed=77,
+            )
+
+            bc_calls = 0
+            r0_calls = 0
+            orig_fwd_policy = RetaimNetV9.forward_policy
+            orig_fwd_r0 = RetaimNetV9.forward_r0_aux
+            orig_r0_buf_cls = train_mod.R0EpisodeBuffer
+
+            def _fake_mine(_env, _cap, lm_obs, lm_tok, lm_eq, lm_mask, lm_tgt, lm_md):
+                lm_obs[:2].zero_()
+                lm_tok[:2].zero_()
+                lm_eq[:2].zero_()
+                lm_mask[:2].zero_()
+                lm_mask[:2, 0] = 1.0
+                lm_tgt[:2] = 0
+                lm_md[:2].zero_()
+                return {"candidates_seen": 2, "mined_total": 2, "written": 2}
+
+            class _SeededR0Buffer(orig_r0_buf_cls):
+                def __init__(self, num_envs: int, max_cap: int = 8192) -> None:
+                    super().__init__(num_envs, max_cap=max_cap)
+                    z_tok = torch.zeros((6,), dtype=torch.int32)
+                    z_md = torch.zeros((30,), dtype=torch.int32)
+                    self._rows.append((z_tok, z_md, 0, 0, 4, 0))
+                    self._rows.append((z_tok.clone(), z_md.clone(), 1, 0, 5, 1))
+
+            def _spy_fwd_policy(self_m, obs, *args, **kwargs):
+                nonlocal bc_calls
+                if kwargs.get("use_live_encoder") and obs.shape[0] == 2:
+                    bc_calls += 1
+                return orig_fwd_policy(self_m, obs, *args, **kwargs)
+
+            def _spy_fwd_r0(self_m, *args, **kwargs):
+                nonlocal r0_calls
+                r0_calls += 1
+                return orig_fwd_r0(self_m, *args, **kwargs)
+
+            # First verify rewind to u000001 never deletes itself when u000010/u000020 exist.
+            rewind_cfg = TrainConfig(**{**cfg.__dict__, "total_updates": 1})
+            run_training(rewind_cfg)
+            latest_rw = json.loads((gen_root / "LATEST.json").read_text(encoding="utf-8"))
+            self.assertEqual(latest_rw["gen_dir"], "u000001")
+            self.assertTrue((gen_root / "u000001" / "ckpt.safetensors").exists())
+            self.assertTrue(Path(f"{stem}.safetensors").is_symlink())
+            self.assertTrue(Path(f"{stem}.safetensors").exists())
+            rw_dirs = sorted(p.name for p in gen_root.iterdir() if p.is_dir())
+            self.assertEqual(len(rw_dirs), 2, f"expected 2 kept gen dirs, got {rw_dirs}")
+            self.assertIn("u000001", rw_dirs)
+
+            # Fresh 3-update run triggering BOTH folded lethal_mine BC and R0 aux on every update.
+            with (
+                patch.object(train_mod, "_mine_lethal_into_buffers", side_effect=_fake_mine),
+                patch.object(train_mod, "R0EpisodeBuffer", _SeededR0Buffer),
+                patch.object(RetaimNetV9, "forward_policy", _spy_fwd_policy),
+                patch.object(RetaimNetV9, "forward_r0_aux", _spy_fwd_r0),
+            ):
+                run_training(cfg)
+
+            self.assertGreaterEqual(bc_calls, 3, f"folded lethal_mine BC did not fire every update: {bc_calls}")
+            self.assertGreaterEqual(r0_calls, 3, f"folded r0_aux did not fire every update: {r0_calls}")
+            self.assertFalse(Path(f"{stem}.train.pt").exists())
+            latest = json.loads((gen_root / "LATEST.json").read_text(encoding="utf-8"))
+            self.assertEqual(latest["update"], 3)
+            gen_dirs = sorted(p.name for p in gen_root.iterdir() if p.is_dir())
+            self.assertLessEqual(len(gen_dirs), 2, f"expected <=2 kept gen dirs, got {gen_dirs}")
+            self.assertTrue(Path(f"{stem}.safetensors").is_symlink())
+            self.assertTrue(Path(f"{stem}.opt.safetensors").exists())
+
+            # Inject synthetic Gate 4 window into latest state.json and verify resume restores it.
+            st_p = gen_root / latest["gen_dir"] / "ckpt.state.json"
+            st = json.loads(st_p.read_text(encoding="utf-8"))
+            st["health_gate"] = {
+                "markout_consec_fails": 1,
+                "pg_losses_window": [-0.01, -0.02],
+                "pg_window_checked": True,
+            }
+            st_p.write_text(json.dumps(st), encoding="utf-8")
+
+            # Verify all SlicedSOAP step tensors in saved opt.safetensors agree (zero 3-way desync!).
+            from safetensors import safe_open
+
+            with safe_open(f"{stem}.opt.safetensors", framework="pt", device="cpu") as sf:
+                soap_steps = {
+                    k: int(sf.get_tensor(k).item())
+                    for k in sf.keys()  # noqa: SIM118
+                    if k.startswith("opt0.") and k.endswith(".step")
+                }
+            self.assertTrue(len(soap_steps) > 0, f"expected opt0 step keys in {stem}.opt.safetensors")
+            uniq_steps = set(soap_steps.values())
+            self.assertEqual(
+                len(uniq_steps),
+                1,
+                f"SlicedSOAP step desync detected! unique={uniq_steps}, sample={list(soap_steps.items())[:10]}",
+            )
+
+            # Resume to target_updates=4 and verify Gate 4 persistence survived.
+            run_training(
+                TrainConfig(
+                    **{
+                        **cfg.__dict__,
+                        "resume_path": stem,
+                        "target_updates": 4,
+                        "save_every": 1,
+                    }
+                )
+            )
+            st_after = json.loads(Path(f"{stem}.state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_after["update"], 4)
+            self.assertTrue(st_after["health_gate"]["pg_window_checked"])
+            self.assertEqual(st_after["health_gate"]["pg_losses_window"], [-0.01, -0.02])
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -677,6 +678,10 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         raise ValueError(f"champ_eval_every must be >= 0, got {cfg.champ_eval_every}")
     if cfg.champ_eval_games < 2:
         raise ValueError(f"champ_eval_games must be >= 2, got {cfg.champ_eval_games}")
+    if cfg.resume_path is not None and cfg.target_updates is None:
+        raise ValueError(
+            "--resume requires explicit --target-updates (prevents silent WSD schedule stretch on preemption)"
+        )
     if cfg.champ_ckpt_path is not None:
         if not Path(cfg.champ_ckpt_path).exists():
             raise ValueError(f"--champ-ckpt not found: {cfg.champ_ckpt_path}")
@@ -1814,14 +1819,11 @@ class R0EpisodeBuffer:
     def __init__(self, num_envs: int, max_cap: int = 8192) -> None:
         self.num_envs = num_envs
         self.max_cap = max_cap
-        self._cur_obs: list[torch.Tensor | None] = [None] * num_envs
         self._cur_tok: list[torch.Tensor | None] = [None] * num_envs
-        self._cur_eq: list[torch.Tensor | None] = [None] * num_envs
         self._cur_md: list[torch.Tensor | None] = [None] * num_envs
-        self._cur_mask: list[torch.Tensor | None] = [None] * num_envs
         self._cur_actor: list[int] = [0] * num_envs
         self._pending: set[int] = set(range(num_envs))
-        self._rows: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int, int]] = []
+        self._rows: list[tuple[torch.Tensor, torch.Tensor, int, int, int, int]] = []
         self._write_idx: int = 0
 
     def __len__(self) -> int:
@@ -1830,46 +1832,43 @@ class R0EpisodeBuffer:
     def capture_start(
         self,
         env_idx: int,
-        obs: torch.Tensor,
         tok: torch.Tensor,
-        eq: torch.Tensor,
         md: torch.Tensor,
-        mask: torch.Tensor,
         actor: int,
     ) -> None:
-        if self._cur_obs[env_idx] is None:
-            self._cur_obs[env_idx] = obs.detach().to(device="cpu", dtype=torch.float32, copy=True)
-            self._cur_tok[env_idx] = tok.detach().to(device="cpu", dtype=torch.int32, copy=True)
-            self._cur_eq[env_idx] = eq.detach().to(device="cpu", dtype=torch.int32, copy=True)
+        if self._cur_tok[env_idx] is None:
+            self._cur_tok[env_idx] = tok[:6].detach().to(device="cpu", dtype=torch.int32, copy=True)
             self._cur_md[env_idx] = md.detach().to(device="cpu", dtype=torch.int32, copy=True)
-            self._cur_mask[env_idx] = mask.detach().to(device="cpu", dtype=torch.float32, copy=True)
             self._cur_actor[env_idx] = int(actor)
             self._pending.discard(env_idx)
 
-    def finish_env(self, env_idx: int, winner: int, fin_round: int, ko_who: int) -> None:
-        obs0 = self._cur_obs[env_idx]
-        if obs0 is not None:
+    def finish_env(
+        self,
+        env_idx: int,
+        winner: int,
+        fin_round: int,
+        ko_who: int,
+        *,
+        record: bool = True,
+    ) -> None:
+        tok0 = self._cur_tok[env_idx]
+        md0 = self._cur_md[env_idx]
+        if record and tok0 is not None and md0 is not None:
             rec = (
-                obs0,
-                self._cur_tok[env_idx],
-                self._cur_eq[env_idx],
-                self._cur_md[env_idx],
-                self._cur_mask[env_idx],
+                tok0,
+                md0,
                 self._cur_actor[env_idx],
                 int(winner),
                 int(fin_round),
                 int(ko_who),
             )
             if len(self._rows) < self.max_cap:
-                self._rows.append(rec)  # type: ignore[arg-type]
+                self._rows.append(rec)
             else:
-                self._rows[self._write_idx] = rec  # type: ignore[assignment]
+                self._rows[self._write_idx] = rec
                 self._write_idx = (self._write_idx + 1) % self.max_cap
-        self._cur_obs[env_idx] = None
         self._cur_tok[env_idx] = None
-        self._cur_eq[env_idx] = None
         self._cur_md[env_idx] = None
-        self._cur_mask[env_idx] = None
         self._pending.add(env_idx)
 
     def sample_batch(self, batch_size: int, device: torch.device, rng: random.Random) -> dict[str, torch.Tensor] | None:
@@ -1878,32 +1877,26 @@ class R0EpisodeBuffer:
         k = min(batch_size, len(self._rows))
         idxs = rng.sample(range(len(self._rows)), k) if k < len(self._rows) else list(range(len(self._rows)))
         rows = [self._rows[i] for i in idxs]
-        obs = torch.stack([r[0] for r in rows], dim=0).to(device)
-        tok = torch.stack([r[1] for r in rows], dim=0).to(device)
-        eq = torch.stack([r[2] for r in rows], dim=0).to(device)
-        md = torch.stack([r[3] for r in rows], dim=0).to(device)
-        mask = torch.stack([r[4] for r in rows], dim=0).to(device)
+        tok = torch.stack([r[0] for r in rows], dim=0).to(device)
+        md = torch.stack([r[1] for r in rows], dim=0).to(device)
         z_r0 = torch.tensor(
-            [0.5 if r[6] > 1 else (1.0 if r[6] == r[5] else 0.0) for r in rows],
+            [0.5 if r[3] > 1 else (1.0 if r[3] == r[2] else 0.0) for r in rows],
             dtype=torch.float32,
             device=device,
         )
         speed_tgt = torch.tensor(
-            [max(1, min(10, r[7])) / 10.0 for r in rows],
+            [max(1, min(10, r[4])) / 10.0 for r in rows],
             dtype=torch.float32,
             device=device,
         )
         ko_tgt = torch.tensor(
-            [0 if r[8] == r[5] else (1 if r[8] == (1 - r[5]) else 2) for r in rows],
+            [0 if r[5] == r[2] else (1 if r[5] == (1 - r[2]) else 2) for r in rows],
             dtype=torch.long,
             device=device,
         )
         return {
-            "obs": obs,
             "tok": tok,
-            "eq": eq,
             "md": md,
-            "mask": mask,
             "z": z_r0,
             "speed": speed_tgt,
             "ko": ko_tgt,
@@ -2434,6 +2427,24 @@ def compact_lm_indices(lm_col: torch.Tensor, mb: int) -> torch.Tensor | None:
     return torch.cat((valid, dead[:pad_needed]), dim=0)
 
 
+def _atomic_symlink(link_path: Path, rel_target: str) -> None:
+    tmp_lnk = link_path.with_name(link_path.name + ".tmp_lnk")
+    if tmp_lnk.exists() or tmp_lnk.is_symlink():
+        tmp_lnk.unlink()
+    os.symlink(rel_target, tmp_lnk)
+    os.replace(tmp_lnk, link_path)
+
+
+def _resolve_resume_stem(raw_stem: str) -> tuple[str, str]:
+    gen_root = Path(f"{raw_stem}_gen")
+    latest_p = gen_root / "LATEST.json"
+    if latest_p.exists():
+        info = json.loads(latest_p.read_text(encoding="utf-8"))
+        gen_name = str(info["gen_dir"])
+        return str(gen_root / gen_name / "ckpt"), raw_stem
+    return raw_stem, raw_stem
+
+
 def _save_full_checkpoint(
     model: AnyNet,
     ema_params: list[torch.Tensor] | None,
@@ -2454,11 +2465,21 @@ def _save_full_checkpoint(
 ) -> None:
     stem = ckpt_stem(save_stem_override if save_stem_override is not None else cfg.save_path)
     Path(stem).parent.mkdir(parents=True, exist_ok=True)
-    save_p = Path(f"{stem}.safetensors")
+    use_gen = save_stem_override is None
+    gen_name = f"u{updates_done:06d}"
+    gen_root = Path(f"{stem}_gen")
+    if use_gen:
+        gen_dir = gen_root / gen_name
+        gen_dir.mkdir(parents=True, exist_ok=True)
+        write_stem = str(gen_dir / "ckpt")
+    else:
+        gen_dir = Path(stem).parent
+        write_stem = stem
+    save_p = Path(f"{write_stem}.safetensors")
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
     if isinstance(raw_model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
         raw_model.refresh_baked_gts_sem_()
-        sidecar_p = Path(f"{stem}.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
+        sidecar_p = Path(f"{write_stem}.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
         export_safetensors_v9(
             raw_model,
             save_p,
@@ -2469,19 +2490,19 @@ def _save_full_checkpoint(
         )
         export_safetensors_v9(
             raw_model,
-            Path(f"{stem}.train_weights.safetensors"),
+            Path(f"{write_stem}.train_weights.safetensors"),
             net_cfg,
             dtype=torch.float32,
             bake_serving=False,
         )
         if ema_params is not None:
             ema_sidecar = (
-                Path(f"{stem}.ema.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
+                Path(f"{write_stem}.ema.gts_encoder.safetensors") if raw_model.gts_encoder is not None else None
             )
             _export_v9_ema_serving(
                 raw_model,
                 ema_params,
-                Path(f"{stem}.ema.safetensors"),
+                Path(f"{write_stem}.ema.safetensors"),
                 net_cfg,
                 sidecar_path=ema_sidecar,
             )
@@ -2497,8 +2518,8 @@ def _save_full_checkpoint(
                 if k.startswith("critic_opp_hand_")
             }
             if aux_critic:
-                aux_p = Path(f"{stem}.aux_critic.safetensors")
-                aux_tmp = Path(f"{stem}.aux_critic.safetensors.tmp")
+                aux_p = Path(f"{write_stem}.aux_critic.safetensors")
+                aux_tmp = Path(f"{write_stem}.aux_critic.safetensors.tmp")
                 _st_save_aux(aux_critic, str(aux_tmp))
                 os.replace(aux_tmp, aux_p)
 
@@ -2507,7 +2528,7 @@ def _save_full_checkpoint(
                 name: ema_p
                 for (name, _), ema_p in zip(raw_model.named_parameters(), ema_params)
             }
-            _export_ckpt(ema_sd, f"{stem}.ema.safetensors", net_cfg, dtype=torch.float32)
+            _export_ckpt(ema_sd, f"{write_stem}.ema.safetensors", net_cfg, dtype=torch.float32)
 
     opt_classes = [type(o).__name__ for o in optimizers]
     eff_decks_spec = raw_decks_spec if raw_decks_spec is not None else (cfg.decks_path or "v7.3")
@@ -2524,24 +2545,7 @@ def _save_full_checkpoint(
     if ema_params is not None:
         for pi, p in enumerate(ema_params):
             extra_opt_tensors[f"ema.{pi}"] = p.detach().cpu()
-    save_optimizer_safetensors(Path(f"{stem}.opt.safetensors"), optimizers, extra_tensors=extra_opt_tensors)
-    train_pt_path = Path(f"{stem}.train.pt")
-    train_tmp = Path(f"{stem}.train.pt.tmp")
-    torch.save(
-        {
-            "optimizer_classes": opt_classes,
-            "git_sha": eff_git_sha,
-            "decks_spec": eff_decks_spec,
-            "optimizers": [o.state_dict() for o in optimizers],
-            "reg_state": {k: v.detach().cpu() for k, v in raw_reg.state_dict().items()},
-            "reg_ema_params": (
-                [p.detach().cpu() for p in reg_ema_params] if reg_ema_params is not None else None
-            ),
-            "ema_params": [p.detach().cpu() for p in ema_params] if ema_params is not None else None,
-        },
-        train_tmp,
-    )
-    os.replace(train_tmp, train_pt_path)
+    save_optimizer_safetensors(Path(f"{write_stem}.opt.safetensors"), optimizers, extra_tensors=extra_opt_tensors)
 
     pfsp_meta = pfsp_pool.meta()
     arch_name = _arch_name_for_cfg(net_cfg)
@@ -2607,8 +2611,12 @@ def _save_full_checkpoint(
         "arch_cfg": arch_cfg,
     }
     if health_gate is not None:
-        state_json["health_gate"] = {"markout_consec_fails": health_gate.markout_consec_fails}
-    write_json_atomic(Path(f"{stem}.state.json"), state_json)
+        state_json["health_gate"] = {
+            "markout_consec_fails": health_gate.markout_consec_fails,
+            "pg_losses_window": [float(x) for x in health_gate.pg_losses_window],
+            "pg_window_checked": bool(health_gate.pg_window_checked),
+        }
+    write_json_atomic(Path(f"{write_stem}.state.json"), state_json)
     commit, gi_ver = native.upstream_info()
     meta_json: dict[str, Any] = {
         "arch": arch_name,
@@ -2678,11 +2686,77 @@ def _save_full_checkpoint(
                 "adt_num_modes": net_cfg.adt_num_modes,
             }
         )
-    write_json_atomic(Path(f"{stem}.meta.json"), meta_json)
+    write_json_atomic(Path(f"{write_stem}.meta.json"), meta_json)
+    if use_gen:
+        write_json_atomic(
+            gen_root / "LATEST.json",
+            {
+                "gen_dir": gen_name,
+                "update": updates_done,
+                "global_steps": global_steps,
+            },
+        )
+        base_name = Path(stem).name
+        for ext in (
+            "safetensors",
+            "train_weights.safetensors",
+            "ema.safetensors",
+            "gts_encoder.safetensors",
+            "ema.gts_encoder.safetensors",
+            "aux_critic.safetensors",
+            "opt.safetensors",
+            "state.json",
+            "meta.json",
+        ):
+            src_f = gen_dir / f"ckpt.{ext}"
+            if src_f.exists():
+                _atomic_symlink(Path(f"{stem}.{ext}"), f"{base_name}_gen/{gen_name}/ckpt.{ext}")
+        other_dirs = sorted(
+            (
+                p
+                for p in gen_root.iterdir()
+                if p.is_dir() and p.name.startswith("u") and p != gen_dir
+            ),
+            key=lambda p: (p.stat().st_mtime, p.name),
+        )
+        for old_dir in other_dirs[:-1]:
+            shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def _mine_lethal_into_buffers(
+    env: Any,
+    lm_cap: int,
+    lm_obs: torch.Tensor,
+    lm_tok: torch.Tensor,
+    lm_eq: torch.Tensor,
+    lm_mask: torch.Tensor,
+    lm_tgt: torch.Tensor,
+    lm_md: torch.Tensor,
+) -> dict[str, int]:
+    return env.mine_lethal_into_ptrs(
+        lm_cap,
+        lm_obs.data_ptr(),
+        lm_tok.data_ptr(),
+        lm_eq.data_ptr(),
+        lm_mask.data_ptr(),
+        lm_tgt.data_ptr(),
+        lm_md.data_ptr(),
+        9,
+        512,
+        2,
+    )
 
 
 def run_training(cfg: TrainConfig) -> None:
     validate_train_cfg(cfg)
+    if cfg.champ_ckpt_path is not None:
+        chk_net, chk_arch = load_eval_net(
+            cfg.champ_ckpt_path, torch.device("cpu"), attn_backend=cfg.attn_backend
+        )
+        del chk_net
+        print(
+            f"[Retaim-PT] Pre-validated --champ-ckpt ({chk_arch}): {cfg.champ_ckpt_path}"
+        )
     if apply_init_from_defaults(cfg):
         print(
             "[Retaim-PT] --init-from active without explicit --hp-shaping: forcing hp_shaping=0.0"
@@ -2769,6 +2843,8 @@ def run_training(cfg: TrainConfig) -> None:
     global_steps = 0
     ema_adv_std = 0.5
     restored_markout_consec_fails = 0
+    restored_pg_losses_window: list[float] = []
+    restored_pg_window_checked = False
 
     cur_opt_classes = [type(o).__name__ for o in optimizers]
     if cfg.init_from_path is not None:
@@ -2848,7 +2924,7 @@ def run_training(cfg: TrainConfig) -> None:
             f"(fresh upd=0, fresh optimizers={cur_opt_classes}, hp_shaping={cfg.hp_shaping})"
         )
     elif cfg.resume_path is not None:
-        stem = ckpt_stem(cfg.resume_path)
+        stem, pfsp_root_stem = _resolve_resume_stem(ckpt_stem(cfg.resume_path))
         if isinstance(model, RetaimNetV9) and isinstance(net_cfg, RetaimNetV9Config):
             tw_path = Path(f"{stem}.train_weights.safetensors")
             if not tw_path.exists():
@@ -2903,8 +2979,12 @@ def run_training(cfg: TrainConfig) -> None:
             hg_st = st.get("health_gate")
             if isinstance(hg_st, dict):
                 restored_markout_consec_fails = int(hg_st.get("markout_consec_fails", 0))
+                raw_pg_win = hg_st.get("pg_losses_window")
+                if isinstance(raw_pg_win, list):
+                    restored_pg_losses_window = [float(x) for x in raw_pg_win]
+                restored_pg_window_checked = bool(hg_st.get("pg_window_checked", False))
             if "pfsp_pool" in st:
-                pfsp_pool.load_from_state(stem, st["pfsp_pool"], net_cfg)
+                pfsp_pool.load_from_state(pfsp_root_stem, st["pfsp_pool"], net_cfg)
         opt_st_path = Path(f"{stem}.opt.safetensors")
         train_pt = Path(f"{stem}.train.pt")
         ema_restored = False
@@ -3668,7 +3748,7 @@ def run_training(cfg: TrainConfig) -> None:
     ent_end_eff_init = (cfg.ent_coef * 0.15) if cfg.ent_coef_end is None else cfg.ent_coef_end
     eff_warmup_init = (
         cfg.warmup_updates
-        if (start_update == 0 and total_run_updates >= max(50, cfg.warmup_updates * 2))
+        if total_target_updates >= max(50, cfg.warmup_updates * 2)
         else 0
     )
     wsd_decay_start = max(eff_warmup_init, total_target_updates - max(1, round(total_target_updates * 0.15)))
@@ -3712,7 +3792,9 @@ def run_training(cfg: TrainConfig) -> None:
     opp_mask_a = torch.zeros((pfsp_half_lim,), device=device, dtype=torch.bool)
     opp_mask_b = torch.zeros((pfsp_b_lim,), device=device, dtype=torch.bool)
 
-    def _copy_obs_to_gpu(t: int, sl: slice, buf: dict[str, torch.Tensor]):
+    def _copy_obs_to_gpu(
+        t: int, sl: slice, buf: dict[str, torch.Tensor], opp_idx: int | None = None
+    ):
         ctx = torch.cuda.stream(copy_stream) if copy_stream is not None else nullcontext()
         with ctx:
             gpu_obs[t, sl].copy_(buf["obs"], non_blocking=use_cuda)
@@ -3738,15 +3820,16 @@ def run_training(cfg: TrainConfig) -> None:
         if r0_buf is not None and r0_buf._pending:
             start_i = sl.start or 0
             stop_i = sl.stop if sl.stop is not None else n
+            skip_pfsp = cfg.sp_only_value_loss and opp_idx is not None
             for gi in [gi for gi in list(r0_buf._pending) if start_i <= gi < stop_i]:
+                if skip_pfsp and gi < pfsp_envs_total:
+                    r0_buf._pending.discard(gi)
+                    continue
                 loc = gi - start_i
                 r0_buf.capture_start(
                     gi,
-                    buf["obs"][loc],
                     buf["tok"][loc],
-                    buf["eq"][loc],
                     buf["my_deck"][loc],
-                    buf["mask"][loc],
                     int(buf["next_actors"][loc].item()),
                 )
 
@@ -3803,7 +3886,8 @@ def run_training(cfg: TrainConfig) -> None:
             w = int(winners[loc].item())
             fr = int(f_rounds[loc].item())
             if r0_buf is not None:
-                r0_buf.finish_env(gi, w, fr, int(buf["fin_ko_who"][loc].item()))
+                is_sp_env = not (cfg.sp_only_value_loss and opp_idx is not None and gi < pfsp_envs_total)
+                r0_buf.finish_env(gi, w, fr, int(buf["fin_ko_who"][loc].item()), record=is_sp_env)
             rounds_sum += fr
             if fr <= 3:
                 round_bins[0] += 1
@@ -3848,9 +3932,12 @@ def run_training(cfg: TrainConfig) -> None:
         )
 
     last_done_upd = start_update
+    last_saved_upd = start_update
     active_opp_id: int | None = None
     health_gate = HealthGateState(
         cfg=HealthGateConfig(ppo_epochs=cfg.ppo_epochs),
+        pg_losses_window=restored_pg_losses_window,
+        pg_window_checked=restored_pg_window_checked,
         markout_consec_fails=restored_markout_consec_fails,
     )
     try:
@@ -3864,7 +3951,7 @@ def run_training(cfg: TrainConfig) -> None:
             update = upd + 1
             eff_warmup = (
                 cfg.warmup_updates
-                if (start_update == 0 and total_run_updates >= max(50, cfg.warmup_updates * 2))
+                if total_target_updates >= max(50, cfg.warmup_updates * 2)
                 else 0
             )
             cur_lr = compute_lr(
@@ -3919,7 +4006,7 @@ def run_training(cfg: TrainConfig) -> None:
                 if isinstance(raw_model, RetaimNetV9):
                     raw_model.refresh_baked_gts_sem_()
                 copy_state_into_net_(reg_net, {k: v.detach() for k, v in raw_model.named_parameters()})
-                reg_matches_infer = True
+                reg_matches_infer = peg_helper is None
 
             # Keep active PFSP opponent sticky for `pfsp_switch_every` updates so >85% of games
             # finish against the same opponent without mid-game hot-swap contamination.
@@ -4022,7 +4109,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             if use_ping_pong:
                 assert executor is not None
-                _copy_obs_to_gpu(0, sl_a, buf_a)
+                _copy_obs_to_gpu(0, sl_a, buf_a, opp_idx)
                 _store_step_meta(0, sl_a, buf_a, opp_idx)
                 fut_b = None
                 for t in range(t_steps):
@@ -4062,7 +4149,7 @@ def run_training(cfg: TrainConfig) -> None:
                         ep_draws_cnt += drw
                         for bi in range(4):
                             ep_round_bins[bi] += rb[bi]
-                    _copy_obs_to_gpu(t, sl_b, buf_b)
+                    _copy_obs_to_gpu(t, sl_b, buf_b, opp_idx)
                     _store_step_meta(t, sl_b, buf_b, opp_idx)
                     mark_step()
                     om_b = _make_opp_mask(buf_b, opp_mask_b, opp_idx, offset=half) if pfsp_b_lim > 0 else None
@@ -4100,7 +4187,7 @@ def run_training(cfg: TrainConfig) -> None:
                     for bi in range(4):
                         ep_round_bins[bi] += rb[bi]
                     if t + 1 < t_steps:
-                        _copy_obs_to_gpu(t + 1, sl_a, buf_a)
+                        _copy_obs_to_gpu(t + 1, sl_a, buf_a, opp_idx)
                         _store_step_meta(t + 1, sl_a, buf_a, opp_idx)
                 if fut_b is not None:
                     fut_b.result()
@@ -4120,7 +4207,7 @@ def run_training(cfg: TrainConfig) -> None:
                         ep_round_bins[bi] += rb[bi]
             else:
                 for t in range(t_steps):
-                    _copy_obs_to_gpu(t, sl_a, buf_a)
+                    _copy_obs_to_gpu(t, sl_a, buf_a, opp_idx)
                     _store_step_meta(t, sl_a, buf_a, opp_idx)
                     om_a = _make_opp_mask(buf_a, opp_mask_a, opp_idx)
                     act_a, lp_a, v_a, pw_a = _run_half_infer(t, sl_a, om_a)
@@ -4237,30 +4324,26 @@ def run_training(cfg: TrainConfig) -> None:
                 )
                 if lethal_executor is not None:
                     lethal_fut = lethal_executor.submit(
-                        env.mine_lethal_into_ptrs,
+                        _mine_lethal_into_buffers,
+                        env,
                         lm_cap,
-                        lm_obs.data_ptr(),
-                        lm_tok.data_ptr(),
-                        lm_eq.data_ptr(),
-                        lm_mask.data_ptr(),
-                        lm_tgt.data_ptr(),
-                        lm_md.data_ptr(),
-                        9,
-                        512,
-                        2,
+                        lm_obs,
+                        lm_tok,
+                        lm_eq,
+                        lm_mask,
+                        lm_tgt,
+                        lm_md,
                     )
                 else:
-                    lethal_stats = env.mine_lethal_into_ptrs(
+                    lethal_stats = _mine_lethal_into_buffers(
+                        env,
                         lm_cap,
-                        lm_obs.data_ptr(),
-                        lm_tok.data_ptr(),
-                        lm_eq.data_ptr(),
-                        lm_mask.data_ptr(),
-                        lm_tgt.data_ptr(),
-                        lm_md.data_ptr(),
-                        9,
-                        512,
-                        2,
+                        lm_obs,
+                        lm_tok,
+                        lm_eq,
+                        lm_mask,
+                        lm_tgt,
+                        lm_md,
                     )
 
             # Flat views on GPU (zero copy!)
@@ -4656,7 +4739,51 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_mbs += 1
                     micro_idx += 1
                     if is_last_micro:
+                        # Fold 1u-fresh 9-ply Lethal-Mine BC eagerly into the LAST PPO minibatch
+                        # (before clip & opt.step) so SlicedSOAP step counters stay 100% locked.
+                        if (
+                            use_lethal_mine
+                            and cfg.lethal_mine_coef > 0.0
+                            and epoch == cfg.ppo_epochs - 1
+                            and start + mb >= train_n
+                        ):
+                            if lethal_fut is not None:
+                                lethal_stats = lethal_fut.result()
+                                lethal_fut = None
+                            if (
+                                lethal_stats["written"] > 0
+                                and lm_obs is not None
+                                and lm_tok is not None
+                                and lm_eq is not None
+                                and lm_mask is not None
+                                and lm_tgt is not None
+                                and lm_md is not None
+                            ):
+                                k_bc = int(lethal_stats["written"])
+                                bc_obs = lm_obs[:k_bc].to(device, dtype=obs_gpu_dtype, non_blocking=use_cuda)
+                                bc_tok = lm_tok[:k_bc].to(device, non_blocking=use_cuda)
+                                bc_eq = lm_eq[:k_bc].to(device, non_blocking=use_cuda)
+                                bc_mask = lm_mask[:k_bc].to(device, non_blocking=use_cuda)
+                                bc_tgt = lm_tgt[:k_bc].to(device, dtype=torch.long, non_blocking=use_cuda)
+                                bc_md = lm_md[:k_bc].to(device, non_blocking=use_cuda)
+                                with torch.amp.autocast(
+                                    "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
+                                ):
+                                    bc_lp, _ = raw_model.forward_policy(
+                                        bc_obs, bc_tok, bc_eq, bc_mask, my_deck_ids=bc_md, use_live_encoder=True
+                                    )
+                                bc_loss = F.nll_loss(bc_lp.float(), bc_tgt) * cfg.lethal_mine_coef
+                                bc_loss.backward()
                         gn = _clip_grads_v9_or_default(model, raw_model, cfg)
+                        if update == start_update + 1 and opt_step_count == 0:
+                            g_val = float(gn.item())
+                            g_clip = float(GLOBAL_GRAD_CLIP_NORM)
+                            g_ratio = (g_val / g_clip) if g_clip > 0.0 else 0.0
+                            warn_tag = " WARN (>10x clip)" if g_ratio > 10.0 else ""
+                            print(
+                                f"[preflight] u{update} step-0 grad_norm={g_val:.3f} "
+                                f"clip={g_clip:.3f} ratio={g_ratio:.2f}x{warn_tag}"
+                            )
                         if not health_gate.zero_grad_checked and update == start_update + 1 and opt_step_count == zg_check_step:
                             dead_params = health_gate.check_zero_grad(model.named_parameters())
                             if dead_params:
@@ -4713,48 +4840,10 @@ def run_training(cfg: TrainConfig) -> None:
                     raise RuntimeError(
                         f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                     )
-            # Finalize 1u-fresh Idle-CPU 9-ply Lethal-Mine BC step (`0.04` coef)
+            # Mandatory thread-safety join if PPO early-stopped before the final minibatch.
             if lethal_fut is not None:
                 lethal_stats = lethal_fut.result()
-            if (
-                use_lethal_mine
-                and cfg.lethal_mine_coef > 0.0
-                and lethal_stats["written"] > 0
-                and lm_obs is not None
-                and lm_tok is not None
-                and lm_eq is not None
-                and lm_mask is not None
-                and lm_tgt is not None
-                and lm_md is not None
-            ):
-                k_bc = int(lethal_stats["written"])
-                bc_obs = lm_obs[:k_bc].to(device, dtype=obs_gpu_dtype, non_blocking=use_cuda)
-                bc_tok = lm_tok[:k_bc].to(device, non_blocking=use_cuda)
-                bc_eq = lm_eq[:k_bc].to(device, non_blocking=use_cuda)
-                bc_mask = lm_mask[:k_bc].to(device, non_blocking=use_cuda)
-                bc_tgt = lm_tgt[:k_bc].to(device, dtype=torch.long, non_blocking=use_cuda)
-                bc_md = lm_md[:k_bc].to(device, non_blocking=use_cuda)
-                for opt in optimizers:
-                    opt.zero_grad(set_to_none=True)
-                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                    bc_lp, _ = raw_model.forward_policy(
-                        bc_obs, bc_tok, bc_eq, bc_mask, my_deck_ids=bc_md, use_live_encoder=True
-                    )
-                bc_loss = F.nll_loss(bc_lp.float(), bc_tgt) * cfg.lethal_mine_coef
-                bc_loss.backward()
-                gn_bc = _clip_grads_v9_or_default(model, raw_model, cfg)
-                if zero_sync_scaler is not None:
-                    for opt in optimizers:
-                        zero_sync_scaler.step(opt)
-                    zero_sync_scaler.update()
-                    if zero_sync_scaler._scale is not None:
-                        zero_sync_scaler._scale.fill_(1.0)
-                elif bool(torch.isfinite(gn_bc).item()):
-                    for opt in optimizers:
-                        opt.step()
-                else:
-                    for opt in optimizers:
-                        opt.zero_grad(set_to_none=True)
+                lethal_fut = None
             # Optional Lean-PPG auxiliary distillation phase (Tier B1 Rescue #9)
             if cfg.ppg_every > 0 and (update % cfg.ppg_every == 0):
                 ppg_perm = torch.randperm(train_n, device=device)
@@ -4850,6 +4939,32 @@ def run_training(cfg: TrainConfig) -> None:
                         )
                     p_micro += 1
                     if p_last:
+                        # Fold R0EpisodeBuffer aux loss eagerly into the LAST PPG minibatch so
+                        # it stays under PPG's `bc_kl` policy anchor & keeps SlicedSOAP step-locked.
+                        if (
+                            p0 + mb >= train_n
+                            and r0_buf is not None
+                            and len(r0_buf) > 0
+                            and cfg.r0_aux_coef > 0.0
+                        ):
+                            r0_batch = r0_buf.sample_batch(256, device, py_rng)
+                            if r0_batch is not None:
+                                with torch.amp.autocast(
+                                    "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
+                                ):
+                                    r0_spd_p, r0_ko_p, r0_duel_p = raw_model.forward_r0_aux(
+                                        r0_batch["tok"],
+                                        r0_batch["md"],
+                                        use_live_encoder=True,
+                                        ir_slot_dropout=cfg.ppg_ir_slot_dropout,
+                                        ppg_id_dropout=cfg.ppg_id_dropout,
+                                        ppg_char_id_dropout=cfg.ppg_char_id_dropout,
+                                    )
+                                r0_spd = F.smooth_l1_loss(r0_spd_p, r0_batch["speed"], beta=0.25)
+                                r0_ko = F.cross_entropy(r0_ko_p, r0_batch["ko"])
+                                r0_duel = F.binary_cross_entropy_with_logits(r0_duel_p, r0_batch["z"])
+                                r0_loss = ((r0_spd + r0_ko + r0_duel) / 3.0) * cfg.r0_aux_coef
+                                r0_loss.backward()
                         gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
                         if zero_sync_scaler is not None:
                             for opt in optimizers:
@@ -4873,41 +4988,6 @@ def run_training(cfg: TrainConfig) -> None:
                                     f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                                 )
                             continue
-                # R0EpisodeBuffer Speed / First-KO / DuelOracle aux step (`0.10` coef)
-                if r0_buf is not None and len(r0_buf) > 0 and cfg.r0_aux_coef > 0.0:
-                    r0_batch = r0_buf.sample_batch(256, device, py_rng)
-                    if r0_batch is not None:
-                        for opt in optimizers:
-                            opt.zero_grad(set_to_none=True)
-                        with torch.amp.autocast(
-                            "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
-                        ):
-                            r0_spd_p, r0_ko_p, r0_duel_p = raw_model.forward_r0_aux(
-                                r0_batch["tok"],
-                                r0_batch["md"],
-                                use_live_encoder=True,
-                                ir_slot_dropout=cfg.ppg_ir_slot_dropout,
-                                ppg_id_dropout=cfg.ppg_id_dropout,
-                                ppg_char_id_dropout=cfg.ppg_char_id_dropout,
-                            )
-                        r0_spd = F.smooth_l1_loss(r0_spd_p, r0_batch["speed"], beta=0.25)
-                        r0_ko = F.cross_entropy(r0_ko_p, r0_batch["ko"])
-                        r0_duel = F.binary_cross_entropy_with_logits(r0_duel_p, r0_batch["z"])
-                        r0_loss = ((r0_spd + r0_ko + r0_duel) / 3.0) * cfg.r0_aux_coef
-                        r0_loss.backward()
-                        gn_r0 = _clip_grads_v9_or_default(model, raw_model, cfg)
-                        if zero_sync_scaler is not None:
-                            for opt in optimizers:
-                                zero_sync_scaler.step(opt)
-                            zero_sync_scaler.update()
-                            if zero_sync_scaler._scale is not None:
-                                zero_sync_scaler._scale.fill_(1.0)
-                        elif bool(torch.isfinite(gn_r0).item()):
-                            for opt in optimizers:
-                                opt.step()
-                        else:
-                            for opt in optimizers:
-                                opt.zero_grad(set_to_none=True)
             if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
                 zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
@@ -5250,13 +5330,18 @@ def run_training(cfg: TrainConfig) -> None:
                         )
                 del eval_net
 
-            if cfg.save_every > 0 and (done_upd % cfg.save_every == 0 or done_upd == loop_end_upd):
+            if (
+                cfg.save_every > 0
+                and (done_upd % cfg.save_every == 0 or done_upd == loop_end_upd)
+                and not spot_watcher.should_stop()
+            ):
                 _save_full_checkpoint(
                     model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                     done_upd, global_steps, ema_adv_std,
                     raw_decks_spec=raw_decks_spec, git_sha=git_sha,
                     health_gate=health_gate,
                 )
+                last_saved_upd = done_upd
                 if aa_acc is not None:
                     aa_sd = aa_acc.extrapolate_state_dict()
                     if aa_sd is not None:
@@ -5351,7 +5436,7 @@ def run_training(cfg: TrainConfig) -> None:
             executor.shutdown(wait=True)
         if lethal_executor is not None:
             lethal_executor.shutdown(wait=True)
-        if preempted and cfg.save_every > 0:
+        if preempted and cfg.save_every > 0 and last_done_upd > last_saved_upd:
             _save_full_checkpoint(
                 model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool, cfg, net_cfg,
                 last_done_upd, global_steps, ema_adv_std,

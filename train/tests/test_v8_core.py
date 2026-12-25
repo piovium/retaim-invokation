@@ -167,6 +167,7 @@ class TestV8Core(unittest.TestCase):
                 save_every=1,
                 save_path=str(stem),
                 resume_path=str(stem),
+                target_updates=4,
                 seed=11,
             )
             run_training(cfg_res)
@@ -264,6 +265,7 @@ class TestV8Core(unittest.TestCase):
                 save_every=2,
                 save_path=str(pfsp_stem),
                 resume_path=str(pfsp_stem),
+                target_updates=4,
                 seed=23,
             )
             run_training(cfg_p_res)

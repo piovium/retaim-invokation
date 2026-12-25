@@ -763,7 +763,7 @@ impl MetalRetaimV9 {
 
         // R0-DeckCompiler
         let r0_compiler = if v9.use_r0_deck_compiler {
-            Some(load_r0_deck_compiler_weights(
+            let loaded = load_r0_deck_compiler_weights(
                 &engine,
                 mapped,
                 &mut store,
@@ -772,7 +772,15 @@ impl MetalRetaimV9 {
                 v9.r0_n_heads,
                 v9.r0_n_layers,
                 meta.relu_sq,
-            )?)
+            )?;
+            for consumed in [
+                "r0_compiler.deck_queries",
+                "r0_compiler.deck_q_proj.weight",
+                "r0_compiler.deck_attn_gate.weight",
+            ] {
+                store.tensors.remove(consumed);
+            }
+            Some(loaded)
         } else {
             None
         };
@@ -996,6 +1004,19 @@ impl MetalRetaimV9 {
         } else {
             None
         };
+
+        let mut unexpected: Vec<String> = store
+            .tensors
+            .keys()
+            .filter(|k| !is_v9_metal_allowed_unused_key(k))
+            .cloned()
+            .collect();
+        if !unexpected.is_empty() {
+            unexpected.sort_unstable();
+            return Err(MetalError::InvalidDimensions(format!(
+                "safetensors v9 unexpected unused tensors: {unexpected:?}"
+            )));
+        }
 
         Ok(Self {
             engine,
@@ -3565,5 +3586,68 @@ impl MetalRetaimV9 {
             }
         }
         Ok(())
+    }
+}
+
+/// Exact 13-prefix allowlist for tensors legitimately unused by native Metal `MetalRetaimV9`
+/// (7 train-only prefixes + 6 Metal-unused Burn heads emitted in all v9 checkpoints).
+pub(crate) fn is_v9_metal_allowed_unused_key(key: &str) -> bool {
+    const ALLOWED_PREFIXES: [&str; 13] = [
+        // Train-only prefixes (7)
+        "gts_encoder.",
+        "critic_opp_hand_",
+        "critic_win_iaac.",
+        "nrs_head.",
+        "r0_speed_head.",
+        "r0_first_ko_head.",
+        "r0_duel_oracle_head.",
+        // Metal-unused Burn heads (6)
+        "belief_static_fc1.",
+        "belief_static_fc2.",
+        "critic_hl.",
+        "aux_eor_hp.",
+        "aux_eor_ko.",
+        "aux_char_surv.",
+    ];
+    ALLOWED_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+#[cfg(test)]
+mod metal_v9_meta_tests {
+    use super::is_v9_metal_allowed_unused_key;
+
+    #[test]
+    fn metal_v9_allowed_unused_prefix_contract() {
+        for ok in [
+            "gts_encoder.layer0.weight",
+            "critic_opp_hand_fc.weight",
+            "critic_win_iaac.weight",
+            "nrs_head.weight",
+            "r0_speed_head.weight",
+            "r0_first_ko_head.weight",
+            "r0_duel_oracle_head.weight",
+            "belief_static_fc1.weight",
+            "belief_static_fc2.bias",
+            "critic_hl.weight",
+            "aux_eor_hp.weight",
+            "aux_eor_ko.bias",
+            "aux_char_surv.weight",
+        ] {
+            assert!(
+                is_v9_metal_allowed_unused_key(ok),
+                "expected allowed unused key: {ok}"
+            );
+        }
+        for bad in [
+            "full_bus96.bus_in.weight",
+            "r0_compiler.deck_queries",
+            "unknown_head.weight",
+            "blocks.0.attn.qkv.weight",
+        ] {
+            assert!(
+                !is_v9_metal_allowed_unused_key(bad),
+                "expected unexpected key rejection: {bad}"
+            );
+        }
     }
 }
